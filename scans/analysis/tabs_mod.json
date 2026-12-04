@@ -1,0 +1,12 @@
+{
+  "ps_xl430": "b2ca4bc073147574a99e6945",
+  "blob_xl430": "b3aafcb8b5f1b3103cbe41b1",
+  "fs_spur_gear": "099f9a2e89a074ca85d8a521",
+  "fs_spur_gear_microversion": "d10a6f775d31280e7bb4dfc6",
+  "fs_spur_gear_namespace": "e099f9a2e89a074ca85d8a521::md10a6f775d31280e7bb4dfc6",
+  "fs_spur_gear_feature_type": "involuteSpurGear",
+  "fs_version": "3132",
+  "ps_mod_xy": "d2037b27b376c93c2ab14a8d",
+  "ps_mod_focus": "b9fa9beff4763ef881d36566",
+  "asm_motorized": "25e2b5009565dc4984ae8d2e"
+}

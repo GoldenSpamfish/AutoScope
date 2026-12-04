@@ -1,0 +1,37 @@
+{
+  "focus_pinion_origin": [
+    -65.4,
+    90.5,
+    135.5
+  ],
+  "focus_pinion_axis": [
+    1.0,
+    0.0,
+    0.0
+  ],
+  "focus_knob_origin": [
+    -65.4,
+    90.5,
+    98.0
+  ],
+  "focus_knob_axis": [
+    1.0,
+    0.0,
+    0.0
+  ],
+  "gear_ratio_expr": "-focus_motor_teeth / focus_knob_teeth",
+  "servo_matrix": [
+    0.0,
+    0.0,
+    -1.0,
+    -44.5,
+    1.0,
+    0.0,
+    0.0,
+    90.5,
+    0.0,
+    -1.0,
+    0.0,
+    135.5
+  ]
+}

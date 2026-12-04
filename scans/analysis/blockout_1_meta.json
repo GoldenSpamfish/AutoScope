@@ -1,0 +1,56 @@
+{
+  "concept": "Concept 1 \u2014 Monoblock L-Bridge + Open Drop-In Cradles",
+  "sc_file": "cad/blockout_1_monoblock.sc",
+  "X_max": 93.4,
+  "X_min": -73.4,
+  "total_X_span_mm": 166.8,
+  "bridge_area_mm2": {
+    "xy_vertical_lbridge_min": 511.0,
+    "xy_vertical_lbridge_root": 1637.5,
+    "xy_front_tie": 467.5,
+    "focus_top_roof": 506.0,
+    "focus_rear_wall": 586.5
+  },
+  "clamp_seam_mm": {
+    "xy_overstage_clamp": 2.25,
+    "focus_360_collar": 2.0
+  },
+  "servo_insert_dirs": {
+    "C1_Servo_Y": "+Z straight drop-in (open -Z/-Y/-X)",
+    "C1_Servo_X": "-Z straight drop-in (ZERO +X shroud wall, ZERO +Z roof!)",
+    "C1_Servo_Focus": "-X straight slide-in (open +X >= 7.5 mm & open -Y front!)"
+  },
+  "gear_spec": {
+    "xy": "32T:32T @ m=1.0 mm (C=32.0 mm, gw=8.0 mm, pitch \u00d832 mm)",
+    "focus": "24T:36T @ m=1.25 mm (C=37.5 mm, gw=8.0 mm, pitch \u00d830/\u00d845 mm)"
+  },
+  "clearances_mm": {
+    "stage_x_dx60_notch": 0.5,
+    "bellows_dy_minus15": 1.98,
+    "base_dz_minus7_pinion_x": 4.3,
+    "base_dz_minus7_servo_y": 9.6,
+    "coarse_focus_knob": 3.0,
+    "stage_dy_plus15_to_focus": 2.5
+  },
+  "sanity_overlaps": {
+    "static": 0,
+    "dx60": 0,
+    "slew_m15_m7": 0,
+    "slew_p15_p4p5": 0
+  },
+  "mod_bodies": [
+    "C1_XY_Monoblock_Carrier",
+    "C1_XY_OverStage_Clamp",
+    "C1_XY_UpperY_Gear_Pitch",
+    "C1_XY_LowerX_Gear_Pitch",
+    "C1_XY_Pinion_Y_Pitch",
+    "C1_XY_Pinion_X_Pitch",
+    "C1_Focus_Monoblock_Left",
+    "C1_Focus_Collar_Right",
+    "C1_Focus_Knob_Gear_Pitch",
+    "C1_Focus_Pinion_Pitch",
+    "XL430_W250_T",
+    "XL430_W250_T (2)",
+    "XL430_W250_T (3)"
+  ]
+}

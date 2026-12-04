@@ -1,0 +1,224 @@
+{
+  "concept": "Concept 2 \u2014 Open Sculpted Plate / Zero Box Cages (Fridge_Bracket Style)",
+  "author": "frame-builder",
+  "sc_file": "c:\\Code\\Microscope\\cad\\blockout_2_openplate.sc",
+  "X_max": 93.5,
+  "X_min": -74.8,
+  "total_X_span_mm": 168.3,
+  "bridge_area_mm2": {
+    "xy_rear_vertical_spine_wall": 372.0,
+    "xy_upper_cantilever_bridge": 375.9,
+    "xy_servoy_riser_web": 382.5,
+    "focus_open_lweb_midspan": 416.0,
+    "focus_collar_root_block": 424.0,
+    "min_bridge_mm2": 372.0
+  },
+  "clamp_seam_mm": {
+    "xy_front_right_saddle_vertical_gap": 2.2,
+    "focus_360_collar_front_rear_split_gap": 2.2
+  },
+  "servo_insert_dirs": {
+    "XL430_XY_Y": {
+      "open_sides": [
+        "-Z",
+        "-Y",
+        "-X",
+        "+Y"
+      ],
+      "insert_path": "Drops straight +Z onto open underside shelf (zero box walls, infinite clearance)",
+      "horn_protrusion_mm": 3.9,
+      "clearance_mm": "infinite"
+    },
+    "XL430_XY_X": {
+      "open_sides": [
+        "+X",
+        "-Y",
+        "-X"
+      ],
+      "insert_path": "Slides straight in from +X or -Y, drops 3.9 mm -Z into horn bore (+6.5 mm headroom above idler)",
+      "horn_protrusion_mm": 3.9,
+      "clearance_mm": 6.5
+    },
+    "XL430_Focus": {
+      "open_sides": [
+        "-Y",
+        "+Z"
+      ],
+      "insert_path": "Slides straight in from -Y or +Z, seats -X into flange (+4.80 mm in-situ +X withdrawal clearance to lower neck)",
+      "horn_protrusion_mm": 3.9,
+      "clearance_mm": 4.8
+    }
+  },
+  "gear_spec": {
+    "xy": {
+      "ratio": "32:32",
+      "module_mm": 1.0,
+      "center_dist_mm": 32.0,
+      "pitch_dia_mm": [
+        32.0,
+        32.0
+      ],
+      "face_width_mm": 8.0
+    },
+    "focus": {
+      "ratio": "24:36",
+      "module_mm": 1.25,
+      "center_dist_mm": 37.5,
+      "pitch_dia_mm": [
+        30.0,
+        45.0
+      ],
+      "face_width_mm": 8.0
+    }
+  },
+  "clearances_mm": {
+    "bellows_at_dY_minus15_lowerx_gear": 3.03,
+    "bellows_at_dY_minus15_servo_y": 5.71,
+    "white_base_at_dZ_minus7": 4.29,
+    "coarse_focus_knob_to_focus_servo": 3.1,
+    "coarse_focus_knob_to_focus_web": 3.35,
+    "stage_y_rear_at_dY_plus15_to_focus_collar": 1.7,
+    "stage_y_rear_at_dY_plus15_to_focus_flange": 5.5,
+    "stage_x_at_dX_plus60_to_saddle_top_lip": 7.0,
+    "stage_x_at_dX_plus60_to_saddle_right_wall_z": 0.5
+  },
+  "interference_checks": {
+    "nominal": 0,
+    "stage_x_plus60": 0,
+    "slew_front_low_dY-15_dZ-7": 0,
+    "slew_rear_high_dY+15_dZ+4.5": 0,
+    "slew_rear_low_dY+15_dZ-7": 0
+  },
+  "mod_bodies": {
+    "B2_XY_OpenDeck_Carrier": {
+      "min": [
+        28.0,
+        -61.5,
+        66.5
+      ],
+      "max": [
+        93.5,
+        48.5,
+        143.5
+      ],
+      "closed": true
+    },
+    "B2_XY_FrontRight_Saddle": {
+      "min": [
+        28.0,
+        -61.5,
+        132.2
+      ],
+      "max": [
+        67.5,
+        12.0,
+        155.0
+      ],
+      "closed": true
+    },
+    "B2_XY_UpperY_Gear_Cyl": {
+      "min": [
+        29.55,
+        8.55,
+        104.0
+      ],
+      "max": [
+        61.45,
+        40.43,
+        122.0
+      ],
+      "closed": true
+    },
+    "B2_XY_LowerX_Gear_Cyl": {
+      "min": [
+        29.55,
+        8.55,
+        63.5
+      ],
+      "max": [
+        61.45,
+        40.43,
+        84.0
+      ],
+      "closed": true
+    },
+    "B2_XY_PinionY_Cyl": {
+      "min": [
+        29.55,
+        -23.45,
+        110.0
+      ],
+      "max": [
+        61.45,
+        8.45,
+        118.0
+      ],
+      "closed": true
+    },
+    "B2_XY_PinionX_Cyl": {
+      "min": [
+        61.55,
+        8.55,
+        63.5
+      ],
+      "max": [
+        93.45,
+        40.45,
+        71.5
+      ],
+      "closed": true
+    },
+    "B2_Focus_OpenLPlate_Left": {
+      "min": [
+        -66.5,
+        71.2,
+        123.5
+      ],
+      "max": [
+        -1.1,
+        122.0,
+        182.0
+      ],
+      "closed": true
+    },
+    "B2_Focus_Collar_Right": {
+      "min": [
+        1.1,
+        71.2,
+        155.5
+      ],
+      "max": [
+        23.15,
+        122.0,
+        182.0
+      ],
+      "closed": true
+    },
+    "B2_Focus_KnobGear_Cyl": {
+      "min": [
+        -74.8,
+        68.05,
+        75.55
+      ],
+      "max": [
+        -46.0,
+        112.95,
+        120.45
+      ],
+      "closed": true
+    },
+    "B2_Focus_Pinion_Cyl": {
+      "min": [
+        -74.8,
+        75.55,
+        120.55
+      ],
+      "max": [
+        -66.8,
+        105.45,
+        150.45
+      ],
+      "closed": true
+    }
+  }
+}

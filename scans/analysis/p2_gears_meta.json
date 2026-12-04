@@ -1,0 +1,472 @@
+{
+  "xy_part_file": "cad/parts/02_xy_herringbone_gears.sc",
+  "focus_part_file": "cad/parts/02_focus_herringbone_gears.sc",
+  "xy_bodies": [
+    "P2_XY_UpperY_Gear",
+    "P2_XY_PinionY",
+    "P2_XY_LowerX_Gear",
+    "P2_XY_PinionX"
+  ],
+  "focus_bodies": [
+    "P2_Focus_KnobGear",
+    "P2_Focus_Pinion"
+  ],
+  "build_timings_s": {
+    "xy_4_gears_s": 60.83,
+    "focus_2_gears_s": 32.87
+  },
+  "xy_gears": {
+    "P2_XY_UpperY_Gear": {
+      "center_xyz": [
+        45.5,
+        24.5,
+        113.1
+      ],
+      "axis": [
+        0,
+        0,
+        1
+      ],
+      "teeth": 32,
+      "module_mm": 1.0,
+      "helix_deg": 25.0,
+      "z_span": [
+        110.0,
+        123.55
+      ],
+      "total_height_mm": 13.55,
+      "r_swept_lug_mm": 21.18,
+      "driver_clear_r_mm": 4.06,
+      "thread_depth_mm": 8.0
+    },
+    "P2_XY_PinionY": {
+      "center_xyz": [
+        45.5,
+        -7.5,
+        113.1
+      ],
+      "axis": [
+        0,
+        0,
+        1
+      ],
+      "teeth": 32,
+      "module_mm": 1.0,
+      "helix_deg": -25.0,
+      "z_span": [
+        110.0,
+        116.2
+      ],
+      "flat_horn_face_z": 110.0
+    },
+    "P2_XY_LowerX_Gear": {
+      "center_xyz": [
+        45.5,
+        24.5,
+        68.4
+      ],
+      "axis": [
+        0,
+        0,
+        1
+      ],
+      "teeth": 32,
+      "module_mm": 1.0,
+      "helix_deg": 25.0,
+      "z_span": [
+        65.3,
+        78.8
+      ],
+      "total_height_mm": 13.5,
+      "r_swept_lug_mm": 17.12,
+      "driver_clear_r_mm": 5.28,
+      "thread_depth_mm": 7.75
+    },
+    "P2_XY_PinionX": {
+      "center_xyz": [
+        77.5,
+        24.5,
+        68.4
+      ],
+      "axis": [
+        0,
+        0,
+        1
+      ],
+      "teeth": 32,
+      "module_mm": 1.0,
+      "helix_deg": -25.0,
+      "z_span": [
+        65.3,
+        71.5
+      ],
+      "flat_horn_face_z": 71.5
+    }
+  },
+  "focus_gears": {
+    "P2_Focus_KnobGear": {
+      "center_xyz": [
+        -70.8,
+        90.5,
+        98.0
+      ],
+      "axis": [
+        1,
+        0,
+        0
+      ],
+      "teeth": 36,
+      "module_mm": 1.25,
+      "helix_deg": 25.0,
+      "x_span": [
+        -74.8,
+        -46.0
+      ],
+      "r_swept_lug_mm": 21.41,
+      "driver_clear_r_mm": 4.35,
+      "thread_depth_mm": 8.0
+    },
+    "P2_Focus_Pinion": {
+      "center_xyz": [
+        -70.8,
+        90.5,
+        135.5
+      ],
+      "axis": [
+        1,
+        0,
+        0
+      ],
+      "teeth": 24,
+      "module_mm": 1.25,
+      "helix_deg": -25.0,
+      "x_span": [
+        -74.8,
+        -66.8
+      ],
+      "flat_horn_face_x": -66.8
+    }
+  },
+  "xy_fasteners": [
+    {
+      "name": "P2_UY_Pinch_M3",
+      "origin_xyz": [
+        29.25,
+        31.75,
+        119.875
+      ],
+      "axis_dir": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "P2_PY_M2_E",
+      "origin_xyz": [
+        53.5,
+        -7.5,
+        116.2
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    },
+    {
+      "name": "P2_PY_M2_W",
+      "origin_xyz": [
+        37.5,
+        -7.5,
+        116.2
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    },
+    {
+      "name": "P2_PY_M2_N",
+      "origin_xyz": [
+        45.5,
+        0.5,
+        116.2
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    },
+    {
+      "name": "P2_PY_M2_S",
+      "origin_xyz": [
+        45.5,
+        -15.5,
+        116.2
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    },
+    {
+      "name": "P2_LX_Pinch_M3",
+      "origin_xyz": [
+        33.55,
+        31.75,
+        75.15
+      ],
+      "axis_dir": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "P2_PX_M2_E",
+      "origin_xyz": [
+        85.5,
+        24.5,
+        65.3
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    },
+    {
+      "name": "P2_PX_M2_W",
+      "origin_xyz": [
+        69.5,
+        24.5,
+        65.3
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    },
+    {
+      "name": "P2_PX_M2_N",
+      "origin_xyz": [
+        77.5,
+        32.5,
+        65.3
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    },
+    {
+      "name": "P2_PX_M2_S",
+      "origin_xyz": [
+        77.5,
+        16.5,
+        65.3
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    }
+  ],
+  "focus_fasteners": [
+    {
+      "name": "P2_FKG_Pinch_M3",
+      "origin_xyz": [
+        -56.0,
+        83.0,
+        81.5
+      ],
+      "axis_dir": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "P2_FP_M2_Rear",
+      "origin_xyz": [
+        -74.8,
+        98.5,
+        135.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "P2_FP_M2_Front",
+      "origin_xyz": [
+        -74.8,
+        82.5,
+        135.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "P2_FP_M2_Top",
+      "origin_xyz": [
+        -74.8,
+        90.5,
+        143.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "P2_FP_M2_Bot",
+      "origin_xyz": [
+        -74.8,
+        90.5,
+        127.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    }
+  ],
+  "verification": {
+    "xy_static_with_refs": 0,
+    "xy_uppery_8_angles": {
+      "elapsed_s": 28.64,
+      "counts_8_angles": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "max_hits": 0,
+      "details": []
+    },
+    "xy_lowerx_8_angles": {
+      "elapsed_s": 27.89,
+      "counts_8_angles": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "max_hits": 0,
+      "details": []
+    },
+    "focus_8_angles": {
+      "elapsed_s": 21.91,
+      "counts_8_angles": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "max_hits": 0,
+      "details": []
+    },
+    "gate3_driver_probes": {
+      "probes_checked": 15,
+      "passed": true,
+      "overlaps": []
+    },
+    "gate4_base_gap_uppery": {
+      "passed": true,
+      "steps_checked": 7,
+      "hits": []
+    },
+    "gate4_base_gap_lowerx": {
+      "passed": true,
+      "steps_checked": 7,
+      "hits": []
+    }
+  }
+}

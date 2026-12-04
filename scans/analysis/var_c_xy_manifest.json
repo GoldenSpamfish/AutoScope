@@ -1,0 +1,670 @@
+{
+  "name": "Variant C \u2014 Sleek Low-Profile Fine-Pitch (m=0.8 mm, 38T:38T) XY",
+  "part_file": "cad/parts/01_var_c_xy.sc",
+  "context_inserts": [
+    {
+      "path": "cad/parts/00_xl430_w250_t.sc",
+      "name": "Ctx_Servo_Y",
+      "matrix": [
+        1,
+        0,
+        0,
+        45.5,
+        0,
+        1,
+        0,
+        -5.9,
+        0,
+        0,
+        1,
+        90.1
+      ]
+    },
+    {
+      "path": "cad/parts/00_xl430_w250_t.sc",
+      "name": "Ctx_Servo_X",
+      "matrix": [
+        -1,
+        0,
+        0,
+        75.9,
+        0,
+        1,
+        0,
+        24.5,
+        0,
+        0,
+        -1,
+        91.9
+      ]
+    }
+  ],
+  "mod_bodies": [
+    "VarC_XY_Carrier",
+    "VarC_XY_CornerWrap_Clamp",
+    "VarC_XY_UpperY_Gear",
+    "VarC_XY_LowerX_Gear",
+    "VarC_XY_Pinion_Y",
+    "VarC_XY_Pinion_X",
+    "XL430_W250_T"
+  ],
+  "printed_bodies": [
+    "VarC_XY_Carrier",
+    "VarC_XY_CornerWrap_Clamp",
+    "VarC_XY_UpperY_Gear",
+    "VarC_XY_LowerX_Gear",
+    "VarC_XY_Pinion_Y",
+    "VarC_XY_Pinion_X"
+  ],
+  "ignore_pairs": [],
+  "slew": {
+    "stage_x_bodies": [
+      "Stage_X_Carriage"
+    ],
+    "stage_x_travels": [
+      0.0,
+      60.0
+    ],
+    "stage_yz_bodies": [
+      "VarC_XY_Carrier",
+      "VarC_XY_CornerWrap_Clamp",
+      "VarC_XY_UpperY_Gear",
+      "VarC_XY_LowerX_Gear",
+      "VarC_XY_Pinion_Y",
+      "VarC_XY_Pinion_X",
+      "XL430_W250_T"
+    ],
+    "stage_yz_corners": [
+      [
+        -15.0,
+        -7.0
+      ],
+      [
+        -15.0,
+        4.5
+      ],
+      [
+        15.0,
+        -7.0
+      ],
+      [
+        15.0,
+        4.5
+      ]
+    ],
+    "rotating_gears": [
+      {
+        "name": "VarC_UpperY_Gear",
+        "body": "VarC_XY_UpperY_Gear",
+        "origin": [
+          45.5,
+          24.5,
+          114.5
+        ],
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "clamped_knob": "Upper_Y_Knob",
+        "coupled_pinion": {
+          "body": "VarC_XY_Pinion_Y",
+          "origin": [
+            45.5,
+            -5.9,
+            114.5
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ],
+          "ratio": -1.0
+        }
+      },
+      {
+        "name": "VarC_LowerX_Gear",
+        "body": "VarC_XY_LowerX_Gear",
+        "origin": [
+          45.5,
+          24.5,
+          67.5
+        ],
+        "axis": [
+          0,
+          0,
+          1
+        ],
+        "clamped_knob": "Lower_X_Knob",
+        "coupled_pinion": {
+          "body": "VarC_XY_Pinion_X",
+          "origin": [
+            75.9,
+            24.5,
+            67.5
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ],
+          "ratio": -1.0
+        }
+      }
+    ]
+  },
+  "fasteners": [
+    {
+      "name": "Vise_M3_Front",
+      "origin_xyz": [
+        66.75,
+        -47.5,
+        129.25
+      ],
+      "axis_dir": [
+        1,
+        0,
+        0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "Vise_M3_Mid",
+      "origin_xyz": [
+        66.75,
+        -24.0,
+        129.25
+      ],
+      "axis_dir": [
+        1,
+        0,
+        0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "Vise_M3_Rear",
+      "origin_xyz": [
+        66.75,
+        8.0,
+        129.25
+      ],
+      "axis_dir": [
+        1,
+        0,
+        0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "UpperY_Ear_M3",
+      "origin_xyz": [
+        29.9,
+        17.0,
+        121.5
+      ],
+      "axis_dir": [
+        0,
+        -1,
+        0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "LowerX_Ear_M3",
+      "origin_xyz": [
+        33.9,
+        31.0,
+        74.5
+      ],
+      "axis_dir": [
+        0,
+        1,
+        0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 14.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "ServoY_M25_FL",
+      "origin_xyz": [
+        34.5,
+        -37.9,
+        110.4
+      ],
+      "axis_dir": [
+        0,
+        0,
+        1
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 6.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_Pinion_Y",
+        "VarC_XY_CornerWrap_Clamp"
+      ]
+    },
+    {
+      "name": "ServoY_M25_FR",
+      "origin_xyz": [
+        56.5,
+        -37.9,
+        110.4
+      ],
+      "axis_dir": [
+        0,
+        0,
+        1
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 6.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_Pinion_Y",
+        "VarC_XY_CornerWrap_Clamp"
+      ]
+    },
+    {
+      "name": "ServoY_M25_RL",
+      "origin_xyz": [
+        34.5,
+        2.1,
+        110.4
+      ],
+      "axis_dir": [
+        0,
+        0,
+        1
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 6.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_Pinion_Y",
+        "VarC_XY_CornerWrap_Clamp"
+      ]
+    },
+    {
+      "name": "ServoY_M25_RR",
+      "origin_xyz": [
+        56.5,
+        2.1,
+        110.4
+      ],
+      "axis_dir": [
+        0,
+        0,
+        1
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 6.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_Pinion_Y",
+        "VarC_XY_CornerWrap_Clamp"
+      ]
+    },
+    {
+      "name": "PinionY_M2_F",
+      "origin_xyz": [
+        45.5,
+        -13.9,
+        118.0
+      ],
+      "axis_dir": [
+        0,
+        0,
+        1
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_CornerWrap_Clamp"
+      ]
+    },
+    {
+      "name": "PinionY_M2_R",
+      "origin_xyz": [
+        45.5,
+        2.1,
+        118.0
+      ],
+      "axis_dir": [
+        0,
+        0,
+        1
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_CornerWrap_Clamp"
+      ]
+    },
+    {
+      "name": "PinionY_M2_L",
+      "origin_xyz": [
+        37.5,
+        -5.9,
+        118.0
+      ],
+      "axis_dir": [
+        0,
+        0,
+        1
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_CornerWrap_Clamp"
+      ]
+    },
+    {
+      "name": "PinionY_M2_Rt",
+      "origin_xyz": [
+        53.5,
+        -5.9,
+        118.0
+      ],
+      "axis_dir": [
+        0,
+        0,
+        1
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_CornerWrap_Clamp"
+      ]
+    },
+    {
+      "name": "ServoX_M25_FL",
+      "origin_xyz": [
+        64.9,
+        -7.5,
+        71.6
+      ],
+      "axis_dir": [
+        0,
+        0,
+        -1
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 6.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_Pinion_X"
+      ]
+    },
+    {
+      "name": "ServoX_M25_FR",
+      "origin_xyz": [
+        86.9,
+        -7.5,
+        71.6
+      ],
+      "axis_dir": [
+        0,
+        0,
+        -1
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 6.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_Pinion_X"
+      ]
+    },
+    {
+      "name": "ServoX_M25_RL",
+      "origin_xyz": [
+        64.9,
+        32.5,
+        71.6
+      ],
+      "axis_dir": [
+        0,
+        0,
+        -1
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 6.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_Pinion_X"
+      ]
+    },
+    {
+      "name": "ServoX_M25_RR",
+      "origin_xyz": [
+        86.9,
+        32.5,
+        71.6
+      ],
+      "axis_dir": [
+        0,
+        0,
+        -1
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 6.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarC_XY_Pinion_X"
+      ]
+    },
+    {
+      "name": "PinionX_M2_F",
+      "origin_xyz": [
+        75.9,
+        16.5,
+        64.0
+      ],
+      "axis_dir": [
+        0,
+        0,
+        -1
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    },
+    {
+      "name": "PinionX_M2_R",
+      "origin_xyz": [
+        75.9,
+        32.5,
+        64.0
+      ],
+      "axis_dir": [
+        0,
+        0,
+        -1
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    },
+    {
+      "name": "PinionX_M2_L",
+      "origin_xyz": [
+        67.9,
+        24.5,
+        64.0
+      ],
+      "axis_dir": [
+        0,
+        0,
+        -1
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    },
+    {
+      "name": "PinionX_M2_Rt",
+      "origin_xyz": [
+        83.9,
+        24.5,
+        64.0
+      ],
+      "axis_dir": [
+        0,
+        0,
+        -1
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench"
+    }
+  ],
+  "assembly_paths": [
+    {
+      "name": "Install_UpperY_Gear",
+      "bodies": [
+        "VarC_XY_UpperY_Gear"
+      ],
+      "stage_z_offset_mm": 4.5,
+      "waypoints": [
+        [
+          0,
+          0,
+          -1,
+          62.8,
+          10
+        ],
+        [
+          1,
+          0,
+          0,
+          35.0,
+          6
+        ]
+      ],
+      "against": "microscope"
+    },
+    {
+      "name": "Install_LowerX_Gear",
+      "bodies": [
+        "VarC_XY_LowerX_Gear"
+      ],
+      "stage_z_offset_mm": 4.5,
+      "waypoints": [
+        [
+          0,
+          0,
+          -1,
+          15.4,
+          4
+        ],
+        [
+          1,
+          0,
+          0,
+          35.0,
+          6
+        ]
+      ],
+      "against": "microscope",
+      "already_installed": [
+        "VarC_XY_UpperY_Gear"
+      ]
+    },
+    {
+      "name": "Install_Carrier_Subassembly",
+      "bodies": [
+        "VarC_XY_Carrier",
+        "VarC_XY_Pinion_Y",
+        "VarC_XY_Pinion_X",
+        "XL430_W250_T",
+        "XL430_W250_T (Ctx_Servo_X)"
+      ],
+      "stage_z_offset_mm": 4.5,
+      "waypoints": [
+        [
+          0,
+          0,
+          -1,
+          14.0,
+          4
+        ],
+        [
+          0,
+          -1,
+          0,
+          45.0,
+          8
+        ]
+      ],
+      "against": "microscope",
+      "already_installed": [
+        "VarC_XY_UpperY_Gear",
+        "VarC_XY_LowerX_Gear"
+      ]
+    },
+    {
+      "name": "Install_CornerWrap_Clamp",
+      "bodies": [
+        "VarC_XY_CornerWrap_Clamp"
+      ],
+      "vector": [
+        1,
+        -1,
+        0
+      ],
+      "distance_mm": 40.0,
+      "steps": 6,
+      "against": "all_other"
+    }
+  ],
+  "ratio_swaps": [
+    {
+      "name": "VarC_34T_42T_Torque",
+      "params": {
+        "xy_motor_teeth": "34",
+        "xy_knob_teeth": "42"
+      }
+    },
+    {
+      "name": "VarC_40T_36T_Speed",
+      "params": {
+        "xy_motor_teeth": "40",
+        "xy_knob_teeth": "36"
+      }
+    }
+  ]
+}

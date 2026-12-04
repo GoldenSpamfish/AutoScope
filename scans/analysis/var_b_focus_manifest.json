@@ -1,0 +1,463 @@
+{
+  "name": "Variant B \u2014 Ultra-Stiff Exoskeleton Truss (Focus)",
+  "context_inserts": [
+    {
+      "path": "cad/parts/00_xl430_w250_t.sc",
+      "name": "VarB_Servo_Focus",
+      "matrix": [
+        0.0,
+        0.0,
+        -1.0,
+        -44.5,
+        1.0,
+        0.0,
+        0.0,
+        90.5,
+        0.0,
+        -1.0,
+        0.0,
+        135.5
+      ]
+    }
+  ],
+  "mod_bodies": [
+    "VarB_Focus_Exoskeleton_Left",
+    "VarB_Focus_Exoskeleton_Right",
+    "VarB_Focus_FineKnob_Clamp_Gear",
+    "VarB_Focus_Motor_Pinion",
+    "XL430_W250_T"
+  ],
+  "printed_bodies": [
+    "VarB_Focus_Exoskeleton_Left",
+    "VarB_Focus_Exoskeleton_Right",
+    "VarB_Focus_FineKnob_Clamp_Gear",
+    "VarB_Focus_Motor_Pinion"
+  ],
+  "slew": {
+    "stage_x_bodies": [
+      "Stage_X_Carriage"
+    ],
+    "stage_x_travels": [
+      0.0,
+      60.0
+    ],
+    "stage_yz_bodies": [],
+    "stage_yz_corners": [
+      [
+        -15.0,
+        -7.0
+      ],
+      [
+        -15.0,
+        4.5
+      ],
+      [
+        15.0,
+        -7.0
+      ],
+      [
+        15.0,
+        4.5
+      ]
+    ],
+    "rotating_gears": [
+      {
+        "name": "VarB_Focus_FineKnob_Clamp_Gear",
+        "body": "VarB_Focus_FineKnob_Clamp_Gear",
+        "origin": [
+          -65.4,
+          90.5,
+          98.0
+        ],
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "clamped_knob": "Fine_Focus_Knobs",
+        "coupled_pinion": {
+          "body": "VarB_Focus_Motor_Pinion",
+          "origin": [
+            -65.4,
+            90.5,
+            135.5
+          ],
+          "axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "ratio": -1.5
+        }
+      }
+    ]
+  },
+  "fasteners": [
+    {
+      "name": "M3_Focus_UpperFront",
+      "origin_xyz": [
+        12.5,
+        67.0,
+        179.0
+      ],
+      "axis_dir": [
+        1,
+        0,
+        0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16,
+      "driver_reach_mm": 40,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "M3_Focus_UpperRearTop",
+      "origin_xyz": [
+        12.5,
+        129.5,
+        178.0
+      ],
+      "axis_dir": [
+        1,
+        0,
+        0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16,
+      "driver_reach_mm": 40,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "M3_Focus_UpperRearMid",
+      "origin_xyz": [
+        12.5,
+        129.5,
+        161.0
+      ],
+      "axis_dir": [
+        1,
+        0,
+        0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16,
+      "driver_reach_mm": 40,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "M3_Focus_LowerNeckRear",
+      "origin_xyz": [
+        12.5,
+        129.5,
+        137.0
+      ],
+      "axis_dir": [
+        1,
+        0,
+        0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16,
+      "driver_reach_mm": 40,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "M3_Focus_LowerFootRear",
+      "origin_xyz": [
+        12.5,
+        129.5,
+        62.5
+      ],
+      "axis_dir": [
+        1,
+        0,
+        0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16,
+      "driver_reach_mm": 40,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "M2_5_FocusServo_1",
+      "origin_xyz": [
+        -64.8,
+        79.5,
+        127.5
+      ],
+      "axis_dir": [
+        -1,
+        0,
+        0
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 14,
+      "driver_reach_mm": 40,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarB_Focus_Motor_Pinion",
+        "VarB_Focus_FineKnob_Clamp_Gear"
+      ]
+    },
+    {
+      "name": "M2_5_FocusServo_2",
+      "origin_xyz": [
+        -64.8,
+        101.5,
+        127.5
+      ],
+      "axis_dir": [
+        -1,
+        0,
+        0
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 14,
+      "driver_reach_mm": 40,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarB_Focus_Motor_Pinion",
+        "VarB_Focus_FineKnob_Clamp_Gear"
+      ]
+    },
+    {
+      "name": "M2_5_FocusServo_3",
+      "origin_xyz": [
+        -64.8,
+        79.5,
+        167.5
+      ],
+      "axis_dir": [
+        -1,
+        0,
+        0
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 14,
+      "driver_reach_mm": 40,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarB_Focus_Motor_Pinion",
+        "VarB_Focus_FineKnob_Clamp_Gear"
+      ]
+    },
+    {
+      "name": "M2_5_FocusServo_4",
+      "origin_xyz": [
+        -64.8,
+        101.5,
+        167.5
+      ],
+      "axis_dir": [
+        -1,
+        0,
+        0
+      ],
+      "head_dia": 4.5,
+      "shaft_len": 14,
+      "driver_reach_mm": 40,
+      "stage": "bench",
+      "ignore_bodies": [
+        "VarB_Focus_Motor_Pinion",
+        "VarB_Focus_FineKnob_Clamp_Gear"
+      ]
+    },
+    {
+      "name": "M2_FocusPinion_1",
+      "origin_xyz": [
+        -73.4,
+        96.16,
+        141.16
+      ],
+      "axis_dir": [
+        -1,
+        0,
+        0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8,
+      "driver_reach_mm": 40,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "M2_FocusPinion_2",
+      "origin_xyz": [
+        -73.4,
+        84.84,
+        141.16
+      ],
+      "axis_dir": [
+        -1,
+        0,
+        0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8,
+      "driver_reach_mm": 40,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "M2_FocusPinion_3",
+      "origin_xyz": [
+        -73.4,
+        84.84,
+        129.84
+      ],
+      "axis_dir": [
+        -1,
+        0,
+        0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8,
+      "driver_reach_mm": 40,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "M2_FocusPinion_4",
+      "origin_xyz": [
+        -73.4,
+        96.16,
+        129.84
+      ],
+      "axis_dir": [
+        -1,
+        0,
+        0
+      ],
+      "head_dia": 3.8,
+      "shaft_len": 8,
+      "driver_reach_mm": 40,
+      "stage": "on_microscope"
+    },
+    {
+      "name": "M3_FocusGear_Pinch",
+      "origin_xyz": [
+        -52.75,
+        84.0,
+        79.8
+      ],
+      "axis_dir": [
+        0,
+        -1,
+        0
+      ],
+      "head_dia": 5.5,
+      "shaft_len": 16,
+      "driver_reach_mm": 40,
+      "stage": "on_microscope"
+    }
+  ],
+  "assembly_paths": [
+    {
+      "name": "Install_Focus_Exoskeleton_Left",
+      "bodies": [
+        "VarB_Focus_Exoskeleton_Left"
+      ],
+      "vector": [
+        -1,
+        0,
+        0
+      ],
+      "distance_mm": 55.0,
+      "steps": 6
+    },
+    {
+      "name": "Install_Focus_Exoskeleton_Right",
+      "bodies": [
+        "VarB_Focus_Exoskeleton_Right"
+      ],
+      "vector": [
+        1,
+        0,
+        0
+      ],
+      "distance_mm": 45.0,
+      "steps": 5,
+      "already_installed": [
+        "VarB_Focus_Exoskeleton_Left"
+      ]
+    },
+    {
+      "name": "Install_Focus_FineKnob_Gear",
+      "bodies": [
+        "VarB_Focus_FineKnob_Clamp_Gear"
+      ],
+      "vector": [
+        -1,
+        0,
+        0
+      ],
+      "distance_mm": 45.0,
+      "steps": 5,
+      "already_installed": [
+        "VarB_Focus_Exoskeleton_Left",
+        "VarB_Focus_Exoskeleton_Right"
+      ]
+    },
+    {
+      "name": "Install_Focus_Pinion",
+      "bodies": [
+        "VarB_Focus_Motor_Pinion"
+      ],
+      "vector": [
+        -1,
+        0,
+        0
+      ],
+      "distance_mm": 35.0,
+      "steps": 4,
+      "already_installed": [
+        "VarB_Focus_Exoskeleton_Left",
+        "VarB_Focus_Exoskeleton_Right",
+        "VarB_Focus_FineKnob_Clamp_Gear"
+      ]
+    }
+  ],
+  "ratio_swaps": [
+    {
+      "name": "Focus 30T:30T (1:1, C=37.5 mm)",
+      "params": {
+        "focus_motor_teeth": "30",
+        "focus_knob_teeth": "30"
+      }
+    }
+  ],
+  "joints_meta": {
+    "focus_pinion_origin": [
+      -65.4,
+      90.5,
+      135.5
+    ],
+    "focus_pinion_axis": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "focus_knob_origin": [
+      -65.4,
+      90.5,
+      98.0
+    ],
+    "focus_knob_axis": [
+      1.0,
+      0.0,
+      0.0
+    ],
+    "gear_ratio_expr": "-focus_motor_teeth / focus_knob_teeth",
+    "servo_matrix": [
+      0.0,
+      0.0,
+      -1.0,
+      -44.5,
+      1.0,
+      0.0,
+      0.0,
+      90.5,
+      0.0,
+      -1.0,
+      0.0,
+      135.5
+    ]
+  }
+}

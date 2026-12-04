@@ -1,0 +1,412 @@
+{
+  "module": "Pass 2 Concept 2 \u2014 Focus Open L-Plate & 360\u00b0 Spine Collar",
+  "author": "frame-builder",
+  "parts": {
+    "P2_Focus_OpenLPlate_Left": {
+      "file": "c:\\Code\\Microscope\\cad\\parts\\02_focus_open_lplate.sc",
+      "color_rgb": [
+        42,
+        108,
+        102
+      ],
+      "bbox": {
+        "name": "P2_Focus_OpenLPlate_Left",
+        "min": [
+          -66.5,
+          67.8,
+          123.5
+        ],
+        "max": [
+          -1.1,
+          125.3,
+          183.5
+        ],
+        "closed": true
+      },
+      "bed_normal": [
+        0,
+        0,
+        1
+      ],
+      "bed_plane_z": 183.5
+    },
+    "P2_Focus_Collar_Right": {
+      "file": "c:\\Code\\Microscope\\cad\\parts\\02_focus_collar_right.sc",
+      "color_rgb": [
+        68,
+        140,
+        130
+      ],
+      "bbox": {
+        "name": "P2_Focus_Collar_Right",
+        "min": [
+          1.1,
+          67.8,
+          155.5
+        ],
+        "max": [
+          25.0,
+          125.3,
+          183.5
+        ],
+        "closed": true
+      },
+      "bed_normal": [
+        0,
+        0,
+        1
+      ],
+      "bed_plane_z": 183.5
+    }
+  },
+  "xl430_focus_pose": {
+    "matrix_3x4": [
+      0,
+      0,
+      -1,
+      -45.8,
+      1,
+      0,
+      0,
+      90.5,
+      0,
+      -1,
+      0,
+      135.5
+    ],
+    "origin_xyz": [
+      -45.8,
+      90.5,
+      135.5
+    ],
+    "horn_face_x": -66.7,
+    "front_case_x": -62.8,
+    "rear_case_x": -28.8,
+    "rear_idler_x": -25.8,
+    "bench_extraction_plus_x_clearance_mm": 5.8,
+    "in_situ_withdrawal_clearance_mm": 4.8,
+    "extraction_l_path": "+X 4.5 mm (clears 3.8 mm horn, +1.3 mm spare to collar flank) -> -Z 70 mm (100% open bottom)",
+    "open_sides": [
+      "-Z",
+      "+X (+5.80 mm bench extraction corridor)"
+    ]
+  },
+  "clamp_seam_mm": 2.2,
+  "clamp_seam_x_range": [
+    -1.1,
+    1.1
+  ],
+  "structural_cross_sections_mm2": {
+    "collar_root_block": 498.4,
+    "open_lweb_nominal": 630.0,
+    "open_lweb_min_through_pockets": 485.0,
+    "top_stiffening_hood": 475.0,
+    "front_edge_rib_top": 85.5
+  },
+  "clearances_mm": {
+    "spine_radial_print_fit": 0.25,
+    "z_stop_top_clearance": 0.95,
+    "z_stop_x_cheek_clearance": 1.75,
+    "c_arm_elbow_clearance": 1.52,
+    "lower_neck_x_clearance": 2.0,
+    "coarse_focus_knob_z_clearance_flange": 2.35,
+    "coarse_focus_knob_z_clearance_servo": 3.1,
+    "stage_y_rear_at_dY_plus15_to_cheek": 1.0,
+    "stage_y_rear_at_dY_plus15_to_flange_and_rib": 1.0,
+    "stage_x_thumbscrew_at_dZ_plus4_5_to_arch": 5.7,
+    "focus_pinion_to_flange_and_flush_csk_m25": 0.3,
+    "focus_knob_axis_to_flange_bottom_radius": 25.5,
+    "xl430_to_lweb_inner_fillet": 0.55,
+    "xl430_to_front_rib_inner_fillet": 0.35,
+    "xl430_to_top_hood_inner_fillet": 1.35
+  },
+  "fasteners": [
+    {
+      "id": "focus_collar_front",
+      "spec": "M3x35 DIN 912 SHCS (direct-tap into PLA/PETG, zero hex nut)",
+      "size": "M3",
+      "length_mm": 35.0,
+      "stage": "on_microscope",
+      "head_xyz": [
+        24.5,
+        73.3,
+        178.0
+      ],
+      "seat_xyz": [
+        21.5,
+        73.3,
+        178.0
+      ],
+      "tap_xyz": [
+        -13.5,
+        73.3,
+        178.0
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_Collar_Right",
+        "P2_Focus_OpenLPlate_Left"
+      ],
+      "direct_tap_part": "P2_Focus_OpenLPlate_Left",
+      "tap_depth_mm": 12.4
+    },
+    {
+      "id": "focus_collar_rear_low",
+      "spec": "M3x35 DIN 912 SHCS (direct-tap into PLA/PETG, zero hex nut)",
+      "size": "M3",
+      "length_mm": 35.0,
+      "stage": "on_microscope",
+      "head_xyz": [
+        24.5,
+        119.85,
+        162.0
+      ],
+      "seat_xyz": [
+        21.5,
+        119.85,
+        162.0
+      ],
+      "tap_xyz": [
+        -13.5,
+        119.85,
+        162.0
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_Collar_Right",
+        "P2_Focus_OpenLPlate_Left"
+      ],
+      "direct_tap_part": "P2_Focus_OpenLPlate_Left",
+      "tap_depth_mm": 12.4
+    },
+    {
+      "id": "focus_collar_rear_high",
+      "spec": "M3x35 DIN 912 SHCS (direct-tap into PLA/PETG, zero hex nut)",
+      "size": "M3",
+      "length_mm": 35.0,
+      "stage": "on_microscope",
+      "head_xyz": [
+        24.5,
+        119.85,
+        176.5
+      ],
+      "seat_xyz": [
+        21.5,
+        119.85,
+        176.5
+      ],
+      "tap_xyz": [
+        -13.5,
+        119.85,
+        176.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_Collar_Right",
+        "P2_Focus_OpenLPlate_Left"
+      ],
+      "direct_tap_part": "P2_Focus_OpenLPlate_Left",
+      "tap_depth_mm": 12.4
+    },
+    {
+      "id": "focus_servo_low_front",
+      "spec": "M2.5x8 DIN 7991 Flat-Head Countersunk (100% flush inside X=-66.50)",
+      "size": "M2.5",
+      "length_mm": 8.0,
+      "stage": "bench",
+      "head_xyz": [
+        -66.5,
+        79.5,
+        127.5
+      ],
+      "seat_xyz": [
+        -65.45,
+        79.5,
+        127.5
+      ],
+      "tap_xyz": [
+        -58.5,
+        79.5,
+        127.5
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_Focus"
+      ],
+      "direct_tap_part": "XL430_Focus"
+    },
+    {
+      "id": "focus_servo_low_rear",
+      "spec": "M2.5x8 DIN 7991 Flat-Head Countersunk (100% flush inside X=-66.50)",
+      "size": "M2.5",
+      "length_mm": 8.0,
+      "stage": "bench",
+      "head_xyz": [
+        -66.5,
+        101.5,
+        127.5
+      ],
+      "seat_xyz": [
+        -65.45,
+        101.5,
+        127.5
+      ],
+      "tap_xyz": [
+        -58.5,
+        101.5,
+        127.5
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_Focus"
+      ],
+      "direct_tap_part": "XL430_Focus"
+    },
+    {
+      "id": "focus_servo_high_front",
+      "spec": "M2.5x8 DIN 7991 Flat-Head Countersunk (100% flush inside X=-66.50)",
+      "size": "M2.5",
+      "length_mm": 8.0,
+      "stage": "bench",
+      "head_xyz": [
+        -66.5,
+        79.5,
+        167.5
+      ],
+      "seat_xyz": [
+        -65.45,
+        79.5,
+        167.5
+      ],
+      "tap_xyz": [
+        -58.5,
+        79.5,
+        167.5
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_Focus"
+      ],
+      "direct_tap_part": "XL430_Focus"
+    },
+    {
+      "id": "focus_servo_high_rear",
+      "spec": "M2.5x8 DIN 7991 Flat-Head Countersunk (100% flush inside X=-66.50)",
+      "size": "M2.5",
+      "length_mm": 8.0,
+      "stage": "bench",
+      "head_xyz": [
+        -66.5,
+        101.5,
+        167.5
+      ],
+      "seat_xyz": [
+        -65.45,
+        101.5,
+        167.5
+      ],
+      "tap_xyz": [
+        -58.5,
+        101.5,
+        167.5
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_Focus"
+      ],
+      "direct_tap_part": "XL430_Focus"
+    }
+  ],
+  "interference_checks": {
+    "nominal": 0,
+    "stage_x_plus60": 0,
+    "slew_rear_high_dY+15_dZ+4.5": 0,
+    "slew_rear_low_dY+15_dZ-7": 0,
+    "slew_front_low_dY-15_dZ-7": 0
+  },
+  "dfm_lint_summary": {
+    "left_lplate": {
+      "CRITICAL": 0,
+      "FAIL": 0,
+      "WARN": 0,
+      "total": 0
+    },
+    "right_collar": {
+      "CRITICAL": 0,
+      "FAIL": 0,
+      "WARN": 0,
+      "total": 0
+    }
+  },
+  "dfm_studio_sheets": {
+    "left_lplate": "c:\\Code\\Microscope\\scans\\analysis\\p2_focus_dfm\\sheets_left_lplate",
+    "right_collar": "c:\\Code\\Microscope\\scans\\analysis\\p2_focus_dfm\\sheets_right_collar"
+  }
+}

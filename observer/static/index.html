@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Microscope Continuous Observer</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="matlab-window">
+    <!-- Classic MATLAB-style Top Application Bar & Toolstrip -->
+    <header class="toolstrip">
+      <div class="title-ribbon">
+        <div class="ribbon-left">
+          <span class="app-badge" aria-hidden="true">MCO</span>
+          <h1 class="app-title">Microscope Continuous Observer</h1>
+          <nav class="ribbon-tabs" aria-label="Workspace Sections">
+            <span class="ribbon-tab active">HOME</span>
+            <span class="ribbon-tab">OPTICS</span>
+            <span class="ribbon-tab disabled" title="Planned">STAGE</span>
+          </nav>
+        </div>
+        <div class="ribbon-right">
+          <span class="version-label">v0.2 &middot; Instrument Control</span>
+        </div>
+      </div>
+
+      <div class="toolbar-band">
+        <!-- Relay Status Group -->
+        <div class="tool-group">
+          <div class="tool-group-body">
+            <div id="conn-pill" class="status-pill status-disconnected" role="status" aria-live="polite">
+              <span class="ui-lamp" aria-hidden="true"></span>
+              <span id="conn-label">Connecting&hellip;</span>
+            </div>
+          </div>
+          <div class="tool-group-label">RELAY STATUS</div>
+        </div>
+
+        <div class="tool-divider" aria-hidden="true"></div>
+
+        <!-- Serial Relay Interface Group -->
+        <div class="tool-group">
+          <div class="tool-group-body port-controls">
+            <label for="port-select" class="toolbar-inline-label">Port:</label>
+            <select id="port-select" class="port-select" aria-label="Serial COM Port">
+              <option value="">Auto-detect CP210x</option>
+            </select>
+            <button id="refresh-ports-btn" class="tool-btn" type="button" title="Refresh COM ports" aria-label="Refresh COM ports">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+              <span>Refresh</span>
+            </button>
+            <button id="connect-btn" class="tool-btn tool-btn-primary" type="button">Reconnect</button>
+          </div>
+          <div class="tool-group-label">SERIAL INTERFACE (SH-UR01A)</div>
+        </div>
+
+        <div class="tool-divider" aria-hidden="true"></div>
+
+        <!-- Camera Interface Group -->
+        <div class="tool-group">
+          <div class="tool-group-body camera-controls">
+            <label for="camera-mode-select" class="toolbar-inline-label">Source:</label>
+            <select id="camera-mode-select" class="mode-select" aria-label="Camera capture source">
+              <option value="browser" selected>Browser (Direct)</option>
+              <option value="server">Server (OpenCV)</option>
+            </select>
+
+            <label for="camera-select" class="toolbar-inline-label">Camera:</label>
+            <select id="camera-select" class="camera-select" aria-label="Microscope Camera Device">
+              <option value="">Auto-select USB Camera</option>
+            </select>
+
+            <button id="refresh-cameras-btn" class="tool-btn" type="button" title="Refresh cameras" aria-label="Refresh cameras">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+            </button>
+
+            <button id="camera-toggle-btn" class="tool-btn tool-btn-primary" type="button">Start Feed</button>
+            <button id="snapshot-btn" class="tool-btn" type="button" disabled title="Save current frame as PNG">Snapshot</button>
+          </div>
+          <div class="tool-group-label">OPTICAL CAMERA FEED</div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Docked Workspace Panels -->
+    <main class="desktop-workspace">
+      <!-- Left Docked Panel: Classic MATLAB Figure Window (Optical Feed) -->
+      <section class="dock-panel figure-panel" aria-label="Live Camera Viewport">
+        <div class="dock-titlebar">
+          <div class="dock-title-left">
+            <span class="dock-title">Figure 1: Optical Feed</span>
+            <div class="lamp-readout">
+              <span id="camera-lamp" class="ui-lamp lamp-idle" aria-hidden="true"></span>
+              <span id="camera-status-text" class="dock-meta">STANDBY</span>
+            </div>
+          </div>
+
+          <div class="figure-titlebar-controls">
+            <label class="overlay-toggle">
+              <input id="reticle-toggle" type="checkbox" checked />
+              <span>Reticle</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="figure-body">
+          <div class="figure-axes-wrapper">
+            <div class="axes-y-label">Y (px)</div>
+            <div class="axes-column">
+              <div id="axes-title" class="axes-title">Microscope Camera Feed</div>
+              <div id="viewport-axes" class="viewport-axes">
+                <!-- Live Video (Browser Direct) & Live MJPEG (Server OpenCV) -->
+                <video id="camera-video" class="camera-media hidden" autoplay playsinline muted></video>
+                <img id="camera-mjpeg" class="camera-media hidden" alt="Live microscope camera stream" />
+
+                <!-- Toggleable MATLAB Axes Grid & Crosshair Overlay -->
+                <div id="reticle-overlay" class="reticle-overlay" aria-hidden="true">
+                  <div class="axes-grid"></div>
+                  <div class="crosshair-h"></div>
+                  <div class="crosshair-v"></div>
+                </div>
+
+                <!-- Standby / Error Overlay -->
+                <div id="camera-placeholder" class="viewport-placeholder">
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                    <circle cx="12" cy="13" r="3" />
+                  </svg>
+                  <p id="camera-placeholder-title" class="placeholder-title">Camera Ready</p>
+                  <p id="camera-placeholder-desc" class="placeholder-desc">
+                    Click <strong>Start Feed</strong> in the toolstrip to stream your USB microscope camera.
+                  </p>
+                  <button id="placeholder-start-btn" class="tool-btn tool-btn-primary placeholder-btn" type="button">
+                    Start Live Camera
+                  </button>
+                </div>
+              </div>
+              <div class="axes-x-label">X (px)</div>
+            </div>
+          </div>
+
+          <div id="camera-error-banner" class="error-banner hidden" role="alert"></div>
+
+          <div class="figure-footer">
+            <span>Resolution: <strong id="cam-res-val">&mdash;</strong></span>
+            <span>Frame Rate: <strong id="cam-fps-val">&mdash;</strong></span>
+            <span>Source: <strong id="cam-src-val">Standby</strong></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Docked Column: Pump Control + Command Log + Planned Stage -->
+      <aside class="control-column">
+        <!-- ACTIVE PANEL: Slide Clear / Peristaltic Pump -->
+        <section id="pump-card" class="dock-panel pump-panel" aria-label="Slide Clear Pump Control">
+          <div class="dock-titlebar">
+            <div class="dock-title-left">
+              <span class="dock-title">Fluidics Control &mdash; Slide Clear</span>
+            </div>
+            <div class="lamp-readout">
+              <span id="relay-lamp" class="ui-lamp lamp-idle" aria-hidden="true"></span>
+              <span id="relay-badge" class="relay-state relay-off">RELAY OPEN &middot; IDLE</span>
+            </div>
+          </div>
+
+          <div class="dock-content">
+            <p class="panel-note">
+              Actuates the <strong>DSD TECH SH-UR01A</strong> relay to run the peristaltic pump and replenish fresh sample from the jar.
+            </p>
+
+            <!-- Duration Fieldset -->
+            <fieldset class="classic-group">
+              <legend>Pump Duration</legend>
+
+              <div class="duration-row">
+                <label for="seconds-input" class="inline-label">Run Time (s):</label>
+                <div class="stepper-control">
+                  <button id="dec-btn" class="step-btn" type="button" aria-label="Decrease seconds">&minus;</button>
+                  <input
+                    id="seconds-input"
+                    class="numeric-edit"
+                    type="number"
+                    min="0.1"
+                    max="600"
+                    step="0.5"
+                    value="5"
+                    inputmode="decimal"
+                    aria-label="Pump duration in seconds"
+                  />
+                  <button id="inc-btn" class="step-btn" type="button" aria-label="Increase seconds">+</button>
+                </div>
+              </div>
+
+              <div class="preset-row" role="group" aria-label="Quick duration presets">
+                <span class="preset-caption">Presets:</span>
+                <button type="button" class="preset-chip" data-seconds="2">2 s</button>
+                <button type="button" class="preset-chip" data-seconds="5">5 s</button>
+                <button type="button" class="preset-chip" data-seconds="10">10 s</button>
+                <button type="button" class="preset-chip" data-seconds="20">20 s</button>
+                <button type="button" class="preset-chip" data-seconds="30">30 s</button>
+              </div>
+            </fieldset>
+
+            <!-- Cycle Progress -->
+            <div id="progress-panel" class="progress-box" aria-live="polite">
+              <div class="progress-meta">
+                <span id="progress-status" class="progress-status">Ready</span>
+                <span id="countdown-readout" class="countdown-readout">0.0 s / 5.0 s</span>
+              </div>
+              <div class="progress-track">
+                <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <!-- Action Buttons -->
+            <div class="action-row">
+              <button id="clear-btn" class="primary-btn" type="button">
+                <span id="clear-btn-text">Clear Slide (5.0 s)</span>
+              </button>
+              <button id="stop-btn" class="stop-btn" type="button">
+                <span class="stop-square" aria-hidden="true"></span>
+                <span id="stop-btn-text">Stop Pump (Esc)</span>
+              </button>
+            </div>
+
+            <div id="error-banner" class="error-banner hidden" role="alert"></div>
+          </div>
+        </section>
+
+        <!-- MATLAB Command Window-style Relay Log -->
+        <section class="dock-panel log-panel" aria-label="Command Window Relay Log">
+          <div class="dock-titlebar">
+            <div class="dock-title-left">
+              <span class="dock-title">Command Log</span>
+            </div>
+            <span id="port-meta" class="dock-meta">9600 8N1</span>
+          </div>
+          <div class="command-window">
+            <ul id="event-log" class="event-log" aria-live="polite">
+              <li class="log-empty">&gt;&gt; Waiting for hardware telemetry&hellip;</li>
+            </ul>
+          </div>
+        </section>
+
+        <!-- FUTURE MODULE: Dynamixel Stage & Focus -->
+        <section class="dock-panel module-future" aria-label="Motorized Stage Planned Module">
+          <div class="dock-titlebar">
+            <div class="dock-title-left">
+              <span class="dock-title">Motorized Stage &amp; Focus</span>
+              <span class="dock-badge">Planned</span>
+            </div>
+            <span class="dock-meta">DYNAMIXEL XL430</span>
+          </div>
+          <div class="dock-content">
+            <table class="workspace-table" aria-label="Planned Motorized Axes">
+              <thead>
+                <tr>
+                  <th>Axis</th>
+                  <th>Actuator</th>
+                  <th>Position</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>X Stage</td>
+                  <td>XL430</td>
+                  <td class="mono">&mdash;</td>
+                  <td>Standby</td>
+                </tr>
+                <tr>
+                  <td>Y Stage</td>
+                  <td>XL430</td>
+                  <td class="mono">&mdash;</td>
+                  <td>Standby</td>
+                </tr>
+                <tr>
+                  <td>Z Focus</td>
+                  <td>XL430</td>
+                  <td class="mono">&mdash;</td>
+                  <td>Standby</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <!-- Classic MATLAB Bottom Status Bar -->
+    <footer class="statusbar">
+      <span id="footer-status" class="statusbar-left">Ready</span>
+      <span id="footer-hardware" class="statusbar-right">DSD TECH SH-UR01A &middot; 9600 8N1</span>
+    </footer>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

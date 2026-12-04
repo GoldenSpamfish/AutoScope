@@ -1,0 +1,166 @@
+{
+  "element_id": "c82d9506009414d4292b5311",
+  "frame": "local Z=0 stage top (world Z=+150); X=Y=0 optical axis",
+  "user_edits_preserved": {
+    "stage_depth_mm": 110.0,
+    "stage_Y_range_mm": [
+      -55.5,
+      54.5
+    ],
+    "x_rail_Y_range_mm": [
+      33.5,
+      45.5
+    ],
+    "x_rail_Z_range_mm": [
+      -7.0,
+      0.0
+    ]
+  },
+  "bodies": {
+    "RzBD": "Silver Slide Holder + Spring Finger",
+    "RXBD": "XY Lower X-Knob (14-Flute)",
+    "RABD": "XY Upper Y-Knob (14-Flute)",
+    "J3D": "XY Knob Bearing Bushing + Pinion",
+    "JrD": "Condenser Top Lens",
+    "JoD": "Abbe Condenser + Iris Lever",
+    "JlD": "Silver Toothed X-Rack",
+    "JYD": "Black X-Axis Sliding Rail",
+    "JHD": "XY Mechanical Stage + Underside (Cast Black)"
+  },
+  "bboxes_mm": {
+    "RzBD": [
+      -67.953,
+      35.0,
+      -35.972,
+      43.5,
+      0.0,
+      12.3
+    ],
+    "RXBD": [
+      37.25,
+      53.75,
+      16.326,
+      32.674,
+      -88.0,
+      -61.0
+    ],
+    "RABD": [
+      33.289,
+      57.711,
+      12.403,
+      36.597,
+      -61.0,
+      -26.0
+    ],
+    "J3D": [
+      36.75,
+      54.25,
+      17.771,
+      31.229,
+      -26.0,
+      -13.5
+    ],
+    "JrD": [
+      -14.5,
+      14.5,
+      0.0,
+      0.0,
+      -15.5,
+      -13.8
+    ],
+    "JoD": [
+      -31.0,
+      25.5,
+      -24.0,
+      0.0,
+      -45.0,
+      -14.0
+    ],
+    "JlD": [
+      1.0,
+      73.0,
+      35.5,
+      43.0,
+      -6.75,
+      -2.75
+    ],
+    "JYD": [
+      -61.0,
+      76.5,
+      33.5,
+      45.5,
+      -7.0,
+      0.0
+    ],
+    "JHD": [
+      -61.0,
+      61.0,
+      -55.5,
+      54.5,
+      -17.0,
+      0.0
+    ]
+  },
+  "rigid_groups": {
+    "stage_y_table": [
+      "JHD",
+      "JoD",
+      "JrD",
+      "J3D",
+      "RABD",
+      "RXBD"
+    ],
+    "stage_x_carriage": [
+      "JYD",
+      "JlD",
+      "RzBD"
+    ]
+  },
+  "condenser_bottom_face_Zlocal_-45": {
+    "face_id": "RtBS",
+    "body_id": "JoD",
+    "origin_mm": [
+      11.5,
+      0.0,
+      -45.0
+    ]
+  },
+  "x_slider_mate_faces": {
+    "main_rear_guide_wall_Y45_75": {
+      "face_id": "RICG",
+      "body_id": "JHD",
+      "origin_mm": [
+        0.0,
+        45.75,
+        -7.25
+      ]
+    },
+    "xrail_rear_slide_wall_Y45_50": {
+      "face_id": "JdO",
+      "body_id": "JYD",
+      "origin_mm": [
+        0.0,
+        45.49999999999999,
+        -7.0
+      ]
+    },
+    "main_channel_floor_Z-7_25": {
+      "face_id": "SICGB",
+      "body_id": "JHD",
+      "origin_mm": [
+        0.0,
+        39.5,
+        -7.25
+      ]
+    },
+    "xrail_bottom_Z-7_00": {
+      "face_id": "JhW",
+      "body_id": "JYD",
+      "origin_mm": [
+        0.0,
+        39.49999999999999,
+        -7.0
+      ]
+    }
+  }
+}

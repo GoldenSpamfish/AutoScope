@@ -1,0 +1,269 @@
+{
+  "file": "c:\\Code\\Microscope\\cad\\xy_stage_mod.sc",
+  "total_bodies": 16,
+  "gear_train": {
+    "mode": "direct_2gear",
+    "module_mm": 1.0,
+    "motor_teeth": 32,
+    "knob_teeth": 32,
+    "center_dist_mm": 32.0
+  },
+  "timeline_folders": [
+    "Reference Microscope",
+    "XY Carrier Bracket",
+    "XY Vise Clamp Bar",
+    "Upper Y-Knob Clamp Gear",
+    "Lower X-Knob Clamp Gear",
+    "XY Motor Pinions",
+    "XY XL430 Servos"
+  ],
+  "browser_folders": [
+    "XY Mod Printable Parts",
+    "XY Carrier Sketches",
+    "XY Vise Bar Sketches",
+    "XY Gears Sketches"
+  ],
+  "printable_bodies": [
+    "Mod_XY_Carrier_Bracket",
+    "Mod_XY_Vise_Clamp_Bar",
+    "Mod_XY_UpperY_Clamp_Gear",
+    "Mod_XY_LowerX_Clamp_Gear",
+    "Mod_XY_Motor_Pinion_Y",
+    "Mod_XY_Motor_Pinion_X"
+  ],
+  "component_mode_occurrences": [
+    "Mod_XY_Carrier_Bracket",
+    "Mod_XY_Vise_Clamp_Bar",
+    "Mod_XY_UpperY_Clamp_Gear",
+    "Mod_XY_LowerX_Clamp_Gear",
+    "Mod_XY_Motor_Pinion:1",
+    "Mod_XY_Motor_Pinion:2",
+    "Servo_Y_XL430",
+    "Servo_X_XL430"
+  ],
+  "mod_bodies_32_32": {
+    "Mod_XY_Carrier_Bracket": {
+      "min": [
+        27.5,
+        -51.5,
+        67.6
+      ],
+      "max": [
+        113.5,
+        46.5,
+        144.0
+      ],
+      "closed": true
+    },
+    "Mod_XY_Vise_Clamp_Bar": {
+      "min": [
+        61.25,
+        -51.5,
+        126.5
+      ],
+      "max": [
+        67.75,
+        7.5,
+        148.0
+      ],
+      "closed": true
+    },
+    "Mod_XY_UpperY_Clamp_Gear": {
+      "min": [
+        28.5,
+        7.5,
+        109.0
+      ],
+      "max": [
+        62.5,
+        41.5,
+        124.0
+      ],
+      "closed": true
+    },
+    "Mod_XY_LowerX_Clamp_Gear": {
+      "min": [
+        28.5,
+        7.5,
+        65.0
+      ],
+      "max": [
+        62.5,
+        41.5,
+        80.0
+      ],
+      "closed": true
+    },
+    "Mod_XY_Motor_Pinion_Y": {
+      "min": [
+        28.557,
+        -24.443,
+        116.0
+      ],
+      "max": [
+        62.443,
+        9.443,
+        124.0
+      ],
+      "closed": true
+    },
+    "Mod_XY_Motor_Pinion_X": {
+      "min": [
+        60.557,
+        7.557,
+        65.0
+      ],
+      "max": [
+        94.443,
+        41.443,
+        73.0
+      ],
+      "closed": true
+    },
+    "XL430_Import: XL430_W250_T": {
+      "min": [
+        31.25,
+        -42.75,
+        75.1
+      ],
+      "max": [
+        59.75,
+        3.75,
+        116.0
+      ],
+      "closed": true
+    },
+    "XL430_Import: XL430_W250_T (2)": {
+      "min": [
+        66.25,
+        10.25,
+        73.0
+      ],
+      "max": [
+        112.75,
+        38.75,
+        113.9
+      ],
+      "closed": true
+    }
+  },
+  "mod_bodies_28_34": {
+    "Mod_XY_Carrier_Bracket": {
+      "min": [
+        27.5,
+        -51.5,
+        67.6
+      ],
+      "max": [
+        112.5,
+        46.5,
+        144.0
+      ],
+      "closed": true
+    },
+    "Mod_XY_Vise_Clamp_Bar": {
+      "min": [
+        61.25,
+        -51.5,
+        126.5
+      ],
+      "max": [
+        67.75,
+        7.5,
+        148.0
+      ],
+      "closed": true
+    },
+    "Mod_XY_UpperY_Clamp_Gear": {
+      "min": [
+        27.553,
+        6.5,
+        109.0
+      ],
+      "max": [
+        63.447,
+        42.5,
+        124.0
+      ],
+      "closed": true
+    },
+    "Mod_XY_LowerX_Clamp_Gear": {
+      "min": [
+        27.5,
+        6.553,
+        65.0
+      ],
+      "max": [
+        63.5,
+        42.447,
+        80.0
+      ],
+      "closed": true
+    },
+    "Mod_XY_Motor_Pinion_Y": {
+      "min": [
+        30.567,
+        -21.433,
+        116.0
+      ],
+      "max": [
+        60.433,
+        8.433,
+        124.0
+      ],
+      "closed": true
+    },
+    "Mod_XY_Motor_Pinion_X": {
+      "min": [
+        61.567,
+        9.567,
+        65.0
+      ],
+      "max": [
+        91.433,
+        39.433,
+        73.0
+      ],
+      "closed": true
+    },
+    "XL430_Import: XL430_W250_T": {
+      "min": [
+        31.25,
+        -41.75,
+        75.1
+      ],
+      "max": [
+        59.75,
+        4.75,
+        116.0
+      ],
+      "closed": true
+    },
+    "XL430_Import: XL430_W250_T (2)": {
+      "min": [
+        65.25,
+        10.25,
+        73.0
+      ],
+      "max": [
+        111.75,
+        38.75,
+        113.9
+      ],
+      "closed": true
+    }
+  },
+  "travel_clearances_mm": {
+    "LowerX_Gear_vs_Bellows_at_dY_-15": 1.98,
+    "LowerX_Gear_vs_WhiteBase_at_dZ_-7": 5.5,
+    "Carrier_Tail_vs_WhiteBase_at_dZ_-7": 8.1,
+    "ServoY_Idler_vs_WhiteBase_at_dZ_-7": 15.6,
+    "Carrier_RearCheek_vs_FineFocus_at_dY_+15": 11.75,
+    "ViseBar_vs_StageXCarriage_Y_gap": 26.0,
+    "ViseBar_below_StageTop_Z_gap": 2.0,
+    "Carrier_Front_inside_StageFront_Y_margin": 4.0,
+    "ServoX_Top_vs_StageXCarriage_Z_gap": 29.1
+  },
+  "interferences_32_32": [],
+  "interferences_28_34": []
+}

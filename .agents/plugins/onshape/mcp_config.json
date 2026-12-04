@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "onshape": {
+      "command": "C:\\Code\\Microscope\\tools\\onshape-mcp\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "onshape_mcp.server"]
+    }
+  }
+}

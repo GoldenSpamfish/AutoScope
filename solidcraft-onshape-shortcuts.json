@@ -1,0 +1,78 @@
+{
+  "format": "solidcraft-shortcuts/1",
+  "shortcuts": {
+    "appearance.assign": "",
+    "browser.toggle_planes": "P",
+    "browser.toggle_reference": "Shift+P",
+    "component.insert_design": "I",
+    "inspect.continuity": "Shift+D",
+    "inspect.curvature_comb": "Shift+C",
+    "inspect.measure": "OpenBracket",
+    "inspect.section": "Shift+X",
+    "joint.create": "M",
+    "joint.origin": "Ctrl+M",
+    "select.clear": "Space",
+    "sketch.arc.tangent": "Shift+A",
+    "sketch.arc.three_point": "A",
+    "sketch.constraint.coincident": "I",
+    "sketch.constraint.concentric": "Shift+O",
+    "sketch.constraint.curvature": "Shift+U",
+    "sketch.constraint.equal": "E",
+    "sketch.constraint.fix": "Shift+J",
+    "sketch.constraint.horizontal_vertical": [
+      "H",
+      "V"
+    ],
+    "sketch.constraint.midpoint": "Shift+M",
+    "sketch.constraint.parallel": "B",
+    "sketch.constraint.perpendicular": "Shift+L",
+    "sketch.constraint.symmetry": "Shift+Q",
+    "sketch.constraint.tangent": "T",
+    "sketch.construction": "Q",
+    "sketch.create": "Shift+S",
+    "sketch.extend": "X",
+    "sketch.fillet": "Shift+F",
+    "sketch.move": "",
+    "sketch.point": "Shift+S",
+    "sketch.project": "U",
+    "sketch.rectangle.center": "R",
+    "sketch.rectangle.two_point": "G",
+    "sketch.transform": "",
+    "sketch.trim": "M",
+    "solid.extrude": "Shift+E",
+    "solid.fillet": "Shift+F",
+    "solid.hole": "",
+    "solid.move": "",
+    "solid.press_pull": "",
+    "solid.revolve": "Shift+W",
+    "ui.palette": [
+      "S",
+      "Alt+C"
+    ],
+    "ui.toggle_visibility": [
+      "Y",
+      "Shift+Y"
+    ],
+    "view.back": "Shift+2",
+    "view.bottom": "Shift+6",
+    "view.fit": [
+      "F",
+      "End"
+    ],
+    "view.front": [
+      "Shift+1",
+      "Shift+Exclamationmark"
+    ],
+    "view.isometric": "Shift+7",
+    "view.left": "Shift+3",
+    "view.next_tab": [
+      "Ctrl+Space",
+      "Ctrl+Tab"
+    ],
+    "view.normal_to": "N",
+    "view.right": "Shift+4",
+    "view.save": "Shift+V",
+    "view.tool.zoom": "W",
+    "view.top": "Shift+5"
+  }
+}

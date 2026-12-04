@@ -1,0 +1,635 @@
+{
+  "module": "Pass 4 Sketch-Hygiene Associative Top-Down Focus Sub-Assembly",
+  "author": "frame-builder",
+  "script": "scripts/sc_p3_focus_assoc.py",
+  "export_fn": "build_focus_mod_commands",
+  "components": [
+    "P2_Focus_OpenLPlate_Left",
+    "P2_Focus_Collar_Right"
+  ],
+  "parts": {
+    "P2_Focus_OpenLPlate_Left": {
+      "color_rgb": [
+        42,
+        108,
+        102
+      ],
+      "bbox": {
+        "max": [
+          -1.0999999999999917,
+          125.3,
+          183.5
+        ],
+        "min": [
+          -66.50000000000013,
+          67.79999999999981,
+          123.5
+        ]
+      },
+      "bed_normal": [
+        0,
+        0,
+        1
+      ],
+      "bed_plane_z": 183.5
+    },
+    "P2_Focus_Collar_Right": {
+      "color_rgb": [
+        68,
+        140,
+        130
+      ],
+      "bbox": {
+        "max": [
+          25.0,
+          125.3,
+          183.5
+        ],
+        "min": [
+          1.0999999999999999,
+          67.79999999999998,
+          155.4999999999999
+        ]
+      },
+      "bed_normal": [
+        0,
+        0,
+        1
+      ],
+      "bed_plane_z": 183.5
+    }
+  },
+  "associative_links": {
+    "bed_plane_base": {
+      "face": [
+        4.625,
+        71.716,
+        155.0
+      ],
+      "body": "Microscope_Frame",
+      "index": 1
+    },
+    "projected_spine_refs": [
+      {
+        "edge": [
+          -17.0,
+          96.175,
+          155.0
+        ],
+        "body": "Microscope_Frame"
+      },
+      {
+        "edge": [
+          17.0,
+          96.175,
+          155.0
+        ],
+        "body": "Microscope_Frame"
+      },
+      {
+        "edge": [
+          0.0,
+          77.35,
+          155.0
+        ],
+        "body": "Microscope_Frame"
+      },
+      {
+        "face": [
+          0.0,
+          115.85,
+          184.269
+        ],
+        "body": "Microscope_Frame",
+        "index": 19
+      }
+    ],
+    "right_cbore_attached_to": "live +X outer face of P2_Focus_Collar_Right",
+    "shared_params_used": [
+      "base_spine_width",
+      "print_clearance",
+      "clamp_seam_gap",
+      "m3_hole_dia",
+      "m3_tap_dia"
+    ]
+  },
+  "xl430_focus_pose": {
+    "matrix_3x4": [
+      0.0,
+      0.0,
+      -1.0,
+      -45.8,
+      1.0,
+      0.0,
+      0.0,
+      90.5,
+      0.0,
+      -1.0,
+      0.0,
+      135.5
+    ],
+    "origin_xyz": [
+      -45.8,
+      90.5,
+      135.5
+    ],
+    "extraction_l_path": "+X 4.5 mm -> -Z 70 mm (0 collisions)"
+  },
+  "fasteners": [
+    {
+      "id": "focus_collar_front",
+      "spec": "M3x35 DIN 912 SHCS (direct-tap into PLA/PETG, zero hex nut)",
+      "size": "M3",
+      "length_mm": 35.0,
+      "stage": "on_microscope",
+      "head_xyz": [
+        24.5,
+        73.3,
+        178.0
+      ],
+      "seat_xyz": [
+        21.5,
+        73.3,
+        178.0
+      ],
+      "tap_xyz": [
+        -13.5,
+        73.3,
+        178.0
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_Collar_Right",
+        "P2_Focus_OpenLPlate_Left"
+      ],
+      "direct_tap_part": "P2_Focus_OpenLPlate_Left",
+      "tap_depth_mm": 12.4
+    },
+    {
+      "id": "focus_collar_rear_low",
+      "spec": "M3x35 DIN 912 SHCS (direct-tap into PLA/PETG, zero hex nut)",
+      "size": "M3",
+      "length_mm": 35.0,
+      "stage": "on_microscope",
+      "head_xyz": [
+        24.5,
+        119.85,
+        162.0
+      ],
+      "seat_xyz": [
+        21.5,
+        119.85,
+        162.0
+      ],
+      "tap_xyz": [
+        -13.5,
+        119.85,
+        162.0
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_Collar_Right",
+        "P2_Focus_OpenLPlate_Left"
+      ],
+      "direct_tap_part": "P2_Focus_OpenLPlate_Left",
+      "tap_depth_mm": 12.4
+    },
+    {
+      "id": "focus_collar_rear_high",
+      "spec": "M3x35 DIN 912 SHCS (direct-tap into PLA/PETG, zero hex nut)",
+      "size": "M3",
+      "length_mm": 35.0,
+      "stage": "on_microscope",
+      "head_xyz": [
+        24.5,
+        119.85,
+        176.5
+      ],
+      "seat_xyz": [
+        21.5,
+        119.85,
+        176.5
+      ],
+      "tap_xyz": [
+        -13.5,
+        119.85,
+        176.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_Collar_Right",
+        "P2_Focus_OpenLPlate_Left"
+      ],
+      "direct_tap_part": "P2_Focus_OpenLPlate_Left",
+      "tap_depth_mm": 12.4
+    },
+    {
+      "id": "focus_servo_low_front",
+      "spec": "M2.5x8 DIN 7991 Flat-Head Countersunk (100% flush inside X=-66.50)",
+      "size": "M2.5",
+      "length_mm": 8.0,
+      "stage": "bench",
+      "head_xyz": [
+        -66.5,
+        79.5,
+        127.5
+      ],
+      "seat_xyz": [
+        -65.55,
+        79.5,
+        127.5
+      ],
+      "tap_xyz": [
+        -58.5,
+        79.5,
+        127.5
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_Focus"
+      ],
+      "direct_tap_part": "XL430_Focus"
+    },
+    {
+      "id": "focus_servo_low_rear",
+      "spec": "M2.5x8 DIN 7991 Flat-Head Countersunk (100% flush inside X=-66.50)",
+      "size": "M2.5",
+      "length_mm": 8.0,
+      "stage": "bench",
+      "head_xyz": [
+        -66.5,
+        101.5,
+        127.5
+      ],
+      "seat_xyz": [
+        -65.55,
+        101.5,
+        127.5
+      ],
+      "tap_xyz": [
+        -58.5,
+        101.5,
+        127.5
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_Focus"
+      ],
+      "direct_tap_part": "XL430_Focus"
+    },
+    {
+      "id": "focus_servo_high_front",
+      "spec": "M2.5x8 DIN 7991 Flat-Head Countersunk (100% flush inside X=-66.50)",
+      "size": "M2.5",
+      "length_mm": 8.0,
+      "stage": "bench",
+      "head_xyz": [
+        -66.5,
+        79.5,
+        167.5
+      ],
+      "seat_xyz": [
+        -65.55,
+        79.5,
+        167.5
+      ],
+      "tap_xyz": [
+        -58.5,
+        79.5,
+        167.5
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_Focus"
+      ],
+      "direct_tap_part": "XL430_Focus"
+    },
+    {
+      "id": "focus_servo_high_rear",
+      "spec": "M2.5x8 DIN 7991 Flat-Head Countersunk (100% flush inside X=-66.50)",
+      "size": "M2.5",
+      "length_mm": 8.0,
+      "stage": "bench",
+      "head_xyz": [
+        -66.5,
+        101.5,
+        167.5
+      ],
+      "seat_xyz": [
+        -65.55,
+        101.5,
+        167.5
+      ],
+      "tap_xyz": [
+        -58.5,
+        101.5,
+        167.5
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "driver_approach_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_Focus"
+      ],
+      "direct_tap_part": "XL430_Focus"
+    }
+  ],
+  "gate6_live_base_edit": {
+    "36 mm": {
+      "left_flange_xmin": -66.5,
+      "right_collar_xmax": 26.0,
+      "expected_right_xmax": 26.0,
+      "focus_collisions": 0,
+      "passed": true
+    },
+    "32 mm": {
+      "left_flange_xmin": -66.5,
+      "right_collar_xmax": 24.0,
+      "expected_right_xmax": 24.0,
+      "focus_collisions": 0,
+      "passed": true
+    }
+  },
+  "interference_checks": {
+    "nominal": 0,
+    "stage_x_plus60": 0,
+    "slew_rear_high_dY+15_dZ+4.5": 0,
+    "slew_rear_low_dY+15_dZ-7": 0,
+    "slew_front_low_dY-15_dZ-7": 0,
+    "lpath_step1_plusX4.5": 0,
+    "lpath_step2_plusX4.5_minusZ25": 0,
+    "lpath_step3_plusX4.5_minusZ70": 0
+  },
+  "dfm_summary": {
+    "overall_status": "PASS",
+    "total_defects": 0,
+    "part_defects": {
+      "P2_Focus_OpenLPlate_Left": [],
+      "P2_Focus_Collar_Right": []
+    }
+  },
+  "fea_json": "c:\\Code\\Microscope\\scans\\analysis\\p3_focus_dfm\\p3_focus_fea.json",
+  "renders_dir": "c:\\Code\\Microscope\\scans\\analysis\\p3_focus_dfm\\renders",
+  "fea_png": "c:\\Code\\Microscope\\scans\\analysis\\p3_focus_dfm\\p3_focus_fea.png",
+  "fea_summary": {
+    "verdict": null,
+    "peak": null,
+    "working": null
+  },
+  "sketch_hygiene": {
+    "passed": true,
+    "sketch_count": 16,
+    "total_custom_planes": 0,
+    "total_nonproj_fixed_pts": 0,
+    "total_nonzero_dof_sketches": 0,
+    "total_origin_dims": 0,
+    "total_unlinked_sketches": 0,
+    "sketches": [
+      {
+        "component": "P2_Focus_OpenLPlate_Left",
+        "sketch": "CollarL_MainC_Sk",
+        "plane_type": "construction",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 3,
+        "visible_dims": 9,
+        "origin_dims": 0,
+        "total_constraints": 27
+      },
+      {
+        "component": "P2_Focus_OpenLPlate_Left",
+        "sketch": "CollarL_FrontArch_Sk",
+        "plane_type": "construction",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 2,
+        "visible_dims": 7,
+        "origin_dims": 0,
+        "total_constraints": 18
+      },
+      {
+        "component": "P2_Focus_OpenLPlate_Left",
+        "sketch": "CollarL_ArchRamp45_Sk",
+        "plane_type": "face",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 3,
+        "visible_dims": 3,
+        "origin_dims": 0,
+        "total_constraints": 9
+      },
+      {
+        "component": "P2_Focus_OpenLPlate_Left",
+        "sketch": "Focus_OpenLWeb_10_5mm_Sk",
+        "plane_type": "construction",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 4,
+        "visible_dims": 9,
+        "origin_dims": 0,
+        "total_constraints": 27
+      },
+      {
+        "component": "P2_Focus_OpenLPlate_Left",
+        "sketch": "Focus_ServoFlange_Sk",
+        "plane_type": "face",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 4,
+        "visible_dims": 0,
+        "origin_dims": 0,
+        "total_constraints": 6
+      },
+      {
+        "component": "P2_Focus_OpenLPlate_Left",
+        "sketch": "Focus_TopStiffHood_Sk",
+        "plane_type": "construction",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 5,
+        "visible_dims": 5,
+        "origin_dims": 0,
+        "total_constraints": 21
+      },
+      {
+        "component": "P2_Focus_OpenLPlate_Left",
+        "sketch": "Focus_FrontEdgeRib_Sk",
+        "plane_type": "face",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 4,
+        "visible_dims": 5,
+        "origin_dims": 0,
+        "total_constraints": 20
+      },
+      {
+        "component": "P2_Focus_OpenLPlate_Left",
+        "sketch": "LightenPocket_All_Sk",
+        "plane_type": "face",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 4,
+        "visible_dims": 10,
+        "origin_dims": 0,
+        "total_constraints": 53
+      },
+      {
+        "component": "P2_Focus_OpenLPlate_Left",
+        "sketch": "TapM3_All_Sk",
+        "plane_type": "construction",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 3,
+        "visible_dims": 6,
+        "origin_dims": 0,
+        "total_constraints": 9
+      },
+      {
+        "component": "P2_Focus_OpenLPlate_Left",
+        "sketch": "Servo_HornBore_Sk",
+        "plane_type": "face",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 1,
+        "visible_dims": 1,
+        "origin_dims": 0,
+        "total_constraints": 2
+      },
+      {
+        "component": "P2_Focus_OpenLPlate_Left",
+        "sketch": "ServoM25_All_Sk",
+        "plane_type": "face",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 1,
+        "visible_dims": 5,
+        "origin_dims": 0,
+        "total_constraints": 12
+      },
+      {
+        "component": "P2_Focus_Collar_Right",
+        "sketch": "CollarR_MainC_Sk",
+        "plane_type": "construction",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 3,
+        "visible_dims": 9,
+        "origin_dims": 0,
+        "total_constraints": 27
+      },
+      {
+        "component": "P2_Focus_Collar_Right",
+        "sketch": "CollarR_FrontArch_Sk",
+        "plane_type": "construction",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 2,
+        "visible_dims": 7,
+        "origin_dims": 0,
+        "total_constraints": 18
+      },
+      {
+        "component": "P2_Focus_Collar_Right",
+        "sketch": "CollarR_ArchRamp45_Sk",
+        "plane_type": "face",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 3,
+        "visible_dims": 3,
+        "origin_dims": 0,
+        "total_constraints": 9
+      },
+      {
+        "component": "P2_Focus_Collar_Right",
+        "sketch": "ClearM3_All_Sk",
+        "plane_type": "construction",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 3,
+        "visible_dims": 6,
+        "origin_dims": 0,
+        "total_constraints": 9
+      },
+      {
+        "component": "P2_Focus_Collar_Right",
+        "sketch": "CBoreM3_All_Sk",
+        "plane_type": "face",
+        "dof": 0,
+        "nonproj_fixed_pts": 0,
+        "projected_links": 3,
+        "visible_dims": 1,
+        "origin_dims": 0,
+        "total_constraints": 6
+      }
+    ]
+  },
+  "dfm_auto_summary": {
+    "overall_status": "PASS",
+    "total_defects": 0
+  }
+}

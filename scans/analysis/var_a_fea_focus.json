@@ -1,0 +1,193 @@
+{
+  "loadcase_name": "Variant A Focus (360-deg Upper-Spine Collar + XL430 Saddle)",
+  "sc_file": "c:\\Code\\Microscope\\cad\\asm_var_a_compact.sc",
+  "pitch_mm": 2.65,
+  "torque_Nm": 1.0,
+  "worst_torque_sign": -1,
+  "torque_sign_sweep": {
+    "+1": {
+      "u_max_mm": 1.0765,
+      "delta_C_max_mm": 0.0643,
+      "sigma_vm_max_MPa": 11.75,
+      "sigma_vm_p99_MPa": 7.36
+    },
+    "-1": {
+      "u_max_mm": 2.0801,
+      "delta_C_max_mm": 0.2613,
+      "sigma_vm_max_MPa": 15.65,
+      "sigma_vm_p99_MPa": 8.13
+    }
+  },
+  "bump_load_N": 10.0,
+  "mu_friction": 0.25,
+  "preload_total_N": 450.0,
+  "material": {
+    "E_xy_MPa": 2100.0,
+    "nu_xy": 0.35,
+    "fdm_z_factor": 0.7,
+    "yield_MPa": 45.0,
+    "interlayer_yield_MPa": 28.0,
+    "E_z_MPa": 1470.0
+  },
+  "clamp_slip_or_liftoff": false,
+  "excessive_deflection": true,
+  "u_max_mm": 2.3199,
+  "clamp_interface_u_max_mm": 0.8137,
+  "u_seated_max_mm": 0.8546,
+  "delta_C_max_mm": 0.3755,
+  "delta_C_per_servo": {
+    "Focus_Servo": {
+      "delta_C_mm": 0.3755,
+      "u_tangential_mm": 1.0278,
+      "u_horn_mag_mm": 1.1274,
+      "pinion_tilt_deg": 1.4429,
+      "F_t_N": 66.67,
+      "F_sep_N": 24.26
+    }
+  },
+  "sigma_vm_max_MPa": 15.7,
+  "sigma_vm_p99_MPa": 8.17,
+  "sigma_z_interlayer_p99_MPa": 2.81,
+  "safety_factor_p99": 5.51,
+  "contact": {
+    "candidate_nodes": 602,
+    "interbody_candidate_pairs": 0,
+    "active_nodes_seated": 78,
+    "active_nodes_loaded": 60,
+    "contact_retention_pct": 71.8,
+    "N_total_seated_N": 2183.2,
+    "N_total_N": 1226.5,
+    "F_tangential_rigid_N": 48.4,
+    "F_tangential_scalar_N": 233.7,
+    "friction_slip_sf": 6.34,
+    "slip_nodes_pct": 65.0,
+    "max_liftoff_gap_mm": 0.3129,
+    "interbody_N_total_N": 0.0,
+    "force_balance_err_N": 10.0,
+    "nonlinear_iters_loaded": 4,
+    "cg_iters_loaded": 4
+  },
+  "hotspots": [
+    {
+      "rank": 1,
+      "body": "VarA_Focus_Bracket_Left",
+      "xyz_mm": [
+        -18.43,
+        78.08,
+        180.12
+      ],
+      "sigma_vm_MPa": 15.7,
+      "sigma_vm_centroid_MPa": 8.44,
+      "u_oper_mm": 0.084
+    },
+    {
+      "rank": 2,
+      "body": "VarA_Focus_Bracket_Left",
+      "xyz_mm": [
+        -63.48,
+        101.92,
+        121.82
+      ],
+      "sigma_vm_MPa": 15.45,
+      "sigma_vm_centroid_MPa": 2.42,
+      "u_oper_mm": 1.3358
+    },
+    {
+      "rank": 3,
+      "body": "VarA_Focus_Bracket_Left",
+      "xyz_mm": [
+        -63.48,
+        78.08,
+        143.03
+      ],
+      "sigma_vm_MPa": 14.56,
+      "sigma_vm_centroid_MPa": 9.52,
+      "u_oper_mm": 1.107
+    },
+    {
+      "rank": 4,
+      "body": "VarA_Focus_Collar_Right",
+      "xyz_mm": [
+        23.97,
+        112.53,
+        180.12
+      ],
+      "sigma_vm_MPa": 12.12,
+      "sigma_vm_centroid_MPa": 9.23,
+      "u_oper_mm": 0.0035
+    },
+    {
+      "rank": 5,
+      "body": "VarA_Focus_Collar_Right",
+      "xyz_mm": [
+        23.97,
+        112.53,
+        158.92
+      ],
+      "sigma_vm_MPa": 11.65,
+      "sigma_vm_centroid_MPa": 8.93,
+      "u_oper_mm": 0.0027
+    }
+  ],
+  "per_body": {
+    "VarA_Focus_Bracket_Left": {
+      "voxels": 2937,
+      "nodes": 4788,
+      "stl_volume_cm3": 54.45,
+      "vox_volume_cm3": 54.66,
+      "u_max_mm": 2.3199,
+      "sigma_vm_max_MPa": 15.7,
+      "sigma_vm_p99_MPa": 7.33,
+      "N_rigid_N": 502.5
+    },
+    "VarA_Focus_Collar_Right": {
+      "voxels": 934,
+      "nodes": 1570,
+      "stl_volume_cm3": 15.56,
+      "vox_volume_cm3": 17.38,
+      "u_max_mm": 0.0221,
+      "sigma_vm_max_MPa": 12.12,
+      "sigma_vm_p99_MPa": 10.19,
+      "N_rigid_N": 724.0
+    }
+  },
+  "working_load_0p3Nm": {
+    "torque_Nm": 0.3,
+    "u_max_mm": 0.9062,
+    "delta_C_per_servo": {
+      "Focus_Servo": {
+        "delta_C_mm": 0.1042,
+        "u_tangential_mm": 0.3438,
+        "u_horn_mag_mm": 0.3735,
+        "pinion_tilt_deg": 0.4843,
+        "F_t_N": 20.0,
+        "F_sep_N": 7.28
+      }
+    },
+    "delta_C_max_mm": 0.1042,
+    "sigma_vm_max_MPa": 11.96,
+    "sigma_vm_p99_MPa": 7.1,
+    "safety_factor_p99": 6.34,
+    "N_total_N": 1171.7,
+    "friction_slip_sf": 18.78
+  },
+  "mesh_stats": {
+    "total_voxels": 3871,
+    "total_nodes": 6358,
+    "total_dofs": 19074,
+    "grid_shape": [
+      36,
+      28,
+      26
+    ]
+  },
+  "timings_s": {
+    "export_s": 0.45,
+    "voxelize_s": 0.05,
+    "contact_detect_s": 0.33,
+    "solve_s": 33.1,
+    "plot_s": 1.03,
+    "total_s": 34.96
+  },
+  "plot_file": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\aaf6b3eb-5667-4140-a58d-b3f01c8fc161\\var_a_fea_focus.png"
+}

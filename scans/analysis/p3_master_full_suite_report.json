@@ -1,0 +1,1151 @@
+{
+  "name": "Pass 3 Master \u2014 Associative 4-Part XY System (Bay 1/2 Keys + Bolt-On ServoY/ServoX + Herringbone) + Pass 3 Master \u2014 Associative Focus Open L-Plate + 360\u00b0 Spine Collar + Herringbone",
+  "target_sc": "C:\\Code\\Microscope\\cad\\microscope_motorized_master.sc",
+  "standalone_mode": false,
+  "gates": {
+    "gate1": {
+      "gate": "Gate 1 \u2014 Static B-Rep Interference & Hygiene",
+      "passed": true,
+      "elapsed_s": 36.12,
+      "standalone_mode": false,
+      "target_body_count": 26,
+      "scene_body_count": 26,
+      "open_bodies": [],
+      "leaked_ref_bodies": [],
+      "checked_bodies": 26,
+      "unchecked_bodies": [],
+      "total_raw_overlaps": 1,
+      "mod_collisions": [],
+      "errors": []
+    },
+    "gate2": {
+      "gate": "Gate 2 \u2014 Multi-Axis Full-Slew & 360-deg Rotation Sweep",
+      "passed": true,
+      "elapsed_s": 57.1,
+      "poses_checked": 51,
+      "pose_summary": [
+        {
+          "pose": "Stage_X dX=+60.0 mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ mod (dY=-15.0, dZ=-7.0) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ ref->focus (dY=-15.0, dZ=-7.0) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ mod (dY=-15.0, dZ=+4.5) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ ref->focus (dY=-15.0, dZ=+4.5) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ mod (dY=+15.0, dZ=-7.0) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ ref->focus (dY=+15.0, dZ=-7.0) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ mod (dY=+15.0, dZ=+4.5) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ ref->focus (dY=+15.0, dZ=+4.5) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T<->Pinion @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T<->Pinion @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T<->Pinion @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T<->Pinion @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T<->Pinion @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T<->Pinion @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T @ 315 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_UpperY_Herringbone_32T<->Pinion @ 315 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T<->Pinion @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T<->Pinion @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T<->Pinion @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T<->Pinion @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T<->Pinion @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T<->Pinion @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T @ 315 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear XY_LowerX_Herringbone_32T<->Pinion @ 315 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T<->Pinion @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T<->Pinion @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T<->Pinion @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T<->Pinion @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T<->Pinion @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T<->Pinion @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T @ 315 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear Focus_Herringbone_36T<->Pinion @ 315 deg",
+          "collisions": 0
+        }
+      ],
+      "failures": []
+    },
+    "gate3": {
+      "gate": "Gate 3 \u2014 Screw Insertion & Hex-Driver Access",
+      "passed": true,
+      "elapsed_s": 20.15,
+      "fasteners_checked": 40,
+      "details": [
+        {
+          "name": "XY_Clamp_M3_FrontL",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "XY_Clamp_M3_FrontR",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "XY_Clamp_M3_RightF",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "XY_Clamp_M3_RightR",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "XY_ServoY_M3_FrontL",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "XY_ServoY_M3_FrontR",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "XY_ServoY_M3_SideR",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "XY_Wing_M3_RearL",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "XY_Wing_M3_RearR",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "XY_Wing_M3_Front",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoY_M25_1",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoY_M25_2",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoY_M25_3",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoY_M25_4",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoX_M25_1",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoX_M25_2",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoX_M25_3",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoX_M25_4",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_UY_Pinch_M3",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_PY_M2_E",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_PY_M2_W",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_PY_M2_N",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_PY_M2_S",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_LX_Pinch_M3",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_PX_M2_E",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_PX_M2_W",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_PX_M2_N",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_PX_M2_S",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "focus_collar_front",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "focus_collar_rear_low",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "focus_collar_rear_high",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "focus_servo_low_front",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "focus_servo_low_rear",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "focus_servo_high_front",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "focus_servo_high_rear",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_FKG_Pinch_M3",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_FP_M2_Rear",
+          "stage": "on_microscope",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_FP_M2_Front",
+          "stage": "on_microscope",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_FP_M2_Top",
+          "stage": "on_microscope",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "P2_FP_M2_Bot",
+          "stage": "on_microscope",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        }
+      ],
+      "failures": []
+    },
+    "gate4": {
+      "gate": "Gate 4 \u2014 Part Assembly Slide-On Path Check",
+      "passed": true,
+      "elapsed_s": 63.6,
+      "paths_checked": 10,
+      "sweep_samples_checked": 80,
+      "failures": []
+    },
+    "gate5": {
+      "gate": "Gate 5 \u2014 Parametric Ratio Swaps & Comparison Scorecard",
+      "passed": true,
+      "elapsed_s": 0.0,
+      "swaps_checked": 0,
+      "swap_results": [],
+      "scorecard": {
+        "printed_part_count": 12,
+        "total_printed_volume_cm3": 324.39,
+        "total_printed_mass_g_solid_petg": 412.0,
+        "est_printed_mass_g_65pct": 267.8,
+        "bracket_curved_face_ratio_pct": 53.5,
+        "all_printed_curved_face_ratio_pct": 76.4,
+        "compactness": {
+          "plus_X_past_base_67mm": 27.45,
+          "plus_X_past_stage_61mm": 33.45,
+          "minus_X_past_base_67mm": 7.8,
+          "plus_Y_past_base_122.5mm": 2.8,
+          "minus_Y_past_base_131.5mm": 0.0,
+          "mod_bbox_min_mm": [
+            -74.8,
+            -67.2,
+            65.3
+          ],
+          "mod_bbox_max_mm": [
+            94.45,
+            125.3,
+            183.5
+          ],
+          "total_X_span_mm": 169.25
+        },
+        "per_part": [
+          {
+            "body": "Coarse_Focus_Knobs",
+            "volume_cm3": 65.9,
+            "mass_g_solid_petg": 83.7,
+            "est_print_mass_g": 54.4,
+            "faces": 136,
+            "curved_face_pct": 44.1,
+            "bbox": {
+              "min": [
+                -41.5,
+                67.35,
+                74.85
+              ],
+              "max": [
+                41.5,
+                113.65,
+                121.15
+              ]
+            }
+          },
+          {
+            "body": "P2_Focus_OpenLPlate_Left",
+            "volume_cm3": 58.33,
+            "mass_g_solid_petg": 74.1,
+            "est_print_mass_g": 48.2,
+            "faces": 180,
+            "curved_face_pct": 51.1,
+            "bbox": {
+              "min": [
+                -66.5,
+                67.8,
+                123.5
+              ],
+              "max": [
+                -1.1,
+                125.3,
+                183.5
+              ]
+            }
+          },
+          {
+            "body": "P2_Focus_Collar_Right",
+            "volume_cm3": 18.56,
+            "mass_g_solid_petg": 23.6,
+            "est_print_mass_g": 15.3,
+            "faces": 65,
+            "curved_face_pct": 27.7,
+            "bbox": {
+              "min": [
+                1.1,
+                67.8,
+                155.5
+              ],
+              "max": [
+                25.0,
+                125.3,
+                183.5
+              ]
+            }
+          },
+          {
+            "body": "P2_XY_OpenDeck_Carrier",
+            "volume_cm3": 55.08,
+            "mass_g_solid_petg": 70.0,
+            "est_print_mass_g": 45.5,
+            "faces": 211,
+            "curved_face_pct": 63.5,
+            "bbox": {
+              "min": [
+                28.0,
+                -67.2,
+                124.2
+              ],
+              "max": [
+                93.5,
+                54.5,
+                143.3
+              ]
+            }
+          },
+          {
+            "body": "P2_XY_FrontRight_Saddle",
+            "volume_cm3": 30.94,
+            "mass_g_solid_petg": 39.3,
+            "est_print_mass_g": 25.5,
+            "faces": 106,
+            "curved_face_pct": 47.2,
+            "bbox": {
+              "min": [
+                28.0,
+                -67.2,
+                133.5
+              ],
+              "max": [
+                74.5,
+                12.0,
+                155.0
+              ]
+            }
+          },
+          {
+            "body": "P2_XY_ServoY_Mount",
+            "volume_cm3": 30.55,
+            "mass_g_solid_petg": 38.8,
+            "est_print_mass_g": 25.2,
+            "faces": 86,
+            "curved_face_pct": 65.1,
+            "bbox": {
+              "min": [
+                28.0,
+                -67.2,
+                106.1
+              ],
+              "max": [
+                74.5,
+                4.2,
+                124.2
+              ]
+            }
+          },
+          {
+            "body": "P2_XY_ServoX_Wing",
+            "volume_cm3": 41.43,
+            "mass_g_solid_petg": 52.6,
+            "est_print_mass_g": 34.2,
+            "faces": 180,
+            "curved_face_pct": 58.9,
+            "bbox": {
+              "min": [
+                63.0,
+                -25.0,
+                66.5
+              ],
+              "max": [
+                93.5,
+                54.5,
+                124.2
+              ]
+            }
+          },
+          {
+            "body": "P2_XY_UpperY_Gear",
+            "volume_cm3": 4.14,
+            "mass_g_solid_petg": 5.3,
+            "est_print_mass_g": 3.4,
+            "faces": 242,
+            "curved_face_pct": 95.0,
+            "bbox": {
+              "min": [
+                25.55,
+                7.55,
+                110.0
+              ],
+              "max": [
+                62.45,
+                41.45,
+                123.55
+              ]
+            }
+          },
+          {
+            "body": "P2_XY_PinionY",
+            "volume_cm3": 4.49,
+            "mass_g_solid_petg": 5.7,
+            "est_print_mass_g": 3.7,
+            "faces": 241,
+            "curved_face_pct": 97.1,
+            "bbox": {
+              "min": [
+                28.55,
+                -24.45,
+                110.0
+              ],
+              "max": [
+                62.45,
+                9.45,
+                116.2
+              ]
+            }
+          },
+          {
+            "body": "P2_XY_LowerX_Gear",
+            "volume_cm3": 5.44,
+            "mass_g_solid_petg": 6.9,
+            "est_print_mass_g": 4.5,
+            "faces": 251,
+            "curved_face_pct": 92.0,
+            "bbox": {
+              "min": [
+                28.55,
+                7.55,
+                65.3
+              ],
+              "max": [
+                62.45,
+                41.45,
+                78.8
+              ]
+            }
+          },
+          {
+            "body": "P2_XY_PinionX",
+            "volume_cm3": 4.49,
+            "mass_g_solid_petg": 5.7,
+            "est_print_mass_g": 3.7,
+            "faces": 241,
+            "curved_face_pct": 97.1,
+            "bbox": {
+              "min": [
+                60.55,
+                7.55,
+                65.3
+              ],
+              "max": [
+                94.45,
+                41.45,
+                71.5
+              ]
+            }
+          },
+          {
+            "body": "P2_Focus_Pinion",
+            "volume_cm3": 5.03,
+            "mass_g_solid_petg": 6.4,
+            "est_print_mass_g": 4.2,
+            "faces": 185,
+            "curved_face_pct": 96.2,
+            "bbox": {
+              "min": [
+                -74.8,
+                74.31,
+                119.31
+              ],
+              "max": [
+                -66.8,
+                106.69,
+                151.69
+              ]
+            }
+          }
+        ]
+      },
+      "failures": []
+    }
+  },
+  "all_passed": true,
+  "total_elapsed_s": 129.64,
+  "extended_tools": {
+    "dfm_lint": {
+      "passed": true,
+      "elapsed_s": 32.41,
+      "verdict": "PASS",
+      "json": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\aaf6b3eb-5667-4140-a58d-b3f01c8fc161\\microscope_motorized_master_dfm_audit.json",
+      "png": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\aaf6b3eb-5667-4140-a58d-b3f01c8fc161\\microscope_motorized_master_dfm_audit.png"
+    },
+    "assembly_planner": {
+      "passed": true,
+      "elapsed_s": 162.89,
+      "steps": 28,
+      "trapped_count": 0,
+      "json": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\aaf6b3eb-5667-4140-a58d-b3f01c8fc161\\microscope_motorized_master_assembly_plan.json",
+      "gif": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\aaf6b3eb-5667-4140-a58d-b3f01c8fc161\\microscope_motorized_master_assembly.gif",
+      "storyboard_png": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\aaf6b3eb-5667-4140-a58d-b3f01c8fc161\\microscope_motorized_master_assembly_storyboard.png"
+    },
+    "fea": {
+      "p3_fea_xy_loadcase": {
+        "passed": true,
+        "status": "OK",
+        "delta_C_max_mm": 0.4425,
+        "u_max_mm": 1.1271,
+        "sigma_vm_p99_MPa": 6.79,
+        "elapsed_s": 71.05,
+        "json": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\aaf6b3eb-5667-4140-a58d-b3f01c8fc161\\microscope_motorized_master_fea_p3_fea_xy_loadcase.json",
+        "png": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\aaf6b3eb-5667-4140-a58d-b3f01c8fc161\\microscope_motorized_master_fea_p3_fea_xy_loadcase.png"
+      },
+      "p3_fea_focus_loadcase": {
+        "passed": true,
+        "status": "OK",
+        "delta_C_max_mm": 0.1609,
+        "u_max_mm": 0.9081,
+        "sigma_vm_p99_MPa": 5.44,
+        "elapsed_s": 51.99,
+        "json": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\aaf6b3eb-5667-4140-a58d-b3f01c8fc161\\microscope_motorized_master_fea_p3_fea_focus_loadcase.json",
+        "png": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\aaf6b3eb-5667-4140-a58d-b3f01c8fc161\\microscope_motorized_master_fea_p3_fea_focus_loadcase.png"
+      }
+    }
+  },
+  "all_passed_with_extended": true,
+  "sketch_hygiene": {
+    "file": "c:\\Code\\Microscope\\cad\\microscope_motorized_master.sc",
+    "elapsed_s": 15.43,
+    "eval_dof_checked": true,
+    "passed": true,
+    "brackets_passed": true,
+    "gears_passed": true,
+    "brackets_bad_fixed_pts": 0,
+    "brackets_nonzero_dof_sketches": 0,
+    "gears_bad_fixed_pts": 0,
+    "gears_nonzero_dof_sketches": 0,
+    "per_component": {
+      "Microscope_Frame": {
+        "sketches_total": 41,
+        "sketches_audited": 41,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 41,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 41,
+        "visible_dims": 0,
+        "edge_or_local_dims": 0,
+        "origin_dims": 0,
+        "proj_curves": 0,
+        "proj_pts": 0
+      },
+      "Stage_Y_Table": {
+        "sketches_total": 10,
+        "sketches_audited": 10,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 1,
+        "bad_fixed_pts": 1,
+        "nonzero_dof_sketches": 0,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 0,
+        "visible_dims": 57,
+        "edge_or_local_dims": 35,
+        "origin_dims": 22,
+        "proj_curves": 0,
+        "proj_pts": 0
+      },
+      "Stage_X_Carriage": {
+        "sketches_total": 4,
+        "sketches_audited": 4,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 1,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 1,
+        "visible_dims": 14,
+        "edge_or_local_dims": 6,
+        "origin_dims": 8,
+        "proj_curves": 0,
+        "proj_pts": 0
+      },
+      "Slide_Holder_Clip": {
+        "sketches_total": 6,
+        "sketches_audited": 6,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 3,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 3,
+        "visible_dims": 15,
+        "edge_or_local_dims": 7,
+        "origin_dims": 8,
+        "proj_curves": 0,
+        "proj_pts": 0
+      },
+      "XY_Knobs": {
+        "sketches_total": 6,
+        "sketches_audited": 6,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 0,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 0,
+        "visible_dims": 8,
+        "edge_or_local_dims": 8,
+        "origin_dims": 0,
+        "proj_curves": 0,
+        "proj_pts": 0
+      },
+      "Focus_Knobs": {
+        "sketches_total": 20,
+        "sketches_audited": 20,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 0,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 0,
+        "visible_dims": 27,
+        "edge_or_local_dims": 25,
+        "origin_dims": 2,
+        "proj_curves": 1,
+        "proj_pts": 2
+      },
+      "P2_Focus_OpenLPlate_Left": {
+        "sketches_total": 11,
+        "sketches_audited": 11,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 0,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 0,
+        "visible_dims": 60,
+        "edge_or_local_dims": 60,
+        "origin_dims": 0,
+        "proj_curves": 36,
+        "proj_pts": 70
+      },
+      "P2_Focus_Collar_Right": {
+        "sketches_total": 5,
+        "sketches_audited": 5,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 0,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 0,
+        "visible_dims": 26,
+        "edge_or_local_dims": 26,
+        "origin_dims": 0,
+        "proj_curves": 14,
+        "proj_pts": 25
+      },
+      "P2_XY_OpenDeck_Carrier": {
+        "sketches_total": 13,
+        "sketches_audited": 13,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 0,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 0,
+        "visible_dims": 63,
+        "edge_or_local_dims": 63,
+        "origin_dims": 0,
+        "proj_curves": 45,
+        "proj_pts": 82
+      },
+      "P2_XY_FrontRight_Saddle": {
+        "sketches_total": 7,
+        "sketches_audited": 7,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 0,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 0,
+        "visible_dims": 38,
+        "edge_or_local_dims": 38,
+        "origin_dims": 0,
+        "proj_curves": 21,
+        "proj_pts": 42
+      },
+      "P2_XY_ServoY_Mount": {
+        "sketches_total": 9,
+        "sketches_audited": 9,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 0,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 0,
+        "visible_dims": 38,
+        "edge_or_local_dims": 38,
+        "origin_dims": 0,
+        "proj_curves": 23,
+        "proj_pts": 44
+      },
+      "P2_XY_ServoX_Wing": {
+        "sketches_total": 8,
+        "sketches_audited": 8,
+        "involute_tooth_sketches": 0,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 0,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 0,
+        "visible_dims": 40,
+        "edge_or_local_dims": 40,
+        "origin_dims": 0,
+        "proj_curves": 24,
+        "proj_pts": 46
+      },
+      "P2_XY_Herringbone_Gears": {
+        "sketches_total": 34,
+        "sketches_audited": 22,
+        "involute_tooth_sketches": 12,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 0,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 0,
+        "visible_dims": 58,
+        "edge_or_local_dims": 58,
+        "origin_dims": 0,
+        "proj_curves": 28,
+        "proj_pts": 38
+      },
+      "P2_Focus_Herringbone_Gears": {
+        "sketches_total": 18,
+        "sketches_audited": 12,
+        "involute_tooth_sketches": 6,
+        "bad_fixed_sketches": 0,
+        "bad_fixed_pts": 0,
+        "nonzero_dof_sketches": 0,
+        "bad_status_sketches": 0,
+        "zero_dim_no_proj_sketches": 0,
+        "visible_dims": 30,
+        "edge_or_local_dims": 30,
+        "origin_dims": 0,
+        "proj_curves": 15,
+        "proj_pts": 20
+      }
+    },
+    "bracket_offenders": [],
+    "gear_offenders": []
+  },
+  "gate6_live_propagation": {
+    "master_sc": "c:\\Code\\Microscope\\cad\\microscope_motorized_master.sc",
+    "cases": {
+      "stage_thickness_width": {
+        "passed": true,
+        "elapsed_s": 263.21,
+        "edits": {
+          "base_stage_thickness": "19 mm (+2)",
+          "base_stage_width": "124 mm (+2)"
+        },
+        "stage_dx_mm": 1.0,
+        "carrier_baykeys_dzmax_mm": -2.0,
+        "saddle_dzmin_mm": -2.0,
+        "saddle_dxmax_mm": 1.0,
+        "servoy_mount_dxmax_mm": 1.0,
+        "stage_collisions": 0,
+        "collision_details": []
+      },
+      "spine_width": {
+        "passed": true,
+        "elapsed_s": 167.1,
+        "edits": {
+          "base_spine_width": "36 mm (+2)"
+        },
+        "focus_left_dxmin_mm": 0.0,
+        "focus_right_dxmax_mm": 1.0,
+        "frame_collisions": 0,
+        "collision_details": []
+      }
+    },
+    "passed": true,
+    "elapsed_s": 445.69
+  },
+  "all_passed_p3": true
+}

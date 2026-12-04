@@ -1,0 +1,249 @@
+{
+  "part_studio_name": "Focus Motorization Mod",
+  "element_id": "b9fa9beff4763ef881d36566",
+  "coordinate_frame": "World frame matching Frame & Neck v2 (all 4 printed parts built in final World poses!)",
+  "default_gear_ratio": {
+    "module_mm": 1.25,
+    "motor_teeth": 24,
+    "knob_teeth": 36,
+    "ratio": 1.5,
+    "center_dist_mm": 37.5,
+    "face_width_mm": 8.0,
+    "backlash_mm": 0.18
+  },
+  "parts": {
+    "Focus Motor Pinion Gear": {
+      "body_id": "RVBD",
+      "bbox_mm": {
+        "X": [
+          -80.4,
+          -72.4
+        ],
+        "Y": [
+          74.347,
+          106.653
+        ],
+        "Z": [
+          119.347,
+          151.653
+        ]
+      }
+    },
+    "Fine Focus Split-Collar Clamp Gear": {
+      "body_id": "J0D",
+      "bbox_mm": {
+        "X": [
+          -80.4,
+          -54.0
+        ],
+        "Y": [
+          66.75,
+          114.25
+        ],
+        "Z": [
+          74.25,
+          121.75
+        ]
+      }
+    },
+    "Neck Clamp Right Backing Strap": {
+      "body_id": "JgD",
+      "bbox_mm": {
+        "X": [
+          1.0,
+          34.5
+        ],
+        "Y": [
+          74.0,
+          135.0
+        ],
+        "Z": [
+          124.0,
+          160.25
+        ]
+      }
+    },
+    "Neck Clamp Left Body + Focus Servo Bracket": {
+      "body_id": "JHD",
+      "bbox_mm": {
+        "X": [
+          -71.8,
+          -1.0
+        ],
+        "Y": [
+          70.5,
+          135.0
+        ],
+        "Z": [
+          120.5,
+          174.5
+        ]
+      }
+    }
+  },
+  "assembly_placements": {
+    "clamp_left": {
+      "element_id": "b9fa9beff4763ef881d36566",
+      "body_id": "JHD",
+      "name": "Neck Clamp Left Body + Focus Servo Bracket",
+      "rigid_group": "Frame Rigid Group",
+      "transform_4x4_m": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "clamp_right": {
+      "element_id": "b9fa9beff4763ef881d36566",
+      "body_id": "JgD",
+      "name": "Neck Clamp Right Backing Strap",
+      "rigid_group": "Frame Rigid Group",
+      "transform_4x4_m": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "clamp_gear_focus": {
+      "element_id": "b9fa9beff4763ef881d36566",
+      "body_id": "J0D",
+      "name": "Fine Focus Split-Collar Clamp Gear",
+      "rigid_group": "Knobs Rigid Group",
+      "transform_4x4_m": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "pinion_focus": {
+      "element_id": "b9fa9beff4763ef881d36566",
+      "body_id": "RVBD",
+      "name": "Focus Motor Pinion Gear",
+      "rigid_group": "Frame Rigid Group",
+      "transform_4x4_m": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "shaft_axis_world_mm": {
+        "Y": 90.5,
+        "Z": 135.5,
+        "X_span": [
+          -80.4,
+          -72.4
+        ]
+      }
+    },
+    "servo_focus": {
+      "element_id": "b2ca4bc073147574a99e6945",
+      "name": "XL430-W250-T Focus Servo",
+      "rigid_group": "Frame Rigid Group",
+      "transform_4x4_m": [
+        0.0,
+        0.0,
+        -1.0,
+        -0.0515,
+        1.0,
+        0.0,
+        0.0,
+        0.0905,
+        0.0,
+        -1.0,
+        0.0,
+        0.1355,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rotation_3x3": [
+        [
+          0,
+          0,
+          -1
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          -1,
+          0
+        ]
+      ],
+      "translation_mm": [
+        -51.5,
+        90.5,
+        135.5
+      ],
+      "world_planes_mm": {
+        "horn_front_face_X": -72.4,
+        "case_front_face_X": -68.5,
+        "case_rear_face_X": -34.5,
+        "rear_idler_tip_X": -31.5,
+        "shaft_Y": 90.5,
+        "shaft_Z": 135.5
+      }
+    }
+  },
+  "hardware_bom": [
+    "2x M3x18 SHCS + 2x M3 Hex Nuts (rear 2-piece neck clamp joint)",
+    "1x M3x16 SHCS + 1x M3 Hex Nut (fine focus split-collar pinch ear)",
+    "4x M2.5x14 FHS / Low-Profile Screws (XL430 front-case mounting through recessed \u00b13 mm backlash slots)",
+    "4x M2x8 SHCS (Focus Motor Pinion Gear onto XL430 HN11-N101 horn, counterbored)"
+  ]
+}

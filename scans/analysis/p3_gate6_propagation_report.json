@@ -1,0 +1,50 @@
+{
+  "master_sc": "c:\\Code\\Microscope\\cad\\microscope_motorized_master.sc",
+  "cases": {
+    "stage_thickness_width": {
+      "passed": true,
+      "elapsed_s": 262.73,
+      "edits": {
+        "base_stage_thickness": "19 mm (+2)",
+        "base_stage_width": "124 mm (+2)"
+      },
+      "stage_dx_mm": 1.0,
+      "carrier_baykeys_dzmax_mm": -2.0,
+      "saddle_dzmin_mm": -2.0,
+      "saddle_dxmax_mm": 1.0,
+      "servoy_mount_dxmax_mm": 1.0,
+      "upper_y_knob_dzmin_mm": -2.0,
+      "lower_x_knob_dzmin_mm": -2.0,
+      "upper_y_gear_dzmin_mm": -2.0,
+      "lower_x_gear_dzmin_mm": -2.0,
+      "stage_collisions": 0,
+      "collision_details": []
+    },
+    "spine_width": {
+      "passed": true,
+      "elapsed_s": 123.27,
+      "edits": {
+        "base_spine_width": "36 mm (+2)"
+      },
+      "focus_left_dxmin_mm": 0.0,
+      "focus_right_dxmax_mm": 1.0,
+      "frame_collisions": 0,
+      "collision_details": []
+    },
+    "knob_stack_chain": {
+      "passed": true,
+      "elapsed_s": 95.46,
+      "edits": {
+        "UpperY_Flutes_Ext (d171)": "30.0 mm -> 26.0 mm (-4.0)"
+      },
+      "upper_y_knob_dzmin_mm": 4.0,
+      "lower_x_knob_dzmin_mm": 4.0,
+      "lower_x_knob_dzmax_mm": 4.0,
+      "lower_x_gear_dzmin_mm": 4.0,
+      "lower_x_gear_dzmax_mm": 4.0,
+      "timeline_errors": 0
+    }
+  },
+  "passed": true,
+  "elapsed_s": 587.23
+}

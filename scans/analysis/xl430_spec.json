@@ -1,0 +1,139 @@
+{
+  "name": "XL430-W250-T (ROBOTIS)",
+  "source_step": "c:\\Code\\Microscope\\refs\\xl430\\XL430_new.stp",
+  "element_id": "b2ca4bc073147574a99e6945",
+  "blob_element_id": "b3aafcb8b5f1b3103cbe41b1",
+  "solid_body_ids": [
+    "JFD",
+    "JFH",
+    "JFL",
+    "JFT",
+    "JFX",
+    "JFb",
+    "JFj",
+    "JFn",
+    "JFr",
+    "JFz",
+    "JF7",
+    "KFDB",
+    "KFLB",
+    "KFTB",
+    "KFbB",
+    "KFjB",
+    "KFrB",
+    "KFzB",
+    "KF3B",
+    "KF7B",
+    "KF/B",
+    "KFDC",
+    "KFHC",
+    "KFLC",
+    "KFPC"
+  ],
+  "solid_body_count": 25,
+  "main_case_body_id": "JFD",
+  "coordinate_frame": {
+    "origin": "Output shaft axis (X=0, Y=0) at case Z-midpoint (Z=0)",
+    "shaft_axis": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "horn_direction": "+Z",
+    "top_direction": "+Y (11.25 mm from shaft to top edge)",
+    "bottom_direction": "-Y (35.25 mm from shaft to bottom edge)",
+    "width_axis": "X (symmetric -14.25 .. +14.25 mm)"
+  },
+  "bbox_mm": {
+    "overall": {
+      "X": [
+        -14.25,
+        14.25
+      ],
+      "Y": [
+        -35.25,
+        11.25
+      ],
+      "Z": [
+        -20.0,
+        20.9
+      ]
+    },
+    "case_body": {
+      "X": [
+        -14.25,
+        14.25
+      ],
+      "Y": [
+        -35.25,
+        11.25
+      ],
+      "Z": [
+        -17.0,
+        17.0
+      ]
+    },
+    "dimensions": {
+      "width_X": 28.5,
+      "height_Y": 46.5,
+      "case_depth_Z": 34.0,
+      "total_depth_Z": 40.9
+    }
+  },
+  "key_z_planes_mm": {
+    "rear_idler_cap_tip_Z": -20.0,
+    "rear_idler_face_Z": -19.0,
+    "rear_case_face_Z": -17.0,
+    "front_case_face_Z": 17.0,
+    "front_horn_face_Z": 20.9,
+    "horn_protrusion_mm": 3.9
+  },
+  "mounting_features_mm": {
+    "front_m2_5_bolts_xy": [
+      [
+        -11.0,
+        8.0
+      ],
+      [
+        11.0,
+        8.0
+      ],
+      [
+        -11.0,
+        -32.0
+      ],
+      [
+        11.0,
+        -32.0
+      ]
+    ],
+    "front_m2_5_pattern": {
+      "width_X": 22.0,
+      "height_Y": 40.0,
+      "top_above_shaft_Y": 8.0,
+      "bottom_below_shaft_Y": 32.0
+    },
+    "front_horn": {
+      "od_mm": 20.5,
+      "clearance_bore_mm": 23.0,
+      "m2_pcd_mm": 16.0,
+      "m2_count": 4,
+      "center_boss_dia_mm": 8.0,
+      "center_boss_bore_mm": 8.5
+    },
+    "jst_connectors_rear_bounds_mm": {
+      "X": [
+        -12.35,
+        12.35
+      ],
+      "Y": [
+        -19.1,
+        -9.1
+      ],
+      "Z": [
+        -9.8,
+        -0.6
+      ]
+    }
+  }
+}

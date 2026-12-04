@@ -1,0 +1,365 @@
+{
+  "name": "Variant C Focus \u2014 Sleek Low-Profile Fine-Pitch S-Curve Saddle (30T:45T @ 1.0mm)",
+  "target_sc": "C:\\Code\\Microscope\\cad\\parts\\01_var_c_focus.sc",
+  "standalone_mode": true,
+  "gates": {
+    "gate1": {
+      "gate": "Gate 1 \u2014 Static B-Rep Interference & Hygiene",
+      "passed": true,
+      "elapsed_s": 27.02,
+      "standalone_mode": true,
+      "target_body_count": 4,
+      "scene_body_count": 23,
+      "open_bodies": [],
+      "leaked_ref_bodies": [],
+      "checked_bodies": 23,
+      "unchecked_bodies": [],
+      "total_raw_overlaps": 1,
+      "mod_collisions": [],
+      "errors": []
+    },
+    "gate2": {
+      "gate": "Gate 2 \u2014 Multi-Axis Full-Slew & 360-deg Rotation Sweep",
+      "passed": true,
+      "elapsed_s": 53.21,
+      "poses_checked": 19,
+      "pose_summary": [
+        {
+          "pose": "Stage_X dX=+60.0 mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ ref->focus (dY=-15.0, dZ=-7.0) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ ref->focus (dY=-15.0, dZ=+4.5) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ ref->focus (dY=+15.0, dZ=-7.0) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ ref->focus (dY=+15.0, dZ=+4.5) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear<->Pinion @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear<->Pinion @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear<->Pinion @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear<->Pinion @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear<->Pinion @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear<->Pinion @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear @ 315 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_Focus_Knob_Gear<->Pinion @ 315 deg",
+          "collisions": 0
+        }
+      ],
+      "failures": []
+    },
+    "gate3": {
+      "gate": "Gate 3 \u2014 Screw Insertion & Hex-Driver Access",
+      "passed": true,
+      "elapsed_s": 21.45,
+      "fasteners_checked": 12,
+      "details": [
+        {
+          "name": "Collar_Front_M3",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 45.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Collar_RearLow_M3",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 45.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Collar_RearHigh_M3",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 45.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "KnobGear_Pinch_M3",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Servo_M25_BotFront",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Servo_M25_BotRear",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Servo_M25_TopFront",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Servo_M25_TopRear",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Pinion_M2_Rear",
+          "stage": "on_microscope",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Pinion_M2_Front",
+          "stage": "on_microscope",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Pinion_M2_Top",
+          "stage": "on_microscope",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Pinion_M2_Bot",
+          "stage": "on_microscope",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        }
+      ],
+      "failures": []
+    },
+    "gate4": {
+      "gate": "Gate 4 \u2014 Part Assembly Slide-On Path Check",
+      "passed": true,
+      "elapsed_s": 28.83,
+      "paths_checked": 4,
+      "sweep_samples_checked": 30,
+      "failures": []
+    },
+    "gate5": {
+      "gate": "Gate 5 \u2014 Parametric Ratio Swaps & Comparison Scorecard",
+      "passed": true,
+      "elapsed_s": 417.5,
+      "swaps_checked": 2,
+      "swap_results": [
+        {
+          "name": "VarC_FinePitch_36T_39T",
+          "sc_file": "01_var_c_focus.sc",
+          "params": {
+            "focus_motor_teeth": "36",
+            "focus_knob_teeth": "39"
+          },
+          "passed": true,
+          "elapsed_s": 226.14,
+          "eval_errors": [],
+          "open_bodies": [],
+          "collisions": []
+        },
+        {
+          "name": "VarC_2to1_25T_50T",
+          "sc_file": "01_var_c_focus.sc",
+          "params": {
+            "focus_motor_teeth": "25",
+            "focus_knob_teeth": "50"
+          },
+          "passed": true,
+          "elapsed_s": 191.36,
+          "eval_errors": [],
+          "open_bodies": [],
+          "collisions": []
+        }
+      ],
+      "scorecard": {
+        "printed_part_count": 4,
+        "total_printed_volume_cm3": 78.33,
+        "total_printed_mass_g_solid_petg": 99.5,
+        "est_printed_mass_g_65pct": 64.7,
+        "bracket_curved_face_ratio_pct": 56.1,
+        "all_printed_curved_face_ratio_pct": 23.0,
+        "compactness": {
+          "plus_X_past_base_67mm": 0.0,
+          "plus_X_past_stage_61mm": 0.0,
+          "minus_X_past_base_67mm": 5.9,
+          "plus_Y_past_base_122.5mm": 8.0,
+          "minus_Y_past_base_131.5mm": 0.0,
+          "mod_bbox_min_mm": [
+            -72.9,
+            63.8,
+            74.54
+          ],
+          "mod_bbox_max_mm": [
+            23.2,
+            130.5,
+            180.5
+          ],
+          "total_X_span_mm": 96.1
+        },
+        "per_part": [
+          {
+            "body": "VarC_Focus_Saddle_Left",
+            "volume_cm3": 42.22,
+            "mass_g_solid_petg": 53.6,
+            "est_print_mass_g": 34.9,
+            "faces": 185,
+            "curved_face_pct": 58.4,
+            "bbox": {
+              "min": [
+                -64.8,
+                63.8,
+                120.5
+              ],
+              "max": [
+                -1.0,
+                130.5,
+                180.5
+              ]
+            }
+          },
+          {
+            "body": "VarC_Focus_Collar_Right",
+            "volume_cm3": 12.44,
+            "mass_g_solid_petg": 15.8,
+            "est_print_mass_g": 10.3,
+            "faces": 68,
+            "curved_face_pct": 50.0,
+            "bbox": {
+              "min": [
+                1.0,
+                63.8,
+                155.25
+              ],
+              "max": [
+                23.2,
+                130.5,
+                180.5
+              ]
+            }
+          },
+          {
+            "body": "VarC_Focus_Knob_Gear",
+            "volume_cm3": 19.17,
+            "mass_g_solid_petg": 24.4,
+            "est_print_mass_g": 15.8,
+            "faces": 434,
+            "curved_face_pct": 12.9,
+            "bbox": {
+              "min": [
+                -72.9,
+                67.01,
+                74.54
+              ],
+              "max": [
+                -45.5,
+                113.99,
+                121.5
+              ]
+            }
+          },
+          {
+            "body": "VarC_Focus_Motor_Pinion",
+            "volume_cm3": 4.49,
+            "mass_g_solid_petg": 5.7,
+            "est_print_mass_g": 3.7,
+            "faces": 345,
+            "curved_face_pct": 11.3,
+            "bbox": {
+              "min": [
+                -72.9,
+                74.5,
+                119.56
+              ],
+              "max": [
+                -65.4,
+                106.5,
+                151.44
+              ]
+            }
+          }
+        ]
+      },
+      "failures": []
+    }
+  },
+  "all_passed": true,
+  "total_elapsed_s": 500.79
+}

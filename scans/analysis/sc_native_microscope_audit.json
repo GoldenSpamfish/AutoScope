@@ -1,0 +1,114 @@
+{
+  "file": "c:\\Code\\Microscope\\cad\\asm_microscope.sc",
+  "elapsed_s": 12.06,
+  "body_count": 18,
+  "open_bodies": [],
+  "overall_bbox": {
+    "min": [
+      -67.95,
+      -131.55,
+      0.0
+    ],
+    "max": [
+      76.5,
+      122.55,
+      389.0
+    ]
+  },
+  "solve_errors": [],
+  "solve_conflicts": [],
+  "floating_occurrences": [],
+  "joint_count": 4,
+  "links": {
+    "links": [
+      {
+        "changed": false,
+        "component": 1,
+        "file": "c:\\Code\\Microscope\\cad\\parts\\00_microscope_frame.sc",
+        "found": true,
+        "name": "Microscope_Frame",
+        "path": "parts/00_microscope_frame.sc"
+      },
+      {
+        "changed": false,
+        "component": 4,
+        "file": "c:\\Code\\Microscope\\cad\\parts\\00_stage_y_table.sc",
+        "found": true,
+        "name": "Stage_Y_Table",
+        "path": "parts/00_stage_y_table.sc"
+      },
+      {
+        "changed": false,
+        "component": 7,
+        "file": "c:\\Code\\Microscope\\cad\\parts\\00_stage_x_carriage.sc",
+        "found": true,
+        "name": "Stage_X_Carriage",
+        "path": "parts/00_stage_x_carriage.sc"
+      },
+      {
+        "changed": false,
+        "component": 10,
+        "file": "c:\\Code\\Microscope\\cad\\parts\\00_focus_knobs.sc",
+        "found": true,
+        "name": "Focus_Knobs",
+        "path": "parts/00_focus_knobs.sc"
+      },
+      {
+        "changed": false,
+        "component": 13,
+        "file": "c:\\Code\\Microscope\\cad\\parts\\00_xy_knobs.sc",
+        "found": true,
+        "name": "XY_Knobs",
+        "path": "parts/00_xy_knobs.sc"
+      }
+    ]
+  },
+  "interference_count": 1,
+  "interferences": [
+    {
+      "a": "Microscope_ZCarrier_Optics (3)",
+      "a_part": {
+        "component": "Microscope_Frame",
+        "path": [
+          "Microscope_Frame:1"
+        ],
+        "path_ids": [
+          2
+        ]
+      },
+      "area_mm2": 200.42612478530503,
+      "b": "Stage_Y_Table",
+      "b_part": {
+        "component": "Stage_Y_Table",
+        "path": [
+          "Stage_Y_Table:1"
+        ],
+        "path_ids": [
+          5
+        ]
+      },
+      "bbox": {
+        "max": [
+          6.082762530298259,
+          19.000000000000014,
+          132.50000000000003
+        ],
+        "min": [
+          -6.082762530298249,
+          18.0,
+          124.99999999999999
+        ]
+      },
+      "center": [
+        -7.233890138009357e-16,
+        18.4009162027142,
+        128.75
+      ],
+      "volume_mm3": 61.15516508570483
+    }
+  ],
+  "renders": {
+    "iso": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\aaf6b3eb-5667-4140-a58d-b3f01c8fc161\\native_microscope_iso.png",
+    "rear": "c:\\Code\\Microscope\\scans\\analysis\\native_microscope_rear.png"
+  }
+}

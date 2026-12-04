@@ -1,0 +1,341 @@
+{
+  "part_studio_name": "XY Stage Motorization Mod",
+  "element_id": "d2037b27b376c93c2ab14a8d",
+  "stage_world_z_offset_mm": 150.0,
+  "gear_train": {
+    "module_mm": 1.0,
+    "motor_teeth": 16,
+    "idler_teeth": 20,
+    "knob_teeth": 32,
+    "xy_knob_idler_dist_mm": 26.0,
+    "xy_motor_idler_dist_mm": 18.0,
+    "xy_center_dist_mm": 44.0
+  },
+  "parts": {
+    "carrier_bracket": {
+      "part_id": "JID",
+      "name": "XY Stage Main Carrier Bracket",
+      "bbox_stage_mm": [
+        31.0,
+        125.5,
+        -60.5,
+        39.0,
+        -76.8,
+        -7.0
+      ]
+    },
+    "vise_clamp_bar": {
+      "part_id": "RdBD",
+      "name": "XY Stage Outer Vise Clamp Bar",
+      "bbox_stage_mm": [
+        61.0,
+        66.0,
+        -56.0,
+        8.0,
+        -24.0,
+        -2.0
+      ]
+    },
+    "upper_y_gear": {
+      "part_id": "RqBD",
+      "name": "Upper Y-Knob Split-Collar Clamp Gear",
+      "bbox_stage_mm": [
+        28.5,
+        62.5,
+        7.5,
+        44.5,
+        -41.0,
+        -26.0
+      ]
+    },
+    "lower_x_gear": {
+      "part_id": "RWCD",
+      "name": "Lower X-Knob Split-Collar Clamp Gear",
+      "bbox_stage_mm": [
+        28.5,
+        62.5,
+        7.5,
+        41.5,
+        -85.0,
+        -70.0
+      ]
+    },
+    "pinion_gear": {
+      "part_id": "RCDD",
+      "name": "XY Motor Pinion Gear",
+      "bbox_stage_mm": [
+        34.5,
+        56.5,
+        -28.65,
+        -10.35,
+        -38.0,
+        -26.0
+      ]
+    },
+    "idler_gear": {
+      "part_id": "RaDD",
+      "name": "XY Idler Gear (20T)",
+      "bbox_stage_mm": [
+        34.599,
+        56.401,
+        -12.401,
+        9.401,
+        -34.0,
+        -26.0
+      ]
+    }
+  },
+  "assembly_instances": {
+    "carrier_bracket": {
+      "element_id": "d2037b27b376c93c2ab14a8d",
+      "part_id": "JID",
+      "group": "Stage",
+      "transform_m": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.15,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "vise_clamp_bar": {
+      "element_id": "d2037b27b376c93c2ab14a8d",
+      "part_id": "RdBD",
+      "group": "Stage",
+      "transform_m": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.15,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "upper_y_gear": {
+      "element_id": "d2037b27b376c93c2ab14a8d",
+      "part_id": "RqBD",
+      "group": "Stage",
+      "transform_m": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.15,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "lower_x_gear": {
+      "element_id": "d2037b27b376c93c2ab14a8d",
+      "part_id": "RWCD",
+      "group": "Stage",
+      "transform_m": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.15,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "pinion_y": {
+      "element_id": "d2037b27b376c93c2ab14a8d",
+      "part_id": "RCDD",
+      "group": "Stage",
+      "transform_m": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.15,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "pinion_x": {
+      "element_id": "d2037b27b376c93c2ab14a8d",
+      "part_id": "RCDD",
+      "group": "Stage",
+      "transform_m": [
+        0.0,
+        1.0,
+        0.0,
+        0.109,
+        1.0,
+        0.0,
+        0.0,
+        -0.021,
+        0.0,
+        0.0,
+        -1.0,
+        0.039,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "idler_y": {
+      "element_id": "d2037b27b376c93c2ab14a8d",
+      "part_id": "RaDD",
+      "group": "Stage",
+      "transform_m": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.15,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "idler_x": {
+      "element_id": "d2037b27b376c93c2ab14a8d",
+      "part_id": "RaDD",
+      "group": "Stage",
+      "transform_m": [
+        0.0,
+        1.0,
+        0.0,
+        0.073,
+        -1.0,
+        0.0,
+        0.0,
+        0.07,
+        0.0,
+        0.0,
+        1.0,
+        0.099,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "servo_y": {
+      "element_id": "b2ca4bc073147574a99e6945",
+      "all_bodies": true,
+      "group": "Stage",
+      "transform_m": [
+        1.0,
+        0.0,
+        0.0,
+        0.0455,
+        0.0,
+        1.0,
+        0.0,
+        -0.0195,
+        0.0,
+        0.0,
+        1.0,
+        0.0911,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "shaft_world_mm": [
+        45.5,
+        -19.5,
+        112.0
+      ],
+      "front_case_z_world_mm": 108.1
+    },
+    "servo_x": {
+      "element_id": "b2ca4bc073147574a99e6945",
+      "all_bodies": true,
+      "group": "Stage",
+      "transform_m": [
+        0.0,
+        -1.0,
+        0.0,
+        0.0895,
+        -1.0,
+        0.0,
+        0.0,
+        0.0245,
+        0.0,
+        0.0,
+        -1.0,
+        0.0979,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "shaft_world_mm": [
+        89.5,
+        24.5,
+        77.0
+      ],
+      "front_case_z_world_mm": 80.9
+    }
+  },
+  "audit": {
+    "total_features": 101,
+    "sketches": 37,
+    "total_constraints": 587,
+    "dimensional_constraints": 206,
+    "variable_linked_dims": 60,
+    "fix_constraints": 0,
+    "non_ok_features": 0
+  }
+}

@@ -1,0 +1,1008 @@
+{
+  "metadata": {
+    "description": "Perspective-corrected, multi-view reconciled 3D millimeter CAD specification for the user's trinocular compound microscope",
+    "units": "mm (lengths/coordinates), deg (angles)",
+    "coordinate_system": {
+      "Z_zero": "Tabletop (bottom of rubber feet); +Z = UP",
+      "X_zero": "Left-Right symmetry plane; +X = Viewer's Right (power rocker switch & drop-down XY stage knobs), -X = Viewer's Left (red-capped dimmer knob & condenser height knob)",
+      "Y_zero": "Vertical optical axis (center of illuminator bellows, Abbe condenser, active vertical objective, and vertical trinocular camera port); -Y = Front (eyepieces), +Y = Rear (spine/neck)"
+    },
+    "ground_truth_hard_constraints": {
+      "base_width_mm": 134.0,
+      "coarse_knob_dia_mm": 46.3,
+      "stage_depth_mm": 115.95,
+      "stage_rib_pocket_width_mm": 22.91
+    },
+    "calibration_verification": {
+      "camera_focal_equiv_35mm": 26.0,
+      "IMG_0355_mat_homography_rms_px": 0.682,
+      "IMG_0355_H_cam_mm": 549.4,
+      "IMG_0355_scale_aspect_ratio": 1.0,
+      "IMG_0355_recovered_coarse_knob_dia_mm": 46.43,
+      "IMG_0355_recovered_stage_depth_mm": 116.36,
+      "IMG_0356_mat_homography_rms_px": 0.684,
+      "IMG_0356_H_cam_mm": 550.9,
+      "IMG_0356_recovered_base_width_mm": 134.97,
+      "cross_view_agreements": {
+        "bellows_od_mm": {
+          "IMG_0355": 54.6,
+          "IMG_0356": 55.1,
+          "adopted": 55.0
+        },
+        "stage_width_mm": {
+          "IMG_0356": 121.5,
+          "Photo_4": 122.4,
+          "adopted": 122.0
+        },
+        "white_head_width_mm": {
+          "IMG_0356": 76.3,
+          "Photo_4": 75.7,
+          "adopted": 76.0
+        },
+        "spherical_dome_od_mm": {
+          "IMG_0355": 61.0,
+          "IMG_0356": 60.5,
+          "adopted": 61.0
+        },
+        "stage_top_Z_mm": {
+          "IMG_0355": 149.0,
+          "IMG_0356": 150.3,
+          "LiDAR": 149.5,
+          "adopted": 149.5
+        },
+        "base_center_top_Z_mm": {
+          "IMG_0355": 52.5,
+          "IMG_0356": 54.0,
+          "LiDAR": 52.5,
+          "adopted": 52.5
+        },
+        "base_white_side_wall_H_mm": {
+          "IMG_0355": 29.5,
+          "IMG_0356": 28.8,
+          "adopted": 29.0
+        }
+      }
+    }
+  },
+  "base": {
+    "summary": "Crowned 3-facet beveled octagonal white cast aluminum base sitting atop a beveled black steel sub-base plate and 4 tapered cylindrical rubber feet.",
+    "overall_width_X_mm": 134.0,
+    "side_wall_X_mm": [
+      -67.0,
+      67.0
+    ],
+    "center_plateau_width_X_mm": 55.0,
+    "center_plateau_X_mm": [
+      -27.5,
+      27.5
+    ],
+    "overall_depth_Y_center_mm": 173.5,
+    "Y_front_center_mm": -53.5,
+    "Y_rear_center_mm": 120.0,
+    "side_wall_depth_Y_mm": 160.0,
+    "Y_front_outer_corner_mm": -46.0,
+    "Y_rear_outer_corner_mm": 114.0,
+    "front_rear_wing_bevel_deg": 9.5,
+    "planform_octagonal_XY_mm": [
+      [
+        -67.0,
+        -46.0
+      ],
+      [
+        -27.5,
+        -53.5
+      ],
+      [
+        27.5,
+        -53.5
+      ],
+      [
+        67.0,
+        -46.0
+      ],
+      [
+        67.0,
+        114.0
+      ],
+      [
+        27.5,
+        120.0
+      ],
+      [
+        -27.5,
+        120.0
+      ],
+      [
+        -67.0,
+        114.0
+      ]
+    ],
+    "vertical_layers_Z_mm": {
+      "rubber_feet_Z": [
+        0.0,
+        9.0
+      ],
+      "black_sub_base_plate_Z": [
+        9.0,
+        18.0
+      ],
+      "white_outer_side_wall_Z": [
+        18.0,
+        47.0
+      ],
+      "white_center_plateau_Z": 52.5
+    },
+    "crowned_top_deck_cross_section_XZ_mm": [
+      [
+        -67.0,
+        18.0
+      ],
+      [
+        -66.0,
+        47.0
+      ],
+      [
+        -27.5,
+        52.5
+      ],
+      [
+        27.5,
+        52.5
+      ],
+      [
+        66.0,
+        47.0
+      ],
+      [
+        67.0,
+        18.0
+      ]
+    ],
+    "wing_top_slope_deg": 8.0,
+    "side_wall_draft_deg": 2.0,
+    "edge_fillet_radius_mm": 2.0,
+    "rubber_feet": {
+      "count": 4,
+      "centers_XY_mm": [
+        [
+          -51.0,
+          -30.0
+        ],
+        [
+          51.0,
+          -30.0
+        ],
+        [
+          -51.0,
+          96.0
+        ],
+        [
+          51.0,
+          96.0
+        ]
+      ],
+      "top_dia_mm": 18.0,
+      "bottom_dia_mm": 15.0,
+      "height_mm": 9.0,
+      "Z_range_mm": [
+        0.0,
+        9.0
+      ]
+    },
+    "black_sub_base_plate": {
+      "Z_range_mm": [
+        9.0,
+        18.0
+      ],
+      "thickness_mm": 9.0,
+      "inset_from_white_wall_top_mm": 1.0,
+      "bottom_inward_bevel_mm": 3.5,
+      "matches_octagonal_planform": true
+    },
+    "power_rocker_switch": {
+      "side": "+X (Viewer's Right)",
+      "center_XYZ_mm": [
+        46.5,
+        76.0,
+        49.8
+      ],
+      "surface_normal_tilt_deg": 8.0,
+      "bezel_X_mm": 15.0,
+      "bezel_Y_mm": 21.0,
+      "bezel_height_mm": 2.0,
+      "rocker_height_mm": 5.5,
+      "orientation": "Long axis along Y; 'O' toward rear (+Y), 'I' toward front (-Y)"
+    },
+    "red_dimmer_knob": {
+      "side": "-X (Viewer's Left)",
+      "center_XYZ_mm": [
+        -47.5,
+        56.0,
+        49.6
+      ],
+      "surface_normal_tilt_deg": -8.0,
+      "base_dia_mm": 14.5,
+      "top_dia_mm": 11.5,
+      "body_height_mm": 13.5,
+      "red_cap_dia_mm": 10.5,
+      "red_cap_height_mm": 2.5
+    },
+    "rear_dc_power_jack": {
+      "location": "Centered on flat central rear vertical facet",
+      "center_XYZ_mm": [
+        0.0,
+        120.0,
+        33.0
+      ],
+      "bezel_od_mm": 17.5,
+      "bezel_protrusion_Y_mm": 3.0,
+      "socket_bore_dia_mm": 6.5
+    },
+    "confidence": "HIGH (+-1.0 mm; cross-checked across IMG_0355, IMG_0356, Photo 2/3/4, Flash, LiDAR)"
+  },
+  "two_tier_neck_and_c_arm": {
+    "summary": "Two-tier white cast stand: (1) narrow full-height rear vertical spine + tapered slanted upper C-arm (~37 mm wide) extending all the way down to the rear of the base, and (2) wider lower neck housing (~59 mm wide) wrapping the front and sides of the lower spine with a flat horizontal top ledge at Z=155 mm holding the vertical black Z-stop thumbscrew.",
+    "narrow_spine_and_c_arm": {
+      "width_X_base_mm": 38.0,
+      "width_X_elbow_mm": 36.0,
+      "width_X_carm_front_mm": 35.0,
+      "nominal_width_X_mm": 37.0,
+      "X_range_mm": [
+        -18.5,
+        18.5
+      ],
+      "edge_fillet_radius_mm": 2.0,
+      "side_profile_YZ_vertices_mm": {
+        "N1_lower_front_bot": [
+          62.0,
+          52.5
+        ],
+        "N2_spine_rear_bot": [
+          116.5,
+          52.5
+        ],
+        "N3_spine_rear_mid": [
+          116.0,
+          155.0
+        ],
+        "N4_rear_elbow": [
+          115.5,
+          197.0
+        ],
+        "N5_carm_top_dome": [
+          28.5,
+          239.0
+        ],
+        "N6_carm_bot_dome": [
+          25.5,
+          226.5
+        ],
+        "N7_inner_elbow": [
+          77.0,
+          186.5
+        ],
+        "N8_spine_front_step": [
+          77.0,
+          155.0
+        ],
+        "N9_ledge_front_top": [
+          62.5,
+          155.0
+        ],
+        "N10_ledge_rear_step": [
+          107.0,
+          155.0
+        ]
+      },
+      "narrow_spine_polygon_YZ_mm": [
+        [
+          77.0,
+          52.5
+        ],
+        [
+          116.5,
+          52.5
+        ],
+        [
+          115.5,
+          197.0
+        ],
+        [
+          28.5,
+          239.0
+        ],
+        [
+          25.5,
+          226.5
+        ],
+        [
+          77.0,
+          186.5
+        ]
+      ],
+      "c_arm_top_slope_deg": 25.8,
+      "c_arm_bottom_slope_deg": 37.9,
+      "c_arm_perp_thickness_at_dome_mm": 12.5,
+      "c_arm_perp_thickness_at_elbow_mm": 25.5,
+      "rear_elbow_fillet_radius_mm": 3.0,
+      "inner_elbow_fillet_radius_mm": 3.0
+    },
+    "wider_lower_neck_housing": {
+      "description": "Wider casting wrapping front & sides of lower spine, stopping ~8-9 mm forward of spine rear face; holds coaxial focus shaft and provides flat U-shaped horizontal top ledge at Z=155 mm.",
+      "width_X_mm": 59.0,
+      "X_range_mm": [
+        -29.5,
+        29.5
+      ],
+      "Y_range_mm": [
+        62.0,
+        108.0
+      ],
+      "depth_Y_mm": 46.0,
+      "Z_range_mm": [
+        52.5,
+        155.0
+      ],
+      "height_Z_mm": 102.5,
+      "top_flat_ledge_Z_mm": 155.0,
+      "rear_step_inset_from_spine_mm": 8.5,
+      "front_step_protrusion_in_front_of_spine_mm": 15.0,
+      "edge_fillet_radius_mm": 2.0
+    },
+    "z_stop_thumbscrew": {
+      "location": "Mounted vertically at X=0 on front flat top ledge of lower neck housing, right in front of narrow spine",
+      "center_XY_mm": [
+        0.0,
+        70.0
+      ],
+      "ledge_Z_mm": 155.0,
+      "stem_dia_mm": 4.0,
+      "stem_height_mm": 4.0,
+      "knurled_head_dia_mm": 7.5,
+      "knurled_head_height_mm": 12.5,
+      "top_Z_mm": 171.5
+    },
+    "black_z_carrier_column": {
+      "description": "Black anodized dovetail focusing slide block + stage support arm mounted on front face of lower neck housing",
+      "X_range_mm": [
+        -24.0,
+        24.0
+      ],
+      "width_X_mm": 48.0,
+      "Y_range_mm": [
+        36.0,
+        62.0
+      ],
+      "Z_range_mm": [
+        64.0,
+        148.0
+      ],
+      "stage_support_arm_Y_range_mm": [
+        18.0,
+        38.0
+      ],
+      "stage_support_arm_Z_range_mm": [
+        118.0,
+        138.0
+      ],
+      "left_condenser_focus_knob": {
+        "side": "-X (Viewer's Left)",
+        "axis_YZ_mm": [
+          24.0,
+          100.0
+        ],
+        "X_range_mm": [
+          -44.0,
+          -24.0
+        ],
+        "dia_mm": 17.0,
+        "length_mm": 20.0
+      },
+      "right_chrome_tension_screw": {
+        "side": "+X (Viewer's Right)",
+        "center_XYZ_mm": [
+          26.0,
+          44.0,
+          98.0
+        ],
+        "head_dia_mm": 8.5,
+        "protrusion_mm": 3.0
+      }
+    },
+    "confidence": "HIGH (+-1.5 mm; cross-checked across IMG_0355, Photo 1/2/3/4, LiDAR)"
+  },
+  "focus_knobs": {
+    "summary": "Symmetric left & right coaxial coarse/fine focus knobs protruding from lower neck side walls (X=+-29.5 mm) out to X=+-69.0 mm (138.0 mm tip-to-tip).",
+    "axis_Y_mm": 90.5,
+    "axis_Z_mm": 98.0,
+    "inner_collar_start_X_mm": 29.5,
+    "tip_to_tip_width_X_mm": 138.0,
+    "half_tip_X_mm": 69.0,
+    "protrusion_per_side_mm": 39.5,
+    "coarse_knob": {
+      "ground_truth_max_dia_mm": 46.3,
+      "inner_base_dia_mm": 46.3,
+      "outer_shoulder_dia_mm": 45.0,
+      "taper_half_angle_deg": 2.3,
+      "X_span_from_neck_mm": [
+        29.5,
+        46.5
+      ],
+      "drum_length_mm": 17.0,
+      "flute_count": 12,
+      "shoulder_bevel_length_mm": 3.5,
+      "shoulder_X_span_mm": [
+        46.5,
+        50.0
+      ]
+    },
+    "graduated_tension_collar": {
+      "dia_mm": 34.5,
+      "X_span_mm": [
+        50.0,
+        53.5
+      ],
+      "thickness_mm": 3.5,
+      "note": "Black ring with white 0-200 fine focus graduation ticks"
+    },
+    "fine_knob": {
+      "base_dia_mm": 24.5,
+      "tip_dia_mm": 22.5,
+      "taper_half_angle_deg": 3.7,
+      "X_span_mm": [
+        53.5,
+        69.0
+      ],
+      "length_mm": 15.5,
+      "tip_chamfer_mm": 1.5,
+      "axial_rib_count": 18
+    },
+    "confidence": "VERY HIGH (+-0.5 mm; Mitutoyo caliper 46.30 mm GT + IMG_0360 + Flash + Photo 4 + IMG_0355)"
+  },
+  "stage_and_substage": {
+    "summary": "Black anodized double-layer mechanical XY stage (122.0 x 116.0 mm) with 3-bay ribbed underside casting (22.91 mm pockets), coaxial tapered drop-down XY knobs on +X right, top silver spring slide clip & rear X-rail, 5-rib illuminator bellows, and Abbe condenser with iris lever.",
+    "stage_plate": {
+      "width_X_mm": 122.0,
+      "X_range_mm": [
+        -61.0,
+        61.0
+      ],
+      "depth_Y_mm": 116.0,
+      "depth_ground_truth_mm": 115.95,
+      "Y_range_mm": [
+        -61.5,
+        54.5
+      ],
+      "top_Z_mm": 150.0,
+      "bottom_skirt_Z_mm": 133.0,
+      "overall_edge_thickness_mm": 17.0,
+      "top_web_thickness_mm": 5.0,
+      "center_aperture_dia_mm": 34.0,
+      "center_aperture_XY_mm": [
+        0.0,
+        0.0
+      ]
+    },
+    "underside_right_rib_box": {
+      "description": "3-bay open-bottom ribbed casting on underside right (+X) side of stage, verified by Mitutoyo caliper in IMG_0357 & IMG_0358",
+      "X_range_mm": [
+        28.0,
+        61.0
+      ],
+      "box_total_width_X_mm": 33.0,
+      "internal_pocket_width_X_mm": 22.91,
+      "outer_right_wall_thick_mm": 5.3,
+      "inner_left_wall_thick_mm": 4.8,
+      "pocket_depth_Z_mm": 12.0,
+      "Z_range_mm": [
+        133.0,
+        145.0
+      ],
+      "bays_Y_layout_mm": {
+        "front_rim_wall_Y": [
+          -61.5,
+          -53.2
+        ],
+        "bay1_front_pocket_Y": [
+          -53.2,
+          -26.7
+        ],
+        "cross_rib_1_Y": [
+          -26.7,
+          -21.7
+        ],
+        "bay2_mid_pocket_Y": [
+          -21.7,
+          7.8
+        ],
+        "cross_rib_2_Y": [
+          7.8,
+          13.3
+        ],
+        "bay3_rear_xy_shaft_Y": [
+          13.3,
+          47.3
+        ],
+        "rear_rim_wall_Y": [
+          47.3,
+          54.5
+        ]
+      }
+    },
+    "underside_left_and_center_carriage": {
+      "left_perimeter_wall_X_mm": [
+        -61.0,
+        -54.0
+      ],
+      "inner_y_carriage_plate_X_mm": [
+        -54.0,
+        28.0
+      ],
+      "inner_y_carriage_plate_Y_mm": [
+        -47.5,
+        40.5
+      ],
+      "inner_y_carriage_Z_mm": [
+        136.5,
+        145.0
+      ]
+    },
+    "top_x_rail_and_slide_clip": {
+      "rear_x_rail_X_mm": [
+        -61.0,
+        61.0
+      ],
+      "rear_x_rail_Y_mm": [
+        43.5,
+        54.5
+      ],
+      "rear_x_rail_Z_mm": [
+        150.0,
+        155.5
+      ],
+      "exposed_right_x_rack_end_cap": {
+        "X_range_mm": [
+          61.0,
+          76.5
+        ],
+        "Y_center_mm": 46.5,
+        "Z_range_mm": [
+          140.5,
+          151.5
+        ],
+        "note": "Exposed toothed rack + black end cap protruding off rear-right of stage"
+      },
+      "silver_slide_holder_plate": {
+        "Z_range_mm": [
+          149.5,
+          152.5
+        ],
+        "rear_bar_X_mm": [
+          -48.0,
+          35.0
+        ],
+        "rear_bar_Y_mm": [
+          22.0,
+          44.0
+        ],
+        "thumbscrews_XY_mm": [
+          [
+            -34.0,
+            33.0
+          ],
+          [
+            24.0,
+            33.0
+          ]
+        ],
+        "thumbscrew_dia_mm": 9.0,
+        "thumbscrew_height_mm": 9.5,
+        "left_pivot_boss_XY_mm": [
+          -48.0,
+          -4.0
+        ],
+        "left_pivot_boss_dia_mm": 18.0,
+        "left_pivot_boss_height_mm": 7.0,
+        "curved_spring_finger_tip_XY_mm": [
+          6.0,
+          -38.0
+        ],
+        "release_lever_tip_XY_mm": [
+          -67.0,
+          -14.0
+        ]
+      }
+    },
+    "coaxial_drop_down_xy_knobs": {
+      "side": "+X (Viewer's Right)",
+      "axis_X_mm": 45.5,
+      "axis_Y_mm": 24.5,
+      "bearing_bushing": {
+        "Z_range_mm": [
+          126.5,
+          136.5
+        ],
+        "dia_mm": 17.5,
+        "pinion_gap_Z_mm": [
+          124.0,
+          126.5
+        ]
+      },
+      "upper_y_knob": {
+        "Z_range_mm": [
+          89.0,
+          124.0
+        ],
+        "length_mm": 35.0,
+        "top_dia_mm": 24.5,
+        "bottom_dia_mm": 20.2,
+        "taper_half_angle_deg": 3.5,
+        "axial_flute_count": 14
+      },
+      "lower_x_knob": {
+        "Z_range_mm": [
+          62.0,
+          89.0
+        ],
+        "length_mm": 27.0,
+        "top_dia_mm": 16.5,
+        "bottom_dia_mm": 13.8,
+        "taper_half_angle_deg": 2.9,
+        "bottom_fillet_radius_mm": 2.0,
+        "axial_flute_count": 14,
+        "clearance_above_base_wing_mm": 12.0
+      }
+    },
+    "illuminator_bellows": {
+      "axis_XY_mm": [
+        0.0,
+        0.0
+      ],
+      "Z_range_mm": [
+        52.5,
+        97.5
+      ],
+      "height_mm": 45.0,
+      "rib_count": 5,
+      "crest_od_mm": 55.0,
+      "valley_od_mm": 45.0,
+      "collector_lens_top_Z_mm": 96.5,
+      "collector_lens_dia_mm": 38.0
+    },
+    "abbe_condenser": {
+      "axis_XY_mm": [
+        0.0,
+        0.0
+      ],
+      "Z_range_mm": [
+        105.0,
+        136.0
+      ],
+      "air_gap_above_bellows_mm": 7.5,
+      "lower_iris_ring_Z_mm": [
+        105.0,
+        114.0
+      ],
+      "lower_iris_ring_od_mm": 46.0,
+      "mid_carrier_flange_Z_mm": [
+        114.0,
+        124.0
+      ],
+      "mid_carrier_flange_od_mm": 51.0,
+      "upper_lens_barrel_Z_mm": [
+        124.0,
+        136.0
+      ],
+      "upper_lens_barrel_od_mm": 38.0,
+      "iris_lever_tip_XYZ_mm": [
+        -28.0,
+        -24.0,
+        110.0
+      ]
+    },
+    "confidence": "VERY HIGH (+-1.0 mm; caliper GTs 115.95 mm & 22.91 mm + IMG_0355/356/357/358 + Flash + Photo 4)"
+  },
+  "nosepiece_dome_turret_and_objectives": {
+    "summary": "True white spherical nosepiece dome (R=30.5 mm) clipped flat on top under black swivel ring, with a 22.5 deg forward-tilted 4-position revolving turret carrying 4x/10x/40x/100x objectives spaced 90 deg apart.",
+    "spherical_dome": {
+      "center_XYZ_mm": [
+        0.0,
+        2.0,
+        236.5
+      ],
+      "radius_mm": 30.5,
+      "diameter_mm": 61.0,
+      "top_flat_clip_Z_mm": 246.5,
+      "bottom_collar_Z_mm": 212.0,
+      "bottom_collar_dia_mm": 42.0
+    },
+    "black_head_swivel_collar": {
+      "center_XY_mm": [
+        0.0,
+        2.0
+      ],
+      "Z_range_mm": [
+        246.5,
+        252.5
+      ],
+      "height_mm": 6.0,
+      "od_mm": 62.5
+    },
+    "revolving_turret": {
+      "tilt_angle_deg": 22.5,
+      "tilt_direction": "Turret normal points DOWN and FORWARD (-Y): n_t = (0, -sin(22.5), -cos(22.5))",
+      "center_XYZ_mm": [
+        0.0,
+        -8.5,
+        204.5
+      ],
+      "upper_black_stationary_ring_od_mm": 58.0,
+      "upper_black_ring_thickness_mm": 6.0,
+      "silver_knurled_disk_od_mm": 69.0,
+      "silver_knurled_disk_thickness_mm": 10.5
+    },
+    "objectives_4_positions": {
+      "kinematic_law": "4 objectives arranged at 90 deg azimuths around tilted turret axis n_t, each splayed outward by half-cone angle 22.5 deg from n_t so the rear active objective hangs dead vertical (0 deg) along Y=0, front objective sits at 45 deg, and left/right objectives project 22.5 deg in Y-Z and 24.2 deg in X-Z.",
+      "active_vertical_40x": {
+        "magnification_label": "40/0.65 160/0.17 (blue ring)",
+        "axis_direction": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "angle_from_vertical_deg": 0.0,
+        "mount_base_XYZ_mm": [
+          0.0,
+          0.0,
+          200.0
+        ],
+        "tip_Z_mm": 154.5,
+        "length_mm": 45.5,
+        "chrome_knurl_collar_od_mm": 21.5,
+        "black_barrel_od_mm": 20.5,
+        "nose_cone_tip_od_mm": 11.0,
+        "working_clearance_above_stage_mm": 5.0
+      },
+      "front_splayed_4x": {
+        "magnification_label": "4/0.10 160/- (red ring)",
+        "azimuth_deg": 180.0,
+        "angle_from_vertical_deg": 45.0,
+        "axis_direction": [
+          0.0,
+          -0.7071,
+          -0.7071
+        ],
+        "mount_base_XYZ_mm": [
+          0.0,
+          -25.5,
+          208.5
+        ],
+        "length_mm": 32.5,
+        "barrel_od_mm": 20.5,
+        "nose_tip_od_mm": 14.0
+      },
+      "right_splayed_10x": {
+        "magnification_label": "10/0.25 160/0.17 (yellow ring)",
+        "azimuth_deg": 90.0,
+        "angle_from_vertical_deg": 31.4,
+        "axis_direction": [
+          0.3827,
+          -0.3536,
+          -0.8536
+        ],
+        "projected_YZ_angle_deg": 22.5,
+        "projected_XZ_angle_deg": 24.2,
+        "mount_base_XYZ_mm": [
+          16.5,
+          -13.0,
+          204.5
+        ],
+        "length_mm": 38.0,
+        "barrel_od_mm": 20.5,
+        "nose_tip_od_mm": 12.5
+      },
+      "left_splayed_100x_oil": {
+        "magnification_label": "100/1.25 oil 160/0.17 (white ring)",
+        "azimuth_deg": 270.0,
+        "angle_from_vertical_deg": 31.4,
+        "axis_direction": [
+          -0.3827,
+          -0.3536,
+          -0.8536
+        ],
+        "projected_YZ_angle_deg": 22.5,
+        "projected_XZ_angle_deg": 24.2,
+        "mount_base_XYZ_mm": [
+          -16.5,
+          -13.0,
+          204.5
+        ],
+        "length_mm": 47.0,
+        "barrel_od_mm": 20.5,
+        "nose_tip_od_mm": 10.5
+      }
+    },
+    "confidence": "HIGH (+-1.5 mm, +-1.5 deg; verified across IMG_0355, IMG_0356, Photo 1/2/3/4)"
+  },
+  "trinocular_head_camera_and_binocular": {
+    "summary": "Rounded white cast trinocular prism housing (76 mm wide) with arched rear dome, conical white camera neck, 4-stage stepped black vertical camera tube reaching Z_max=389 mm, and 30.5 deg inclined dual-lobe black Seidentopf binocular head with central IPD dial and flared eyecups.",
+    "white_trinocular_head": {
+      "bottom_width_X_mm": 76.0,
+      "X_range_bottom_mm": [
+        -38.0,
+        38.0
+      ],
+      "upper_shoulder_width_X_mm": 62.0,
+      "side_wall_draft_and_arch_fillet_R_mm": 14.0,
+      "bottom_Z_mm": 252.5,
+      "top_front_ridge_Z_mm": 295.0,
+      "Y_bottom_front_mm": -50.5,
+      "Y_bottom_rear_mm": 42.5,
+      "overall_depth_Y_mm": 93.0,
+      "front_binocular_mount_face_tilt_from_vertical_deg": 30.5,
+      "rear_curved_dome_radius_mm": 28.0,
+      "side_profile_YZ_polygon_mm": [
+        [
+          -50.5,
+          252.5
+        ],
+        [
+          42.5,
+          252.5
+        ],
+        [
+          43.0,
+          265.0
+        ],
+        [
+          36.0,
+          276.0
+        ],
+        [
+          24.0,
+          284.0
+        ],
+        [
+          15.0,
+          289.0
+        ],
+        [
+          -14.0,
+          291.5
+        ],
+        [
+          -26.5,
+          295.0
+        ]
+      ]
+    },
+    "conical_white_camera_neck": {
+      "axis_XY_mm": [
+        0.0,
+        0.0
+      ],
+      "Z_range_mm": [
+        289.5,
+        310.5
+      ],
+      "height_mm": 21.0,
+      "bottom_dia_mm": 31.0,
+      "top_dia_mm": 24.0,
+      "taper_half_angle_deg": 9.5
+    },
+    "stepped_black_camera_tube": {
+      "axis_XY_mm": [
+        0.0,
+        0.0
+      ],
+      "total_Z_range_mm": [
+        310.5,
+        389.0
+      ],
+      "total_microscope_height_Z_max_mm": 389.0,
+      "stages": [
+        {
+          "name": "lower_smooth_sleeve",
+          "Z_range_mm": [
+            310.5,
+            321.0
+          ],
+          "dia_bot_mm": 22.0,
+          "dia_top_mm": 22.0
+        },
+        {
+          "name": "mid_diopter_barrel",
+          "Z_range_mm": [
+            321.0,
+            338.5
+          ],
+          "dia_bot_mm": 28.5,
+          "dia_top_mm": 29.5
+        },
+        {
+          "name": "knurled_focus_ring",
+          "Z_range_mm": [
+            338.5,
+            349.5
+          ],
+          "dia_bot_mm": 33.0,
+          "dia_top_mm": 33.0
+        },
+        {
+          "name": "upper_tapered_usb_cap",
+          "Z_range_mm": [
+            349.5,
+            389.0
+          ],
+          "dia_bot_mm": 25.0,
+          "dia_top_mm": 19.0
+        }
+      ],
+      "note": "LiDAR Z_max was 398-402 mm (includes top USB cable strain-relief bend and ~2% LiDAR vertical scale drift); true machined camera tube top is Z = 389.0 +- 2.0 mm."
+    },
+    "binocular_head_30deg": {
+      "inclination_angle_above_horizontal_deg": 30.5,
+      "axis_unit_vector_YZ": [
+        -0.8616,
+        0.5075
+      ],
+      "note": "True Seidentopf inclination is 30.5 deg (standard 30 deg head; verified across IMG_0355 front face 31.7 deg, top edge 31.7 deg, bot edge 33.1 deg in opt-frame / 29.6-31.0 deg in base-frame, and LiDAR 30.2 deg).",
+      "dual_lobe_prism_housing": {
+        "total_width_X_mm": 115.0,
+        "single_lobe_width_X_mm": 56.0,
+        "lobe_center_X_mm": [
+          -31.0,
+          31.0
+        ],
+        "prism_body_perp_height_mm": 38.5,
+        "prism_body_length_along_axis_mm": 47.0,
+        "mount_base_center_YZ_mm": [
+          -40.0,
+          263.5
+        ],
+        "front_shoulder_center_YZ_mm": [
+          -80.5,
+          287.3
+        ],
+        "outer_rounding_radius_mm": 14.0
+      },
+      "central_ipd_dial": {
+        "center_XYZ_mm": [
+          0.0,
+          -90.0,
+          294.5
+        ],
+        "dia_mm": 31.0,
+        "thickness_mm": 8.0,
+        "scale_markings": "55 - 75 mm (set at ~66 mm in IMG_0356)"
+      },
+      "eyepiece_tubes_and_eyecups": {
+        "ipd_adjustable_range_mm": [
+          55.0,
+          75.0
+        ],
+        "ipd_as_photographed_mm": 66.0,
+        "eyepiece_center_X_mm": [
+          -33.0,
+          33.0
+        ],
+        "tube_base_YZ_mm": [
+          -80.5,
+          287.3
+        ],
+        "tube_od_mm": 27.5,
+        "diopter_collar_od_mm": 30.5,
+        "eyecup_flared_rim_od_mm": 33.5,
+        "eyecup_inner_bore_mm": 22.0,
+        "eyepiece_length_along_axis_mm": 51.5,
+        "eyepiece_rim_center_YZ_mm": [
+          -124.9,
+          313.4
+        ],
+        "eyepiece_max_Z_mm": 327.8,
+        "eyepiece_min_Y_mm": -133.4
+      }
+    },
+    "confidence": "HIGH (+-1.5 mm, +-1.0 deg; verified across IMG_0355, IMG_0356, Photo 1/2/3/4, LiDAR)"
+  }
+}

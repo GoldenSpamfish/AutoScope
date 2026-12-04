@@ -1,0 +1,1144 @@
+{
+  "author": "stage-builder",
+  "concept": "Pass 3 Associative 4-Part XY System (Zero-Fix Projected-Edge Sketches + Bay 1/2 Keys + Bolt-On ServoY + Portal ServoX)",
+  "parts": {
+    "P2_XY_OpenDeck_Carrier": {
+      "bbox": {
+        "max": [
+          93.50000000000004,
+          54.50000000000002,
+          143.3
+        ],
+        "min": [
+          28.0,
+          -67.2,
+          124.19999999999989
+        ]
+      },
+      "closed": true
+    },
+    "P2_XY_FrontRight_Saddle": {
+      "bbox": {
+        "max": [
+          74.50000000000003,
+          12.000000000000128,
+          155.00000000000006
+        ],
+        "min": [
+          27.999999999999947,
+          -67.2,
+          133.49999999999991
+        ]
+      },
+      "closed": true
+    },
+    "P2_XY_ServoY_Mount": {
+      "bbox": {
+        "max": [
+          74.5,
+          4.200000000000003,
+          124.2
+        ],
+        "min": [
+          27.999999999999993,
+          -67.2,
+          106.09999999999987
+        ]
+      },
+      "closed": true
+    },
+    "P2_XY_ServoX_Wing": {
+      "bbox": {
+        "max": [
+          93.50000000000006,
+          54.50000000000004,
+          124.2000000000001
+        ],
+        "min": [
+          62.999999999999936,
+          -25.000000000000036,
+          66.49999999999987
+        ]
+      },
+      "closed": true
+    }
+  },
+  "bench_subassemblies": {
+    "SubAsm_XY_ServoY": {
+      "parts": [
+        "P2_XY_ServoY_Mount",
+        "XL430_W250_T",
+        "P2_XY_UpperY_Pinion"
+      ],
+      "install_dir": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    "SubAsm_XY_ServoX": {
+      "parts": [
+        "P2_XY_ServoX_Wing",
+        "XL430_W250_T (2)",
+        "P2_XY_LowerX_Pinion"
+      ],
+      "install_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "servos": {
+    "XL430_XY_Y": [
+      1.0,
+      0.0,
+      0.0,
+      45.5,
+      0.0,
+      1.0,
+      0.0,
+      -7.5,
+      0.0,
+      0.0,
+      1.0,
+      89.0
+    ],
+    "XL430_XY_X": [
+      -1.0,
+      0.0,
+      0.0,
+      77.5,
+      0.0,
+      1.0,
+      0.0,
+      24.5,
+      0.0,
+      0.0,
+      -1.0,
+      92.5
+    ]
+  },
+  "envelope_mm": {
+    "X_max": 93.5,
+    "Y_min": -67.2,
+    "Y_max": 54.5,
+    "Z_min": 66.5,
+    "Z_carrier_bot": 124.2,
+    "clamp_seam_mm": 2.2,
+    "bay_keys_z_range": [
+      132.8,
+      143.3
+    ],
+    "matched_outer_corner_r_mm": 3.0
+  },
+  "fasteners": [
+    {
+      "name": "XY_Clamp_M3_FrontL",
+      "origin_xyz": [
+        34.0,
+        -61.0,
+        155.0
+      ],
+      "head_xyz": [
+        34.0,
+        -61.0,
+        150.5
+      ],
+      "tap_xyz": [
+        34.0,
+        -61.0,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 30.0,
+      "start_offset_mm": 0.5,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_XY_FrontRight_Saddle",
+        "P2_XY_OpenDeck_Carrier"
+      ],
+      "ignore_bodies": [
+        "P2_XY_FrontRight_Saddle",
+        "P2_XY_OpenDeck_Carrier"
+      ]
+    },
+    {
+      "name": "XY_Clamp_M3_FrontR",
+      "origin_xyz": [
+        54.0,
+        -61.0,
+        155.0
+      ],
+      "head_xyz": [
+        54.0,
+        -61.0,
+        150.5
+      ],
+      "tap_xyz": [
+        54.0,
+        -61.0,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 30.0,
+      "start_offset_mm": 0.5,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_XY_FrontRight_Saddle",
+        "P2_XY_OpenDeck_Carrier"
+      ],
+      "ignore_bodies": [
+        "P2_XY_FrontRight_Saddle",
+        "P2_XY_OpenDeck_Carrier"
+      ]
+    },
+    {
+      "name": "XY_Clamp_M3_RightF",
+      "origin_xyz": [
+        66.6,
+        -48.5,
+        155.0
+      ],
+      "head_xyz": [
+        66.6,
+        -48.5,
+        150.5
+      ],
+      "tap_xyz": [
+        66.6,
+        -48.5,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 30.0,
+      "start_offset_mm": 0.5,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_XY_FrontRight_Saddle",
+        "P2_XY_OpenDeck_Carrier"
+      ],
+      "ignore_bodies": [
+        "P2_XY_FrontRight_Saddle",
+        "P2_XY_OpenDeck_Carrier"
+      ]
+    },
+    {
+      "name": "XY_Clamp_M3_RightR",
+      "origin_xyz": [
+        66.6,
+        -4.0,
+        155.0
+      ],
+      "head_xyz": [
+        66.6,
+        -4.0,
+        150.5
+      ],
+      "tap_xyz": [
+        66.6,
+        -4.0,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 30.0,
+      "start_offset_mm": 0.5,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_XY_FrontRight_Saddle",
+        "P2_XY_OpenDeck_Carrier"
+      ],
+      "ignore_bodies": [
+        "P2_XY_FrontRight_Saddle",
+        "P2_XY_OpenDeck_Carrier"
+      ]
+    },
+    {
+      "name": "XY_ServoY_M3_FrontL",
+      "origin_xyz": [
+        34.0,
+        -52.0,
+        106.1
+      ],
+      "head_xyz": [
+        34.0,
+        -52.0,
+        110.8
+      ],
+      "tap_xyz": [
+        34.0,
+        -52.0,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 20.0,
+      "start_offset_mm": 0.5,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_XY_ServoY_Mount",
+        "P2_XY_OpenDeck_Carrier"
+      ],
+      "ignore_bodies": [
+        "P2_XY_ServoY_Mount",
+        "P2_XY_OpenDeck_Carrier"
+      ]
+    },
+    {
+      "name": "XY_ServoY_M3_FrontR",
+      "origin_xyz": [
+        54.0,
+        -52.0,
+        106.1
+      ],
+      "head_xyz": [
+        54.0,
+        -52.0,
+        110.8
+      ],
+      "tap_xyz": [
+        54.0,
+        -52.0,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 20.0,
+      "start_offset_mm": 0.5,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_XY_ServoY_Mount",
+        "P2_XY_OpenDeck_Carrier"
+      ],
+      "ignore_bodies": [
+        "P2_XY_ServoY_Mount",
+        "P2_XY_OpenDeck_Carrier"
+      ]
+    },
+    {
+      "name": "XY_ServoY_M3_SideR",
+      "origin_xyz": [
+        69.2,
+        -31.5,
+        106.1
+      ],
+      "head_xyz": [
+        69.2,
+        -31.5,
+        110.8
+      ],
+      "tap_xyz": [
+        69.2,
+        -31.5,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 20.0,
+      "start_offset_mm": 0.5,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_XY_ServoY_Mount",
+        "P2_XY_OpenDeck_Carrier"
+      ],
+      "ignore_bodies": [
+        "P2_XY_ServoY_Mount",
+        "P2_XY_OpenDeck_Carrier"
+      ]
+    },
+    {
+      "name": "XY_Wing_M3_RearL",
+      "origin_xyz": [
+        71.5,
+        49.3,
+        132.85
+      ],
+      "head_xyz": [
+        71.5,
+        49.3,
+        129.4
+      ],
+      "tap_xyz": [
+        71.5,
+        49.3,
+        118.2
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 20.0,
+      "start_offset_mm": 0.5,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_XY_OpenDeck_Carrier",
+        "P2_XY_ServoX_Wing"
+      ],
+      "ignore_bodies": [
+        "P2_XY_OpenDeck_Carrier",
+        "P2_XY_ServoX_Wing"
+      ]
+    },
+    {
+      "name": "XY_Wing_M3_RearR",
+      "origin_xyz": [
+        86.5,
+        49.3,
+        132.85
+      ],
+      "head_xyz": [
+        86.5,
+        49.3,
+        129.4
+      ],
+      "tap_xyz": [
+        86.5,
+        49.3,
+        118.2
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 20.0,
+      "start_offset_mm": 0.5,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_XY_OpenDeck_Carrier",
+        "P2_XY_ServoX_Wing"
+      ],
+      "ignore_bodies": [
+        "P2_XY_OpenDeck_Carrier",
+        "P2_XY_ServoX_Wing"
+      ]
+    },
+    {
+      "name": "XY_Wing_M3_Front",
+      "origin_xyz": [
+        85.5,
+        -18.5,
+        132.85
+      ],
+      "head_xyz": [
+        85.5,
+        -18.5,
+        129.4
+      ],
+      "tap_xyz": [
+        85.5,
+        -18.5,
+        118.2
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 20.0,
+      "start_offset_mm": 0.5,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_XY_OpenDeck_Carrier",
+        "P2_XY_ServoX_Wing"
+      ],
+      "ignore_bodies": [
+        "P2_XY_OpenDeck_Carrier",
+        "P2_XY_ServoX_Wing"
+      ]
+    },
+    {
+      "name": "ServoY_M25_1",
+      "origin_xyz": [
+        34.5,
+        -39.5,
+        109.7
+      ],
+      "head_xyz": [
+        34.5,
+        -39.5,
+        109.7
+      ],
+      "tap_xyz": [
+        34.5,
+        -39.5,
+        102.0
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 10.0,
+      "start_offset_mm": 0.4,
+      "driver_reach_mm": 40.0,
+      "stage": "bench_subassembly",
+      "pins_parts": [
+        "P2_XY_ServoY_Mount",
+        "XL430_W250_T"
+      ],
+      "ignore_bodies": [
+        "XL430_W250_T"
+      ]
+    },
+    {
+      "name": "ServoY_M25_2",
+      "origin_xyz": [
+        56.5,
+        -39.5,
+        109.7
+      ],
+      "head_xyz": [
+        56.5,
+        -39.5,
+        109.7
+      ],
+      "tap_xyz": [
+        56.5,
+        -39.5,
+        102.0
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 10.0,
+      "start_offset_mm": 0.4,
+      "driver_reach_mm": 40.0,
+      "stage": "bench_subassembly",
+      "pins_parts": [
+        "P2_XY_ServoY_Mount",
+        "XL430_W250_T"
+      ],
+      "ignore_bodies": [
+        "XL430_W250_T"
+      ]
+    },
+    {
+      "name": "ServoY_M25_3",
+      "origin_xyz": [
+        34.5,
+        0.5,
+        109.7
+      ],
+      "head_xyz": [
+        34.5,
+        0.5,
+        109.7
+      ],
+      "tap_xyz": [
+        34.5,
+        0.5,
+        102.0
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 10.0,
+      "start_offset_mm": 0.4,
+      "driver_reach_mm": 40.0,
+      "stage": "bench_subassembly",
+      "pins_parts": [
+        "P2_XY_ServoY_Mount",
+        "XL430_W250_T"
+      ],
+      "ignore_bodies": [
+        "XL430_W250_T"
+      ]
+    },
+    {
+      "name": "ServoY_M25_4",
+      "origin_xyz": [
+        56.5,
+        0.5,
+        109.7
+      ],
+      "head_xyz": [
+        56.5,
+        0.5,
+        109.7
+      ],
+      "tap_xyz": [
+        56.5,
+        0.5,
+        102.0
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 10.0,
+      "start_offset_mm": 0.4,
+      "driver_reach_mm": 40.0,
+      "stage": "bench_subassembly",
+      "pins_parts": [
+        "P2_XY_ServoY_Mount",
+        "XL430_W250_T"
+      ],
+      "ignore_bodies": [
+        "XL430_W250_T"
+      ]
+    },
+    {
+      "name": "ServoX_M25_1",
+      "origin_xyz": [
+        66.5,
+        -7.5,
+        71.8
+      ],
+      "head_xyz": [
+        66.5,
+        -7.5,
+        71.8
+      ],
+      "tap_xyz": [
+        66.5,
+        -7.5,
+        79.5
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 10.0,
+      "start_offset_mm": 0.4,
+      "driver_reach_mm": 40.0,
+      "stage": "bench_subassembly",
+      "pins_parts": [
+        "P2_XY_ServoX_Wing",
+        "XL430_W250_T (2)"
+      ],
+      "ignore_bodies": [
+        "XL430_W250_T (2)"
+      ]
+    },
+    {
+      "name": "ServoX_M25_2",
+      "origin_xyz": [
+        88.5,
+        -7.5,
+        71.8
+      ],
+      "head_xyz": [
+        88.5,
+        -7.5,
+        71.8
+      ],
+      "tap_xyz": [
+        88.5,
+        -7.5,
+        79.5
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 10.0,
+      "start_offset_mm": 0.4,
+      "driver_reach_mm": 40.0,
+      "stage": "bench_subassembly",
+      "pins_parts": [
+        "P2_XY_ServoX_Wing",
+        "XL430_W250_T (2)"
+      ],
+      "ignore_bodies": [
+        "XL430_W250_T (2)"
+      ]
+    },
+    {
+      "name": "ServoX_M25_3",
+      "origin_xyz": [
+        66.5,
+        32.5,
+        71.8
+      ],
+      "head_xyz": [
+        66.5,
+        32.5,
+        71.8
+      ],
+      "tap_xyz": [
+        66.5,
+        32.5,
+        79.5
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 10.0,
+      "start_offset_mm": 0.4,
+      "driver_reach_mm": 40.0,
+      "stage": "bench_subassembly",
+      "pins_parts": [
+        "P2_XY_ServoX_Wing",
+        "XL430_W250_T (2)"
+      ],
+      "ignore_bodies": [
+        "XL430_W250_T (2)"
+      ]
+    },
+    {
+      "name": "ServoX_M25_4",
+      "origin_xyz": [
+        88.5,
+        32.5,
+        71.8
+      ],
+      "head_xyz": [
+        88.5,
+        32.5,
+        71.8
+      ],
+      "tap_xyz": [
+        88.5,
+        32.5,
+        79.5
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 10.0,
+      "start_offset_mm": 0.4,
+      "driver_reach_mm": 40.0,
+      "stage": "bench_subassembly",
+      "pins_parts": [
+        "P2_XY_ServoX_Wing",
+        "XL430_W250_T (2)"
+      ],
+      "ignore_bodies": [
+        "XL430_W250_T (2)"
+      ]
+    }
+  ],
+  "fea_bolts": [
+    {
+      "name": "XY_Clamp_M3_FrontL",
+      "head_body": "P2_XY_FrontRight_Saddle",
+      "tap_body": "P2_XY_OpenDeck_Carrier",
+      "head_xyz": [
+        34.0,
+        -61.0,
+        150.5
+      ],
+      "tap_xyz": [
+        34.0,
+        -61.0,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "preload_N": 150.0
+    },
+    {
+      "name": "XY_Clamp_M3_FrontR",
+      "head_body": "P2_XY_FrontRight_Saddle",
+      "tap_body": "P2_XY_OpenDeck_Carrier",
+      "head_xyz": [
+        54.0,
+        -61.0,
+        150.5
+      ],
+      "tap_xyz": [
+        54.0,
+        -61.0,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "preload_N": 150.0
+    },
+    {
+      "name": "XY_Clamp_M3_RightF",
+      "head_body": "P2_XY_FrontRight_Saddle",
+      "tap_body": "P2_XY_OpenDeck_Carrier",
+      "head_xyz": [
+        66.6,
+        -48.5,
+        150.5
+      ],
+      "tap_xyz": [
+        66.6,
+        -48.5,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "preload_N": 150.0
+    },
+    {
+      "name": "XY_Clamp_M3_RightR",
+      "head_body": "P2_XY_FrontRight_Saddle",
+      "tap_body": "P2_XY_OpenDeck_Carrier",
+      "head_xyz": [
+        66.6,
+        -4.0,
+        150.5
+      ],
+      "tap_xyz": [
+        66.6,
+        -4.0,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "preload_N": 150.0
+    },
+    {
+      "name": "XY_ServoY_M3_FrontL",
+      "head_body": "P2_XY_ServoY_Mount",
+      "tap_body": "P2_XY_OpenDeck_Carrier",
+      "head_xyz": [
+        34.0,
+        -52.0,
+        110.8
+      ],
+      "tap_xyz": [
+        34.0,
+        -52.0,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "preload_N": 150.0
+    },
+    {
+      "name": "XY_ServoY_M3_FrontR",
+      "head_body": "P2_XY_ServoY_Mount",
+      "tap_body": "P2_XY_OpenDeck_Carrier",
+      "head_xyz": [
+        54.0,
+        -52.0,
+        110.8
+      ],
+      "tap_xyz": [
+        54.0,
+        -52.0,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "preload_N": 150.0
+    },
+    {
+      "name": "XY_ServoY_M3_SideR",
+      "head_body": "P2_XY_ServoY_Mount",
+      "tap_body": "P2_XY_OpenDeck_Carrier",
+      "head_xyz": [
+        69.2,
+        -31.5,
+        110.8
+      ],
+      "tap_xyz": [
+        69.2,
+        -31.5,
+        127.7
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "preload_N": 150.0
+    },
+    {
+      "name": "XY_Wing_M3_RearL",
+      "head_body": "P2_XY_OpenDeck_Carrier",
+      "tap_body": "P2_XY_ServoX_Wing",
+      "head_xyz": [
+        71.5,
+        49.3,
+        129.4
+      ],
+      "tap_xyz": [
+        71.5,
+        49.3,
+        118.2
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "preload_N": 150.0
+    },
+    {
+      "name": "XY_Wing_M3_RearR",
+      "head_body": "P2_XY_OpenDeck_Carrier",
+      "tap_body": "P2_XY_ServoX_Wing",
+      "head_xyz": [
+        86.5,
+        49.3,
+        129.4
+      ],
+      "tap_xyz": [
+        86.5,
+        49.3,
+        118.2
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "preload_N": 150.0
+    },
+    {
+      "name": "XY_Wing_M3_Front",
+      "head_body": "P2_XY_OpenDeck_Carrier",
+      "tap_body": "P2_XY_ServoX_Wing",
+      "head_xyz": [
+        85.5,
+        -18.5,
+        129.4
+      ],
+      "tap_xyz": [
+        85.5,
+        -18.5,
+        118.2
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "preload_N": 150.0
+    }
+  ],
+  "fea_servos": [
+    {
+      "name": "Servo_Y",
+      "body": "P2_XY_ServoY_Mount",
+      "horn_xyz": [
+        45.5,
+        -7.5,
+        113.2
+      ],
+      "knob_xyz": [
+        45.5,
+        24.5,
+        113.2
+      ],
+      "shaft_axis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "r_pitch_mm": 16.0,
+      "pressure_angle_deg": 20.0,
+      "mount_holes_xyz": [
+        [
+          34.5,
+          -39.5,
+          108.0
+        ],
+        [
+          56.5,
+          -39.5,
+          108.0
+        ],
+        [
+          34.5,
+          0.5,
+          108.0
+        ],
+        [
+          56.5,
+          0.5,
+          108.0
+        ]
+      ],
+      "patch_radius_mm": 4.0
+    },
+    {
+      "name": "Servo_X",
+      "body": "P2_XY_ServoX_Wing",
+      "horn_xyz": [
+        77.5,
+        24.5,
+        68.3
+      ],
+      "knob_xyz": [
+        45.5,
+        24.5,
+        68.3
+      ],
+      "shaft_axis": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "r_pitch_mm": 16.0,
+      "pressure_angle_deg": 20.0,
+      "mount_holes_xyz": [
+        [
+          66.5,
+          -7.5,
+          73.6
+        ],
+        [
+          88.5,
+          -7.5,
+          73.6
+        ],
+        [
+          66.5,
+          32.5,
+          73.6
+        ],
+        [
+          88.5,
+          32.5,
+          73.6
+        ]
+      ],
+      "patch_radius_mm": 4.0
+    }
+  ],
+  "slew_audit": {
+    "nominal_with_gears": 0
+  },
+  "dfm_summary": {
+    "overall_status": "PASS",
+    "parts": {
+      "P2_XY_OpenDeck_Carrier": {
+        "CRITICAL": 0,
+        "FAIL": 0,
+        "WARN": 0
+      },
+      "P2_XY_FrontRight_Saddle": {
+        "CRITICAL": 0,
+        "FAIL": 0,
+        "WARN": 0
+      },
+      "P2_XY_ServoY_Mount": {
+        "CRITICAL": 0,
+        "FAIL": 0,
+        "WARN": 0
+      },
+      "P2_XY_ServoX_Wing": {
+        "CRITICAL": 0,
+        "FAIL": 0,
+        "WARN": 0
+      }
+    },
+    "assembly_mating_issues": 0
+  },
+  "gate6_smoke": {
+    "base_stage_width_after_mm": 124.0,
+    "base_stage_thickness_after_mm": 19.0,
+    "carrier_baykey_zmax_delta_mm": -2.0,
+    "saddle_xmax_delta_mm": 1.0,
+    "saddle_zmin_delta_mm": -2.0,
+    "servoy_xmax_delta_mm": 1.0,
+    "collisions": 0
+  },
+  "sketch_hygiene": {
+    "total_sketches": 37,
+    "total_fixed_bad": 0,
+    "total_origin_dims": 0,
+    "total_visible_dims": 179,
+    "total_proj_links": 103,
+    "passed": true,
+    "dof_nonzero_count": 0
+  }
+}

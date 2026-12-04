@@ -1,0 +1,419 @@
+{
+  "name": "Pass 2 Concept 2 \u2014 Focus Open L-Plate + 360\u00b0 Collar + Herringbone Gears",
+  "mod_bodies": [
+    "P2_Focus_OpenLPlate_Left",
+    "P2_Focus_Collar_Right",
+    "Coarse_Focus_Knobs",
+    "P2_Focus_Pinion",
+    "XL430_W250_T (3)"
+  ],
+  "printed_bodies": [
+    "P2_Focus_OpenLPlate_Left",
+    "P2_Focus_Collar_Right",
+    "Coarse_Focus_Knobs",
+    "P2_Focus_Pinion"
+  ],
+  "slew": {
+    "stage_x_bodies": [],
+    "stage_x_travels": [],
+    "stage_yz_bodies": [],
+    "stage_yz_corners": [
+      [
+        -15.0,
+        -7.0
+      ],
+      [
+        -15.0,
+        4.5
+      ],
+      [
+        15.0,
+        -7.0
+      ],
+      [
+        15.0,
+        4.5
+      ]
+    ],
+    "rotating_gears": [
+      {
+        "name": "Focus_Herringbone_36T",
+        "body": "Coarse_Focus_Knobs",
+        "origin": [
+          -70.8,
+          90.5,
+          98.0
+        ],
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "clamped_knob": "Fine_Focus_Knobs",
+        "coupled_pinion": {
+          "body": "P2_Focus_Pinion",
+          "origin": [
+            -70.8,
+            90.5,
+            135.5
+          ],
+          "axis": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "ratio": -1.5
+        }
+      }
+    ]
+  },
+  "fasteners": [
+    {
+      "name": "focus_collar_front",
+      "origin_xyz": [
+        24.5,
+        73.3,
+        178.0
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 35.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_Focus_Collar_Right",
+        "P2_Focus_OpenLPlate_Left"
+      ]
+    },
+    {
+      "name": "focus_collar_rear_low",
+      "origin_xyz": [
+        24.5,
+        119.85,
+        162.0
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 35.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_Focus_Collar_Right",
+        "P2_Focus_OpenLPlate_Left"
+      ]
+    },
+    {
+      "name": "focus_collar_rear_high",
+      "origin_xyz": [
+        24.5,
+        119.85,
+        176.5
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 35.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_Focus_Collar_Right",
+        "P2_Focus_OpenLPlate_Left"
+      ]
+    },
+    {
+      "name": "focus_servo_low_front",
+      "origin_xyz": [
+        -66.5,
+        79.5,
+        127.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_W250_T (3)"
+      ],
+      "installed_after": [
+        "P2_Focus_Pinion"
+      ]
+    },
+    {
+      "name": "focus_servo_low_rear",
+      "origin_xyz": [
+        -66.5,
+        101.5,
+        127.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_W250_T (3)"
+      ],
+      "installed_after": [
+        "P2_Focus_Pinion"
+      ]
+    },
+    {
+      "name": "focus_servo_high_front",
+      "origin_xyz": [
+        -66.5,
+        79.5,
+        167.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_W250_T (3)"
+      ],
+      "installed_after": [
+        "P2_Focus_Pinion"
+      ]
+    },
+    {
+      "name": "focus_servo_high_rear",
+      "origin_xyz": [
+        -66.5,
+        101.5,
+        167.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 4.5,
+      "shaft_dia": 2.5,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "bench",
+      "pins_parts": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_W250_T (3)"
+      ],
+      "installed_after": [
+        "P2_Focus_Pinion"
+      ]
+    },
+    {
+      "name": "P2_FKG_Pinch_M3",
+      "origin_xyz": [
+        -56.0,
+        83.0,
+        81.5
+      ],
+      "axis_dir": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "head_dia": 5.5,
+      "shaft_dia": 3.0,
+      "shaft_len": 16.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "Coarse_Focus_Knobs"
+      ]
+    },
+    {
+      "name": "P2_FP_M2_Rear",
+      "origin_xyz": [
+        -74.8,
+        98.5,
+        135.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 3.8,
+      "shaft_dia": 3.0,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_Focus_Pinion",
+        "XL430_W250_T (3)"
+      ]
+    },
+    {
+      "name": "P2_FP_M2_Front",
+      "origin_xyz": [
+        -74.8,
+        82.5,
+        135.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 3.8,
+      "shaft_dia": 3.0,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_Focus_Pinion",
+        "XL430_W250_T (3)"
+      ]
+    },
+    {
+      "name": "P2_FP_M2_Top",
+      "origin_xyz": [
+        -74.8,
+        90.5,
+        143.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 3.8,
+      "shaft_dia": 3.0,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_Focus_Pinion",
+        "XL430_W250_T (3)"
+      ]
+    },
+    {
+      "name": "P2_FP_M2_Bot",
+      "origin_xyz": [
+        -74.8,
+        90.5,
+        127.5
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "head_dia": 3.8,
+      "shaft_dia": 3.0,
+      "shaft_len": 8.0,
+      "driver_reach_mm": 40.0,
+      "stage": "on_microscope",
+      "pins_parts": [
+        "P2_Focus_Pinion",
+        "XL430_W250_T (3)"
+      ]
+    }
+  ],
+  "assembly_paths": [
+    {
+      "name": "Install_Focus_OpenLPlate_SubAsm",
+      "bodies": [
+        "P2_Focus_OpenLPlate_Left",
+        "XL430_W250_T (3)"
+      ],
+      "vector": [
+        -1,
+        0,
+        0
+      ],
+      "distance_mm": 55.0,
+      "steps": 7,
+      "ignore_bodies": [
+        "Coarse_Focus_Knobs",
+        "P2_Focus_Pinion"
+      ]
+    },
+    {
+      "name": "Install_Focus_Collar_Right",
+      "bodies": [
+        "P2_Focus_Collar_Right"
+      ],
+      "vector": [
+        1,
+        0,
+        0
+      ],
+      "distance_mm": 50.0,
+      "steps": 6
+    },
+    {
+      "name": "Install_Focus_KnobGear",
+      "bodies": [
+        "Coarse_Focus_Knobs"
+      ],
+      "vector": [
+        -1,
+        0,
+        0
+      ],
+      "distance_mm": 40.0,
+      "steps": 6,
+      "ignore_bodies": [
+        "P2_Focus_Pinion"
+      ]
+    },
+    {
+      "name": "Install_Focus_Pinion",
+      "bodies": [
+        "P2_Focus_Pinion"
+      ],
+      "vector": [
+        0,
+        0,
+        1
+      ],
+      "distance_mm": 55.0,
+      "steps": 6
+    }
+  ],
+  "ratio_swaps": [
+    {
+      "name": "Focus_Herringbone_30_30",
+      "sc_file": "c:\\Code\\Microscope\\cad\\parts\\02_focus_herringbone_gears.sc",
+      "params": {
+        "focus_motor_teeth": "30",
+        "focus_knob_teeth": "30"
+      }
+    }
+  ]
+}

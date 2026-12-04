@@ -1,0 +1,166 @@
+{
+  "name": "Pass 2 Concept 2 Focus (Open Vertical L-Plate + 360\u00b0 Spine Collar)",
+  "deformable_bodies": [
+    "P2_Focus_OpenLPlate_Left",
+    "P2_Focus_Collar_Right"
+  ],
+  "rigid_bodies": [
+    "Microscope_Frame"
+  ],
+  "bolts": [
+    {
+      "name": "focus_collar_front",
+      "head_body": "P2_Focus_Collar_Right",
+      "tap_body": "P2_Focus_OpenLPlate_Left",
+      "head_xyz": [
+        24.5,
+        73.3,
+        178.0
+      ],
+      "tap_xyz": [
+        -13.5,
+        73.3,
+        178.0
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "preload_N": 150.0,
+      "bolt_dia_mm": 3.0,
+      "patch_radius_mm": 4.2
+    },
+    {
+      "name": "focus_collar_rear_low",
+      "head_body": "P2_Focus_Collar_Right",
+      "tap_body": "P2_Focus_OpenLPlate_Left",
+      "head_xyz": [
+        24.5,
+        119.85,
+        162.0
+      ],
+      "tap_xyz": [
+        -13.5,
+        119.85,
+        162.0
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "preload_N": 150.0,
+      "bolt_dia_mm": 3.0,
+      "patch_radius_mm": 4.2
+    },
+    {
+      "name": "focus_collar_rear_high",
+      "head_body": "P2_Focus_Collar_Right",
+      "tap_body": "P2_Focus_OpenLPlate_Left",
+      "head_xyz": [
+        24.5,
+        119.85,
+        176.5
+      ],
+      "tap_xyz": [
+        -13.5,
+        119.85,
+        176.5
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "preload_N": 150.0,
+      "bolt_dia_mm": 3.0,
+      "patch_radius_mm": 4.2
+    }
+  ],
+  "servos": [
+    {
+      "name": "Focus_Servo",
+      "body": "P2_Focus_OpenLPlate_Left",
+      "horn_xyz": [
+        -70.8,
+        90.5,
+        135.5
+      ],
+      "knob_xyz": [
+        -70.8,
+        90.5,
+        98.0
+      ],
+      "shaft_axis": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "r_pitch_mm": 15.0,
+      "pressure_angle_deg": 20.0,
+      "mount_holes_xyz": [
+        [
+          -64.7,
+          79.5,
+          127.5
+        ],
+        [
+          -64.7,
+          101.5,
+          127.5
+        ],
+        [
+          -64.7,
+          79.5,
+          167.5
+        ],
+        [
+          -64.7,
+          101.5,
+          167.5
+        ]
+      ],
+      "patch_radius_mm": 4.0
+    }
+  ],
+  "bump_loads": [
+    {
+      "name": "Lateral_Bump_10N",
+      "body": "P2_Focus_OpenLPlate_Left",
+      "xyz": [
+        -64.0,
+        90.5,
+        126.0
+      ],
+      "force_N": [
+        -5.0,
+        -7.0,
+        -5.099
+      ],
+      "patch_radius_mm": 7.0
+    }
+  ],
+  "views": {
+    "iso1": {
+      "azim": -138.0,
+      "elev": 22.0,
+      "label": "Front-Left Iso (Open L-Plate & Flange)"
+    },
+    "iso2": {
+      "azim": 38.0,
+      "elev": 26.0,
+      "label": "Rear-Right Iso (360\u00b0 Spine Collar)"
+    },
+    "defl": {
+      "azim": -170.0,
+      "elev": 12.0,
+      "label": "Front-Oblique Deformed View"
+    },
+    "contact": {
+      "azim": 45.0,
+      "elev": 28.0,
+      "label": "Spine Collar Contact (Stick/Slip/Lift-Off)"
+    }
+  }
+}

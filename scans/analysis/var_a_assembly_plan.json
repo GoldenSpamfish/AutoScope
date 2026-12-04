@@ -1,0 +1,1266 @@
+{
+  "assembleable": false,
+  "elapsed_s": 27.96,
+  "stationary_count": 18,
+  "movable_part_count": 13,
+  "bench_subassembly_count": 2,
+  "fastener_count": 33,
+  "total_steps": 22,
+  "bench_subassemblies": {
+    "SubAsm_VarA_Focus_Bracket_Left": {
+      "anchor": "VarA_Focus_Bracket_Left",
+      "parts": [
+        "VarA_Focus_Bracket_Left",
+        "XL430_W250_T (3)"
+      ],
+      "fastener_count": 4,
+      "assembleable": false,
+      "steps": [
+        {
+          "kind": "fasteners",
+          "scope": "bench:SubAsm_VarA_Focus_Bracket_Left",
+          "fastener_names": [
+            "Servo_M25_BotFront",
+            "Servo_M25_BotRear",
+            "Servo_M25_TopFront",
+            "Servo_M25_TopRear"
+          ],
+          "pins_parts": [
+            "VarA_Focus_Bracket_Left",
+            "XL430_W250_T (3)"
+          ],
+          "axis_dir": [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          "driver_reach_mm": 40.0,
+          "label": "Insert 4x M2.5x6 SHCS (-X) -> VarA_Focus_Bracket_Left, XL430_W250_T (3)",
+          "short_label": "4x M2.5x6 (-X)",
+          "present_after_install": [
+            "VarA_Focus_Bracket_Left",
+            "XL430_W250_T (3)"
+          ],
+          "bench_anchor": "VarA_Focus_Bracket_Left",
+          "bench_all_parts": [
+            "VarA_Focus_Bracket_Left",
+            "XL430_W250_T (3)"
+          ]
+        }
+      ],
+      "trapped": [
+        {
+          "kind": "part",
+          "scope": "bench:SubAsm_VarA_Focus_Bracket_Left",
+          "name": "XL430_W250_T (3)",
+          "bodies": [
+            "XL430_W250_T (3)"
+          ],
+          "enclosing_bodies": [
+            "VarA_Focus_Bracket_Left"
+          ],
+          "reason": "No collision-free straight or L-path escape (SHIP-IN-A-BOTTLE TRAP)",
+          "direction_diagnostics": [
+            {
+              "dir": "+X",
+              "clear_mm": 0.88,
+              "blocked_by": "VarA_Focus_Bracket_Left",
+              "moving_body": "XL430_W250_T (3)",
+              "collision_xyz": [
+                -26.22,
+                82.63,
+                161.37
+              ]
+            },
+            {
+              "dir": "-X",
+              "clear_mm": 0.06,
+              "blocked_by": "VarA_Focus_Bracket_Left",
+              "moving_body": "XL430_W250_T (3)",
+              "collision_xyz": [
+                -62.78,
+                82.11,
+                158.57
+              ]
+            },
+            {
+              "dir": "+Y",
+              "clear_mm": 1.82,
+              "blocked_by": "VarA_Focus_Bracket_Left",
+              "moving_body": "XL430_W250_T (3)",
+              "collision_xyz": [
+                -62.96,
+                102.77,
+                132.78
+              ]
+            },
+            {
+              "dir": "-Y",
+              "clear_mm": 1.51,
+              "blocked_by": "VarA_Focus_Bracket_Left",
+              "moving_body": "XL430_W250_T (3)",
+              "collision_xyz": [
+                -50.33,
+                73.78,
+                145.37
+              ]
+            },
+            {
+              "dir": "+Z",
+              "clear_mm": 2.26,
+              "blocked_by": "VarA_Focus_Bracket_Left",
+              "moving_body": "XL430_W250_T (3)",
+              "collision_xyz": [
+                -61.3,
+                86.98,
+                173.09
+              ]
+            },
+            {
+              "dir": "-Z",
+              "clear_mm": 3.81,
+              "blocked_by": "VarA_Focus_Bracket_Left",
+              "moving_body": "XL430_W250_T (3)",
+              "collision_xyz": [
+                -62.61,
+                87.32,
+                121.72
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "SubAsm_VarA_XY_Carrier": {
+      "anchor": "VarA_XY_Carrier",
+      "parts": [
+        "VarA_XY_Carrier",
+        "VarA_XY_Pinion_X",
+        "VarA_XY_Pinion_Y",
+        "XL430_W250_T",
+        "XL430_W250_T (2)"
+      ],
+      "fastener_count": 16,
+      "assembleable": false,
+      "steps": [
+        {
+          "kind": "part",
+          "scope": "bench:SubAsm_VarA_XY_Carrier",
+          "unit": "XL430_W250_T",
+          "bodies": [
+            "XL430_W250_T"
+          ],
+          "escape_segments": [
+            [
+              [
+                0.0,
+                0.0,
+                -1.0
+              ],
+              55.1
+            ]
+          ],
+          "prep_state": "bench",
+          "prep_label": "Workbench fixture",
+          "motion_desc": "+Z 55.1 mm",
+          "label": "Install XL430_W250_T (+Z 55.1 mm)",
+          "short_label": "XL430_W250_T (+Z 55.1 mm)",
+          "installed_before": [
+            "VarA_XY_Carrier",
+            "XL430_W250_T (2)"
+          ],
+          "bench_anchor": "VarA_XY_Carrier",
+          "bench_all_parts": [
+            "VarA_XY_Carrier",
+            "VarA_XY_Pinion_X",
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ]
+        },
+        {
+          "kind": "fasteners",
+          "scope": "bench:SubAsm_VarA_XY_Carrier",
+          "fastener_names": [
+            "ServoY_M25_FL",
+            "ServoY_M25_FR",
+            "ServoY_M25_RL",
+            "ServoY_M25_RR"
+          ],
+          "pins_parts": [
+            "VarA_XY_Carrier",
+            "XL430_W250_T"
+          ],
+          "axis_dir": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "driver_reach_mm": 40.0,
+          "label": "Insert 4x M2.5x6 SHCS (+Z) -> VarA_XY_Carrier, XL430_W250_T",
+          "short_label": "4x M2.5x6 (+Z)",
+          "present_after_install": [
+            "VarA_XY_Carrier",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ],
+          "bench_anchor": "VarA_XY_Carrier",
+          "bench_all_parts": [
+            "VarA_XY_Carrier",
+            "VarA_XY_Pinion_X",
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ]
+        },
+        {
+          "kind": "part",
+          "scope": "bench:SubAsm_VarA_XY_Carrier",
+          "unit": "VarA_XY_Pinion_Y",
+          "bodies": [
+            "VarA_XY_Pinion_Y"
+          ],
+          "escape_segments": [
+            [
+              [
+                -1.0,
+                0.0,
+                0.0
+              ],
+              46.94
+            ]
+          ],
+          "prep_state": "bench",
+          "prep_label": "Workbench fixture",
+          "motion_desc": "+X 46.9 mm",
+          "label": "Install VarA_XY_Pinion_Y (+X 46.9 mm)",
+          "short_label": "VarA_XY_Pinion_Y (+X 46.9 mm)",
+          "installed_before": [
+            "VarA_XY_Carrier",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ],
+          "bench_anchor": "VarA_XY_Carrier",
+          "bench_all_parts": [
+            "VarA_XY_Carrier",
+            "VarA_XY_Pinion_X",
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ]
+        },
+        {
+          "kind": "fasteners",
+          "scope": "bench:SubAsm_VarA_XY_Carrier",
+          "fastener_names": [
+            "ServoX_M25_FL",
+            "ServoX_M25_FR",
+            "ServoX_M25_RL",
+            "ServoX_M25_RR"
+          ],
+          "pins_parts": [
+            "VarA_XY_Carrier",
+            "XL430_W250_T (2)"
+          ],
+          "axis_dir": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "driver_reach_mm": 40.0,
+          "label": "Insert 4x M2.5x6 SHCS (-Z) -> VarA_XY_Carrier, XL430_W250_T (2)",
+          "short_label": "4x M2.5x6 (-Z)",
+          "present_after_install": [
+            "VarA_XY_Carrier",
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ],
+          "bench_anchor": "VarA_XY_Carrier",
+          "bench_all_parts": [
+            "VarA_XY_Carrier",
+            "VarA_XY_Pinion_X",
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ]
+        },
+        {
+          "kind": "part",
+          "scope": "bench:SubAsm_VarA_XY_Carrier",
+          "unit": "VarA_XY_Pinion_X",
+          "bodies": [
+            "VarA_XY_Pinion_X"
+          ],
+          "escape_segments": [
+            [
+              [
+                0.0,
+                0.0,
+                -1.0
+              ],
+              28.0
+            ]
+          ],
+          "prep_state": "bench",
+          "prep_label": "Workbench fixture",
+          "motion_desc": "+Z 28.0 mm",
+          "label": "Install VarA_XY_Pinion_X (+Z 28.0 mm)",
+          "short_label": "VarA_XY_Pinion_X (+Z 28.0 mm)",
+          "installed_before": [
+            "VarA_XY_Carrier",
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ],
+          "bench_anchor": "VarA_XY_Carrier",
+          "bench_all_parts": [
+            "VarA_XY_Carrier",
+            "VarA_XY_Pinion_X",
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ]
+        },
+        {
+          "kind": "fasteners",
+          "scope": "bench:SubAsm_VarA_XY_Carrier",
+          "fastener_names": [
+            "PinionX_M2_F",
+            "PinionX_M2_R",
+            "PinionX_M2_L",
+            "PinionX_M2_Rt"
+          ],
+          "pins_parts": [
+            "VarA_XY_Pinion_X",
+            "XL430_W250_T (2)"
+          ],
+          "axis_dir": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "driver_reach_mm": 40.0,
+          "label": "Insert 4x M2x8 SHCS (-Z) -> VarA_XY_Pinion_X, XL430_W250_T (2)",
+          "short_label": "4x M2x8 (-Z)",
+          "present_after_install": [
+            "VarA_XY_Carrier",
+            "VarA_XY_Pinion_X",
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ],
+          "bench_anchor": "VarA_XY_Carrier",
+          "bench_all_parts": [
+            "VarA_XY_Carrier",
+            "VarA_XY_Pinion_X",
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ]
+        },
+        {
+          "kind": "fasteners",
+          "scope": "bench:SubAsm_VarA_XY_Carrier",
+          "fastener_names": [
+            "PinionY_M2_F",
+            "PinionY_M2_R",
+            "PinionY_M2_L",
+            "PinionY_M2_Rt"
+          ],
+          "pins_parts": [
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T"
+          ],
+          "axis_dir": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "driver_reach_mm": 40.0,
+          "label": "Insert 4x M2x8 SHCS (+Z) -> VarA_XY_Pinion_Y, XL430_W250_T",
+          "short_label": "4x M2x8 (+Z)",
+          "present_after_install": [
+            "VarA_XY_Carrier",
+            "VarA_XY_Pinion_X",
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ],
+          "bench_anchor": "VarA_XY_Carrier",
+          "bench_all_parts": [
+            "VarA_XY_Carrier",
+            "VarA_XY_Pinion_X",
+            "VarA_XY_Pinion_Y",
+            "XL430_W250_T",
+            "XL430_W250_T (2)"
+          ]
+        }
+      ],
+      "trapped": [
+        {
+          "kind": "part",
+          "scope": "bench:SubAsm_VarA_XY_Carrier",
+          "name": "XL430_W250_T (2)",
+          "bodies": [
+            "XL430_W250_T (2)"
+          ],
+          "enclosing_bodies": [
+            "VarA_XY_Carrier"
+          ],
+          "reason": "No collision-free straight or L-path escape (SHIP-IN-A-BOTTLE TRAP)",
+          "direction_diagnostics": [
+            {
+              "dir": "+X",
+              "clear_mm": 1.04,
+              "blocked_by": "VarA_XY_Carrier",
+              "moving_body": "XL430_W250_T (2)",
+              "collision_xyz": [
+                93.03,
+                -6.05,
+                83.99
+              ]
+            },
+            {
+              "dir": "-X",
+              "clear_mm": 1.66,
+              "blocked_by": "VarA_XY_Carrier",
+              "moving_body": "XL430_W250_T (2)",
+              "collision_xyz": [
+                65.8,
+                19.85,
+                75.18
+              ]
+            },
+            {
+              "dir": "+Y",
+              "clear_mm": 1.44,
+              "blocked_by": "VarA_XY_Carrier",
+              "moving_body": "XL430_W250_T (2)",
+              "collision_xyz": [
+                83.92,
+                33.93,
+                75.27
+              ]
+            },
+            {
+              "dir": "-Y",
+              "clear_mm": 1.21,
+              "blocked_by": "VarA_XY_Carrier",
+              "moving_body": "XL430_W250_T (2)",
+              "collision_xyz": [
+                67.38,
+                -12.03,
+                98.82
+              ]
+            },
+            {
+              "dir": "+Z",
+              "clear_mm": 6.75,
+              "blocked_by": "VarA_XY_Carrier",
+              "moving_body": "XL430_W250_T (2)",
+              "collision_xyz": [
+                74.7,
+                27.06,
+                119.74
+              ]
+            },
+            {
+              "dir": "-Z",
+              "clear_mm": 0.04,
+              "blocked_by": "VarA_XY_Carrier",
+              "moving_body": "XL430_W250_T (2)",
+              "collision_xyz": [
+                85.24,
+                -4.79,
+                74.12
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "steps": [
+    {
+      "kind": "fasteners",
+      "scope": "bench:SubAsm_VarA_Focus_Bracket_Left",
+      "fastener_names": [
+        "Servo_M25_BotFront",
+        "Servo_M25_BotRear",
+        "Servo_M25_TopFront",
+        "Servo_M25_TopRear"
+      ],
+      "pins_parts": [
+        "VarA_Focus_Bracket_Left",
+        "XL430_W250_T (3)"
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "driver_reach_mm": 40.0,
+      "label": "Insert 4x M2.5x6 SHCS (-X) -> VarA_Focus_Bracket_Left, XL430_W250_T (3)",
+      "short_label": "4x M2.5x6 (-X)",
+      "bench_anchor": "VarA_Focus_Bracket_Left",
+      "bench_all_parts": [
+        "VarA_Focus_Bracket_Left",
+        "XL430_W250_T (3)"
+      ],
+      "step_num": 1,
+      "phase": "BENCH"
+    },
+    {
+      "kind": "part",
+      "scope": "bench:SubAsm_VarA_XY_Carrier",
+      "unit": "XL430_W250_T",
+      "bodies": [
+        "XL430_W250_T"
+      ],
+      "escape_segments": [
+        [
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          55.1
+        ]
+      ],
+      "prep_state": "bench",
+      "prep_label": "Workbench fixture",
+      "motion_desc": "+Z 55.1 mm",
+      "label": "Install XL430_W250_T (+Z 55.1 mm)",
+      "short_label": "XL430_W250_T (+Z 55.1 mm)",
+      "bench_anchor": "VarA_XY_Carrier",
+      "bench_all_parts": [
+        "VarA_XY_Carrier",
+        "VarA_XY_Pinion_X",
+        "VarA_XY_Pinion_Y",
+        "XL430_W250_T",
+        "XL430_W250_T (2)"
+      ],
+      "step_num": 2,
+      "phase": "BENCH"
+    },
+    {
+      "kind": "fasteners",
+      "scope": "bench:SubAsm_VarA_XY_Carrier",
+      "fastener_names": [
+        "ServoY_M25_FL",
+        "ServoY_M25_FR",
+        "ServoY_M25_RL",
+        "ServoY_M25_RR"
+      ],
+      "pins_parts": [
+        "VarA_XY_Carrier",
+        "XL430_W250_T"
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "driver_reach_mm": 40.0,
+      "label": "Insert 4x M2.5x6 SHCS (+Z) -> VarA_XY_Carrier, XL430_W250_T",
+      "short_label": "4x M2.5x6 (+Z)",
+      "bench_anchor": "VarA_XY_Carrier",
+      "bench_all_parts": [
+        "VarA_XY_Carrier",
+        "VarA_XY_Pinion_X",
+        "VarA_XY_Pinion_Y",
+        "XL430_W250_T",
+        "XL430_W250_T (2)"
+      ],
+      "step_num": 3,
+      "phase": "BENCH"
+    },
+    {
+      "kind": "part",
+      "scope": "bench:SubAsm_VarA_XY_Carrier",
+      "unit": "VarA_XY_Pinion_Y",
+      "bodies": [
+        "VarA_XY_Pinion_Y"
+      ],
+      "escape_segments": [
+        [
+          [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          46.94
+        ]
+      ],
+      "prep_state": "bench",
+      "prep_label": "Workbench fixture",
+      "motion_desc": "+X 46.9 mm",
+      "label": "Install VarA_XY_Pinion_Y (+X 46.9 mm)",
+      "short_label": "VarA_XY_Pinion_Y (+X 46.9 mm)",
+      "bench_anchor": "VarA_XY_Carrier",
+      "bench_all_parts": [
+        "VarA_XY_Carrier",
+        "VarA_XY_Pinion_X",
+        "VarA_XY_Pinion_Y",
+        "XL430_W250_T",
+        "XL430_W250_T (2)"
+      ],
+      "step_num": 4,
+      "phase": "BENCH"
+    },
+    {
+      "kind": "fasteners",
+      "scope": "bench:SubAsm_VarA_XY_Carrier",
+      "fastener_names": [
+        "ServoX_M25_FL",
+        "ServoX_M25_FR",
+        "ServoX_M25_RL",
+        "ServoX_M25_RR"
+      ],
+      "pins_parts": [
+        "VarA_XY_Carrier",
+        "XL430_W250_T (2)"
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "driver_reach_mm": 40.0,
+      "label": "Insert 4x M2.5x6 SHCS (-Z) -> VarA_XY_Carrier, XL430_W250_T (2)",
+      "short_label": "4x M2.5x6 (-Z)",
+      "bench_anchor": "VarA_XY_Carrier",
+      "bench_all_parts": [
+        "VarA_XY_Carrier",
+        "VarA_XY_Pinion_X",
+        "VarA_XY_Pinion_Y",
+        "XL430_W250_T",
+        "XL430_W250_T (2)"
+      ],
+      "step_num": 5,
+      "phase": "BENCH"
+    },
+    {
+      "kind": "part",
+      "scope": "bench:SubAsm_VarA_XY_Carrier",
+      "unit": "VarA_XY_Pinion_X",
+      "bodies": [
+        "VarA_XY_Pinion_X"
+      ],
+      "escape_segments": [
+        [
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          28.0
+        ]
+      ],
+      "prep_state": "bench",
+      "prep_label": "Workbench fixture",
+      "motion_desc": "+Z 28.0 mm",
+      "label": "Install VarA_XY_Pinion_X (+Z 28.0 mm)",
+      "short_label": "VarA_XY_Pinion_X (+Z 28.0 mm)",
+      "bench_anchor": "VarA_XY_Carrier",
+      "bench_all_parts": [
+        "VarA_XY_Carrier",
+        "VarA_XY_Pinion_X",
+        "VarA_XY_Pinion_Y",
+        "XL430_W250_T",
+        "XL430_W250_T (2)"
+      ],
+      "step_num": 6,
+      "phase": "BENCH"
+    },
+    {
+      "kind": "fasteners",
+      "scope": "bench:SubAsm_VarA_XY_Carrier",
+      "fastener_names": [
+        "PinionX_M2_F",
+        "PinionX_M2_R",
+        "PinionX_M2_L",
+        "PinionX_M2_Rt"
+      ],
+      "pins_parts": [
+        "VarA_XY_Pinion_X",
+        "XL430_W250_T (2)"
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "driver_reach_mm": 40.0,
+      "label": "Insert 4x M2x8 SHCS (-Z) -> VarA_XY_Pinion_X, XL430_W250_T (2)",
+      "short_label": "4x M2x8 (-Z)",
+      "bench_anchor": "VarA_XY_Carrier",
+      "bench_all_parts": [
+        "VarA_XY_Carrier",
+        "VarA_XY_Pinion_X",
+        "VarA_XY_Pinion_Y",
+        "XL430_W250_T",
+        "XL430_W250_T (2)"
+      ],
+      "step_num": 7,
+      "phase": "BENCH"
+    },
+    {
+      "kind": "fasteners",
+      "scope": "bench:SubAsm_VarA_XY_Carrier",
+      "fastener_names": [
+        "PinionY_M2_F",
+        "PinionY_M2_R",
+        "PinionY_M2_L",
+        "PinionY_M2_Rt"
+      ],
+      "pins_parts": [
+        "VarA_XY_Pinion_Y",
+        "XL430_W250_T"
+      ],
+      "axis_dir": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "driver_reach_mm": 40.0,
+      "label": "Insert 4x M2x8 SHCS (+Z) -> VarA_XY_Pinion_Y, XL430_W250_T",
+      "short_label": "4x M2x8 (+Z)",
+      "bench_anchor": "VarA_XY_Carrier",
+      "bench_all_parts": [
+        "VarA_XY_Carrier",
+        "VarA_XY_Pinion_X",
+        "VarA_XY_Pinion_Y",
+        "XL430_W250_T",
+        "XL430_W250_T (2)"
+      ],
+      "step_num": 8,
+      "phase": "BENCH"
+    },
+    {
+      "kind": "part",
+      "scope": "on_microscope",
+      "unit": "VarA_XY_UpperY_Gear",
+      "bodies": [
+        "VarA_XY_UpperY_Gear"
+      ],
+      "escape_segments": [
+        [
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          61.89
+        ],
+        [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          55.0
+        ]
+      ],
+      "prep_state": "stage_z_top",
+      "prep_label": "Raise stage to top of Z focus travel (dZ = +4.5 mm)",
+      "motion_desc": "-X 55.0 mm -> +Z 61.9 mm",
+      "label": "Install VarA_XY_UpperY_Gear (-X 55.0 mm -> +Z 61.9 mm)",
+      "short_label": "VarA_XY_UpperY_Gear (-X 55.0 mm -> +Z 61.9 mm)",
+      "step_num": 9,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "part",
+      "scope": "on_microscope",
+      "unit": "VarA_XY_LowerX_Gear",
+      "bodies": [
+        "VarA_XY_LowerX_Gear"
+      ],
+      "escape_segments": [
+        [
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          15.11
+        ],
+        [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          55.0
+        ]
+      ],
+      "prep_state": "stage_z_top",
+      "prep_label": "Raise stage to top of Z focus travel (dZ = +4.5 mm)",
+      "motion_desc": "-X 55.0 mm -> +Z 15.1 mm",
+      "label": "Install VarA_XY_LowerX_Gear (-X 55.0 mm -> +Z 15.1 mm)",
+      "short_label": "VarA_XY_LowerX_Gear (-X 55.0 mm -> +Z 15.1 mm)",
+      "step_num": 10,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "part",
+      "scope": "on_microscope",
+      "unit": "SubAsm_VarA_XY_Carrier",
+      "bodies": [
+        "VarA_XY_Carrier",
+        "VarA_XY_Pinion_X",
+        "VarA_XY_Pinion_Y",
+        "XL430_W250_T",
+        "XL430_W250_T (2)"
+      ],
+      "escape_segments": [
+        [
+          [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          13.95
+        ],
+        [
+          [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          55.0
+        ]
+      ],
+      "prep_state": "nominal",
+      "prep_label": "Nominal focus position (dZ = 0 mm)",
+      "motion_desc": "+Y 55.0 mm -> +Z 13.9 mm",
+      "label": "Install SubAsm_VarA_XY_Carrier (+Y 55.0 mm -> +Z 13.9 mm)",
+      "short_label": "SubAsm_VarA_XY_Carrier (+Y 55.0 mm -> +Z 13.9 mm)",
+      "step_num": 11,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "part",
+      "scope": "on_microscope",
+      "unit": "SubAsm_VarA_Focus_Bracket_Left",
+      "bodies": [
+        "VarA_Focus_Bracket_Left",
+        "XL430_W250_T (3)"
+      ],
+      "escape_segments": [
+        [
+          [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          65.0
+        ]
+      ],
+      "prep_state": "nominal",
+      "prep_label": "Nominal focus position (dZ = 0 mm)",
+      "motion_desc": "+X 65.0 mm",
+      "label": "Install SubAsm_VarA_Focus_Bracket_Left (+X 65.0 mm)",
+      "short_label": "SubAsm_VarA_Focus_Bracket_Left (+X 65.0 mm)",
+      "step_num": 12,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "part",
+      "scope": "on_microscope",
+      "unit": "VarA_Focus_Knob_Gear",
+      "bodies": [
+        "VarA_Focus_Knob_Gear"
+      ],
+      "escape_segments": [
+        [
+          [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          34.45
+        ]
+      ],
+      "prep_state": "nominal",
+      "prep_label": "Nominal focus position (dZ = 0 mm)",
+      "motion_desc": "+X 34.5 mm",
+      "label": "Install VarA_Focus_Knob_Gear (+X 34.5 mm)",
+      "short_label": "VarA_Focus_Knob_Gear (+X 34.5 mm)",
+      "step_num": 13,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "part",
+      "scope": "on_microscope",
+      "unit": "VarA_Focus_Collar_Right",
+      "bodies": [
+        "VarA_Focus_Collar_Right"
+      ],
+      "escape_segments": [
+        [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          65.0
+        ]
+      ],
+      "prep_state": "nominal",
+      "prep_label": "Nominal focus position (dZ = 0 mm)",
+      "motion_desc": "-X 65.0 mm",
+      "label": "Install VarA_Focus_Collar_Right (-X 65.0 mm)",
+      "short_label": "VarA_Focus_Collar_Right (-X 65.0 mm)",
+      "step_num": 14,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "part",
+      "scope": "on_microscope",
+      "unit": "VarA_XY_OverStage_Clamp",
+      "bodies": [
+        "VarA_XY_OverStage_Clamp"
+      ],
+      "escape_segments": [
+        [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          56.25
+        ]
+      ],
+      "prep_state": "nominal",
+      "prep_label": "Nominal focus position (dZ = 0 mm)",
+      "motion_desc": "-X 56.2 mm",
+      "label": "Install VarA_XY_OverStage_Clamp (-X 56.2 mm)",
+      "short_label": "VarA_XY_OverStage_Clamp (-X 56.2 mm)",
+      "step_num": 15,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "part",
+      "scope": "on_microscope",
+      "unit": "VarA_Focus_Motor_Pinion",
+      "bodies": [
+        "VarA_Focus_Motor_Pinion"
+      ],
+      "escape_segments": [
+        [
+          [
+            -1.0,
+            0.0,
+            0.0
+          ],
+          28.0
+        ]
+      ],
+      "prep_state": "nominal",
+      "prep_label": "Nominal focus position (dZ = 0 mm)",
+      "motion_desc": "+X 28.0 mm",
+      "label": "Install VarA_Focus_Motor_Pinion (+X 28.0 mm)",
+      "short_label": "VarA_Focus_Motor_Pinion (+X 28.0 mm)",
+      "step_num": 16,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "fasteners",
+      "scope": "on_microscope",
+      "fastener_names": [
+        "Pinion_M2_Rear",
+        "Pinion_M2_Front",
+        "Pinion_M2_Top",
+        "Pinion_M2_Bot"
+      ],
+      "pins_parts": [
+        "VarA_Focus_Motor_Pinion"
+      ],
+      "axis_dir": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "driver_reach_mm": 40.0,
+      "label": "Insert 4x M2x6 SHCS (-X) -> VarA_Focus_Motor_Pinion",
+      "short_label": "4x M2x6 (-X)",
+      "step_num": 17,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "fasteners",
+      "scope": "on_microscope",
+      "fastener_names": [
+        "KnobGear_Pinch_M3"
+      ],
+      "pins_parts": [
+        "VarA_Focus_Knob_Gear"
+      ],
+      "axis_dir": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "driver_reach_mm": 40.0,
+      "label": "Insert 1x M3x16 SHCS (-Y) -> VarA_Focus_Knob_Gear",
+      "short_label": "1x M3x16 (-Y)",
+      "step_num": 18,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "fasteners",
+      "scope": "on_microscope",
+      "fastener_names": [
+        "Collar_Front_M3",
+        "Collar_RearLow_M3",
+        "Collar_RearHigh_M3"
+      ],
+      "pins_parts": [
+        "VarA_Focus_Bracket_Left",
+        "VarA_Focus_Collar_Right"
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "driver_reach_mm": 45.0,
+      "label": "Insert 3x M3x20 SHCS (+X) -> VarA_Focus_Bracket_Left, VarA_Focus_Collar_Right",
+      "short_label": "3x M3x20 (+X)",
+      "step_num": 19,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "fasteners",
+      "scope": "on_microscope",
+      "fastener_names": [
+        "LowerX_Ear_M3"
+      ],
+      "pins_parts": [
+        "VarA_XY_LowerX_Gear"
+      ],
+      "axis_dir": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "driver_reach_mm": 40.0,
+      "label": "Insert 1x M3x14 SHCS (+Y) -> VarA_XY_LowerX_Gear",
+      "short_label": "1x M3x14 (+Y)",
+      "step_num": 20,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "fasteners",
+      "scope": "on_microscope",
+      "fastener_names": [
+        "UpperY_Ear_M3"
+      ],
+      "pins_parts": [
+        "VarA_XY_UpperY_Gear"
+      ],
+      "axis_dir": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "driver_reach_mm": 40.0,
+      "label": "Insert 1x M3x16 SHCS (-Y) -> VarA_XY_UpperY_Gear",
+      "short_label": "1x M3x16 (-Y)",
+      "step_num": 21,
+      "phase": "MICROSCOPE"
+    },
+    {
+      "kind": "fasteners",
+      "scope": "on_microscope",
+      "fastener_names": [
+        "Vise_M3_Front",
+        "Vise_M3_Mid",
+        "Vise_M3_Rear"
+      ],
+      "pins_parts": [
+        "VarA_XY_Carrier",
+        "VarA_XY_OverStage_Clamp"
+      ],
+      "axis_dir": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "driver_reach_mm": 40.0,
+      "label": "Insert 3x M3x16 SHCS (+X) -> VarA_XY_Carrier, VarA_XY_OverStage_Clamp",
+      "short_label": "3x M3x16 (+X)",
+      "step_num": 22,
+      "phase": "MICROSCOPE"
+    }
+  ],
+  "trapped": [
+    {
+      "kind": "part",
+      "scope": "bench:SubAsm_VarA_Focus_Bracket_Left",
+      "name": "XL430_W250_T (3)",
+      "bodies": [
+        "XL430_W250_T (3)"
+      ],
+      "enclosing_bodies": [
+        "VarA_Focus_Bracket_Left"
+      ],
+      "reason": "No collision-free straight or L-path escape (SHIP-IN-A-BOTTLE TRAP)",
+      "direction_diagnostics": [
+        {
+          "dir": "+X",
+          "clear_mm": 0.88,
+          "blocked_by": "VarA_Focus_Bracket_Left",
+          "moving_body": "XL430_W250_T (3)",
+          "collision_xyz": [
+            -26.22,
+            82.63,
+            161.37
+          ]
+        },
+        {
+          "dir": "-X",
+          "clear_mm": 0.06,
+          "blocked_by": "VarA_Focus_Bracket_Left",
+          "moving_body": "XL430_W250_T (3)",
+          "collision_xyz": [
+            -62.78,
+            82.11,
+            158.57
+          ]
+        },
+        {
+          "dir": "+Y",
+          "clear_mm": 1.82,
+          "blocked_by": "VarA_Focus_Bracket_Left",
+          "moving_body": "XL430_W250_T (3)",
+          "collision_xyz": [
+            -62.96,
+            102.77,
+            132.78
+          ]
+        },
+        {
+          "dir": "-Y",
+          "clear_mm": 1.51,
+          "blocked_by": "VarA_Focus_Bracket_Left",
+          "moving_body": "XL430_W250_T (3)",
+          "collision_xyz": [
+            -50.33,
+            73.78,
+            145.37
+          ]
+        },
+        {
+          "dir": "+Z",
+          "clear_mm": 2.26,
+          "blocked_by": "VarA_Focus_Bracket_Left",
+          "moving_body": "XL430_W250_T (3)",
+          "collision_xyz": [
+            -61.3,
+            86.98,
+            173.09
+          ]
+        },
+        {
+          "dir": "-Z",
+          "clear_mm": 3.81,
+          "blocked_by": "VarA_Focus_Bracket_Left",
+          "moving_body": "XL430_W250_T (3)",
+          "collision_xyz": [
+            -62.61,
+            87.32,
+            121.72
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "part",
+      "scope": "bench:SubAsm_VarA_XY_Carrier",
+      "name": "XL430_W250_T (2)",
+      "bodies": [
+        "XL430_W250_T (2)"
+      ],
+      "enclosing_bodies": [
+        "VarA_XY_Carrier"
+      ],
+      "reason": "No collision-free straight or L-path escape (SHIP-IN-A-BOTTLE TRAP)",
+      "direction_diagnostics": [
+        {
+          "dir": "+X",
+          "clear_mm": 1.04,
+          "blocked_by": "VarA_XY_Carrier",
+          "moving_body": "XL430_W250_T (2)",
+          "collision_xyz": [
+            93.03,
+            -6.05,
+            83.99
+          ]
+        },
+        {
+          "dir": "-X",
+          "clear_mm": 1.66,
+          "blocked_by": "VarA_XY_Carrier",
+          "moving_body": "XL430_W250_T (2)",
+          "collision_xyz": [
+            65.8,
+            19.85,
+            75.18
+          ]
+        },
+        {
+          "dir": "+Y",
+          "clear_mm": 1.44,
+          "blocked_by": "VarA_XY_Carrier",
+          "moving_body": "XL430_W250_T (2)",
+          "collision_xyz": [
+            83.92,
+            33.93,
+            75.27
+          ]
+        },
+        {
+          "dir": "-Y",
+          "clear_mm": 1.21,
+          "blocked_by": "VarA_XY_Carrier",
+          "moving_body": "XL430_W250_T (2)",
+          "collision_xyz": [
+            67.38,
+            -12.03,
+            98.82
+          ]
+        },
+        {
+          "dir": "+Z",
+          "clear_mm": 6.75,
+          "blocked_by": "VarA_XY_Carrier",
+          "moving_body": "XL430_W250_T (2)",
+          "collision_xyz": [
+            74.7,
+            27.06,
+            119.74
+          ]
+        },
+        {
+          "dir": "-Z",
+          "clear_mm": 0.04,
+          "blocked_by": "VarA_XY_Carrier",
+          "moving_body": "XL430_W250_T (2)",
+          "collision_xyz": [
+            85.24,
+            -4.79,
+            74.12
+          ]
+        }
+      ]
+    }
+  ],
+  "design_name": "asm_var_a_compact",
+  "target_sc": "C:\\Code\\Microscope\\cad\\asm_var_a_compact.sc",
+  "penetration_tol_mm": 0.22,
+  "total_elapsed_s": 165.0
+}

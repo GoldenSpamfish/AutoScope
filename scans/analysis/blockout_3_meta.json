@@ -1,0 +1,53 @@
+{
+  "concept_id": 3,
+  "concept_name": "Shared-Core Fine-Pitch Compact + Dual-Anchor Focus Arch",
+  "sc_file": "cad/blockout_3_sharedcore.sc",
+  "X_max": 91.1,
+  "X_max_bracket": 90.5,
+  "X_min": -73.0,
+  "total_X_span_mm": 164.1,
+  "bridge_area_mm2": 486.0,
+  "central_core_area_mm2": 1219.8,
+  "clamp_seam_mm": {
+    "xy_corner_clamp": 2.25,
+    "focus_upper_collar": 2.0
+  },
+  "servo_insert_dirs": {
+    "XY_Servo_Y": "-Z / -Y / -X (100% open underside, zero cage)",
+    "XY_Servo_X": "+X / +Y / +Z (100% open outward shelf, zero cage)",
+    "Focus_Servo": "-Y straight slide-in (100% open front side of C-arch)"
+  },
+  "gear_spec": {
+    "xy": "38:38 @ m=0.8 mm (C=30.4 mm, Dp=30.4 mm, OD=32.0 mm)",
+    "focus": "30:45 @ m=1.0 mm (C=37.5 mm, Dp=30/45 mm)"
+  },
+  "clearances_mm": {
+    "condenser_bellows_at_dY_0": 2.0,
+    "condenser_bellows_at_dY_neg15": 3.5,
+    "base_at_dZ_neg7": 4.0,
+    "coarse_focus_knob_min": 4.05,
+    "stage_x_carriage_dX_0_60": 2.0,
+    "z_stop_thumbscrew": 1.4
+  },
+  "mod_bodies": [
+    "C3_XY_SharedCore",
+    "C3_XY_CornerClamp",
+    "C3_XY_UpperY_Gear",
+    "C3_XY_LowerX_Gear",
+    "C3_XY_Pinion_Y",
+    "C3_XY_Pinion_X",
+    "C3_Focus_DualArch_Left",
+    "C3_Focus_Collar_Right",
+    "C3_Focus_Knob_Gear",
+    "C3_Focus_Motor_Pinion"
+  ],
+  "static_interference_count": 0,
+  "static_interferences": [],
+  "slew_dX60_interference_count": 0,
+  "slew_dX60_interferences": [],
+  "slew_dYneg15_dZneg7_interference_count": 0,
+  "slew_dYneg15_dZneg7_interferences": [],
+  "slew_dYpos15_dZpos4p5_interference_count": 0,
+  "slew_dYpos15_dZpos4p5_interferences": [],
+  "total_raw_interferences": 1
+}

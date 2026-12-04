@@ -1,0 +1,120 @@
+{
+  "file": "c:\\Code\\Microscope\\cad\\microscope_base.sc",
+  "total_bodies": 8,
+  "xl430_combined_step": "c:\\Code\\Microscope\\refs\\xl430\\XL430_combined.step",
+  "xl430_ref_sc": "c:\\Code\\Microscope\\cad\\xl430_ref.sc",
+  "bodies": [
+    {
+      "name": "Microscope_Frame",
+      "closed": true,
+      "bbox_min": [
+        -67.0,
+        -131.545,
+        -0.0
+      ],
+      "bbox_max": [
+        67.0,
+        122.5,
+        389.0
+      ]
+    },
+    {
+      "name": "Microscope_ZCarrier_Optics",
+      "closed": true,
+      "bbox_min": [
+        -50.5,
+        -88.009,
+        64.0
+      ],
+      "bbox_max": [
+        50.5,
+        62.0,
+        312.644
+      ]
+    },
+    {
+      "name": "Stage_X_Carriage",
+      "closed": true,
+      "bbox_min": [
+        -61.0,
+        33.5,
+        143.0
+      ],
+      "bbox_max": [
+        76.5,
+        45.5,
+        150.0
+      ]
+    },
+    {
+      "name": "Stage_Y_Table",
+      "closed": true,
+      "bbox_min": [
+        -61.0,
+        -55.5,
+        105.0
+      ],
+      "bbox_max": [
+        61.0,
+        54.5,
+        150.0
+      ]
+    },
+    {
+      "name": "Upper_Y_Knob",
+      "closed": true,
+      "bbox_min": [
+        33.288,
+        12.288,
+        89.0
+      ],
+      "bbox_max": [
+        57.712,
+        36.712,
+        124.0
+      ]
+    },
+    {
+      "name": "Lower_X_Knob",
+      "closed": true,
+      "bbox_min": [
+        37.25,
+        16.25,
+        62.0
+      ],
+      "bbox_max": [
+        53.75,
+        32.75,
+        89.0
+      ]
+    },
+    {
+      "name": "Coarse_Focus_Knobs",
+      "closed": true,
+      "bbox_min": [
+        -41.5,
+        67.35,
+        74.85
+      ],
+      "bbox_max": [
+        41.5,
+        113.65,
+        121.15
+      ]
+    },
+    {
+      "name": "Fine_Focus_Knobs",
+      "closed": true,
+      "bbox_min": [
+        -60.5,
+        73.25,
+        80.75
+      ],
+      "bbox_max": [
+        60.5,
+        107.75,
+        115.25
+      ]
+    }
+  ]
+}

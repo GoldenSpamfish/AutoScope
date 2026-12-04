@@ -1,0 +1,533 @@
+{
+  "name": "Variant C \u2014 Sleek Low-Profile Fine-Pitch (m=0.8 mm, 38T:38T) XY",
+  "target_sc": "C:\\Code\\Microscope\\cad\\parts\\01_var_c_xy.sc",
+  "standalone_mode": true,
+  "gates": {
+    "gate1": {
+      "gate": "Gate 1 \u2014 Static B-Rep Interference & Hygiene",
+      "passed": true,
+      "elapsed_s": 28.87,
+      "standalone_mode": true,
+      "target_body_count": 6,
+      "scene_body_count": 26,
+      "open_bodies": [],
+      "leaked_ref_bodies": [],
+      "checked_bodies": 26,
+      "unchecked_bodies": [],
+      "total_raw_overlaps": 1,
+      "mod_collisions": [],
+      "errors": []
+    },
+    "gate2": {
+      "gate": "Gate 2 \u2014 Multi-Axis Full-Slew & 360-deg Rotation Sweep",
+      "passed": true,
+      "elapsed_s": 135.1,
+      "poses_checked": 33,
+      "pose_summary": [
+        {
+          "pose": "Stage_X dX=+60.0 mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ mod (dY=-15.0, dZ=-7.0) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ mod (dY=-15.0, dZ=+4.5) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ mod (dY=+15.0, dZ=-7.0) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Stage_YZ mod (dY=+15.0, dZ=+4.5) mm",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear<->Pinion @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear<->Pinion @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear<->Pinion @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear<->Pinion @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear<->Pinion @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear<->Pinion @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear @ 315 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_UpperY_Gear<->Pinion @ 315 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear<->Pinion @ 45 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear<->Pinion @ 90 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear<->Pinion @ 135 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear<->Pinion @ 180 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear<->Pinion @ 225 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear<->Pinion @ 270 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear @ 315 deg",
+          "collisions": 0
+        },
+        {
+          "pose": "Gear VarC_LowerX_Gear<->Pinion @ 315 deg",
+          "collisions": 0
+        }
+      ],
+      "failures": []
+    },
+    "gate3": {
+      "gate": "Gate 3 \u2014 Screw Insertion & Hex-Driver Access",
+      "passed": true,
+      "elapsed_s": 30.56,
+      "fasteners_checked": 21,
+      "details": [
+        {
+          "name": "Vise_M3_Front",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Vise_M3_Mid",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "Vise_M3_Rear",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "UpperY_Ear_M3",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "LowerX_Ear_M3",
+          "stage": "on_microscope",
+          "probe_dia_mm": 6.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoY_M25_FL",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoY_M25_FR",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoY_M25_RL",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoY_M25_RR",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "PinionY_M2_F",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "PinionY_M2_R",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "PinionY_M2_L",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "PinionY_M2_Rt",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoX_M25_FL",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoX_M25_FR",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoX_M25_RL",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "ServoX_M25_RR",
+          "stage": "bench",
+          "probe_dia_mm": 5.7,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "PinionX_M2_F",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "PinionX_M2_R",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "PinionX_M2_L",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        },
+        {
+          "name": "PinionX_M2_Rt",
+          "stage": "bench",
+          "probe_dia_mm": 5.0,
+          "reach_mm": 40.0,
+          "passed": true,
+          "blockers": []
+        }
+      ],
+      "failures": []
+    },
+    "gate4": {
+      "gate": "Gate 4 \u2014 Part Assembly Slide-On Path Check",
+      "passed": true,
+      "elapsed_s": 65.44,
+      "paths_checked": 4,
+      "sweep_samples_checked": 44,
+      "failures": []
+    },
+    "gate5": {
+      "gate": "Gate 5 \u2014 Parametric Ratio Swaps & Comparison Scorecard",
+      "passed": true,
+      "elapsed_s": 602.13,
+      "swaps_checked": 2,
+      "swap_results": [
+        {
+          "name": "VarC_34T_42T_Torque",
+          "sc_file": "01_var_c_xy.sc",
+          "params": {
+            "xy_motor_teeth": "34",
+            "xy_knob_teeth": "42"
+          },
+          "passed": true,
+          "elapsed_s": 317.52,
+          "eval_errors": [],
+          "open_bodies": [],
+          "collisions": []
+        },
+        {
+          "name": "VarC_40T_36T_Speed",
+          "sc_file": "01_var_c_xy.sc",
+          "params": {
+            "xy_motor_teeth": "40",
+            "xy_knob_teeth": "36"
+          },
+          "passed": true,
+          "elapsed_s": 284.61,
+          "eval_errors": [],
+          "open_bodies": [],
+          "collisions": []
+        }
+      ],
+      "scorecard": {
+        "printed_part_count": 6,
+        "total_printed_volume_cm3": 95.75,
+        "total_printed_mass_g_solid_petg": 121.6,
+        "est_printed_mass_g_65pct": 79.0,
+        "bracket_curved_face_ratio_pct": 46.7,
+        "all_printed_curved_face_ratio_pct": 15.8,
+        "compactness": {
+          "plus_X_past_base_67mm": 28.65,
+          "plus_X_past_stage_61mm": 34.65,
+          "minus_X_past_base_67mm": 0.0,
+          "plus_Y_past_base_122.5mm": 0.0,
+          "minus_Y_past_base_131.5mm": 0.0,
+          "mod_bbox_min_mm": [
+            27.3,
+            -58.5,
+            64.0
+          ],
+          "mod_bbox_max_mm": [
+            95.65,
+            41.75,
+            152.75
+          ],
+          "total_X_span_mm": 68.35
+        },
+        "per_part": [
+          {
+            "body": "VarC_XY_Carrier",
+            "volume_cm3": 68.16,
+            "mass_g_solid_petg": 86.6,
+            "est_print_mass_g": 56.3,
+            "faces": 243,
+            "curved_face_pct": 46.9,
+            "bbox": {
+              "min": [
+                27.5,
+                -51.5,
+                66.6
+              ],
+              "max": [
+                95.65,
+                41.75,
+                144.0
+              ]
+            }
+          },
+          {
+            "body": "VarC_XY_CornerWrap_Clamp",
+            "volume_cm3": 10.7,
+            "mass_g_solid_petg": 13.6,
+            "est_print_mass_g": 8.8,
+            "faces": 59,
+            "curved_face_pct": 45.8,
+            "bbox": {
+              "min": [
+                48.0,
+                -58.5,
+                125.75
+              ],
+              "max": [
+                66.75,
+                11.5,
+                152.75
+              ]
+            }
+          },
+          {
+            "body": "VarC_XY_UpperY_Gear",
+            "volume_cm3": 3.23,
+            "mass_g_solid_petg": 4.1,
+            "est_print_mass_g": 2.7,
+            "faces": 501,
+            "curved_face_pct": 9.8,
+            "bbox": {
+              "min": [
+                27.3,
+                8.5,
+                111.0
+              ],
+              "max": [
+                61.46,
+                40.5,
+                124.6
+              ]
+            }
+          },
+          {
+            "body": "VarC_XY_LowerX_Gear",
+            "volume_cm3": 4.97,
+            "mass_g_solid_petg": 6.3,
+            "est_print_mass_g": 4.1,
+            "faces": 447,
+            "curved_face_pct": 10.7,
+            "bbox": {
+              "min": [
+                29.5,
+                8.54,
+                64.0
+              ],
+              "max": [
+                61.5,
+                40.46,
+                77.2
+              ]
+            }
+          },
+          {
+            "body": "VarC_XY_Pinion_Y",
+            "volume_cm3": 4.35,
+            "mass_g_solid_petg": 5.5,
+            "est_print_mass_g": 3.6,
+            "faces": 435,
+            "curved_face_pct": 11.3,
+            "bbox": {
+              "min": [
+                29.5,
+                -21.86,
+                111.0
+              ],
+              "max": [
+                61.5,
+                10.06,
+                118.0
+              ]
+            }
+          },
+          {
+            "body": "VarC_XY_Pinion_X",
+            "volume_cm3": 4.35,
+            "mass_g_solid_petg": 5.5,
+            "est_print_mass_g": 3.6,
+            "faces": 435,
+            "curved_face_pct": 11.3,
+            "bbox": {
+              "min": [
+                59.94,
+                8.5,
+                64.0
+              ],
+              "max": [
+                91.86,
+                40.5,
+                71.0
+              ]
+            }
+          }
+        ]
+      },
+      "failures": []
+    }
+  },
+  "all_passed": true,
+  "total_elapsed_s": 768.87
+}

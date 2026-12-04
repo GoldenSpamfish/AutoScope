@@ -1,0 +1,4178 @@
+{
+  "variable_studio": {
+    "defined_count": 24,
+    "defined_vars": {
+      "base_width": "134 mm",
+      "base_depth": "173.5 mm",
+      "base_plateau_z": "52.5 mm",
+      "base_side_wall_top_z": "47 mm",
+      "neck_width": "59 mm",
+      "neck_depth": "46 mm",
+      "neck_base_height": "102.5 mm",
+      "spine_width": "37 mm",
+      "z_guide_depth": "26 mm",
+      "knob_axis_y": "90.5 mm",
+      "knob_axis_z": "98 mm",
+      "coarse_knob_dia": "46.3 mm",
+      "coarse_knob_width": "17 mm",
+      "fine_knob_dia": "24.5 mm",
+      "fine_knob_width": "15.5 mm",
+      "stage_top_z": "150 mm",
+      "stage_width": "122 mm",
+      "stage_depth": "116 mm",
+      "stage_skirt_height": "17 mm",
+      "stage_underside_pocket_depth": "12 mm",
+      "stage_rib_box_width": "33 mm",
+      "stage_rib_pocket_width": "22.91 mm",
+      "xy_knob_upper_dia": "24.5 mm",
+      "xy_knob_lower_dia": "16.5 mm"
+    },
+    "referenced_counts": {
+      "neck_width": 2,
+      "coarse_knob_dia": 2,
+      "coarse_knob_width": 2,
+      "fine_knob_width": 2,
+      "stage_width": 2,
+      "stage_depth": 1,
+      "stage_skirt_height": 1,
+      "stage_rib_box_width": 1,
+      "stage_rib_pocket_width": 3,
+      "stage_underside_pocket_depth": 1,
+      "xy_knob_upper_dia": 1,
+      "xy_knob_lower_dia": 1,
+      "spine_width": 1,
+      "neck_depth": 1,
+      "neck_base_height": 1,
+      "z_guide_depth": 1
+    },
+    "undefined_vars": []
+  },
+  "studios": [
+    {
+      "label": "Focus Knobs v2",
+      "element_id": "3c4557bbe1a8ee19170448ca",
+      "feature_count": 23,
+      "status_counts": {
+        "OK": 23
+      },
+      "bad_features": [],
+      "sketch_count": 11,
+      "total_constraints": 156,
+      "total_dim_constraints": 3,
+      "total_geom_constraints": 0,
+      "total_fix_constraints": 0,
+      "total_coincident_internal": 152,
+      "total_external_anchors": 1,
+      "constraint_type_counts": {
+        "COINCIDENT": 153,
+        "DIAMETER": 3
+      },
+      "sketch_var_refs": {
+        "coarse_knob_dia": 2
+      },
+      "all_var_refs": {
+        "neck_width": 1,
+        "coarse_knob_dia": 2,
+        "coarse_knob_width": 2,
+        "fine_knob_width": 2
+      },
+      "flagged_sketches": [
+        {
+          "featureId": "FqYT44Xf637gnaZ_1",
+          "name": "Right Coarse Base Rim Sketch",
+          "status": "OK",
+          "entities": 2,
+          "constraints": 2,
+          "dim": 1,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 1,
+          "var_refs": [
+            "coarse_knob_dia"
+          ],
+          "types": {
+            "COINCIDENT": 1,
+            "DIAMETER": 1
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FsUAuDe7SeNy5Hh_1",
+          "name": "Left Coarse Base Rim Sketch",
+          "status": "OK",
+          "entities": 2,
+          "constraints": 2,
+          "dim": 1,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 1,
+          "var_refs": [
+            "coarse_knob_dia"
+          ],
+          "types": {
+            "COINCIDENT": 1,
+            "DIAMETER": 1
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FdcKetJEfW9hHus_1",
+          "name": "Right Coarse 12-Flute Drum Sketch",
+          "status": "OK",
+          "entities": 24,
+          "constraints": 24,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 24,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 24
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FkJbaqYm8sSXkjk_1",
+          "name": "Left Coarse 12-Flute Drum Sketch",
+          "status": "OK",
+          "entities": 24,
+          "constraints": 24,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 24,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 24
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FPlP1034wAiB8Y5_1",
+          "name": "Coarse Shoulder Dome & Inner Stem Sketch",
+          "status": "OK",
+          "entities": 19,
+          "constraints": 18,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 18,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 18
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FcC7cNlhAl1b8Ho_1",
+          "name": "Graduated Fine-Focus Collars Sketch",
+          "status": "OK",
+          "entities": 13,
+          "constraints": 12,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 12,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 12
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fotlaip9NtNrfBl_3",
+          "name": "Right Fine 18-Rib Knob Sketch",
+          "status": "OK",
+          "entities": 36,
+          "constraints": 36,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 36,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 36
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FvOeqWxCLck0WiR_3",
+          "name": "Left Fine 18-Rib Knob Sketch",
+          "status": "OK",
+          "entities": 36,
+          "constraints": 36,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 36,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 36
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FB20n4mlOXU3TcJ_3",
+          "name": "Right Fine Beveled End Cap Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FgKrlIkRgC6oeCA_3",
+          "name": "Left Fine Beveled End Cap Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        }
+      ],
+      "sketches": [
+        {
+          "featureId": "FLmDGaReSEuMJ6q_0",
+          "name": "Through-Shaft Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 2,
+          "dim": 1,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 1,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 1,
+            "DIAMETER": 1
+          },
+          "issues": []
+        },
+        {
+          "featureId": "FqYT44Xf637gnaZ_1",
+          "name": "Right Coarse Base Rim Sketch",
+          "status": "OK",
+          "entities": 2,
+          "constraints": 2,
+          "dim": 1,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 1,
+          "var_refs": [
+            "coarse_knob_dia"
+          ],
+          "types": {
+            "COINCIDENT": 1,
+            "DIAMETER": 1
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FsUAuDe7SeNy5Hh_1",
+          "name": "Left Coarse Base Rim Sketch",
+          "status": "OK",
+          "entities": 2,
+          "constraints": 2,
+          "dim": 1,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 1,
+          "var_refs": [
+            "coarse_knob_dia"
+          ],
+          "types": {
+            "COINCIDENT": 1,
+            "DIAMETER": 1
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FdcKetJEfW9hHus_1",
+          "name": "Right Coarse 12-Flute Drum Sketch",
+          "status": "OK",
+          "entities": 24,
+          "constraints": 24,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 24,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 24
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FkJbaqYm8sSXkjk_1",
+          "name": "Left Coarse 12-Flute Drum Sketch",
+          "status": "OK",
+          "entities": 24,
+          "constraints": 24,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 24,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 24
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FPlP1034wAiB8Y5_1",
+          "name": "Coarse Shoulder Dome & Inner Stem Sketch",
+          "status": "OK",
+          "entities": 19,
+          "constraints": 18,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 18,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 18
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FcC7cNlhAl1b8Ho_1",
+          "name": "Graduated Fine-Focus Collars Sketch",
+          "status": "OK",
+          "entities": 13,
+          "constraints": 12,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 12,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 12
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fotlaip9NtNrfBl_3",
+          "name": "Right Fine 18-Rib Knob Sketch",
+          "status": "OK",
+          "entities": 36,
+          "constraints": 36,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 36,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 36
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FvOeqWxCLck0WiR_3",
+          "name": "Left Fine 18-Rib Knob Sketch",
+          "status": "OK",
+          "entities": 36,
+          "constraints": 36,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 36,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 36
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FB20n4mlOXU3TcJ_3",
+          "name": "Right Fine Beveled End Cap Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FgKrlIkRgC6oeCA_3",
+          "name": "Left Fine Beveled End Cap Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        }
+      ],
+      "body_count": 3,
+      "expected_bodies": 3,
+      "body_ids": [
+        "JkH",
+        "JkD",
+        "JHD"
+      ],
+      "overall_bbox_mm": [
+        -69.0,
+        69.0,
+        -23.15,
+        23.15,
+        -23.15,
+        23.15
+      ],
+      "mate_face_checks": [
+        {
+          "body_id": "JHD",
+          "face_id": "JLC",
+          "present": true
+        }
+      ]
+    },
+    {
+      "label": "Stage & Underside v2",
+      "element_id": "c82d9506009414d4292b5311",
+      "feature_count": 69,
+      "status_counts": {
+        "OK": 69
+      },
+      "bad_features": [],
+      "sketch_count": 25,
+      "total_constraints": 526,
+      "total_dim_constraints": 8,
+      "total_geom_constraints": 40,
+      "total_fix_constraints": 0,
+      "total_coincident_internal": 478,
+      "total_external_anchors": 0,
+      "constraint_type_counts": {
+        "PERPENDICULAR": 10,
+        "PARALLEL": 20,
+        "HORIZONTAL": 10,
+        "COINCIDENT": 478,
+        "LENGTH": 6,
+        "RADIUS": 2
+      },
+      "sketch_var_refs": {
+        "stage_width": 2,
+        "stage_depth": 1,
+        "stage_rib_box_width": 1,
+        "stage_rib_pocket_width": 3,
+        "xy_knob_upper_dia": 1,
+        "xy_knob_lower_dia": 1
+      },
+      "all_var_refs": {
+        "stage_width": 2,
+        "stage_depth": 1,
+        "stage_skirt_height": 1,
+        "stage_rib_box_width": 1,
+        "stage_rib_pocket_width": 3,
+        "stage_underside_pocket_depth": 1,
+        "xy_knob_upper_dia": 1,
+        "xy_knob_lower_dia": 1
+      },
+      "flagged_sketches": [
+        {
+          "featureId": "F330bnJefMf8205_0",
+          "name": "Stage Plate Perimeter Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 10,
+          "dim": 2,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [
+            "stage_depth",
+            "stage_width"
+          ],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4,
+            "LENGTH": 2
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FrRE1e5otMf3nqj_1",
+          "name": "Underside Cavity + 3-Bay Rib Pocket Sketch",
+          "status": "OK",
+          "entities": 16,
+          "constraints": 36,
+          "dim": 4,
+          "geom": 16,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 16,
+          "var_refs": [
+            "stage_rib_box_width",
+            "stage_rib_pocket_width",
+            "stage_width"
+          ],
+          "types": {
+            "PERPENDICULAR": 4,
+            "PARALLEL": 8,
+            "HORIZONTAL": 4,
+            "COINCIDENT": 16,
+            "LENGTH": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FdlwPY09sMCGpW7_1",
+          "name": "Inner Y-Carriage Plate + XY Bearing Block Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 16,
+          "dim": 0,
+          "geom": 8,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 2,
+            "PARALLEL": 4,
+            "HORIZONTAL": 2,
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F88wGEn1wmOULYo_1",
+          "name": "Optical Aperture d34 Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Frv0bAwFBAkr6HE_1",
+          "name": "Rear X-Rail Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FSbqc7xGQCHtI6y_1",
+          "name": "X-Rack End Cap Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FpuXVC511usRxHc_1",
+          "name": "X-Rack Slot Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fb93tIQSGsdvluO_1",
+          "name": "Silver X-Rack Toothed Sketch",
+          "status": "OK",
+          "entities": 29,
+          "constraints": 29,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 29,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 29
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FjQ1UHC0eWRr8xL_2",
+          "name": "Abbe Condenser Profile Sketch",
+          "status": "OK",
+          "entities": 10,
+          "constraints": 10,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 10,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 10
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FwSJ30oU0xrFQfg_3",
+          "name": "Condenser Top Lens Profile Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FSxRNnqv8lOvn7H_4",
+          "name": "Iris Lever Arm Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FyTds1fU5voDjO8_4",
+          "name": "Iris Lever Knob Tip Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FgFmx5SPZd8h9Ix_4",
+          "name": "XY Bearing Bushing Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FLQHjEIegsxm8R0_5",
+          "name": "XY Pinion Shaft Neck Sketch",
+          "status": "OK",
+          "entities": 80,
+          "constraints": 80,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 80,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 80
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fj8ko07zSVH5pW1_5",
+          "name": "Upper Y-Knob Top Collar Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 1,
+          "dim": 1,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [
+            "xy_knob_upper_dia"
+          ],
+          "types": {
+            "RADIUS": 1
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FjEvEtRlk961i21_6",
+          "name": "Upper Y-Knob 14-Flute Barrel Sketch",
+          "status": "OK",
+          "entities": 56,
+          "constraints": 56,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 56,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 56
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F3dJdO2p2qczJ7D_6",
+          "name": "Upper Y-Knob Bottom Collar Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FzYafaiCh3oVxAY_6",
+          "name": "Lower X-Knob Top Collar Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 1,
+          "dim": 1,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [
+            "xy_knob_lower_dia"
+          ],
+          "types": {
+            "RADIUS": 1
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FEiucJ9EmSH0NmN_7",
+          "name": "Lower X-Knob 14-Flute Barrel Sketch",
+          "status": "OK",
+          "entities": 56,
+          "constraints": 56,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 56,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 56
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FwW1tKUmHvjPCS6_7",
+          "name": "Lower X-Knob Bottom Collar Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FG8UP94PReDDwyn_7",
+          "name": "Silver Slide Holder Plate Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F0E7RgBpnvIEZrs_8",
+          "name": "Slide Holder Pivot Boss Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FWoQSZkfSiNVDeY_8",
+          "name": "Slide Holder Spring Finger Sketch",
+          "status": "OK",
+          "entities": 39,
+          "constraints": 39,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 39,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 39
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FO4LH7hpUp7gVCC_8",
+          "name": "Slide Holder Release Lever Sketch",
+          "status": "OK",
+          "entities": 9,
+          "constraints": 9,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 9,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 9
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FrdZwKnttjfexxc_8",
+          "name": "Slide Holder Knurled Thumbscrews Sketch",
+          "status": "OK",
+          "entities": 144,
+          "constraints": 144,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 144,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 144
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        }
+      ],
+      "sketches": [
+        {
+          "featureId": "F330bnJefMf8205_0",
+          "name": "Stage Plate Perimeter Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 10,
+          "dim": 2,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [
+            "stage_depth",
+            "stage_width"
+          ],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4,
+            "LENGTH": 2
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FrRE1e5otMf3nqj_1",
+          "name": "Underside Cavity + 3-Bay Rib Pocket Sketch",
+          "status": "OK",
+          "entities": 16,
+          "constraints": 36,
+          "dim": 4,
+          "geom": 16,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 16,
+          "var_refs": [
+            "stage_rib_box_width",
+            "stage_rib_pocket_width",
+            "stage_width"
+          ],
+          "types": {
+            "PERPENDICULAR": 4,
+            "PARALLEL": 8,
+            "HORIZONTAL": 4,
+            "COINCIDENT": 16,
+            "LENGTH": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FdlwPY09sMCGpW7_1",
+          "name": "Inner Y-Carriage Plate + XY Bearing Block Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 16,
+          "dim": 0,
+          "geom": 8,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 2,
+            "PARALLEL": 4,
+            "HORIZONTAL": 2,
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F88wGEn1wmOULYo_1",
+          "name": "Optical Aperture d34 Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Frv0bAwFBAkr6HE_1",
+          "name": "Rear X-Rail Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FSbqc7xGQCHtI6y_1",
+          "name": "X-Rack End Cap Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FpuXVC511usRxHc_1",
+          "name": "X-Rack Slot Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fb93tIQSGsdvluO_1",
+          "name": "Silver X-Rack Toothed Sketch",
+          "status": "OK",
+          "entities": 29,
+          "constraints": 29,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 29,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 29
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FjQ1UHC0eWRr8xL_2",
+          "name": "Abbe Condenser Profile Sketch",
+          "status": "OK",
+          "entities": 10,
+          "constraints": 10,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 10,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 10
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FwSJ30oU0xrFQfg_3",
+          "name": "Condenser Top Lens Profile Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FSxRNnqv8lOvn7H_4",
+          "name": "Iris Lever Arm Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FyTds1fU5voDjO8_4",
+          "name": "Iris Lever Knob Tip Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FgFmx5SPZd8h9Ix_4",
+          "name": "XY Bearing Bushing Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FLQHjEIegsxm8R0_5",
+          "name": "XY Pinion Shaft Neck Sketch",
+          "status": "OK",
+          "entities": 80,
+          "constraints": 80,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 80,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 80
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fj8ko07zSVH5pW1_5",
+          "name": "Upper Y-Knob Top Collar Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 1,
+          "dim": 1,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [
+            "xy_knob_upper_dia"
+          ],
+          "types": {
+            "RADIUS": 1
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FjEvEtRlk961i21_6",
+          "name": "Upper Y-Knob 14-Flute Barrel Sketch",
+          "status": "OK",
+          "entities": 56,
+          "constraints": 56,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 56,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 56
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F3dJdO2p2qczJ7D_6",
+          "name": "Upper Y-Knob Bottom Collar Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FzYafaiCh3oVxAY_6",
+          "name": "Lower X-Knob Top Collar Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 1,
+          "dim": 1,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [
+            "xy_knob_lower_dia"
+          ],
+          "types": {
+            "RADIUS": 1
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FEiucJ9EmSH0NmN_7",
+          "name": "Lower X-Knob 14-Flute Barrel Sketch",
+          "status": "OK",
+          "entities": 56,
+          "constraints": 56,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 56,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 56
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FwW1tKUmHvjPCS6_7",
+          "name": "Lower X-Knob Bottom Collar Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FG8UP94PReDDwyn_7",
+          "name": "Silver Slide Holder Plate Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F0E7RgBpnvIEZrs_8",
+          "name": "Slide Holder Pivot Boss Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FWoQSZkfSiNVDeY_8",
+          "name": "Slide Holder Spring Finger Sketch",
+          "status": "OK",
+          "entities": 39,
+          "constraints": 39,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 39,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 39
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FO4LH7hpUp7gVCC_8",
+          "name": "Slide Holder Release Lever Sketch",
+          "status": "OK",
+          "entities": 9,
+          "constraints": 9,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 9,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 9
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FrdZwKnttjfexxc_8",
+          "name": "Slide Holder Knurled Thumbscrews Sketch",
+          "status": "OK",
+          "entities": 144,
+          "constraints": 144,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 144,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 144
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        }
+      ],
+      "body_count": 8,
+      "expected_bodies": 8,
+      "body_ids": [
+        "R0BD",
+        "RYBD",
+        "RBBD",
+        "J4D",
+        "JsD",
+        "JpD",
+        "JmD",
+        "JHD"
+      ],
+      "overall_bbox_mm": [
+        -67.953,
+        76.5,
+        -61.5,
+        54.5,
+        -88.0,
+        12.3
+      ],
+      "mate_face_checks": [
+        {
+          "body_id": "JpD",
+          "face_id": "RuBS",
+          "present": true
+        }
+      ]
+    },
+    {
+      "label": "Frame & Neck v2",
+      "element_id": "509bba58860e1eb08cf2aa92",
+      "feature_count": 118,
+      "status_counts": {
+        "OK": 118
+      },
+      "bad_features": [],
+      "sketch_count": 53,
+      "total_constraints": 394,
+      "total_dim_constraints": 2,
+      "total_geom_constraints": 20,
+      "total_fix_constraints": 0,
+      "total_coincident_internal": 372,
+      "total_external_anchors": 0,
+      "constraint_type_counts": {
+        "COINCIDENT": 372,
+        "PERPENDICULAR": 5,
+        "PARALLEL": 10,
+        "HORIZONTAL": 5,
+        "LENGTH": 2
+      },
+      "sketch_var_refs": {
+        "neck_width": 1,
+        "neck_depth": 1
+      },
+      "all_var_refs": {
+        "spine_width": 1,
+        "neck_width": 1,
+        "neck_depth": 1,
+        "neck_base_height": 1,
+        "z_guide_depth": 1
+      },
+      "flagged_sketches": [
+        {
+          "featureId": "FgRYyRbDESeMFyZ_0",
+          "name": "Rubber Feet Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FdfzTrN8GV6FycX_4",
+          "name": "Black Sub-Base Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FRKG1hq6a9F7l62_5",
+          "name": "White Base Octagon Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FSPFzxemtcIbQN0_6",
+          "name": "Base Crowned Wing Slope Cut Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F2ZiU7CQZBI2X6A_6",
+          "name": "Narrow Spine and C-Arm Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FzZGCk8crnuOssC_6",
+          "name": "Wider Lower Neck Housing Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 10,
+          "dim": 2,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [
+            "neck_depth",
+            "neck_width"
+          ],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4,
+            "LENGTH": 2
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FxdGGXMrtKxLXGY_6",
+          "name": "Focus Shaft Through-Bore Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FIYx7LuO04k6LZL_6",
+          "name": "Spherical Nosepiece Dome Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FIbGk7aelrT4Dzi_6",
+          "name": "Black Head Swivel Collar Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F0g1ZIAU8YKT0Mk_7",
+          "name": "White Trinocular Head Profile Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FqfIxvt1IO9RiDp_8",
+          "name": "Trinocular Head Side Taper Cut Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FDPL45VLJZNflkm_8",
+          "name": "Conical White Camera Neck Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fd7wOFIXzoQ4DbJ_8",
+          "name": "4-Stage Black Camera Tube Sketch",
+          "status": "OK",
+          "entities": 15,
+          "constraints": 15,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 15,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 15
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F2jjB4pXSp8g8oA_9",
+          "name": "Dual-Lobe Binocular Pods Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FO0iRkzRZHef15T_11",
+          "name": "Binocular Central Bridge Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F3KUhePRn5LvDUb_12",
+          "name": "Central IPD Dial Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FB4qZ8qmhv7huhP_13",
+          "name": "Eyepiece Right Sketch",
+          "status": "OK",
+          "entities": 14,
+          "constraints": 14,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 14,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 14
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fc2dnaJ5f18XIYL_14",
+          "name": "Eyepiece Left Sketch",
+          "status": "OK",
+          "entities": 14,
+          "constraints": 14,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 14,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 14
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FpJVjhEbRadbqHe_15",
+          "name": "5-Rib Illuminator Bellows Sketch",
+          "status": "OK",
+          "entities": 29,
+          "constraints": 29,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 29,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 29
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FyK6GD4r1WZJhHK_16",
+          "name": "Frosted Collector Lens Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FVWlpuew3ObJSXz_17",
+          "name": "Power Switch Bezel Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fw0pEAF7B6W5Jqg_18",
+          "name": "Power Switch Rocker Toggle Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FtfJhfskZptsKt0_18",
+          "name": "Power Switch Rocker Angle Cut Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FX68e1XZ9ZtAvt0_18",
+          "name": "Dimmer Knob Body Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FyDAgd7964HF3zX_19",
+          "name": "Dimmer Red Cap Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FJzndVmf8iAzgEJ_20",
+          "name": "Rear DC Power Jack Sketch",
+          "status": "OK",
+          "entities": 9,
+          "constraints": 9,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 9,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 9
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FotN66ru00P5bQ1_21",
+          "name": "Z-Stop Thumbscrew Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FdLqWLUu3EWmkn8_22",
+          "name": "Black Z-Carrier Column Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FYnxEHMQL0Je4Fd_23",
+          "name": "Z-Carrier Rear Upper Rail Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FkWVWoowPkWpvkk_23",
+          "name": "Z-Carrier Stage Support Arm Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FyIdUyiWXBCGGKX_23",
+          "name": "Condenser Knob Bracket Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FwBhiW6iMgGgsQ0_23",
+          "name": "Left Condenser Focus Knob Sketch",
+          "status": "OK",
+          "entities": 48,
+          "constraints": 48,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 48,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 48
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fi9j2umWKoT2Q0d_23",
+          "name": "Right Chrome Tension Screw Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FJAssnKTqzmVHCz_24",
+          "name": "Turret Upper Black Ring Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FBMWvKmbjf7OKXV_25",
+          "name": "Turret Brushed Silver Disk Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FZeKnRejw4EN7rG_26",
+          "name": "Tension Screw Slot Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fti2WXWWumB4ts8_26",
+          "name": "Obj 40x Silver Collar Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F0hkO3PwpEenhbG_27",
+          "name": "Obj 40x Blue Band Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FQIBK5rpHK7Ad4q_28",
+          "name": "Obj 40x Black Barrel Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FFOl6P0ZbLBzQgK_29",
+          "name": "Obj 40x Silver Nose Cone Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F2tEnC7nv3jpiJZ_30",
+          "name": "Obj 4x Silver Collar Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fqopc2MldCXJ2sE_31",
+          "name": "Obj 4x Red Band Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FgLrLW12ucqzENB_32",
+          "name": "Obj 4x Black Barrel Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FpfZRsTEwJBmQMu_33",
+          "name": "Obj 4x Silver Nose Cone Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FLkgAleFHG6aHBj_34",
+          "name": "Turret Splay Hinge Line Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FBixxUlChs6VBPG_34",
+          "name": "Obj 10x Silver Collar Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Feru0rqXF3Q3doK_35",
+          "name": "Obj 10x Yellow Band Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fl1uuuYbRJWAXOT_36",
+          "name": "Obj 10x Black Barrel Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fh7Usm05bH6Q5RQ_37",
+          "name": "Obj 10x Silver Nose Cone Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F2KjGkC6l4uKGZv_38",
+          "name": "Obj 100x Silver Collar Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F0j1qgM1eJA1gfJ_39",
+          "name": "Obj 100x White Band Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FiWnh2aLelG17Mk_40",
+          "name": "Obj 100x Black Barrel Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F9lOXH8vubz40T1_41",
+          "name": "Obj 100x Silver Nose Cone Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        }
+      ],
+      "sketches": [
+        {
+          "featureId": "FgRYyRbDESeMFyZ_0",
+          "name": "Rubber Feet Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FdfzTrN8GV6FycX_4",
+          "name": "Black Sub-Base Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FRKG1hq6a9F7l62_5",
+          "name": "White Base Octagon Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FSPFzxemtcIbQN0_6",
+          "name": "Base Crowned Wing Slope Cut Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F2ZiU7CQZBI2X6A_6",
+          "name": "Narrow Spine and C-Arm Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FzZGCk8crnuOssC_6",
+          "name": "Wider Lower Neck Housing Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 10,
+          "dim": 2,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [
+            "neck_depth",
+            "neck_width"
+          ],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4,
+            "LENGTH": 2
+          },
+          "issues": [
+            "no_origin_or_fix_anchor"
+          ]
+        },
+        {
+          "featureId": "FxdGGXMrtKxLXGY_6",
+          "name": "Focus Shaft Through-Bore Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FIYx7LuO04k6LZL_6",
+          "name": "Spherical Nosepiece Dome Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FIbGk7aelrT4Dzi_6",
+          "name": "Black Head Swivel Collar Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F0g1ZIAU8YKT0Mk_7",
+          "name": "White Trinocular Head Profile Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FqfIxvt1IO9RiDp_8",
+          "name": "Trinocular Head Side Taper Cut Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FDPL45VLJZNflkm_8",
+          "name": "Conical White Camera Neck Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fd7wOFIXzoQ4DbJ_8",
+          "name": "4-Stage Black Camera Tube Sketch",
+          "status": "OK",
+          "entities": 15,
+          "constraints": 15,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 15,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 15
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F2jjB4pXSp8g8oA_9",
+          "name": "Dual-Lobe Binocular Pods Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FO0iRkzRZHef15T_11",
+          "name": "Binocular Central Bridge Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F3KUhePRn5LvDUb_12",
+          "name": "Central IPD Dial Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FB4qZ8qmhv7huhP_13",
+          "name": "Eyepiece Right Sketch",
+          "status": "OK",
+          "entities": 14,
+          "constraints": 14,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 14,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 14
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fc2dnaJ5f18XIYL_14",
+          "name": "Eyepiece Left Sketch",
+          "status": "OK",
+          "entities": 14,
+          "constraints": 14,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 14,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 14
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FpJVjhEbRadbqHe_15",
+          "name": "5-Rib Illuminator Bellows Sketch",
+          "status": "OK",
+          "entities": 29,
+          "constraints": 29,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 29,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 29
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FyK6GD4r1WZJhHK_16",
+          "name": "Frosted Collector Lens Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FVWlpuew3ObJSXz_17",
+          "name": "Power Switch Bezel Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fw0pEAF7B6W5Jqg_18",
+          "name": "Power Switch Rocker Toggle Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FtfJhfskZptsKt0_18",
+          "name": "Power Switch Rocker Angle Cut Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FX68e1XZ9ZtAvt0_18",
+          "name": "Dimmer Knob Body Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FyDAgd7964HF3zX_19",
+          "name": "Dimmer Red Cap Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FJzndVmf8iAzgEJ_20",
+          "name": "Rear DC Power Jack Sketch",
+          "status": "OK",
+          "entities": 9,
+          "constraints": 9,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 9,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 9
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FotN66ru00P5bQ1_21",
+          "name": "Z-Stop Thumbscrew Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FdLqWLUu3EWmkn8_22",
+          "name": "Black Z-Carrier Column Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FYnxEHMQL0Je4Fd_23",
+          "name": "Z-Carrier Rear Upper Rail Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FkWVWoowPkWpvkk_23",
+          "name": "Z-Carrier Stage Support Arm Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FyIdUyiWXBCGGKX_23",
+          "name": "Condenser Knob Bracket Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FwBhiW6iMgGgsQ0_23",
+          "name": "Left Condenser Focus Knob Sketch",
+          "status": "OK",
+          "entities": 48,
+          "constraints": 48,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 48,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 48
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fi9j2umWKoT2Q0d_23",
+          "name": "Right Chrome Tension Screw Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FJAssnKTqzmVHCz_24",
+          "name": "Turret Upper Black Ring Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FBMWvKmbjf7OKXV_25",
+          "name": "Turret Brushed Silver Disk Sketch",
+          "status": "OK",
+          "entities": 6,
+          "constraints": 6,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 6,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 6
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FZeKnRejw4EN7rG_26",
+          "name": "Tension Screw Slot Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 4,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "PERPENDICULAR": 1,
+            "PARALLEL": 2,
+            "HORIZONTAL": 1,
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fti2WXWWumB4ts8_26",
+          "name": "Obj 40x Silver Collar Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F0hkO3PwpEenhbG_27",
+          "name": "Obj 40x Blue Band Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FQIBK5rpHK7Ad4q_28",
+          "name": "Obj 40x Black Barrel Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FFOl6P0ZbLBzQgK_29",
+          "name": "Obj 40x Silver Nose Cone Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F2tEnC7nv3jpiJZ_30",
+          "name": "Obj 4x Silver Collar Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fqopc2MldCXJ2sE_31",
+          "name": "Obj 4x Red Band Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FgLrLW12ucqzENB_32",
+          "name": "Obj 4x Black Barrel Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FpfZRsTEwJBmQMu_33",
+          "name": "Obj 4x Silver Nose Cone Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FLkgAleFHG6aHBj_34",
+          "name": "Turret Splay Hinge Line Sketch",
+          "status": "OK",
+          "entities": 1,
+          "constraints": 0,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 0,
+          "var_refs": [],
+          "types": {},
+          "issues": [
+            "zero_constraints",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FBixxUlChs6VBPG_34",
+          "name": "Obj 10x Silver Collar Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Feru0rqXF3Q3doK_35",
+          "name": "Obj 10x Yellow Band Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fl1uuuYbRJWAXOT_36",
+          "name": "Obj 10x Black Barrel Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "Fh7Usm05bH6Q5RQ_37",
+          "name": "Obj 10x Silver Nose Cone Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F2KjGkC6l4uKGZv_38",
+          "name": "Obj 100x Silver Collar Sketch",
+          "status": "OK",
+          "entities": 7,
+          "constraints": 7,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 7,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 7
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F0j1qgM1eJA1gfJ_39",
+          "name": "Obj 100x White Band Sketch",
+          "status": "OK",
+          "entities": 4,
+          "constraints": 4,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 4,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 4
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "FiWnh2aLelG17Mk_40",
+          "name": "Obj 100x Black Barrel Sketch",
+          "status": "OK",
+          "entities": 5,
+          "constraints": 5,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 5,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 5
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        },
+        {
+          "featureId": "F9lOXH8vubz40T1_41",
+          "name": "Obj 100x Silver Nose Cone Sketch",
+          "status": "OK",
+          "entities": 8,
+          "constraints": 8,
+          "dim": 0,
+          "geom": 0,
+          "fix": 0,
+          "ext_anchor": 0,
+          "coinc_int": 8,
+          "var_refs": [],
+          "types": {
+            "COINCIDENT": 8
+          },
+          "issues": [
+            "only_internal_coincident",
+            "no_origin_or_fix_anchor",
+            "no_dimensional_constraints"
+          ]
+        }
+      ],
+      "body_count": 42,
+      "expected_bodies": 42,
+      "body_ids": [
+        "RRDD",
+        "RODD",
+        "RLDD",
+        "RIDD",
+        "RFDD",
+        "RCDD",
+        "R/CD",
+        "R8CD",
+        "R2CD",
+        "RzCD",
+        "RwCD",
+        "RtCD",
+        "RqCD",
+        "RnCD",
+        "RkCD",
+        "RhCD",
+        "RaCD",
+        "RXCD",
+        "RUCD",
+        "R+BD",
+        "R7BD",
+        "R4BD",
+        "R1BD",
+        "RyBD",
+        "RmBD",
+        "RjBD",
+        "RgBD",
+        "RdBD",
+        "RZBD",
+        "RVBD",
+        "RSBD",
+        "RNBD",
+        "RMBD",
+        "RJBD",
+        "J9D",
+        "J6D",
+        "JcD",
+        "JWD",
+        "JHP",
+        "JHL",
+        "JHH",
+        "JHD"
+      ],
+      "overall_bbox_mm": [
+        -67.0,
+        67.0,
+        -131.545,
+        122.5,
+        0.0,
+        389.0
+      ],
+      "mate_face_checks": [
+        {
+          "body_id": "JcD",
+          "face_id": "K2SB",
+          "present": false
+        },
+        {
+          "body_id": "RfBD",
+          "face_id": "SfBWB",
+          "present": false
+        }
+      ]
+    }
+  ],
+  "totals": {
+    "features": 210,
+    "bad_features": 0,
+    "sketches": 89,
+    "constraints": 1076,
+    "dim_constraints": 13,
+    "geom_constraints": 60,
+    "fix_constraints": 0,
+    "ext_anchors": 1,
+    "coinc_internal": 1002,
+    "sketch_var_refs": 13,
+    "flagged_sketches": 88,
+    "bodies": 53
+  },
+  "assembly": {
+    "instance_count": 53,
+    "feature_count": 13,
+    "features": [
+      {
+        "featureId": "MAOCoYzw40O0Xfjw1",
+        "name": "Frame Rigid Group",
+        "type": "mateGroup",
+        "status": "OK"
+      },
+      {
+        "featureId": "MQulc1X/ZXQsKuymx",
+        "name": "Stage Rigid Group",
+        "type": "mateGroup",
+        "status": "OK"
+      },
+      {
+        "featureId": "MolYrPDB5FVr20HyV",
+        "name": "Knobs Rigid Group",
+        "type": "mateGroup",
+        "status": "OK"
+      },
+      {
+        "featureId": "Mturzkg8gm9zG0mjD",
+        "name": "Knob Shaft MC",
+        "type": "mateConnector",
+        "status": "OK"
+      },
+      {
+        "featureId": "MrPgOOdR602p3i0qD",
+        "name": "Neck Bore MC",
+        "type": "mateConnector",
+        "status": "ERROR"
+      },
+      {
+        "featureId": "MpwXfPTqklCOjhyYW",
+        "name": "Stage Optical Axis MC",
+        "type": "mateConnector",
+        "status": "OK"
+      },
+      {
+        "featureId": "MY8my/mudgGh/Xpj6",
+        "name": "Frame Optical Axis MC",
+        "type": "mateConnector",
+        "status": "OK"
+      },
+      {
+        "featureId": "ML2FQOL8p3QrmjHT2",
+        "name": "Knob Shaft MC",
+        "type": "mateConnector",
+        "status": "OK"
+      },
+      {
+        "featureId": "MfA84piWa40b3zuM9",
+        "name": "Neck Bore MC",
+        "type": "mateConnector",
+        "status": "ERROR"
+      },
+      {
+        "featureId": "M5v31pQKxmXw3ZX+j",
+        "name": "Stage Optical Axis MC",
+        "type": "mateConnector",
+        "status": "OK"
+      },
+      {
+        "featureId": "Mj08OAzADowAPI1/Q",
+        "name": "Frame Optical Axis MC",
+        "type": "mateConnector",
+        "status": "ERROR"
+      },
+      {
+        "featureId": "MlGD3E7E+5CQXZ21w",
+        "name": "Focus Shaft Revolute",
+        "type": "mate",
+        "status": "ERROR"
+      },
+      {
+        "featureId": "MSeEIsC105VYxhogS",
+        "name": "Stage Z-Focus Slider",
+        "type": "mate",
+        "status": "ERROR"
+      }
+    ],
+    "bad_features": [
+      {
+        "featureId": "MrPgOOdR602p3i0qD",
+        "name": "Neck Bore MC",
+        "type": "mateConnector",
+        "status": "ERROR"
+      },
+      {
+        "featureId": "MfA84piWa40b3zuM9",
+        "name": "Neck Bore MC",
+        "type": "mateConnector",
+        "status": "ERROR"
+      },
+      {
+        "featureId": "Mj08OAzADowAPI1/Q",
+        "name": "Frame Optical Axis MC",
+        "type": "mateConnector",
+        "status": "ERROR"
+      },
+      {
+        "featureId": "MlGD3E7E+5CQXZ21w",
+        "name": "Focus Shaft Revolute",
+        "type": "mate",
+        "status": "ERROR"
+      },
+      {
+        "featureId": "MSeEIsC105VYxhogS",
+        "name": "Stage Z-Focus Slider",
+        "type": "mate",
+        "status": "ERROR"
+      }
+    ],
+    "max_pos_err_mm": 0.0,
+    "max_rot_err": 0.0,
+    "shifted_instances": [],
+    "sub_world_bounds_mm": {
+      "Frame": [
+        -67.0,
+        67.0,
+        -131.55,
+        122.5,
+        0.0,
+        389.0
+      ],
+      "Stage": [
+        -67.95,
+        76.5,
+        -61.5,
+        54.5,
+        62.0,
+        162.3
+      ],
+      "Knobs": [
+        -69.0,
+        69.0,
+        67.35,
+        113.65,
+        74.85,
+        121.15
+      ]
+    }
+  },
+  "rendered_files": {}
+}

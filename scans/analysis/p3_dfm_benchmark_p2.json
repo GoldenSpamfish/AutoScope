@@ -1,0 +1,3767 @@
+{
+  "target": "c:\\Code\\Microscope\\cad\\asm_pass2_concept2.sc",
+  "elapsed_s": 16.5,
+  "overall_status": "FAIL",
+  "total_parts": 5,
+  "parts": [
+    {
+      "body": "P2_XY_OpenDeck_Carrier",
+      "source_file": "asm_pass2_concept2.sc",
+      "is_gear": false,
+      "status": "FAIL",
+      "elapsed_s": 1.77,
+      "bbox_mm": {
+        "min": [
+          28.0,
+          -67.2,
+          106.1
+        ],
+        "max": [
+          93.5,
+          54.5,
+          132.85
+        ]
+      },
+      "counts": {
+        "CRITICAL": 0,
+        "FAIL": 8,
+        "WARN": 2
+      },
+      "defects": [
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            28.73,
+            -26.53,
+            119.0
+          ],
+          "subtype": "unrolled_concave_corner",
+          "radius_mm": 2.5,
+          "message": "Pinched fillet junction at (28.7, -26.5, 119.0): convex R2.5 mm corner cylinder hits deck/ceiling unfilleted beside separate concave fillets (use corner='rolling')!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            66.77,
+            -26.53,
+            119.0
+          ],
+          "subtype": "unrolled_concave_corner",
+          "radius_mm": 2.5,
+          "message": "Pinched fillet junction at (66.8, -26.5, 119.0): convex R2.5 mm corner cylinder hits deck/ceiling unfilleted beside separate concave fillets (use corner='rolling')!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            66.77,
+            -34.27,
+            119.0
+          ],
+          "subtype": "unrolled_concave_corner",
+          "radius_mm": 2.5,
+          "message": "Pinched fillet junction at (66.8, -34.3, 119.0): convex R2.5 mm corner cylinder hits deck/ceiling unfilleted beside separate concave fillets (use corner='rolling')!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            56.8,
+            8.5,
+            129.78
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 4.0,
+          "message": "Pinched fillet junction at (56.8, 8.5, 129.8): concave R4.0 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            56.8,
+            8.5,
+            124.43
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 4.0,
+          "message": "Pinched fillet junction at (56.8, 8.5, 124.4): concave R4.0 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            60.8,
+            12.5,
+            129.77
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 4.0,
+          "message": "Pinched fillet junction at (60.8, 12.5, 129.8): concave R4.0 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            60.8,
+            12.5,
+            124.43
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 4.0,
+          "message": "Pinched fillet junction at (60.8, 12.5, 124.4): concave R4.0 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            78.5,
+            -25.0,
+            119.22
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 4.0,
+          "message": "Pinched fillet junction at (78.5, -25.0, 119.2): concave R4.0 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "UNFILLETED_INTERIOR_CORNER",
+          "severity": "WARN",
+          "xyz": [
+            76.75,
+            -25.0,
+            130.0
+          ],
+          "length_mm": 3.5,
+          "groove_deg": 90.0,
+          "message": "Unfilleted concave interior corner (3.5 mm long, 90\u00b0 groove) at (76.8, -25.0, 130.0) \u2014 fillet interior corners FIRST!"
+        },
+        {
+          "check": "Check 4: FDM Printability",
+          "code": "UNSUPPORTED_OVERHANG",
+          "severity": "WARN",
+          "xyz": [
+            49.17,
+            -44.5,
+            107.45
+          ],
+          "orientation": "-Y (front down)",
+          "unsupported_overhang_mm2": 820.7,
+          "unsupported_overhang_pct": 3.76,
+          "bed_contact_mm2": 438.3,
+          "message": "FDM overhangs in best orientation '-Y (front down)' (bed contact 438 mm\u00b2): 820.7 mm\u00b2 (3.8%) steep >45\u00b0 unsupported overhang area."
+        }
+      ],
+      "check1_holes": {
+        "holes_checked": 23,
+        "slots_checked": 0,
+        "defects": [],
+        "details": [
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 5.4,
+            "depth_mm": 8.65,
+            "center_xyz": [
+              53.5,
+              -7.5,
+              128.53
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 5.4,
+            "depth_mm": 8.65,
+            "center_xyz": [
+              37.5,
+              -7.5,
+              128.53
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 5.4,
+            "depth_mm": 8.65,
+            "center_xyz": [
+              45.5,
+              -15.5,
+              128.53
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 4.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 5.4,
+            "depth_mm": 8.65,
+            "center_xyz": [
+              45.5,
+              0.5,
+              128.53
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 5.76,
+            "depth_mm": 8.65,
+            "center_xyz": [
+              56.5,
+              0.5,
+              128.53
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 1.67,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 5.76,
+            "depth_mm": 8.65,
+            "center_xyz": [
+              34.5,
+              0.5,
+              128.53
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 5.76,
+            "depth_mm": 13.85,
+            "center_xyz": [
+              56.5,
+              -39.5,
+              125.92
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 4.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 3.4,
+            "depth_mm": 10.35,
+            "center_xyz": [
+              84.5,
+              -18.5,
+              124.17
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 4.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 6.2,
+            "depth_mm": 3.5,
+            "center_xyz": [
+              84.5,
+              -18.5,
+              131.1
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.0,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 6.2,
+            "depth_mm": 3.5,
+            "center_xyz": [
+              86.5,
+              49.3,
+              131.1
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.09,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 3.4,
+            "depth_mm": 10.35,
+            "center_xyz": [
+              86.5,
+              49.3,
+              124.17
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.0,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 6.2,
+            "depth_mm": 3.5,
+            "center_xyz": [
+              71.5,
+              49.3,
+              131.1
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.09,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 3.4,
+            "depth_mm": 10.35,
+            "center_xyz": [
+              71.5,
+              49.3,
+              124.17
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.0,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 2.8,
+            "depth_mm": 11.0,
+            "center_xyz": [
+              66.6,
+              -4.0,
+              124.5
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.5,
+            "required_wall_mm": 2.2,
+            "is_direct_tap_m3": true,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 2.8,
+            "depth_mm": 11.0,
+            "center_xyz": [
+              66.6,
+              -48.5,
+              124.5
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 4.5,
+            "required_wall_mm": 2.2,
+            "is_direct_tap_m3": true,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 2.8,
+            "depth_mm": 11.0,
+            "center_xyz": [
+              54.0,
+              -61.0,
+              124.5
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 4.5,
+            "required_wall_mm": 2.2,
+            "is_direct_tap_m3": true,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 2.8,
+            "depth_mm": 11.0,
+            "center_xyz": [
+              34.0,
+              -61.0,
+              124.5
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 4.5,
+            "required_wall_mm": 2.2,
+            "is_direct_tap_m3": true,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 5.76,
+            "depth_mm": 13.85,
+            "center_xyz": [
+              34.5,
+              -39.5,
+              125.92
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 3.05,
+            "depth_mm": 3.6,
+            "center_xyz": [
+              56.5,
+              0.5,
+              107.9
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 1.73,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 3.05,
+            "depth_mm": 3.6,
+            "center_xyz": [
+              34.5,
+              0.5,
+              107.9
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 1.7,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 21.0,
+            "depth_mm": 3.6,
+            "center_xyz": [
+              45.5,
+              -7.5,
+              107.9
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 1.98,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 3.05,
+            "depth_mm": 3.6,
+            "center_xyz": [
+              56.5,
+              -39.5,
+              107.9
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.0,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F27",
+            "diameter_mm": 3.05,
+            "depth_mm": 3.6,
+            "center_xyz": [
+              34.5,
+              -39.5,
+              107.9
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.0,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          }
+        ]
+      },
+      "check2_thin_necks": {
+        "volume_cm3": 71.9,
+        "defects": [],
+        "axis_min_area_mm2": {
+          "X": 918.8,
+          "Y": 363.2,
+          "Z": 373.0
+        }
+      },
+      "check3_fillets": {
+        "skipped_gear": false,
+        "unfilleted_interior_count": 1,
+        "major_interior_count": 0,
+        "partial_fillet_breaks_count": 0,
+        "chamfer_chain_breaks_count": 0,
+        "pinched_fillet_junctions_count": 18,
+        "sharp_exterior_count": 0,
+        "blend_face_count": 98,
+        "chamfer_face_count": 45,
+        "partial_breaks": [],
+        "chamfer_breaks": [],
+        "pinched_junctions": [
+          {
+            "xyz": [
+              28.73,
+              -26.53,
+              119.0
+            ],
+            "radius_mm": 2.5,
+            "subtype": "unrolled_concave_corner",
+            "detail": "convex R2.5 mm corner cylinder hits deck/ceiling unfilleted beside separate concave fillets (use corner='rolling')"
+          },
+          {
+            "xyz": [
+              66.77,
+              -26.53,
+              119.0
+            ],
+            "radius_mm": 2.5,
+            "subtype": "unrolled_concave_corner",
+            "detail": "convex R2.5 mm corner cylinder hits deck/ceiling unfilleted beside separate concave fillets (use corner='rolling')"
+          },
+          {
+            "xyz": [
+              66.77,
+              -34.27,
+              119.0
+            ],
+            "radius_mm": 2.5,
+            "subtype": "unrolled_concave_corner",
+            "detail": "convex R2.5 mm corner cylinder hits deck/ceiling unfilleted beside separate concave fillets (use corner='rolling')"
+          },
+          {
+            "xyz": [
+              56.8,
+              8.5,
+              129.78
+            ],
+            "radius_mm": 4.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R4.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              56.8,
+              8.5,
+              124.43
+            ],
+            "radius_mm": 4.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R4.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              60.8,
+              12.5,
+              129.77
+            ],
+            "radius_mm": 4.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R4.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              60.8,
+              12.5,
+              124.43
+            ],
+            "radius_mm": 4.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R4.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              78.5,
+              -25.0,
+              119.22
+            ],
+            "radius_mm": 4.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R4.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              74.5,
+              -29.0,
+              129.78
+            ],
+            "radius_mm": 4.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R4.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              74.5,
+              -29.0,
+              119.22
+            ],
+            "radius_mm": 4.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R4.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              57.8,
+              -21.5,
+              119.22
+            ],
+            "radius_mm": 3.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R3.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              60.8,
+              -18.5,
+              119.22
+            ],
+            "radius_mm": 3.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R3.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              60.8,
+              6.0,
+              119.22
+            ],
+            "radius_mm": 3.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R3.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              61.5,
+              -37.0,
+              109.47
+            ],
+            "radius_mm": 2.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              61.5,
+              -37.0,
+              106.32
+            ],
+            "radius_mm": 2.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              61.5,
+              -23.8,
+              109.47
+            ],
+            "radius_mm": 2.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              63.5,
+              -25.8,
+              106.32
+            ],
+            "radius_mm": 2.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              28.23,
+              -21.5,
+              123.0
+            ],
+            "radius_mm": 1.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.2 mm blend collides with chamfer notch creating pinched sliver"
+          }
+        ],
+        "defects": [
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              28.73,
+              -26.53,
+              119.0
+            ],
+            "subtype": "unrolled_concave_corner",
+            "radius_mm": 2.5,
+            "message": "Pinched fillet junction at (28.7, -26.5, 119.0): convex R2.5 mm corner cylinder hits deck/ceiling unfilleted beside separate concave fillets (use corner='rolling')!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              66.77,
+              -26.53,
+              119.0
+            ],
+            "subtype": "unrolled_concave_corner",
+            "radius_mm": 2.5,
+            "message": "Pinched fillet junction at (66.8, -26.5, 119.0): convex R2.5 mm corner cylinder hits deck/ceiling unfilleted beside separate concave fillets (use corner='rolling')!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              66.77,
+              -34.27,
+              119.0
+            ],
+            "subtype": "unrolled_concave_corner",
+            "radius_mm": 2.5,
+            "message": "Pinched fillet junction at (66.8, -34.3, 119.0): convex R2.5 mm corner cylinder hits deck/ceiling unfilleted beside separate concave fillets (use corner='rolling')!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              56.8,
+              8.5,
+              129.78
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 4.0,
+            "message": "Pinched fillet junction at (56.8, 8.5, 129.8): concave R4.0 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              56.8,
+              8.5,
+              124.43
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 4.0,
+            "message": "Pinched fillet junction at (56.8, 8.5, 124.4): concave R4.0 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              60.8,
+              12.5,
+              129.77
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 4.0,
+            "message": "Pinched fillet junction at (60.8, 12.5, 129.8): concave R4.0 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              60.8,
+              12.5,
+              124.43
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 4.0,
+            "message": "Pinched fillet junction at (60.8, 12.5, 124.4): concave R4.0 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              78.5,
+              -25.0,
+              119.22
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 4.0,
+            "message": "Pinched fillet junction at (78.5, -25.0, 119.2): concave R4.0 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "UNFILLETED_INTERIOR_CORNER",
+            "severity": "WARN",
+            "xyz": [
+              76.75,
+              -25.0,
+              130.0
+            ],
+            "length_mm": 3.5,
+            "groove_deg": 90.0,
+            "message": "Unfilleted concave interior corner (3.5 mm long, 90\u00b0 groove) at (76.8, -25.0, 130.0) \u2014 fillet interior corners FIRST!"
+          }
+        ]
+      },
+      "check4_fdm": {
+        "best_orientation": {
+          "orientation": "-Y (front down)",
+          "bed_normal": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "bed_contact_mm2": 438.3,
+          "raw_overhang_mm2": 1510.2,
+          "bridged_mm2": 689.5,
+          "unsupported_overhang_mm2": 820.7,
+          "unsupported_overhang_pct": 3.76,
+          "worst_overhang_xyz": [
+            49.17,
+            -44.5,
+            107.45
+          ]
+        },
+        "all_orientations": [
+          {
+            "orientation": "-Z (upright)",
+            "bed_normal": [
+              0.0,
+              0.0,
+              -1.0
+            ],
+            "bed_contact_mm2": 1256.4,
+            "raw_overhang_mm2": 4891.8,
+            "bridged_mm2": 0.0,
+            "unsupported_overhang_mm2": 4891.8,
+            "unsupported_overhang_pct": 22.39,
+            "worst_overhang_xyz": [
+              83.91,
+              18.22,
+              119.0
+            ]
+          },
+          {
+            "orientation": "+Z (inverted)",
+            "bed_normal": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "bed_contact_mm2": 3020.1,
+            "raw_overhang_mm2": 2996.5,
+            "bridged_mm2": 97.5,
+            "unsupported_overhang_mm2": 2899.0,
+            "unsupported_overhang_pct": 13.27,
+            "worst_overhang_xyz": [
+              72.03,
+              -46.9,
+              130.0
+            ]
+          },
+          {
+            "orientation": "-X (front plate down)",
+            "bed_normal": [
+              -1.0,
+              0.0,
+              0.0
+            ],
+            "bed_contact_mm2": 917.1,
+            "raw_overhang_mm2": 1639.1,
+            "bridged_mm2": 501.7,
+            "unsupported_overhang_mm2": 1137.4,
+            "unsupported_overhang_pct": 5.21,
+            "worst_overhang_xyz": [
+              60.8,
+              35.23,
+              129.82
+            ]
+          },
+          {
+            "orientation": "+X (right side down)",
+            "bed_normal": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "bed_contact_mm2": 950.1,
+            "raw_overhang_mm2": 1564.7,
+            "bridged_mm2": 451.1,
+            "unsupported_overhang_mm2": 1113.6,
+            "unsupported_overhang_pct": 5.1,
+            "worst_overhang_xyz": [
+              74.5,
+              -40.4,
+              121.13
+            ]
+          },
+          {
+            "orientation": "-Y (front down)",
+            "bed_normal": [
+              0.0,
+              -1.0,
+              0.0
+            ],
+            "bed_contact_mm2": 438.3,
+            "raw_overhang_mm2": 1510.2,
+            "bridged_mm2": 689.5,
+            "unsupported_overhang_mm2": 820.7,
+            "unsupported_overhang_pct": 3.76,
+            "worst_overhang_xyz": [
+              49.17,
+              -44.5,
+              107.45
+            ]
+          },
+          {
+            "orientation": "+Y (rear down)",
+            "bed_normal": [
+              0.0,
+              1.0,
+              0.0
+            ],
+            "bed_contact_mm2": 354.0,
+            "raw_overhang_mm2": 1601.0,
+            "bridged_mm2": 763.7,
+            "unsupported_overhang_mm2": 837.3,
+            "unsupported_overhang_pct": 3.83,
+            "worst_overhang_xyz": [
+              48.53,
+              8.5,
+              126.28
+            ]
+          }
+        ],
+        "defects": [
+          {
+            "check": "Check 4: FDM Printability",
+            "code": "UNSUPPORTED_OVERHANG",
+            "severity": "WARN",
+            "xyz": [
+              49.17,
+              -44.5,
+              107.45
+            ],
+            "orientation": "-Y (front down)",
+            "unsupported_overhang_mm2": 820.7,
+            "unsupported_overhang_pct": 3.76,
+            "bed_contact_mm2": 438.3,
+            "message": "FDM overhangs in best orientation '-Y (front down)' (bed contact 438 mm\u00b2): 820.7 mm\u00b2 (3.8%) steep >45\u00b0 unsupported overhang area."
+          }
+        ]
+      },
+      "check5_mating": {
+        "mismatches_count": 0,
+        "defects": []
+      }
+    },
+    {
+      "body": "P2_XY_FrontRight_Saddle",
+      "source_file": "asm_pass2_concept2.sc",
+      "is_gear": false,
+      "status": "FAIL",
+      "elapsed_s": 1.05,
+      "bbox_mm": {
+        "min": [
+          28.0,
+          -67.2,
+          132.2
+        ],
+        "max": [
+          74.5,
+          12.0,
+          155.0
+        ]
+      },
+      "counts": {
+        "CRITICAL": 0,
+        "FAIL": 10,
+        "WARN": 0
+      },
+      "defects": [
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "CHAMFER_CHAIN_BREAK",
+          "severity": "FAIL",
+          "xyz": [
+            72.72,
+            11.55,
+            155.0
+          ],
+          "arc_len_mm": 1.89,
+          "corner_radius_mm": 3.5,
+          "message": "Chamfer chain break at (72.7, 11.6, 155.0): exterior chamfer stops abruptly at unchamfered 1.9 mm R3.5 corner arc (use tangent_chain=True)!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "CHAMFER_CHAIN_BREAK",
+          "severity": "FAIL",
+          "xyz": [
+            74.05,
+            10.22,
+            132.2
+          ],
+          "arc_len_mm": 1.89,
+          "corner_radius_mm": 3.5,
+          "message": "Chamfer chain break at (74.0, 10.2, 132.2): exterior chamfer stops abruptly at unchamfered 1.9 mm R3.5 corner arc (use tangent_chain=True)!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "CHAMFER_CHAIN_BREAK",
+          "severity": "FAIL",
+          "xyz": [
+            74.05,
+            -65.42,
+            132.2
+          ],
+          "arc_len_mm": 3.66,
+          "corner_radius_mm": 3.5,
+          "message": "Chamfer chain break at (74.0, -65.4, 132.2): exterior chamfer stops abruptly at unchamfered 3.7 mm R3.5 corner arc (use tangent_chain=True)!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "CHAMFER_CHAIN_BREAK",
+          "severity": "FAIL",
+          "xyz": [
+            74.05,
+            -65.42,
+            155.0
+          ],
+          "arc_len_mm": 3.66,
+          "corner_radius_mm": 3.5,
+          "message": "Chamfer chain break at (74.0, -65.4, 155.0): exterior chamfer stops abruptly at unchamfered 3.7 mm R3.5 corner arc (use tangent_chain=True)!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            74.28,
+            -23.8,
+            149.5
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 1.8,
+          "message": "Pinched fillet junction at (74.3, -23.8, 149.5): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            61.43,
+            -23.8,
+            149.5
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 1.8,
+          "message": "Pinched fillet junction at (61.4, -23.8, 149.5): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            74.28,
+            -41.2,
+            149.5
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 1.8,
+          "message": "Pinched fillet junction at (74.3, -41.2, 149.5): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            61.42,
+            -41.2,
+            149.5
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 1.8,
+          "message": "Pinched fillet junction at (61.4, -41.2, 149.5): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            61.2,
+            -54.22,
+            132.42
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 1.5,
+          "message": "Pinched fillet junction at (61.2, -54.2, 132.4): concave R1.5 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 5: Mating Seam Continuity",
+          "code": "MATING_CORNER_MISMATCH",
+          "severity": "FAIL",
+          "xyz": [
+            28.0,
+            -67.2,
+            129.55
+          ],
+          "mating_body": "P2_XY_OpenDeck_Carrier",
+          "mating_radius_mm": 4.0,
+          "seam_gap_mm": 2.8,
+          "message": "Mating corner mismatch at (28.0, -67.2, 129.6): P2_XY_FrontRight_Saddle has a sharp 90\u00b0 corner flush against P2_XY_OpenDeck_Carrier's R4.0 mm rounded corner (seam gap 2.80 mm) \u2014 match outer corner radii across mating seams!"
+        }
+      ],
+      "check1_holes": {
+        "holes_checked": 8,
+        "slots_checked": 0,
+        "defects": [],
+        "details": [
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F30",
+            "diameter_mm": 6.2,
+            "depth_mm": 4.5,
+            "center_xyz": [
+              66.6,
+              -48.5,
+              152.75
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.37,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F30",
+            "diameter_mm": 3.4,
+            "depth_mm": 18.3,
+            "center_xyz": [
+              66.6,
+              -48.5,
+              141.35
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F30",
+            "diameter_mm": 6.2,
+            "depth_mm": 4.5,
+            "center_xyz": [
+              66.6,
+              -4.0,
+              152.75
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 4.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F30",
+            "diameter_mm": 3.4,
+            "depth_mm": 18.3,
+            "center_xyz": [
+              66.6,
+              -4.0,
+              141.35
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F30",
+            "diameter_mm": 6.2,
+            "depth_mm": 4.5,
+            "center_xyz": [
+              54.0,
+              -61.0,
+              152.75
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.0,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F30",
+            "diameter_mm": 3.4,
+            "depth_mm": 18.3,
+            "center_xyz": [
+              54.0,
+              -61.0,
+              141.35
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F30",
+            "diameter_mm": 6.2,
+            "depth_mm": 4.5,
+            "center_xyz": [
+              34.0,
+              -61.0,
+              152.75
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F30",
+            "diameter_mm": 3.4,
+            "depth_mm": 18.3,
+            "center_xyz": [
+              34.0,
+              -61.0,
+              141.35
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          }
+        ]
+      },
+      "check2_thin_necks": {
+        "volume_cm3": 32.62,
+        "defects": [],
+        "axis_min_area_mm2": {
+          "X": 258.2,
+          "Y": 217.0,
+          "Z": 1362.0
+        }
+      },
+      "check3_fillets": {
+        "skipped_gear": false,
+        "unfilleted_interior_count": 0,
+        "major_interior_count": 0,
+        "partial_fillet_breaks_count": 0,
+        "chamfer_chain_breaks_count": 4,
+        "pinched_fillet_junctions_count": 5,
+        "sharp_exterior_count": 0,
+        "blend_face_count": 26,
+        "chamfer_face_count": 30,
+        "partial_breaks": [],
+        "chamfer_breaks": [
+          {
+            "xyz": [
+              72.72,
+              11.55,
+              155.0
+            ],
+            "arc_len_mm": 1.89,
+            "corner_radius_mm": 3.5,
+            "kind": "chamfer_stops_at_arc"
+          },
+          {
+            "xyz": [
+              74.05,
+              10.22,
+              132.2
+            ],
+            "arc_len_mm": 1.89,
+            "corner_radius_mm": 3.5,
+            "kind": "chamfer_stops_at_arc"
+          },
+          {
+            "xyz": [
+              74.05,
+              -65.42,
+              132.2
+            ],
+            "arc_len_mm": 3.66,
+            "corner_radius_mm": 3.5,
+            "kind": "chamfer_stops_at_arc"
+          },
+          {
+            "xyz": [
+              74.05,
+              -65.42,
+              155.0
+            ],
+            "arc_len_mm": 3.66,
+            "corner_radius_mm": 3.5,
+            "kind": "chamfer_stops_at_arc"
+          }
+        ],
+        "pinched_junctions": [
+          {
+            "xyz": [
+              74.28,
+              -23.8,
+              149.5
+            ],
+            "radius_mm": 1.8,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.8 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              61.43,
+              -23.8,
+              149.5
+            ],
+            "radius_mm": 1.8,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.8 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              74.28,
+              -41.2,
+              149.5
+            ],
+            "radius_mm": 1.8,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.8 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              61.42,
+              -41.2,
+              149.5
+            ],
+            "radius_mm": 1.8,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.8 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              61.2,
+              -54.22,
+              132.42
+            ],
+            "radius_mm": 1.5,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.5 mm blend collides with chamfer notch creating pinched sliver"
+          }
+        ],
+        "defects": [
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "CHAMFER_CHAIN_BREAK",
+            "severity": "FAIL",
+            "xyz": [
+              72.72,
+              11.55,
+              155.0
+            ],
+            "arc_len_mm": 1.89,
+            "corner_radius_mm": 3.5,
+            "message": "Chamfer chain break at (72.7, 11.6, 155.0): exterior chamfer stops abruptly at unchamfered 1.9 mm R3.5 corner arc (use tangent_chain=True)!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "CHAMFER_CHAIN_BREAK",
+            "severity": "FAIL",
+            "xyz": [
+              74.05,
+              10.22,
+              132.2
+            ],
+            "arc_len_mm": 1.89,
+            "corner_radius_mm": 3.5,
+            "message": "Chamfer chain break at (74.0, 10.2, 132.2): exterior chamfer stops abruptly at unchamfered 1.9 mm R3.5 corner arc (use tangent_chain=True)!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "CHAMFER_CHAIN_BREAK",
+            "severity": "FAIL",
+            "xyz": [
+              74.05,
+              -65.42,
+              132.2
+            ],
+            "arc_len_mm": 3.66,
+            "corner_radius_mm": 3.5,
+            "message": "Chamfer chain break at (74.0, -65.4, 132.2): exterior chamfer stops abruptly at unchamfered 3.7 mm R3.5 corner arc (use tangent_chain=True)!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "CHAMFER_CHAIN_BREAK",
+            "severity": "FAIL",
+            "xyz": [
+              74.05,
+              -65.42,
+              155.0
+            ],
+            "arc_len_mm": 3.66,
+            "corner_radius_mm": 3.5,
+            "message": "Chamfer chain break at (74.0, -65.4, 155.0): exterior chamfer stops abruptly at unchamfered 3.7 mm R3.5 corner arc (use tangent_chain=True)!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              74.28,
+              -23.8,
+              149.5
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 1.8,
+            "message": "Pinched fillet junction at (74.3, -23.8, 149.5): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              61.43,
+              -23.8,
+              149.5
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 1.8,
+            "message": "Pinched fillet junction at (61.4, -23.8, 149.5): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              74.28,
+              -41.2,
+              149.5
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 1.8,
+            "message": "Pinched fillet junction at (74.3, -41.2, 149.5): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              61.42,
+              -41.2,
+              149.5
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 1.8,
+            "message": "Pinched fillet junction at (61.4, -41.2, 149.5): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              61.2,
+              -54.22,
+              132.42
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 1.5,
+            "message": "Pinched fillet junction at (61.2, -54.2, 132.4): concave R1.5 mm blend collides with chamfer notch creating pinched sliver!"
+          }
+        ]
+      },
+      "check4_fdm": {
+        "best_orientation": {
+          "orientation": "-Y (front down)",
+          "bed_normal": [
+            0.0,
+            -1.0,
+            0.0
+          ],
+          "bed_contact_mm2": 999.8,
+          "raw_overhang_mm2": 415.9,
+          "bridged_mm2": 292.6,
+          "unsupported_overhang_mm2": 123.3,
+          "unsupported_overhang_pct": 1.13,
+          "worst_overhang_xyz": [
+            64.33,
+            -22.0,
+            153.47
+          ]
+        },
+        "all_orientations": [
+          {
+            "orientation": "-Z (upright)",
+            "bed_normal": [
+              0.0,
+              0.0,
+              -1.0
+            ],
+            "bed_contact_mm2": 1307.0,
+            "raw_overhang_mm2": 766.3,
+            "bridged_mm2": 0.0,
+            "unsupported_overhang_mm2": 766.3,
+            "unsupported_overhang_pct": 7.04,
+            "worst_overhang_xyz": [
+              45.32,
+              -47.36,
+              150.2
+            ]
+          },
+          {
+            "orientation": "+Z (inverted)",
+            "bed_normal": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "bed_contact_mm2": 1642.5,
+            "raw_overhang_mm2": 403.6,
+            "bridged_mm2": 85.1,
+            "unsupported_overhang_mm2": 318.5,
+            "unsupported_overhang_pct": 2.93,
+            "worst_overhang_xyz": [
+              72.67,
+              -35.4,
+              149.5
+            ]
+          },
+          {
+            "orientation": "-X (front plate down)",
+            "bed_normal": [
+              -1.0,
+              0.0,
+              0.0
+            ],
+            "bed_contact_mm2": 292.0,
+            "raw_overhang_mm2": 1564.6,
+            "bridged_mm2": 281.7,
+            "unsupported_overhang_mm2": 1282.8,
+            "unsupported_overhang_pct": 11.79,
+            "worst_overhang_xyz": [
+              61.2,
+              -22.16,
+              138.12
+            ]
+          },
+          {
+            "orientation": "+X (right side down)",
+            "bed_normal": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "bed_contact_mm2": 1226.5,
+            "raw_overhang_mm2": 557.6,
+            "bridged_mm2": 347.6,
+            "unsupported_overhang_mm2": 210.0,
+            "unsupported_overhang_pct": 1.93,
+            "worst_overhang_xyz": [
+              72.1,
+              -25.83,
+              139.6
+            ]
+          },
+          {
+            "orientation": "-Y (front down)",
+            "bed_normal": [
+              0.0,
+              -1.0,
+              0.0
+            ],
+            "bed_contact_mm2": 999.8,
+            "raw_overhang_mm2": 415.9,
+            "bridged_mm2": 292.6,
+            "unsupported_overhang_mm2": 123.3,
+            "unsupported_overhang_pct": 1.13,
+            "worst_overhang_xyz": [
+              64.33,
+              -22.0,
+              153.47
+            ]
+          },
+          {
+            "orientation": "+Y (rear down)",
+            "bed_normal": [
+              0.0,
+              1.0,
+              0.0
+            ],
+            "bed_contact_mm2": 256.0,
+            "raw_overhang_mm2": 1070.5,
+            "bridged_mm2": 290.3,
+            "unsupported_overhang_mm2": 780.2,
+            "unsupported_overhang_pct": 7.17,
+            "worst_overhang_xyz": [
+              43.55,
+              -55.72,
+              138.32
+            ]
+          }
+        ],
+        "defects": []
+      },
+      "check5_mating": {
+        "mismatches_count": 1,
+        "defects": [
+          {
+            "check": "Check 5: Mating Seam Continuity",
+            "code": "MATING_CORNER_MISMATCH",
+            "severity": "FAIL",
+            "xyz": [
+              28.0,
+              -67.2,
+              129.55
+            ],
+            "mating_body": "P2_XY_OpenDeck_Carrier",
+            "mating_radius_mm": 4.0,
+            "seam_gap_mm": 2.8,
+            "message": "Mating corner mismatch at (28.0, -67.2, 129.6): P2_XY_FrontRight_Saddle has a sharp 90\u00b0 corner flush against P2_XY_OpenDeck_Carrier's R4.0 mm rounded corner (seam gap 2.80 mm) \u2014 match outer corner radii across mating seams!"
+          }
+        ]
+      }
+    },
+    {
+      "body": "P2_XY_ServoX_Wing",
+      "source_file": "asm_pass2_concept2.sc",
+      "is_gear": false,
+      "status": "FAIL",
+      "elapsed_s": 1.41,
+      "bbox_mm": {
+        "min": [
+          63.0,
+          -25.0,
+          66.5
+        ],
+        "max": [
+          93.5,
+          54.5,
+          119.0
+        ]
+      },
+      "counts": {
+        "CRITICAL": 0,
+        "FAIL": 10,
+        "WARN": 0
+      },
+      "defects": [
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            73.3,
+            -24.77,
+            75.4
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.2,
+          "message": "Pinched fillet junction at (73.3, -24.8, 75.4): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            75.5,
+            -24.78,
+            77.6
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.2,
+          "message": "Pinched fillet junction at (75.5, -24.8, 77.6): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            63.22,
+            41.0,
+            77.6
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.2,
+          "message": "Pinched fillet junction at (63.2, 41.0, 77.6): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            63.22,
+            38.8,
+            75.4
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.2,
+          "message": "Pinched fillet junction at (63.2, 38.8, 75.4): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            89.22,
+            39.2,
+            114.2
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 1.8,
+          "message": "Pinched fillet junction at (89.2, 39.2, 114.2): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            89.22,
+            -11.7,
+            114.2
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 1.8,
+          "message": "Pinched fillet junction at (89.2, -11.7, 114.2): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            63.23,
+            -13.5,
+            70.4
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 1.4,
+          "message": "Pinched fillet junction at (63.2, -13.5, 70.4): concave R1.4 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            63.22,
+            45.5,
+            70.4
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 1.4,
+          "message": "Pinched fillet junction at (63.2, 45.5, 70.4): concave R1.4 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 5: Mating Seam Continuity",
+          "code": "MATING_CORNER_MISMATCH",
+          "severity": "FAIL",
+          "xyz": [
+            93.5,
+            -25.0,
+            119.45
+          ],
+          "mating_body": "P2_XY_OpenDeck_Carrier",
+          "mating_radius_mm": 4.0,
+          "seam_gap_mm": 0.45,
+          "message": "Mating corner mismatch at (93.5, -25.0, 119.5): P2_XY_ServoX_Wing has a sharp 90\u00b0 corner flush against P2_XY_OpenDeck_Carrier's R4.0 mm rounded corner (seam gap 0.45 mm) \u2014 match outer corner radii across mating seams!"
+        },
+        {
+          "check": "Check 5: Mating Seam Continuity",
+          "code": "MATING_CORNER_MISMATCH",
+          "severity": "FAIL",
+          "xyz": [
+            93.5,
+            54.5,
+            119.45
+          ],
+          "mating_body": "P2_XY_OpenDeck_Carrier",
+          "mating_radius_mm": 3.5,
+          "seam_gap_mm": 0.45,
+          "message": "Mating corner mismatch at (93.5, 54.5, 119.5): P2_XY_ServoX_Wing has a sharp 90\u00b0 corner flush against P2_XY_OpenDeck_Carrier's R3.5 mm rounded corner (seam gap 0.45 mm) \u2014 match outer corner radii across mating seams!"
+        }
+      ],
+      "check1_holes": {
+        "holes_checked": 8,
+        "slots_checked": 0,
+        "defects": [],
+        "details": [
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F33",
+            "diameter_mm": 2.8,
+            "depth_mm": 12.0,
+            "center_xyz": [
+              84.5,
+              -18.5,
+              113.0
+            ],
+            "axis": [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.5,
+            "required_wall_mm": 2.2,
+            "is_direct_tap_m3": true,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F33",
+            "diameter_mm": 2.8,
+            "depth_mm": 12.0,
+            "center_xyz": [
+              86.5,
+              49.3,
+              113.0
+            ],
+            "axis": [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.5,
+            "required_wall_mm": 2.2,
+            "is_direct_tap_m3": true,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F33",
+            "diameter_mm": 2.8,
+            "depth_mm": 12.0,
+            "center_xyz": [
+              71.5,
+              49.3,
+              113.0
+            ],
+            "axis": [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.5,
+            "required_wall_mm": 2.2,
+            "is_direct_tap_m3": true,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F33",
+            "diameter_mm": 3.05,
+            "depth_mm": 3.6,
+            "center_xyz": [
+              88.5,
+              -7.5,
+              73.6
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 3.0,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F33",
+            "diameter_mm": 3.05,
+            "depth_mm": 3.6,
+            "center_xyz": [
+              88.5,
+              32.5,
+              73.6
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 1.73,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F33",
+            "diameter_mm": 3.05,
+            "depth_mm": 3.6,
+            "center_xyz": [
+              66.5,
+              32.5,
+              73.6
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 1.7,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F33",
+            "diameter_mm": 21.0,
+            "depth_mm": 3.6,
+            "center_xyz": [
+              77.5,
+              24.5,
+              73.6
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 1.87,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F33",
+            "diameter_mm": 3.05,
+            "depth_mm": 3.6,
+            "center_xyz": [
+              66.5,
+              -7.5,
+              73.6
+            ],
+            "axis": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 1.96,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          }
+        ]
+      },
+      "check2_thin_necks": {
+        "volume_cm3": 39.3,
+        "defects": [],
+        "axis_min_area_mm2": {
+          "X": 924.5,
+          "Y": 63.5,
+          "Z": 603.5
+        }
+      },
+      "check3_fillets": {
+        "skipped_gear": false,
+        "unfilleted_interior_count": 0,
+        "major_interior_count": 0,
+        "partial_fillet_breaks_count": 0,
+        "chamfer_chain_breaks_count": 0,
+        "pinched_fillet_junctions_count": 12,
+        "sharp_exterior_count": 0,
+        "blend_face_count": 41,
+        "chamfer_face_count": 27,
+        "partial_breaks": [],
+        "chamfer_breaks": [],
+        "pinched_junctions": [
+          {
+            "xyz": [
+              73.3,
+              -24.77,
+              75.4
+            ],
+            "radius_mm": 2.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.2 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              75.5,
+              -24.78,
+              77.6
+            ],
+            "radius_mm": 2.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.2 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              63.22,
+              41.0,
+              77.6
+            ],
+            "radius_mm": 2.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.2 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              63.22,
+              38.8,
+              75.4
+            ],
+            "radius_mm": 2.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.2 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              89.22,
+              39.2,
+              114.2
+            ],
+            "radius_mm": 1.8,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.8 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              89.22,
+              -11.7,
+              114.2
+            ],
+            "radius_mm": 1.8,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.8 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              63.23,
+              -13.5,
+              70.4
+            ],
+            "radius_mm": 1.4,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.4 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              63.22,
+              45.5,
+              70.4
+            ],
+            "radius_mm": 1.4,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.4 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              63.23,
+              5.5,
+              70.4
+            ],
+            "radius_mm": 1.4,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.4 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              63.22,
+              -3.0,
+              70.4
+            ],
+            "radius_mm": 1.4,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.4 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              89.0,
+              40.0,
+              118.78
+            ],
+            "radius_mm": 1.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              89.0,
+              -12.5,
+              118.78
+            ],
+            "radius_mm": 1.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.0 mm blend collides with chamfer notch creating pinched sliver"
+          }
+        ],
+        "defects": [
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              73.3,
+              -24.77,
+              75.4
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.2,
+            "message": "Pinched fillet junction at (73.3, -24.8, 75.4): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              75.5,
+              -24.78,
+              77.6
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.2,
+            "message": "Pinched fillet junction at (75.5, -24.8, 77.6): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              63.22,
+              41.0,
+              77.6
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.2,
+            "message": "Pinched fillet junction at (63.2, 41.0, 77.6): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              63.22,
+              38.8,
+              75.4
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.2,
+            "message": "Pinched fillet junction at (63.2, 38.8, 75.4): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              89.22,
+              39.2,
+              114.2
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 1.8,
+            "message": "Pinched fillet junction at (89.2, 39.2, 114.2): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              89.22,
+              -11.7,
+              114.2
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 1.8,
+            "message": "Pinched fillet junction at (89.2, -11.7, 114.2): concave R1.8 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              63.23,
+              -13.5,
+              70.4
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 1.4,
+            "message": "Pinched fillet junction at (63.2, -13.5, 70.4): concave R1.4 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              63.22,
+              45.5,
+              70.4
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 1.4,
+            "message": "Pinched fillet junction at (63.2, 45.5, 70.4): concave R1.4 mm blend collides with chamfer notch creating pinched sliver!"
+          }
+        ]
+      },
+      "check4_fdm": {
+        "best_orientation": {
+          "orientation": "+X (right side down)",
+          "bed_normal": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "bed_contact_mm2": 1794.0,
+          "raw_overhang_mm2": 218.9,
+          "bridged_mm2": 126.7,
+          "unsupported_overhang_mm2": 92.2,
+          "unsupported_overhang_pct": 0.66,
+          "worst_overhang_xyz": [
+            72.5,
+            53.73,
+            92.75
+          ]
+        },
+        "all_orientations": [
+          {
+            "orientation": "-Z (upright)",
+            "bed_normal": [
+              0.0,
+              0.0,
+              -1.0
+            ],
+            "bed_contact_mm2": 610.0,
+            "raw_overhang_mm2": 1347.8,
+            "bridged_mm2": 96.5,
+            "unsupported_overhang_mm2": 1251.3,
+            "unsupported_overhang_pct": 8.98,
+            "worst_overhang_xyz": [
+              90.8,
+              5.27,
+              114.2
+            ]
+          },
+          {
+            "orientation": "+Z (inverted)",
+            "bed_normal": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "bed_contact_mm2": 773.7,
+            "raw_overhang_mm2": 1428.4,
+            "bridged_mm2": 17.9,
+            "unsupported_overhang_mm2": 1410.6,
+            "unsupported_overhang_pct": 10.13,
+            "worst_overhang_xyz": [
+              91.61,
+              16.7,
+              75.4
+            ]
+          },
+          {
+            "orientation": "-X (front plate down)",
+            "bed_normal": [
+              -1.0,
+              0.0,
+              0.0
+            ],
+            "bed_contact_mm2": 910.6,
+            "raw_overhang_mm2": 890.6,
+            "bridged_mm2": 126.7,
+            "unsupported_overhang_mm2": 763.8,
+            "unsupported_overhang_pct": 5.48,
+            "worst_overhang_xyz": [
+              75.5,
+              -21.53,
+              98.08
+            ]
+          },
+          {
+            "orientation": "+X (right side down)",
+            "bed_normal": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "bed_contact_mm2": 1794.0,
+            "raw_overhang_mm2": 218.9,
+            "bridged_mm2": 126.7,
+            "unsupported_overhang_mm2": 92.2,
+            "unsupported_overhang_pct": 0.66,
+            "worst_overhang_xyz": [
+              72.5,
+              53.73,
+              92.75
+            ]
+          },
+          {
+            "orientation": "-Y (front down)",
+            "bed_normal": [
+              0.0,
+              -1.0,
+              0.0
+            ],
+            "bed_contact_mm2": 977.3,
+            "raw_overhang_mm2": 1730.0,
+            "bridged_mm2": 127.0,
+            "unsupported_overhang_mm2": 1603.0,
+            "unsupported_overhang_pct": 11.51,
+            "worst_overhang_xyz": [
+              74.97,
+              41.0,
+              102.85
+            ]
+          },
+          {
+            "orientation": "+Y (rear down)",
+            "bed_normal": [
+              0.0,
+              1.0,
+              0.0
+            ],
+            "bed_contact_mm2": 1226.9,
+            "raw_overhang_mm2": 1425.8,
+            "bridged_mm2": 94.3,
+            "unsupported_overhang_mm2": 1331.5,
+            "unsupported_overhang_pct": 9.56,
+            "worst_overhang_xyz": [
+              88.17,
+              -13.5,
+              94.32
+            ]
+          }
+        ],
+        "defects": []
+      },
+      "check5_mating": {
+        "mismatches_count": 2,
+        "defects": [
+          {
+            "check": "Check 5: Mating Seam Continuity",
+            "code": "MATING_CORNER_MISMATCH",
+            "severity": "FAIL",
+            "xyz": [
+              93.5,
+              -25.0,
+              119.45
+            ],
+            "mating_body": "P2_XY_OpenDeck_Carrier",
+            "mating_radius_mm": 4.0,
+            "seam_gap_mm": 0.45,
+            "message": "Mating corner mismatch at (93.5, -25.0, 119.5): P2_XY_ServoX_Wing has a sharp 90\u00b0 corner flush against P2_XY_OpenDeck_Carrier's R4.0 mm rounded corner (seam gap 0.45 mm) \u2014 match outer corner radii across mating seams!"
+          },
+          {
+            "check": "Check 5: Mating Seam Continuity",
+            "code": "MATING_CORNER_MISMATCH",
+            "severity": "FAIL",
+            "xyz": [
+              93.5,
+              54.5,
+              119.45
+            ],
+            "mating_body": "P2_XY_OpenDeck_Carrier",
+            "mating_radius_mm": 3.5,
+            "seam_gap_mm": 0.45,
+            "message": "Mating corner mismatch at (93.5, 54.5, 119.5): P2_XY_ServoX_Wing has a sharp 90\u00b0 corner flush against P2_XY_OpenDeck_Carrier's R3.5 mm rounded corner (seam gap 0.45 mm) \u2014 match outer corner radii across mating seams!"
+          }
+        ]
+      }
+    },
+    {
+      "body": "P2_Focus_OpenLPlate_Left",
+      "source_file": "asm_pass2_concept2.sc",
+      "is_gear": false,
+      "status": "FAIL",
+      "elapsed_s": 1.47,
+      "bbox_mm": {
+        "min": [
+          -66.5,
+          67.8,
+          123.5
+        ],
+        "max": [
+          -1.1,
+          125.3,
+          183.5
+        ]
+      },
+      "counts": {
+        "CRITICAL": 0,
+        "FAIL": 10,
+        "WARN": 0
+      },
+      "defects": [
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "INCONSISTENT_PARTIAL_FILLET",
+          "severity": "FAIL",
+          "xyz": [
+            -5.5,
+            68.85,
+            171.3
+          ],
+          "fillet_radius_mm": 1.2,
+          "sharp_edge_len_mm": 3.3,
+          "message": "Partial fillet break at (-5.5, 68.8, 171.3): R1.2 mm fillet terminates abruptly into unfilleted 3.3 mm sharp 90\u00b0 exterior edge!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "CHAMFER_CHAIN_BREAK",
+          "severity": "FAIL",
+          "xyz": [
+            -5.5,
+            71.0,
+            168.83
+          ],
+          "arc_len_mm": 3.28,
+          "corner_radius_mm": 0.0,
+          "message": "Chamfer chain break at (-5.5, 71.0, 168.8): exterior chamfer stops abruptly at unchamfered 3.3 mm convex edge (use tangent_chain=True)!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            -23.0,
+            121.2,
+            155.75
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 3.2,
+          "message": "Pinched fillet junction at (-23.0, 121.2, 155.8): concave R3.2 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            -29.2,
+            117.75,
+            153.0
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.5,
+          "message": "Pinched fillet junction at (-29.2, 117.8, 153.0): concave R2.5 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            -29.2,
+            107.75,
+            153.0
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.5,
+          "message": "Pinched fillet junction at (-29.2, 107.8, 153.0): concave R2.5 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            -23.0,
+            105.3,
+            155.75
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.2,
+          "message": "Pinched fillet junction at (-23.0, 105.3, 155.8): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            -25.2,
+            107.5,
+            155.75
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.2,
+          "message": "Pinched fillet junction at (-25.2, 107.5, 155.8): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            -62.9,
+            105.3,
+            123.75
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.2,
+          "message": "Pinched fillet junction at (-62.9, 105.3, 123.8): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            -60.7,
+            107.5,
+            123.75
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.2,
+          "message": "Pinched fillet junction at (-60.7, 107.5, 123.8): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            -62.9,
+            75.9,
+            123.75
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 1.6,
+          "message": "Pinched fillet junction at (-62.9, 75.9, 123.8): concave R1.6 mm blend collides with chamfer notch creating pinched sliver!"
+        }
+      ],
+      "check1_holes": {
+        "holes_checked": 8,
+        "slots_checked": 0,
+        "defects": [],
+        "details": [
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F36",
+            "diameter_mm": 2.8,
+            "depth_mm": 12.4,
+            "center_xyz": [
+              -7.3,
+              73.3,
+              178.0
+            ],
+            "axis": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.43,
+            "required_wall_mm": 2.2,
+            "is_direct_tap_m3": true,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F36",
+            "diameter_mm": 2.8,
+            "depth_mm": 12.4,
+            "center_xyz": [
+              -7.3,
+              119.85,
+              162.0
+            ],
+            "axis": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.4,
+            "required_wall_mm": 2.2,
+            "is_direct_tap_m3": true,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F36",
+            "diameter_mm": 2.8,
+            "depth_mm": 12.4,
+            "center_xyz": [
+              -7.3,
+              119.85,
+              176.5
+            ],
+            "axis": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.4,
+            "required_wall_mm": 2.2,
+            "is_direct_tap_m3": true,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F36",
+            "diameter_mm": 20.8,
+            "depth_mm": 3.6,
+            "center_xyz": [
+              -64.7,
+              90.5,
+              135.5
+            ],
+            "axis": [
+              1.0,
+              -0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 1.77,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F36",
+            "diameter_mm": 3.1,
+            "depth_mm": 2.65,
+            "center_xyz": [
+              -64.22,
+              79.5,
+              127.5
+            ],
+            "axis": [
+              1.0,
+              -0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 1.67,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F36",
+            "diameter_mm": 3.1,
+            "depth_mm": 2.65,
+            "center_xyz": [
+              -64.23,
+              101.5,
+              127.5
+            ],
+            "axis": [
+              1.0,
+              -0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 1.77,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F36",
+            "diameter_mm": 3.1,
+            "depth_mm": 2.65,
+            "center_xyz": [
+              -64.22,
+              79.5,
+              167.5
+            ],
+            "axis": [
+              1.0,
+              -0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 4.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F36",
+            "diameter_mm": 3.1,
+            "depth_mm": 2.65,
+            "center_xyz": [
+              -64.22,
+              101.5,
+              167.5
+            ],
+            "axis": [
+              1.0,
+              -0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 4.5,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          }
+        ]
+      },
+      "check2_thin_necks": {
+        "volume_cm3": 61.84,
+        "defects": [],
+        "axis_min_area_mm2": {
+          "X": 378.2,
+          "Y": 582.0,
+          "Z": 317.5
+        }
+      },
+      "check3_fillets": {
+        "skipped_gear": false,
+        "unfilleted_interior_count": 0,
+        "major_interior_count": 0,
+        "partial_fillet_breaks_count": 1,
+        "chamfer_chain_breaks_count": 1,
+        "pinched_fillet_junctions_count": 13,
+        "sharp_exterior_count": 1,
+        "blend_face_count": 65,
+        "chamfer_face_count": 46,
+        "partial_breaks": [
+          {
+            "xyz": [
+              -5.5,
+              68.85,
+              171.3
+            ],
+            "fillet_radius_mm": 1.2,
+            "sharp_edge_len_mm": 3.3,
+            "sharp_edge_mid": [
+              -5.5,
+              69.92,
+              170.06
+            ],
+            "sharp_faces": [
+              "F36:link:4a44e76dbb40e4c6",
+              "F36:link:c9963cae8a3a3048"
+            ]
+          }
+        ],
+        "chamfer_breaks": [
+          {
+            "xyz": [
+              -5.5,
+              71.0,
+              168.83
+            ],
+            "arc_len_mm": 3.28,
+            "corner_radius_mm": 0.0,
+            "kind": "chamfer_stops_at_sharp_edge"
+          }
+        ],
+        "pinched_junctions": [
+          {
+            "xyz": [
+              -23.0,
+              121.2,
+              155.75
+            ],
+            "radius_mm": 3.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R3.2 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -29.2,
+              117.75,
+              153.0
+            ],
+            "radius_mm": 2.5,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.5 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -29.2,
+              107.75,
+              153.0
+            ],
+            "radius_mm": 2.5,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.5 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -23.0,
+              105.3,
+              155.75
+            ],
+            "radius_mm": 2.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.2 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -25.2,
+              107.5,
+              155.75
+            ],
+            "radius_mm": 2.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.2 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -62.9,
+              105.3,
+              123.75
+            ],
+            "radius_mm": 2.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.2 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -60.7,
+              107.5,
+              123.75
+            ],
+            "radius_mm": 2.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.2 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -62.9,
+              75.9,
+              123.75
+            ],
+            "radius_mm": 1.6,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.6 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -24.4,
+              70.75,
+              173.5
+            ],
+            "radius_mm": 1.4,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.4 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -44.52,
+              74.3,
+              172.15
+            ],
+            "radius_mm": 1.4,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.4 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -5.5,
+              76.85,
+              171.3
+            ],
+            "radius_mm": 1.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.2 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -4.3,
+              68.05,
+              172.5
+            ],
+            "radius_mm": 1.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.2 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              -44.19,
+              70.75,
+              172.54
+            ],
+            "radius_mm": 1.2,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R1.2 mm blend collides with chamfer notch creating pinched sliver"
+          }
+        ],
+        "defects": [
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "INCONSISTENT_PARTIAL_FILLET",
+            "severity": "FAIL",
+            "xyz": [
+              -5.5,
+              68.85,
+              171.3
+            ],
+            "fillet_radius_mm": 1.2,
+            "sharp_edge_len_mm": 3.3,
+            "message": "Partial fillet break at (-5.5, 68.8, 171.3): R1.2 mm fillet terminates abruptly into unfilleted 3.3 mm sharp 90\u00b0 exterior edge!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "CHAMFER_CHAIN_BREAK",
+            "severity": "FAIL",
+            "xyz": [
+              -5.5,
+              71.0,
+              168.83
+            ],
+            "arc_len_mm": 3.28,
+            "corner_radius_mm": 0.0,
+            "message": "Chamfer chain break at (-5.5, 71.0, 168.8): exterior chamfer stops abruptly at unchamfered 3.3 mm convex edge (use tangent_chain=True)!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              -23.0,
+              121.2,
+              155.75
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 3.2,
+            "message": "Pinched fillet junction at (-23.0, 121.2, 155.8): concave R3.2 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              -29.2,
+              117.75,
+              153.0
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.5,
+            "message": "Pinched fillet junction at (-29.2, 117.8, 153.0): concave R2.5 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              -29.2,
+              107.75,
+              153.0
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.5,
+            "message": "Pinched fillet junction at (-29.2, 107.8, 153.0): concave R2.5 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              -23.0,
+              105.3,
+              155.75
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.2,
+            "message": "Pinched fillet junction at (-23.0, 105.3, 155.8): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              -25.2,
+              107.5,
+              155.75
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.2,
+            "message": "Pinched fillet junction at (-25.2, 107.5, 155.8): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              -62.9,
+              105.3,
+              123.75
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.2,
+            "message": "Pinched fillet junction at (-62.9, 105.3, 123.8): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              -60.7,
+              107.5,
+              123.75
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.2,
+            "message": "Pinched fillet junction at (-60.7, 107.5, 123.8): concave R2.2 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              -62.9,
+              75.9,
+              123.75
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 1.6,
+            "message": "Pinched fillet junction at (-62.9, 75.9, 123.8): concave R1.6 mm blend collides with chamfer notch creating pinched sliver!"
+          }
+        ]
+      },
+      "check4_fdm": {
+        "best_orientation": {
+          "orientation": "+Z (inverted)",
+          "bed_normal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "bed_contact_mm2": 2699.6,
+          "raw_overhang_mm2": 181.0,
+          "bridged_mm2": 136.0,
+          "unsupported_overhang_mm2": 45.1,
+          "unsupported_overhang_pct": 0.22,
+          "worst_overhang_xyz": [
+            -65.3,
+            93.04,
+            125.46
+          ]
+        },
+        "all_orientations": [
+          {
+            "orientation": "-Z (upright)",
+            "bed_normal": [
+              0.0,
+              0.0,
+              -1.0
+            ],
+            "bed_contact_mm2": 248.5,
+            "raw_overhang_mm2": 2220.7,
+            "bridged_mm2": 101.6,
+            "unsupported_overhang_mm2": 2119.1,
+            "unsupported_overhang_pct": 10.56,
+            "worst_overhang_xyz": [
+              -31.58,
+              96.58,
+              173.5
+            ]
+          },
+          {
+            "orientation": "+Z (inverted)",
+            "bed_normal": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "bed_contact_mm2": 2699.6,
+            "raw_overhang_mm2": 181.0,
+            "bridged_mm2": 136.0,
+            "unsupported_overhang_mm2": 45.1,
+            "unsupported_overhang_pct": 0.22,
+            "worst_overhang_xyz": [
+              -65.3,
+              93.04,
+              125.46
+            ]
+          },
+          {
+            "orientation": "-X (front plate down)",
+            "bed_normal": [
+              -1.0,
+              0.0,
+              0.0
+            ],
+            "bed_contact_mm2": 2350.9,
+            "raw_overhang_mm2": 933.5,
+            "bridged_mm2": 34.7,
+            "unsupported_overhang_mm2": 898.7,
+            "unsupported_overhang_pct": 4.48,
+            "worst_overhang_xyz": [
+              -23.0,
+              88.72,
+              161.37
+            ]
+          },
+          {
+            "orientation": "+X (right side down)",
+            "bed_normal": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "bed_contact_mm2": 294.7,
+            "raw_overhang_mm2": 2950.8,
+            "bridged_mm2": 0.0,
+            "unsupported_overhang_mm2": 2950.8,
+            "unsupported_overhang_pct": 14.7,
+            "worst_overhang_xyz": [
+              -17.25,
+              102.35,
+              171.28
+            ]
+          },
+          {
+            "orientation": "-Y (front down)",
+            "bed_normal": [
+              0.0,
+              -1.0,
+              0.0
+            ],
+            "bed_contact_mm2": 228.6,
+            "raw_overhang_mm2": 3638.9,
+            "bridged_mm2": 109.8,
+            "unsupported_overhang_mm2": 3529.1,
+            "unsupported_overhang_pct": 17.58,
+            "worst_overhang_xyz": [
+              -58.89,
+              70.5,
+              160.04
+            ]
+          },
+          {
+            "orientation": "+Y (rear down)",
+            "bed_normal": [
+              0.0,
+              1.0,
+              0.0
+            ],
+            "bed_contact_mm2": 574.7,
+            "raw_overhang_mm2": 3250.9,
+            "bridged_mm2": 188.4,
+            "unsupported_overhang_mm2": 3062.5,
+            "unsupported_overhang_pct": 15.26,
+            "worst_overhang_xyz": [
+              -53.31,
+              74.3,
+              148.1
+            ]
+          }
+        ],
+        "defects": []
+      },
+      "check5_mating": {
+        "mismatches_count": 0,
+        "defects": []
+      }
+    },
+    {
+      "body": "P2_Focus_Collar_Right",
+      "source_file": "asm_pass2_concept2.sc",
+      "is_gear": false,
+      "status": "FAIL",
+      "elapsed_s": 0.93,
+      "bbox_mm": {
+        "min": [
+          1.1,
+          67.8,
+          155.5
+        ],
+        "max": [
+          25.0,
+          125.3,
+          183.5
+        ]
+      },
+      "counts": {
+        "CRITICAL": 0,
+        "FAIL": 2,
+        "WARN": 0
+      },
+      "defects": [
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            3.5,
+            68.05,
+            172.5
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.0,
+          "message": "Pinched fillet junction at (3.5, 68.0, 172.5): concave R2.0 mm blend collides with chamfer notch creating pinched sliver!"
+        },
+        {
+          "check": "Check 3: Fillet & Edge Consistency",
+          "code": "PINCHED_FILLET_JUNCTION",
+          "severity": "FAIL",
+          "xyz": [
+            3.5,
+            76.85,
+            172.5
+          ],
+          "subtype": "chamfer_step_notch_pinch",
+          "radius_mm": 2.0,
+          "message": "Pinched fillet junction at (3.5, 76.8, 172.5): concave R2.0 mm blend collides with chamfer notch creating pinched sliver!"
+        }
+      ],
+      "check1_holes": {
+        "holes_checked": 6,
+        "slots_checked": 0,
+        "defects": [],
+        "details": [
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F39",
+            "diameter_mm": 6.2,
+            "depth_mm": 3.5,
+            "center_xyz": [
+              23.25,
+              119.85,
+              176.5
+            ],
+            "axis": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.43,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F39",
+            "diameter_mm": 6.2,
+            "depth_mm": 3.5,
+            "center_xyz": [
+              23.25,
+              119.85,
+              162.0
+            ],
+            "axis": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.43,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F39",
+            "diameter_mm": 3.4,
+            "depth_mm": 20.4,
+            "center_xyz": [
+              11.3,
+              119.85,
+              162.0
+            ],
+            "axis": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.09,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F39",
+            "diameter_mm": 6.2,
+            "depth_mm": 3.5,
+            "center_xyz": [
+              23.25,
+              73.3,
+              178.0
+            ],
+            "axis": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.4,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F39",
+            "diameter_mm": 3.4,
+            "depth_mm": 20.4,
+            "center_xyz": [
+              11.3,
+              73.3,
+              178.0
+            ],
+            "axis": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.16,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          },
+          {
+            "kind": "circular hole/counterbore",
+            "feature": "F39",
+            "diameter_mm": 3.4,
+            "depth_mm": 20.4,
+            "center_xyz": [
+              11.3,
+              119.85,
+              176.5
+            ],
+            "axis": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "enclosed_pct": 100.0,
+            "min_wall_mm": 2.09,
+            "required_wall_mm": 1.5,
+            "is_direct_tap_m3": false,
+            "deliberate_split": false
+          }
+        ]
+      },
+      "check2_thin_necks": {
+        "volume_cm3": 18.08,
+        "defects": [],
+        "axis_min_area_mm2": {
+          "X": 348.2,
+          "Y": 191.5,
+          "Z": 586.5
+        }
+      },
+      "check3_fillets": {
+        "skipped_gear": false,
+        "unfilleted_interior_count": 0,
+        "major_interior_count": 0,
+        "partial_fillet_breaks_count": 0,
+        "chamfer_chain_breaks_count": 0,
+        "pinched_fillet_junctions_count": 2,
+        "sharp_exterior_count": 0,
+        "blend_face_count": 18,
+        "chamfer_face_count": 25,
+        "partial_breaks": [],
+        "chamfer_breaks": [],
+        "pinched_junctions": [
+          {
+            "xyz": [
+              3.5,
+              68.05,
+              172.5
+            ],
+            "radius_mm": 2.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.0 mm blend collides with chamfer notch creating pinched sliver"
+          },
+          {
+            "xyz": [
+              3.5,
+              76.85,
+              172.5
+            ],
+            "radius_mm": 2.0,
+            "subtype": "chamfer_step_notch_pinch",
+            "detail": "concave R2.0 mm blend collides with chamfer notch creating pinched sliver"
+          }
+        ],
+        "defects": [
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              3.5,
+              68.05,
+              172.5
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.0,
+            "message": "Pinched fillet junction at (3.5, 68.0, 172.5): concave R2.0 mm blend collides with chamfer notch creating pinched sliver!"
+          },
+          {
+            "check": "Check 3: Fillet & Edge Consistency",
+            "code": "PINCHED_FILLET_JUNCTION",
+            "severity": "FAIL",
+            "xyz": [
+              3.5,
+              76.85,
+              172.5
+            ],
+            "subtype": "chamfer_step_notch_pinch",
+            "radius_mm": 2.0,
+            "message": "Pinched fillet junction at (3.5, 76.8, 172.5): concave R2.0 mm blend collides with chamfer notch creating pinched sliver!"
+          }
+        ]
+      },
+      "check4_fdm": {
+        "best_orientation": {
+          "orientation": "+Z (inverted)",
+          "bed_normal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "bed_contact_mm2": 746.0,
+          "raw_overhang_mm2": 218.7,
+          "bridged_mm2": 218.7,
+          "unsupported_overhang_mm2": 0.0,
+          "unsupported_overhang_pct": 0.0,
+          "worst_overhang_xyz": [
+            12.43,
+            74.31,
+            176.67
+          ]
+        },
+        "all_orientations": [
+          {
+            "orientation": "-Z (upright)",
+            "bed_normal": [
+              0.0,
+              0.0,
+              -1.0
+            ],
+            "bed_contact_mm2": 564.8,
+            "raw_overhang_mm2": 271.6,
+            "bridged_mm2": 213.4,
+            "unsupported_overhang_mm2": 58.2,
+            "unsupported_overhang_pct": 0.79,
+            "worst_overhang_xyz": [
+              2.23,
+              71.99,
+              172.5
+            ]
+          },
+          {
+            "orientation": "+Z (inverted)",
+            "bed_normal": [
+              0.0,
+              0.0,
+              1.0
+            ],
+            "bed_contact_mm2": 746.0,
+            "raw_overhang_mm2": 218.7,
+            "bridged_mm2": 218.7,
+            "unsupported_overhang_mm2": 0.0,
+            "unsupported_overhang_pct": 0.0,
+            "worst_overhang_xyz": [
+              12.43,
+              74.31,
+              176.67
+            ]
+          },
+          {
+            "orientation": "-X (front plate down)",
+            "bed_normal": [
+              -1.0,
+              0.0,
+              0.0
+            ],
+            "bed_contact_mm2": 286.1,
+            "raw_overhang_mm2": 1164.6,
+            "bridged_mm2": 0.0,
+            "unsupported_overhang_mm2": 1164.6,
+            "unsupported_overhang_pct": 15.72,
+            "worst_overhang_xyz": [
+              17.25,
+              90.85,
+              174.33
+            ]
+          },
+          {
+            "orientation": "+X (right side down)",
+            "bed_normal": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "bed_contact_mm2": 1213.3,
+            "raw_overhang_mm2": 231.6,
+            "bridged_mm2": 129.2,
+            "unsupported_overhang_mm2": 102.4,
+            "unsupported_overhang_pct": 1.38,
+            "worst_overhang_xyz": [
+              22.6,
+              97.0,
+              171.6
+            ]
+          },
+          {
+            "orientation": "-Y (front down)",
+            "bed_normal": [
+              0.0,
+              -1.0,
+              0.0
+            ],
+            "bed_contact_mm2": 250.9,
+            "raw_overhang_mm2": 975.7,
+            "bridged_mm2": 221.5,
+            "unsupported_overhang_mm2": 754.1,
+            "unsupported_overhang_pct": 10.18,
+            "worst_overhang_xyz": [
+              6.07,
+              116.1,
+              169.75
+            ]
+          },
+          {
+            "orientation": "+Y (rear down)",
+            "bed_normal": [
+              0.0,
+              1.0,
+              0.0
+            ],
+            "bed_contact_mm2": 629.8,
+            "raw_overhang_mm2": 590.7,
+            "bridged_mm2": 221.3,
+            "unsupported_overhang_mm2": 369.4,
+            "unsupported_overhang_pct": 4.99,
+            "worst_overhang_xyz": [
+              9.0,
+              77.1,
+              163.13
+            ]
+          }
+        ],
+        "defects": []
+      },
+      "check5_mating": {
+        "mismatches_count": 0,
+        "defects": []
+      }
+    }
+  ]
+}

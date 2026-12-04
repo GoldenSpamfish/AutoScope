@@ -1,0 +1,5252 @@
+{
+  "bodies": [
+    {
+      "area_mm2": 180946.110079024,
+      "bbox": {
+        "max": [
+          67.00000000000004,
+          122.5,
+          389.0
+        ],
+        "min": [
+          -67.00000000000006,
+          -131.54529145207414,
+          -6.337550370781657e-15
+        ]
+      },
+      "center_of_mass": [
+        -0.025829891155513828,
+        27.948369617545133,
+        112.94738471273142
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 513,
+      "face_types": {
+        "cone": 45,
+        "cylinder": 86,
+        "other": 8,
+        "plane": 92,
+        "sphere": 16
+      },
+      "faces": 247,
+      "kernel": {
+        "edges": 519,
+        "faces": 248,
+        "shells": 4,
+        "vertices": 311
+      },
+      "mass_g": 2359.1666762854024,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Microscope_Frame",
+      "notes": [],
+      "vertices": 306,
+      "volume_mm3": 1828811.376965428
+    },
+    {
+      "area_mm2": 53874.14571705582,
+      "bbox": {
+        "max": [
+          50.5,
+          62.00000000000001,
+          312.6439
+        ],
+        "min": [
+          -50.5,
+          -88.00880093948989,
+          63.99999999999999
+        ]
+      },
+      "center_of_mass": [
+        -0.9019331704877759,
+        -13.503957907488314,
+        203.40274899309108
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 374,
+      "face_types": {
+        "cone": 24,
+        "cylinder": 28,
+        "plane": 114
+      },
+      "faces": 166,
+      "kernel": {
+        "edges": 374,
+        "faces": 166,
+        "shells": 10,
+        "vertices": 241
+      },
+      "mass_g": 388.3019213512021,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Microscope_ZCarrier_Optics",
+      "notes": [],
+      "vertices": 241,
+      "volume_mm3": 301009.24135752104
+    },
+    {
+      "area_mm2": 51318.02384914806,
+      "bbox": {
+        "max": [
+          61.0,
+          54.5,
+          150.00000000000003
+        ],
+        "min": [
+          -61.0,
+          -55.5,
+          105.0
+        ]
+      },
+      "center_of_mass": [
+        -1.4373461186277052,
+        -2.2109271417639818,
+        136.79996411306917
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 417,
+      "face_types": {
+        "cone": 7,
+        "cylinder": 11,
+        "other": 1,
+        "plane": 132
+      },
+      "faces": 151,
+      "kernel": {
+        "edges": 416,
+        "faces": 151,
+        "shells": 2,
+        "vertices": 276
+      },
+      "mass_g": 262.88346691613526,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Stage_Y_Table",
+      "notes": [],
+      "vertices": 277,
+      "volume_mm3": 203785.63326832192
+    },
+    {
+      "area_mm2": 20940.80281995844,
+      "bbox": {
+        "max": [
+          41.50000000000001,
+          113.65,
+          121.15000000000002
+        ],
+        "min": [
+          -41.50000000000001,
+          67.35,
+          74.85
+        ]
+      },
+      "center_of_mass": [
+        -2.2272795702788375e-14,
+        90.50000000000004,
+        98.0
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 231,
+      "face_types": {
+        "cone": 50,
+        "cylinder": 8,
+        "other": 4,
+        "plane": 56
+      },
+      "faces": 118,
+      "kernel": {
+        "edges": 234,
+        "faces": 118,
+        "shells": 1,
+        "vertices": 124
+      },
+      "mass_g": 84.0943223160552,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Coarse_Focus_Knobs",
+      "notes": [],
+      "vertices": 121,
+      "volume_mm3": 65189.39714422883
+    },
+    {
+      "area_mm2": 19398.768256620453,
+      "bbox": {
+        "max": [
+          -1.0,
+          136.5,
+          180.5
+        ],
+        "min": [
+          -64.80000000000001,
+          67.0,
+          120.5
+        ]
+      },
+      "center_of_mass": [
+        -37.95176024470024,
+        99.08853757264743,
+        149.69578715156078
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 256,
+      "face_types": {
+        "cylinder": 38,
+        "plane": 51,
+        "sphere": 2
+      },
+      "faces": 91,
+      "kernel": {
+        "edges": 256,
+        "faces": 91,
+        "shells": 1,
+        "vertices": 167
+      },
+      "mass_g": 61.69063643663697,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Mod_Focus_NeckClamp_Left",
+      "notes": [],
+      "vertices": 167,
+      "volume_mm3": 47822.198788090674
+    },
+    {
+      "area_mm2": 8238.656152712203,
+      "bbox": {
+        "max": [
+          27.25,
+          136.5,
+          161.25
+        ],
+        "min": [
+          1.0,
+          74.0,
+          124.0
+        ]
+      },
+      "center_of_mass": [
+        18.100429137884483,
+        109.7959237001216,
+        142.19774129530606
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 121,
+      "face_types": {
+        "cylinder": 14,
+        "plane": 31
+      },
+      "faces": 45,
+      "kernel": {
+        "edges": 121,
+        "faces": 45,
+        "shells": 1,
+        "vertices": 78
+      },
+      "mass_g": 27.12233763606929,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Mod_Focus_NeckClamp_Right",
+      "notes": [],
+      "vertices": 78,
+      "volume_mm3": 21025.067934937433
+    },
+    {
+      "area_mm2": 9643.621755002285,
+      "bbox": {
+        "max": [
+          -45.49999999999999,
+          114.25,
+          121.75
+        ],
+        "min": [
+          -73.40000000000003,
+          66.74999999999999,
+          74.24999999999999
+        ]
+      },
+      "center_of_mass": [
+        -63.50924401998393,
+        90.74236135891772,
+        96.14831154541169
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 1264,
+      "face_types": {
+        "cone": 1,
+        "cylinder": 44,
+        "other": 4,
+        "plane": 376
+      },
+      "faces": 425,
+      "kernel": {
+        "edges": 1266,
+        "faces": 426,
+        "shells": 1,
+        "vertices": 843
+      },
+      "mass_g": 26.93065941118615,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Mod_Focus_FineKnob_Clamp_Gear",
+      "notes": [],
+      "vertices": 842,
+      "volume_mm3": 20876.480163710192
+    },
+    {
+      "area_mm2": 3337.283760635467,
+      "bbox": {
+        "max": [
+          -65.39999999999999,
+          106.65289211535591,
+          151.6528921153559
+        ],
+        "min": [
+          -73.40000000000002,
+          74.34710788464409,
+          119.34710788464409
+        ]
+      },
+      "center_of_mass": [
+        -69.3222799163201,
+        90.49999999999999,
+        135.5
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 821,
+      "face_types": {
+        "cone": 1,
+        "cylinder": 33,
+        "plane": 246
+      },
+      "faces": 280,
+      "kernel": {
+        "edges": 824,
+        "faces": 281,
+        "shells": 1,
+        "vertices": 549
+      },
+      "mass_g": 5.998444982348309,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Mod_Focus_Motor_Pinion",
+      "notes": [],
+      "vertices": 547,
+      "volume_mm3": 4649.9573506576035
+    },
+    {
+      "area_mm2": 11128.766924168356,
+      "bbox": {
+        "max": [
+          -24.499999999999993,
+          104.750000000001,
+          170.750000000001
+        ],
+        "min": [
+          -65.4,
+          76.249999999999,
+          124.249999999999
+        ]
+      },
+      "center_of_mass": [
+        -45.2367812317845,
+        90.49119316565684,
+        147.19291485728192
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 936,
+      "face_types": {
+        "cone": 41,
+        "cylinder": 115,
+        "plane": 252
+      },
+      "faces": 408,
+      "kernel": {
+        "edges": 1223,
+        "faces": 485,
+        "shells": 7,
+        "vertices": 768
+      },
+      "mass_g": 54.04030106595815,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "XL430_Import: XL430_W250_T",
+      "notes": [],
+      "vertices": 633,
+      "volume_mm3": 41891.706252680735
+    },
+    {
+      "area_mm2": 29983.43435423224,
+      "bbox": {
+        "max": [
+          113.5,
+          46.5,
+          144.0
+        ],
+        "min": [
+          27.5,
+          -51.5,
+          67.6
+        ]
+      },
+      "center_of_mass": [
+        66.692853681545,
+        -1.1343965145666302,
+        111.72623856973516
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 411,
+      "face_types": {
+        "cylinder": 50,
+        "plane": 96
+      },
+      "faces": 146,
+      "kernel": {
+        "edges": 411,
+        "faces": 146,
+        "shells": 1,
+        "vertices": 272
+      },
+      "mass_g": 100.87068586399894,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "XY_Carrier_Bracket",
+      "notes": [],
+      "vertices": 272,
+      "volume_mm3": 78194.33012713096
+    },
+    {
+      "area_mm2": 3691.8576024500753,
+      "bbox": {
+        "max": [
+          67.75000000000001,
+          7.5,
+          148.0
+        ],
+        "min": [
+          61.24999999999999,
+          -51.5,
+          126.5
+        ]
+      },
+      "center_of_mass": [
+        64.43155911273662,
+        -21.971108514131082,
+        137.48343326583986
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 48,
+      "face_types": {
+        "cylinder": 12,
+        "plane": 9,
+        "sphere": 2
+      },
+      "faces": 23,
+      "kernel": {
+        "edges": 48,
+        "faces": 23,
+        "shells": 1,
+        "vertices": 30
+      },
+      "mass_g": 10.07044778422697,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "XY_Vise_Clamp_Bar",
+      "notes": [],
+      "vertices": 30,
+      "volume_mm3": 7806.548669943387
+    },
+    {
+      "area_mm2": 4291.805828210422,
+      "bbox": {
+        "max": [
+          62.5,
+          41.5,
+          124.00000000000006
+        ],
+        "min": [
+          28.5,
+          7.5,
+          108.99999999999997
+        ]
+      },
+      "center_of_mass": [
+        45.033341865523404,
+        24.71372328808435,
+        116.92271376327814
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 1141,
+      "face_types": {
+        "cone": 1,
+        "cylinder": 39,
+        "other": 2,
+        "plane": 340
+      },
+      "faces": 382,
+      "kernel": {
+        "edges": 1144,
+        "faces": 383,
+        "shells": 1,
+        "vertices": 759
+      },
+      "mass_g": 5.318755617433251,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "XY_UpperY_Clamp_Gear",
+      "notes": [],
+      "vertices": 757,
+      "volume_mm3": 4123.0663701032945
+    },
+    {
+      "area_mm2": 4302.493343045994,
+      "bbox": {
+        "max": [
+          62.5,
+          41.5,
+          80.00000000000003
+        ],
+        "min": [
+          28.5,
+          7.499999999999993,
+          64.99999999999997
+        ]
+      },
+      "center_of_mass": [
+        45.03842990152224,
+        24.70134685600275,
+        70.88432060892212
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 1131,
+      "face_types": {
+        "cone": 1,
+        "cylinder": 39,
+        "other": 1,
+        "plane": 337
+      },
+      "faces": 378,
+      "kernel": {
+        "edges": 1133,
+        "faces": 379,
+        "shells": 1,
+        "vertices": 753
+      },
+      "mass_g": 8.38474301219391,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "XY_LowerX_Clamp_Gear",
+      "notes": [],
+      "vertices": 752,
+      "volume_mm3": 6499.8007846464425
+    },
+    {
+      "area_mm2": 3563.270282803106,
+      "bbox": {
+        "max": [
+          62.44295499977737,
+          9.442954999777374,
+          124.00000000000001
+        ],
+        "min": [
+          28.557045000222626,
+          -24.442954999777374,
+          115.99999999999999
+        ]
+      },
+      "center_of_mass": [
+        45.5,
+        -7.5,
+        119.9492111791514
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 1087,
+      "face_types": {
+        "cylinder": 41,
+        "other": 2,
+        "plane": 326
+      },
+      "faces": 369,
+      "kernel": {
+        "edges": 1090,
+        "faces": 370,
+        "shells": 1,
+        "vertices": 726
+      },
+      "mass_g": 7.162856145066829,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "XY_Motor_Pinion",
+      "notes": [],
+      "vertices": 724,
+      "volume_mm3": 5552.601662842503
+    },
+    {
+      "area_mm2": 3563.2702828031047,
+      "bbox": {
+        "max": [
+          94.44295499977737,
+          41.44295499977737,
+          73.00000000000001
+        ],
+        "min": [
+          60.55704500022263,
+          7.557045000222626,
+          65.0
+        ]
+      },
+      "center_of_mass": [
+        77.5,
+        24.5,
+        69.0507888208486
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 1087,
+      "face_types": {
+        "cylinder": 41,
+        "other": 2,
+        "plane": 326
+      },
+      "faces": 369,
+      "kernel": {
+        "edges": 1090,
+        "faces": 370,
+        "shells": 1,
+        "vertices": 726
+      },
+      "mass_g": 7.162856145066828,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "XY_Motor_Pinion (Mod_XY_Motor_Pinion:2)",
+      "notes": [],
+      "vertices": 724,
+      "volume_mm3": 5552.601662842502
+    },
+    {
+      "area_mm2": 11128.766924168356,
+      "bbox": {
+        "max": [
+          59.750000000001,
+          3.750000000001,
+          116.00000000000001
+        ],
+        "min": [
+          31.249999999998998,
+          -42.750000000001,
+          75.09999999999998
+        ]
+      },
+      "center_of_mass": [
+        45.49119316565684,
+        -19.192914857281927,
+        95.83678123178449
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 936,
+      "face_types": {
+        "cone": 41,
+        "cylinder": 115,
+        "plane": 252
+      },
+      "faces": 408,
+      "kernel": {
+        "edges": 1223,
+        "faces": 485,
+        "shells": 7,
+        "vertices": 768
+      },
+      "mass_g": 54.04030106595824,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "XL430_Import: XL430_W250_T (2)",
+      "notes": [],
+      "vertices": 633,
+      "volume_mm3": 41891.7062526808
+    },
+    {
+      "area_mm2": 11128.766924168352,
+      "bbox": {
+        "max": [
+          112.750000000001,
+          38.750000000001,
+          113.90000000000002
+        ],
+        "min": [
+          66.249999999999,
+          10.249999999999,
+          72.99999999999999
+        ]
+      },
+      "center_of_mass": [
+        89.19291485728192,
+        24.508806834343158,
+        93.16321876821551
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 936,
+      "face_types": {
+        "cone": 41,
+        "cylinder": 115,
+        "plane": 252
+      },
+      "faces": 408,
+      "kernel": {
+        "edges": 1223,
+        "faces": 485,
+        "shells": 7,
+        "vertices": 768
+      },
+      "mass_g": 54.04030106595824,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "XL430_Import: XL430_W250_T (3)",
+      "notes": [],
+      "vertices": 633,
+      "volume_mm3": 41891.7062526808
+    },
+    {
+      "area_mm2": 7206.548801733101,
+      "bbox": {
+        "max": [
+          76.5,
+          45.5,
+          150.0
+        ],
+        "min": [
+          -61.0,
+          33.5,
+          143.0
+        ]
+      },
+      "center_of_mass": [
+        4.1338722857810115,
+        39.80835862713052,
+        146.65453537240253
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 249,
+      "face_types": {
+        "plane": 87
+      },
+      "faces": 87,
+      "kernel": {
+        "edges": 249,
+        "faces": 87,
+        "shells": 2,
+        "vertices": 166
+      },
+      "mass_g": 13.260168000000004,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Stage_X_Carriage",
+      "notes": [],
+      "vertices": 166,
+      "volume_mm3": 10279.200000000003
+    },
+    {
+      "area_mm2": 3528.117385523787,
+      "bbox": {
+        "max": [
+          57.712181215676004,
+          36.712181215676,
+          124.00000000000001
+        ],
+        "min": [
+          33.287818784323996,
+          12.287818784324,
+          88.99999999999999
+        ]
+      },
+      "center_of_mass": [
+        45.5,
+        24.500000000000007,
+        107.78119128664555
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 210,
+      "face_types": {
+        "cone": 2,
+        "other": 2,
+        "plane": 79
+      },
+      "faces": 83,
+      "kernel": {
+        "edges": 211,
+        "faces": 83,
+        "shells": 1,
+        "vertices": 131
+      },
+      "mass_g": 16.558354079756825,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Upper_Y_Knob",
+      "notes": [],
+      "vertices": 129,
+      "volume_mm3": 12835.933395160328
+    },
+    {
+      "area_mm2": 1838.7264264899507,
+      "bbox": {
+        "max": [
+          53.75,
+          32.74999999999999,
+          89.00000000000001
+        ],
+        "min": [
+          37.24999999999999,
+          16.249999999999993,
+          61.99999999999999
+        ]
+      },
+      "center_of_mass": [
+        45.49999999999999,
+        24.50000000000001,
+        76.50563535451454
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 266,
+      "face_types": {
+        "cone": 2,
+        "other": 1,
+        "plane": 107
+      },
+      "faces": 110,
+      "kernel": {
+        "edges": 268,
+        "faces": 110,
+        "shells": 1,
+        "vertices": 161
+      },
+      "mass_g": 5.719724119576944,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Lower_X_Knob",
+      "notes": [],
+      "vertices": 159,
+      "volume_mm3": 4433.894666338716
+    },
+    {
+      "area_mm2": 8178.568620011036,
+      "bbox": {
+        "max": [
+          60.50000000000001,
+          107.75000000000001,
+          115.25000000000001
+        ],
+        "min": [
+          -60.50000000000001,
+          73.25,
+          80.74999999999999
+        ]
+      },
+      "center_of_mass": [
+        -1.831936908565394e-11,
+        90.5000000000074,
+        97.98947152564519
+      ],
+      "closed": true,
+      "density_g_cm3": 1.29,
+      "edges": 291,
+      "face_types": {
+        "cone": 78,
+        "cylinder": 5,
+        "other": 2,
+        "plane": 44
+      },
+      "faces": 129,
+      "kernel": {
+        "edges": 297,
+        "faces": 129,
+        "shells": 1,
+        "vertices": 174
+      },
+      "mass_g": 27.603676088247884,
+      "material": "Default",
+      "measured_by": "smlib",
+      "name": "Fine_Focus_Knobs",
+      "notes": [],
+      "vertices": 168,
+      "volume_mm3": 21398.198518021614
+    }
+  ],
+  "body_count": 21,
+  "params": [
+    {
+      "comment": "XY stage spur gear module",
+      "error": null,
+      "expression": "1 mm",
+      "model": false,
+      "name": "xy_gear_module",
+      "unit": "mm",
+      "value": 1.0
+    },
+    {
+      "comment": "XY motor pinion teeth (1:1 direct mesh default)",
+      "error": null,
+      "expression": "32",
+      "model": false,
+      "name": "xy_motor_teeth",
+      "unit": "",
+      "value": 32.0
+    },
+    {
+      "comment": "XY knob gear teeth (1:1 direct mesh default)",
+      "error": null,
+      "expression": "32",
+      "model": false,
+      "name": "xy_knob_teeth",
+      "unit": "",
+      "value": 32.0
+    },
+    {
+      "comment": "XY direct-mesh center distance (32 mm default)",
+      "error": null,
+      "expression": "(xy_motor_teeth + xy_knob_teeth) * xy_gear_module / 2",
+      "model": false,
+      "name": "xy_center_dist",
+      "unit": "mm",
+      "value": 32.0
+    },
+    {
+      "comment": "Left fine focus spur gear module",
+      "error": null,
+      "expression": "1.25 mm",
+      "model": false,
+      "name": "focus_gear_module",
+      "unit": "mm",
+      "value": 1.25
+    },
+    {
+      "comment": "Focus motor pinion teeth (1.5:1 default)",
+      "error": null,
+      "expression": "24",
+      "model": false,
+      "name": "focus_motor_teeth",
+      "unit": "",
+      "value": 24.0
+    },
+    {
+      "comment": "Focus knob gear teeth (1.5:1 default)",
+      "error": null,
+      "expression": "36",
+      "model": false,
+      "name": "focus_knob_teeth",
+      "unit": "",
+      "value": 36.0
+    },
+    {
+      "comment": "Focus center distance (37.5 mm default)",
+      "error": null,
+      "expression": "(focus_motor_teeth + focus_knob_teeth) * focus_gear_module / 2",
+      "model": false,
+      "name": "focus_center_dist",
+      "unit": "mm",
+      "value": 37.5
+    },
+    {
+      "comment": "3D-printed spur gear face width",
+      "error": null,
+      "expression": "8 mm",
+      "model": false,
+      "name": "gear_face_width",
+      "unit": "mm",
+      "value": 8.0
+    },
+    {
+      "comment": "ISO 53 pressure angle",
+      "error": null,
+      "expression": "20 deg",
+      "model": false,
+      "name": "gear_pressure_angle",
+      "unit": "deg",
+      "value": 0.3490658503988659
+    },
+    {
+      "comment": "0.4 mm FDM tooth thinning backlash",
+      "error": null,
+      "expression": "0.18 mm",
+      "model": false,
+      "name": "gear_backlash",
+      "unit": "mm",
+      "value": 0.18
+    },
+    {
+      "comment": "0.4 mm FDM clamp/fit clearance",
+      "error": null,
+      "expression": "0.25 mm",
+      "model": false,
+      "name": "print_clearance",
+      "unit": "mm",
+      "value": 0.25
+    },
+    {
+      "comment": "M3 clearance bolt hole diameter",
+      "error": null,
+      "expression": "3.3 mm",
+      "model": false,
+      "name": "m3_hole_dia",
+      "unit": "mm",
+      "value": 3.3
+    },
+    {
+      "comment": "Direct thread-into-plastic M3 tap hole diameter (>= 9 mm engagement)",
+      "error": null,
+      "expression": "2.8 mm",
+      "model": false,
+      "name": "m3_tap_dia",
+      "unit": "mm",
+      "value": 2.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_tap_dia",
+      "model": true,
+      "name": "d9",
+      "unit": "mm",
+      "value": 2.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_tap_dia",
+      "model": true,
+      "name": "d10",
+      "unit": "mm",
+      "value": 2.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_hole_dia",
+      "model": true,
+      "name": "d17",
+      "unit": "mm",
+      "value": 3.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_hole_dia",
+      "model": true,
+      "name": "d18",
+      "unit": "mm",
+      "value": 3.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "((focus_knob_teeth) - 2.5) * (focus_gear_module)",
+      "model": true,
+      "name": "d24",
+      "unit": "mm",
+      "value": 41.875
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_tap_dia",
+      "model": true,
+      "name": "d33",
+      "unit": "mm",
+      "value": 2.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_hole_dia",
+      "model": true,
+      "name": "d35",
+      "unit": "mm",
+      "value": 3.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "((focus_motor_teeth) - 2.5) * (focus_gear_module)",
+      "model": true,
+      "name": "d39",
+      "unit": "mm",
+      "value": 26.875
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "30.5 mm",
+      "model": true,
+      "name": "d48",
+      "unit": "mm",
+      "value": 30.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "60 mm",
+      "model": true,
+      "name": "d49",
+      "unit": "mm",
+      "value": 60.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "30.5 mm",
+      "model": true,
+      "name": "d50",
+      "unit": "mm",
+      "value": 30.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "51.5 mm",
+      "model": true,
+      "name": "d51",
+      "unit": "mm",
+      "value": 51.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "20.5 mm",
+      "model": true,
+      "name": "d54",
+      "unit": "mm",
+      "value": 20.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "24 mm",
+      "model": true,
+      "name": "d55",
+      "unit": "mm",
+      "value": 24.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "12 mm",
+      "model": true,
+      "name": "d56",
+      "unit": "mm",
+      "value": 12.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "3 mm",
+      "model": true,
+      "name": "d57",
+      "unit": "mm",
+      "value": 3.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "50 mm",
+      "model": true,
+      "name": "d58",
+      "unit": "mm",
+      "value": 50.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "51.5 mm",
+      "model": true,
+      "name": "d59",
+      "unit": "mm",
+      "value": 51.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "58.5 mm",
+      "model": true,
+      "name": "d60",
+      "unit": "mm",
+      "value": 58.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "5.5 mm",
+      "model": true,
+      "name": "d61",
+      "unit": "mm",
+      "value": 5.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "12 mm",
+      "model": true,
+      "name": "d63",
+      "unit": "mm",
+      "value": 12.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "33 mm",
+      "model": true,
+      "name": "d64",
+      "unit": "mm",
+      "value": 33.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "58.5 mm",
+      "model": true,
+      "name": "d65",
+      "unit": "mm",
+      "value": 58.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "27.5 mm",
+      "model": true,
+      "name": "d66",
+      "unit": "mm",
+      "value": 27.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "40 mm",
+      "model": true,
+      "name": "d68",
+      "unit": "mm",
+      "value": 40.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "6 mm",
+      "model": true,
+      "name": "d69",
+      "unit": "mm",
+      "value": 6.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "30.5 mm",
+      "model": true,
+      "name": "d70",
+      "unit": "mm",
+      "value": 30.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "51.5 mm",
+      "model": true,
+      "name": "d71",
+      "unit": "mm",
+      "value": 51.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "6 mm",
+      "model": true,
+      "name": "d73",
+      "unit": "mm",
+      "value": 6.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "60 mm",
+      "model": true,
+      "name": "d74",
+      "unit": "mm",
+      "value": 60.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "64.5 mm",
+      "model": true,
+      "name": "d75",
+      "unit": "mm",
+      "value": 64.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "51.5 mm",
+      "model": true,
+      "name": "d76",
+      "unit": "mm",
+      "value": 51.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "55.25 mm",
+      "model": true,
+      "name": "d78",
+      "unit": "mm",
+      "value": 55.25
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "9.5 mm",
+      "model": true,
+      "name": "d79",
+      "unit": "mm",
+      "value": 9.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.25 mm",
+      "model": true,
+      "name": "d80",
+      "unit": "mm",
+      "value": 1.25
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "7.5 mm",
+      "model": true,
+      "name": "d81",
+      "unit": "mm",
+      "value": 7.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.25 mm",
+      "model": true,
+      "name": "d82",
+      "unit": "mm",
+      "value": 1.25
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "16 mm",
+      "model": true,
+      "name": "d83",
+      "unit": "mm",
+      "value": 16.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.25 mm",
+      "model": true,
+      "name": "d84",
+      "unit": "mm",
+      "value": 1.25
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "7 mm",
+      "model": true,
+      "name": "d87",
+      "unit": "mm",
+      "value": 7.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "18.5 mm",
+      "model": true,
+      "name": "d88",
+      "unit": "mm",
+      "value": 18.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2.75 mm",
+      "model": true,
+      "name": "d90",
+      "unit": "mm",
+      "value": 2.75
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "56.5 mm",
+      "model": true,
+      "name": "d91",
+      "unit": "mm",
+      "value": 56.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d93",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "10.7 mm",
+      "model": true,
+      "name": "d94",
+      "unit": "mm",
+      "value": 10.7
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d95",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.4 mm",
+      "model": true,
+      "name": "d96",
+      "unit": "mm",
+      "value": 1.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d97",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.4 mm",
+      "model": true,
+      "name": "d98",
+      "unit": "mm",
+      "value": 1.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d99",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.4 mm",
+      "model": true,
+      "name": "d100",
+      "unit": "mm",
+      "value": 1.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d101",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.4 mm",
+      "model": true,
+      "name": "d102",
+      "unit": "mm",
+      "value": 1.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "9.6 mm",
+      "model": true,
+      "name": "d103",
+      "unit": "mm",
+      "value": 9.6
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "7 mm",
+      "model": true,
+      "name": "d104",
+      "unit": "mm",
+      "value": 7.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "12.4 mm",
+      "model": true,
+      "name": "d105",
+      "unit": "mm",
+      "value": 12.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "7 mm",
+      "model": true,
+      "name": "d106",
+      "unit": "mm",
+      "value": 7.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "9.6 mm",
+      "model": true,
+      "name": "d107",
+      "unit": "mm",
+      "value": 9.6
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "33 mm",
+      "model": true,
+      "name": "d108",
+      "unit": "mm",
+      "value": 33.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "12.4 mm",
+      "model": true,
+      "name": "d109",
+      "unit": "mm",
+      "value": 12.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "33 mm",
+      "model": true,
+      "name": "d110",
+      "unit": "mm",
+      "value": 33.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "49 mm",
+      "model": true,
+      "name": "d112",
+      "unit": "mm",
+      "value": 49.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "49 mm",
+      "model": true,
+      "name": "d114",
+      "unit": "mm",
+      "value": 49.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "17 mm",
+      "model": true,
+      "name": "d116",
+      "unit": "mm",
+      "value": 17.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "44 mm",
+      "model": true,
+      "name": "d117",
+      "unit": "mm",
+      "value": 44.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "47.8 mm",
+      "model": true,
+      "name": "d119",
+      "unit": "mm",
+      "value": 47.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "44 mm",
+      "model": true,
+      "name": "d120",
+      "unit": "mm",
+      "value": 44.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "47.8 mm",
+      "model": true,
+      "name": "d121",
+      "unit": "mm",
+      "value": 47.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "14 mm",
+      "model": true,
+      "name": "d122",
+      "unit": "mm",
+      "value": 14.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "0.55 mm",
+      "model": true,
+      "name": "d123",
+      "unit": "mm",
+      "value": 0.55
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "16 mm",
+      "model": true,
+      "name": "d124",
+      "unit": "mm",
+      "value": 16.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "11.8 mm",
+      "model": true,
+      "name": "d125",
+      "unit": "mm",
+      "value": 11.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "22 mm",
+      "model": true,
+      "name": "d126",
+      "unit": "mm",
+      "value": 22.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "16.5 mm",
+      "model": true,
+      "name": "d128",
+      "unit": "mm",
+      "value": 16.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "44 mm",
+      "model": true,
+      "name": "d129",
+      "unit": "mm",
+      "value": 44.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d131",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "10.7 mm",
+      "model": true,
+      "name": "d132",
+      "unit": "mm",
+      "value": 10.7
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d133",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.4 mm",
+      "model": true,
+      "name": "d134",
+      "unit": "mm",
+      "value": 1.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d135",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.4 mm",
+      "model": true,
+      "name": "d136",
+      "unit": "mm",
+      "value": 1.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d137",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.4 mm",
+      "model": true,
+      "name": "d138",
+      "unit": "mm",
+      "value": 1.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d139",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.4 mm",
+      "model": true,
+      "name": "d140",
+      "unit": "mm",
+      "value": 1.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "9 mm",
+      "model": true,
+      "name": "d141",
+      "unit": "mm",
+      "value": 9.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "12.4 mm",
+      "model": true,
+      "name": "d142",
+      "unit": "mm",
+      "value": 12.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "9 mm",
+      "model": true,
+      "name": "d143",
+      "unit": "mm",
+      "value": 9.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "9.6 mm",
+      "model": true,
+      "name": "d144",
+      "unit": "mm",
+      "value": 9.6
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "31 mm",
+      "model": true,
+      "name": "d145",
+      "unit": "mm",
+      "value": 31.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "12.4 mm",
+      "model": true,
+      "name": "d146",
+      "unit": "mm",
+      "value": 12.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "31 mm",
+      "model": true,
+      "name": "d147",
+      "unit": "mm",
+      "value": 31.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "9.6 mm",
+      "model": true,
+      "name": "d148",
+      "unit": "mm",
+      "value": 9.6
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d150",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2.7 mm",
+      "model": true,
+      "name": "d151",
+      "unit": "mm",
+      "value": 2.7
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d152",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2.7 mm",
+      "model": true,
+      "name": "d153",
+      "unit": "mm",
+      "value": 2.7
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "31 mm",
+      "model": true,
+      "name": "d154",
+      "unit": "mm",
+      "value": 31.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "13.7 mm",
+      "model": true,
+      "name": "d155",
+      "unit": "mm",
+      "value": 13.7
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "31 mm",
+      "model": true,
+      "name": "d156",
+      "unit": "mm",
+      "value": 31.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "8.3 mm",
+      "model": true,
+      "name": "d157",
+      "unit": "mm",
+      "value": 8.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_tap_dia",
+      "model": true,
+      "name": "d159",
+      "unit": "mm",
+      "value": 2.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_tap_dia",
+      "model": true,
+      "name": "d160",
+      "unit": "mm",
+      "value": 2.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_tap_dia",
+      "model": true,
+      "name": "d161",
+      "unit": "mm",
+      "value": 2.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "44 mm",
+      "model": true,
+      "name": "d162",
+      "unit": "mm",
+      "value": 44.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "130.2 mm",
+      "model": true,
+      "name": "d163",
+      "unit": "mm",
+      "value": 130.2
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "22 mm",
+      "model": true,
+      "name": "d164",
+      "unit": "mm",
+      "value": 22.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "130.2 mm",
+      "model": true,
+      "name": "d165",
+      "unit": "mm",
+      "value": 130.2
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d166",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "130.2 mm",
+      "model": true,
+      "name": "d167",
+      "unit": "mm",
+      "value": 130.2
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_hole_dia",
+      "model": true,
+      "name": "d174",
+      "unit": "mm",
+      "value": 3.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_hole_dia",
+      "model": true,
+      "name": "d175",
+      "unit": "mm",
+      "value": 3.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_hole_dia",
+      "model": true,
+      "name": "d176",
+      "unit": "mm",
+      "value": 3.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "44 mm",
+      "model": true,
+      "name": "d177",
+      "unit": "mm",
+      "value": 44.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "130.2 mm",
+      "model": true,
+      "name": "d178",
+      "unit": "mm",
+      "value": 130.2
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "22 mm",
+      "model": true,
+      "name": "d179",
+      "unit": "mm",
+      "value": 22.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "130.2 mm",
+      "model": true,
+      "name": "d180",
+      "unit": "mm",
+      "value": 130.2
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d181",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "130.2 mm",
+      "model": true,
+      "name": "d182",
+      "unit": "mm",
+      "value": 130.2
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "5.8 mm",
+      "model": true,
+      "name": "d184",
+      "unit": "mm",
+      "value": 5.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "5.8 mm",
+      "model": true,
+      "name": "d185",
+      "unit": "mm",
+      "value": 5.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "5.8 mm",
+      "model": true,
+      "name": "d186",
+      "unit": "mm",
+      "value": 5.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "44 mm",
+      "model": true,
+      "name": "d187",
+      "unit": "mm",
+      "value": 44.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "130.2 mm",
+      "model": true,
+      "name": "d188",
+      "unit": "mm",
+      "value": 130.2
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "22 mm",
+      "model": true,
+      "name": "d189",
+      "unit": "mm",
+      "value": 22.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "130.2 mm",
+      "model": true,
+      "name": "d190",
+      "unit": "mm",
+      "value": 130.2
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d191",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "130.2 mm",
+      "model": true,
+      "name": "d192",
+      "unit": "mm",
+      "value": 130.2
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "((xy_knob_teeth) - 2.5) * (xy_gear_module)",
+      "model": true,
+      "name": "d196",
+      "unit": "mm",
+      "value": 29.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "29 mm",
+      "model": true,
+      "name": "d201",
+      "unit": "mm",
+      "value": 29.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2.2 mm",
+      "model": true,
+      "name": "d203",
+      "unit": "mm",
+      "value": 2.2
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.6 mm",
+      "model": true,
+      "name": "d204",
+      "unit": "mm",
+      "value": 1.6
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "11.1 mm",
+      "model": true,
+      "name": "d205",
+      "unit": "mm",
+      "value": 11.1
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "13.8 mm",
+      "model": true,
+      "name": "d206",
+      "unit": "mm",
+      "value": 13.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "4.75 mm",
+      "model": true,
+      "name": "d207",
+      "unit": "mm",
+      "value": 4.75
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "24.5 mm + print_clearance",
+      "model": true,
+      "name": "d209",
+      "unit": "mm",
+      "value": 24.75
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "24.5 mm + print_clearance",
+      "model": true,
+      "name": "d211",
+      "unit": "mm",
+      "value": 24.75
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "8 mm",
+      "model": true,
+      "name": "d214",
+      "unit": "mm",
+      "value": 8.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.5 mm",
+      "model": true,
+      "name": "d215",
+      "unit": "mm",
+      "value": 1.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "18 mm",
+      "model": true,
+      "name": "d216",
+      "unit": "mm",
+      "value": 18.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "0.75 mm",
+      "model": true,
+      "name": "d217",
+      "unit": "mm",
+      "value": 0.75
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_hole_dia",
+      "model": true,
+      "name": "d219",
+      "unit": "mm",
+      "value": 3.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "13.4 mm",
+      "model": true,
+      "name": "d220",
+      "unit": "mm",
+      "value": 13.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "112.5 mm",
+      "model": true,
+      "name": "d221",
+      "unit": "mm",
+      "value": 112.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_tap_dia",
+      "model": true,
+      "name": "d223",
+      "unit": "mm",
+      "value": 2.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "13.4 mm",
+      "model": true,
+      "name": "d224",
+      "unit": "mm",
+      "value": 13.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "112.5 mm",
+      "model": true,
+      "name": "d225",
+      "unit": "mm",
+      "value": 112.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "((xy_knob_teeth) - 2.5) * (xy_gear_module)",
+      "model": true,
+      "name": "d228",
+      "unit": "mm",
+      "value": 29.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "22.5 mm",
+      "model": true,
+      "name": "d233",
+      "unit": "mm",
+      "value": 22.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2.0 mm",
+      "model": true,
+      "name": "d235",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2 mm",
+      "model": true,
+      "name": "d236",
+      "unit": "mm",
+      "value": 2.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "11.75 mm",
+      "model": true,
+      "name": "d237",
+      "unit": "mm",
+      "value": 11.75
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "11.8 mm",
+      "model": true,
+      "name": "d238",
+      "unit": "mm",
+      "value": 11.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "5 mm",
+      "model": true,
+      "name": "d239",
+      "unit": "mm",
+      "value": 5.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "15.8 mm + print_clearance",
+      "model": true,
+      "name": "d241",
+      "unit": "mm",
+      "value": 16.05
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "10 mm",
+      "model": true,
+      "name": "d244",
+      "unit": "mm",
+      "value": 10.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "1.5 mm",
+      "model": true,
+      "name": "d245",
+      "unit": "mm",
+      "value": 1.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "16 mm",
+      "model": true,
+      "name": "d246",
+      "unit": "mm",
+      "value": 16.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "0.75 mm",
+      "model": true,
+      "name": "d247",
+      "unit": "mm",
+      "value": 0.75
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_hole_dia",
+      "model": true,
+      "name": "d249",
+      "unit": "mm",
+      "value": 3.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "10.6 mm",
+      "model": true,
+      "name": "d250",
+      "unit": "mm",
+      "value": 10.6
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "76.5 mm",
+      "model": true,
+      "name": "d251",
+      "unit": "mm",
+      "value": 76.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "m3_tap_dia",
+      "model": true,
+      "name": "d253",
+      "unit": "mm",
+      "value": 2.8
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "10.6 mm",
+      "model": true,
+      "name": "d254",
+      "unit": "mm",
+      "value": 10.6
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "76.5 mm",
+      "model": true,
+      "name": "d255",
+      "unit": "mm",
+      "value": 76.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "((xy_motor_teeth) - 2.5) * (xy_gear_module)",
+      "model": true,
+      "name": "d258",
+      "unit": "mm",
+      "value": 29.5
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2.3 mm",
+      "model": true,
+      "name": "d264",
+      "unit": "mm",
+      "value": 2.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2.3 mm",
+      "model": true,
+      "name": "d265",
+      "unit": "mm",
+      "value": 2.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2.3 mm",
+      "model": true,
+      "name": "d266",
+      "unit": "mm",
+      "value": 2.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "2.3 mm",
+      "model": true,
+      "name": "d267",
+      "unit": "mm",
+      "value": 2.3
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "8 mm",
+      "model": true,
+      "name": "d268",
+      "unit": "mm",
+      "value": 8.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "0 mm",
+      "model": true,
+      "name": "d269",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "8 mm",
+      "model": true,
+      "name": "d270",
+      "unit": "mm",
+      "value": 8.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "0 mm",
+      "model": true,
+      "name": "d271",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "0 mm",
+      "model": true,
+      "name": "d272",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "8 mm",
+      "model": true,
+      "name": "d273",
+      "unit": "mm",
+      "value": 8.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "0 mm",
+      "model": true,
+      "name": "d274",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "8 mm",
+      "model": true,
+      "name": "d275",
+      "unit": "mm",
+      "value": 8.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "4.4 mm",
+      "model": true,
+      "name": "d277",
+      "unit": "mm",
+      "value": 4.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "4.4 mm",
+      "model": true,
+      "name": "d278",
+      "unit": "mm",
+      "value": 4.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "4.4 mm",
+      "model": true,
+      "name": "d279",
+      "unit": "mm",
+      "value": 4.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "4.4 mm",
+      "model": true,
+      "name": "d280",
+      "unit": "mm",
+      "value": 4.4
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "8 mm",
+      "model": true,
+      "name": "d281",
+      "unit": "mm",
+      "value": 8.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "0 mm",
+      "model": true,
+      "name": "d282",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "8 mm",
+      "model": true,
+      "name": "d283",
+      "unit": "mm",
+      "value": 8.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "0 mm",
+      "model": true,
+      "name": "d284",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "0 mm",
+      "model": true,
+      "name": "d285",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "8 mm",
+      "model": true,
+      "name": "d286",
+      "unit": "mm",
+      "value": 8.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "0 mm",
+      "model": true,
+      "name": "d287",
+      "unit": "mm",
+      "value": 0.0
+    },
+    {
+      "comment": "",
+      "error": null,
+      "expression": "8 mm",
+      "model": true,
+      "name": "d288",
+      "unit": "mm",
+      "value": 8.0
+    }
+  ],
+  "sketches": [
+    {
+      "curves": 10,
+      "dof": 6,
+      "id": 21,
+      "name": "FocL_ClampBase_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 6,
+      "dof": 0,
+      "id": 23,
+      "name": "FocL_ShoulderHook_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 5,
+      "dof": 2,
+      "id": 25,
+      "name": "FocL_FrontWeb_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 5,
+      "dof": 2,
+      "id": 27,
+      "name": "FocL_RearWeb_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 8,
+      "id": 29,
+      "name": "FocL_TopBoxRoof_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 31,
+      "name": "FocL_FrontPlate_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 25,
+      "dof": 23,
+      "id": 33,
+      "name": "FocL_BacklashSlots_Sk",
+      "profiles": 7,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 20,
+      "dof": 20,
+      "id": 35,
+      "name": "FocL_M25Cbore_Sk",
+      "profiles": 4,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 2,
+      "dof": 4,
+      "id": 37,
+      "name": "FocL_M3TapHoles_Sk",
+      "profiles": 2,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 10,
+      "dof": 6,
+      "id": 43,
+      "name": "FocR_ClampBase_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 45,
+      "name": "FocR_ShoulderHook_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 12,
+      "dof": 24,
+      "id": 47,
+      "name": "FocR_TTLCableClip_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 2,
+      "dof": 4,
+      "id": 49,
+      "name": "FocR_M3ClearHoles_Sk",
+      "profiles": 2,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 2,
+      "dof": 6,
+      "id": 51,
+      "name": "FocR_M3Cbore_Sk",
+      "profiles": 2,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 58,
+      "name": "FocKnobGear_RootSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 11,
+      "dof": 0,
+      "id": 60,
+      "name": "FocKnobGear_ToothSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 1,
+      "id": 63,
+      "name": "FocKnobGear_BoreSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 6,
+      "dof": 6,
+      "id": 65,
+      "name": "FocKnob_TaperCollar_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 5,
+      "dof": 10,
+      "id": 67,
+      "name": "FocKnob_PinchEars_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 8,
+      "id": 69,
+      "name": "FocKnob_SplitSlot_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 2,
+      "id": 71,
+      "name": "FocKnob_M3Tap_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 2,
+      "id": 73,
+      "name": "FocKnob_M3Clear_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 79,
+      "name": "FocPinion_RootSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 11,
+      "dof": 0,
+      "id": 81,
+      "name": "FocPinion_ToothSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 1,
+      "id": 84,
+      "name": "FocPinion_BoreSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 12,
+      "id": 86,
+      "name": "FocPinion_M2Holes_Sk",
+      "profiles": 4,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 12,
+      "id": 88,
+      "name": "FocPinion_M2Cbore_Sk",
+      "profiles": 4,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 28,
+      "dof": 0,
+      "id": 101,
+      "name": "XY_Spine_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 16,
+      "dof": 0,
+      "id": 103,
+      "name": "XY_BayLugs_Sk",
+      "profiles": 2,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 8,
+      "dof": 0,
+      "id": 105,
+      "name": "XY_SpineShelf_Sk",
+      "profiles": 2,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 107,
+      "name": "XY_TopBridgeWeb_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 109,
+      "name": "XY_ServoY_FrontWall_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 111,
+      "name": "XY_RightBoxWall_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 10,
+      "dof": 0,
+      "id": 113,
+      "name": "XY_ServoY_Plate_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 116,
+      "name": "XY_ServoY_CenterWeb_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 118,
+      "name": "XY_ServoY_LeftRib_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 25,
+      "dof": 0,
+      "id": 120,
+      "name": "XY_ServoY_Slots_Sk",
+      "profiles": 5,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 5,
+      "dof": 0,
+      "id": 122,
+      "name": "XY_ServoX_FrontCheek_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 5,
+      "dof": 0,
+      "id": 124,
+      "name": "XY_ServoX_RearCheek_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 126,
+      "name": "XY_ServoX_TopDeck_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 8,
+      "dof": 0,
+      "id": 128,
+      "name": "XY_ServoX_Plate_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 130,
+      "name": "XY_ServoX_TailRib_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 25,
+      "dof": 0,
+      "id": 132,
+      "name": "XY_ServoX_Slots_Sk",
+      "profiles": 5,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 10,
+      "dof": 0,
+      "id": 134,
+      "name": "XY_ServoX_TailCB_Sk",
+      "profiles": 2,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 3,
+      "dof": 0,
+      "id": 136,
+      "name": "XY_Spine_M3Tap_Sk",
+      "profiles": 3,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 5,
+      "dof": 0,
+      "id": 145,
+      "name": "XY_ViseBar_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 3,
+      "dof": 0,
+      "id": 147,
+      "name": "XY_ViseBar_M3_Sk",
+      "profiles": 3,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 3,
+      "dof": 0,
+      "id": 149,
+      "name": "XY_ViseBar_CB_Sk",
+      "profiles": 3,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 156,
+      "name": "UpperY_Gear_RootSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 11,
+      "dof": 0,
+      "id": 158,
+      "name": "UpperY_Gear_ToothSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 161,
+      "name": "UpperY_Collar_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 9,
+      "dof": 0,
+      "id": 163,
+      "name": "UpperY_Ear_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 165,
+      "name": "UpperY_BoreTop_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 167,
+      "name": "UpperY_BoreTaper_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 169,
+      "name": "UpperY_Slot_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 171,
+      "name": "UpperY_M3Clr_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 173,
+      "name": "UpperY_M3Tap_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 179,
+      "name": "LowerX_Gear_RootSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 11,
+      "dof": 0,
+      "id": 181,
+      "name": "LowerX_Gear_ToothSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 184,
+      "name": "LowerX_Collar_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 9,
+      "dof": 0,
+      "id": 186,
+      "name": "LowerX_Ear_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 188,
+      "name": "LowerX_BoreTaper_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 190,
+      "name": "LowerX_Slot_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 192,
+      "name": "LowerX_M3Clr_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 194,
+      "name": "LowerX_M3Tap_Sk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 0,
+      "id": 200,
+      "name": "XY_Pinion_RootSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 11,
+      "dof": 0,
+      "id": 202,
+      "name": "XY_Pinion_ToothSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 1,
+      "dof": 1,
+      "id": 205,
+      "name": "XY_Pinion_BoreSk",
+      "profiles": 1,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 207,
+      "name": "XY_Pinion_M2_Sk",
+      "profiles": 4,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    },
+    {
+      "curves": 4,
+      "dof": 0,
+      "id": 209,
+      "name": "XY_Pinion_CB_Sk",
+      "profiles": 4,
+      "status": "solved",
+      "visible": false,
+      "wires_ok": true
+    }
+  ],
+  "timeline": [
+    {
+      "error": null,
+      "id": 3,
+      "ms": 1.71,
+      "name": "Microscope_Frame",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "BaseFeature",
+      "warning": "solid 'Binocular Eyepiece Left': 10 seam edges added to faces that wind around their surface; solid 'Binocular Eyepiece Right': 10 seam edges added to faces that wind around their surface; solid 'Binocular IPD Dial': 3 seam edges added to faces that wind around their surface (+33 more)"
+    },
+    {
+      "error": null,
+      "id": 4,
+      "ms": 27534.3272,
+      "name": "Combine1",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CombineFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 5,
+      "ms": 3059.7813,
+      "name": "Combine2",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CombineFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 6,
+      "ms": 2409.9496999999997,
+      "name": "Combine3",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CombineFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 7,
+      "ms": 2848.1739,
+      "name": "Combine4",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CombineFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 8,
+      "ms": 2840.8592000000003,
+      "name": "Combine5",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CombineFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 9,
+      "ms": 12882.7286,
+      "name": "Combine6",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CombineFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 12,
+      "ms": 1.1991,
+      "name": "Microscope_Stage",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "BaseFeature",
+      "warning": "solid 'Abbe Condenser + Iris Lever': 9 seam edges added to faces that wind around their surface; solid 'Condenser Top Lens': 3 seam edges added to faces that wind around their surface; solid 'XY Knob Bearing Bushing + Pinion': 2 seam edges added to faces that wind around their surface (+9 more)"
+    },
+    {
+      "error": null,
+      "id": 13,
+      "ms": 2886.5782,
+      "name": "Combine7",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CombineFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 14,
+      "ms": 62.58669999999999,
+      "name": "Combine8",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CombineFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 17,
+      "ms": 1.4373,
+      "name": "Microscope_FocusKnobs",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "BaseFeature",
+      "warning": "solid 'Coarse Focus Knobs (L+R)': 14 seam edges added to faces that wind around their surface; solid 'Fine Focus Knobs (L+R)': 11 seam edges added to faces that wind around their surface; solid 'Fine Focus Knobs (L+R)': needs repair before it can be modelled: SMLib's check fails it: 4 failed tests: SmFace::Test #34 Face has partially Coincident Edges: Face has partially Coincident Edges. (×2); SmFace::Test #37 Bad Loop Nesting: Face InnerLoop must lie inside the Face OuterLoop and outside every other InnerLoop (×2)"
+    },
+    {
+      "error": null,
+      "id": 21,
+      "ms": 0.386,
+      "name": "FocL_ClampBase_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 22,
+      "ms": 26.3754,
+      "name": "FocL_ClampBase_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 23,
+      "ms": 0.24000000000000002,
+      "name": "FocL_ShoulderHook_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 24,
+      "ms": 32.7776,
+      "name": "FocL_ShoulderHook_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 25,
+      "ms": 0.2316,
+      "name": "FocL_FrontWeb_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 26,
+      "ms": 31.718999999999998,
+      "name": "FocL_FrontWeb_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 27,
+      "ms": 0.0766,
+      "name": "FocL_RearWeb_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 28,
+      "ms": 36.4106,
+      "name": "FocL_RearWeb_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 29,
+      "ms": 0.19019999999999998,
+      "name": "FocL_TopBoxRoof_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 30,
+      "ms": 38.313,
+      "name": "FocL_TopBoxRoof_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 31,
+      "ms": 0.133,
+      "name": "FocL_FrontPlate_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 32,
+      "ms": 147.2248,
+      "name": "FocL_FrontPlate_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 33,
+      "ms": 0.4919,
+      "name": "FocL_BacklashSlots_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 34,
+      "ms": 484.9022,
+      "name": "FocL_BacklashSlots_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 35,
+      "ms": 0.32949999999999996,
+      "name": "FocL_M25Cbore_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 36,
+      "ms": 831.3466000000001,
+      "name": "FocL_M25Cbore_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 37,
+      "ms": 0.0688,
+      "name": "FocL_M3TapHoles_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 38,
+      "ms": 229.94609999999997,
+      "name": "FocL_M3TapHoles_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 39,
+      "ms": 202.22,
+      "name": "FocL_StructuralFillets_R3",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 40,
+      "ms": 595.7986,
+      "name": "FocL_ErgonomicFillets_R2",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 43,
+      "ms": 0.2565,
+      "name": "FocR_ClampBase_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 44,
+      "ms": 25.3246,
+      "name": "FocR_ClampBase_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 45,
+      "ms": 0.1464,
+      "name": "FocR_ShoulderHook_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 46,
+      "ms": 23.4966,
+      "name": "FocR_ShoulderHook_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 47,
+      "ms": 0.2363,
+      "name": "FocR_TTLCableClip_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 48,
+      "ms": 48.803,
+      "name": "FocR_TTLCableClip_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 49,
+      "ms": 0.1228,
+      "name": "FocR_M3ClearHoles_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 50,
+      "ms": 205.17170000000002,
+      "name": "FocR_M3ClearHoles_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 51,
+      "ms": 0.1115,
+      "name": "FocR_M3Cbore_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 52,
+      "ms": 460.9563,
+      "name": "FocR_M3Cbore_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 53,
+      "ms": 1282.0878,
+      "name": "FocR_StructuralFillets_R3",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 54,
+      "ms": 2632.043,
+      "name": "FocR_ErgonomicFillets_R2",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": "the radius is reduced to 1.25 mm, the largest that fits these edges"
+    },
+    {
+      "error": null,
+      "id": 55,
+      "ms": 115.37,
+      "name": "FocR_ClipFillets_R1",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 58,
+      "ms": 0.0914,
+      "name": "FocKnobGear_RootSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 59,
+      "ms": 76.2717,
+      "name": "FocKnobGear_RootCyl",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 60,
+      "ms": 0.5164,
+      "name": "FocKnobGear_ToothSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 61,
+      "ms": 49.9519,
+      "name": "FocKnobGear_SeedTooth",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 62,
+      "ms": 1962.0883999999999,
+      "name": "CircularPattern1",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CircularPatternFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 63,
+      "ms": 0.1064,
+      "name": "FocKnobGear_BoreSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 64,
+      "ms": 488.0965,
+      "name": "FocKnobGear_BoreCut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 65,
+      "ms": 0.2298,
+      "name": "FocKnob_TaperCollar_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 66,
+      "ms": 1071.9527,
+      "name": "FocKnob_TaperCollar_Rev",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "RevolveFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 67,
+      "ms": 0.208,
+      "name": "FocKnob_PinchEars_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 68,
+      "ms": 417.409,
+      "name": "FocKnob_PinchEars_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 69,
+      "ms": 0.2906,
+      "name": "FocKnob_SplitSlot_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 70,
+      "ms": 465.6501,
+      "name": "FocKnob_SplitSlot_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 71,
+      "ms": 0.0982,
+      "name": "FocKnob_M3Tap_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 72,
+      "ms": 500.01709999999997,
+      "name": "FocKnob_M3Tap_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 73,
+      "ms": 0.10490000000000001,
+      "name": "FocKnob_M3Clear_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 74,
+      "ms": 512.0783,
+      "name": "FocKnob_M3Clear_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 75,
+      "ms": 24498.8654,
+      "name": "FocKnob_HubFillets_R1_2",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": "the radius is reduced to 0.231 mm, the largest that fits these edges"
+    },
+    {
+      "error": null,
+      "id": 76,
+      "ms": 1311.3772,
+      "name": "FocKnob_EarFillets_R1_5",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 79,
+      "ms": 0.1051,
+      "name": "FocPinion_RootSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 80,
+      "ms": 76.19579999999999,
+      "name": "FocPinion_RootCyl",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 81,
+      "ms": 0.9673,
+      "name": "FocPinion_ToothSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 82,
+      "ms": 45.290200000000006,
+      "name": "FocPinion_SeedTooth",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 83,
+      "ms": 913.9673,
+      "name": "CircularPattern2",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CircularPatternFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 84,
+      "ms": 0.1429,
+      "name": "FocPinion_BoreSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 85,
+      "ms": 273.2047,
+      "name": "FocPinion_BoreCut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 86,
+      "ms": 0.0823,
+      "name": "FocPinion_M2Holes_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 87,
+      "ms": 588.9827,
+      "name": "FocPinion_M2Holes_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 88,
+      "ms": 0.1144,
+      "name": "FocPinion_M2Cbore_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 89,
+      "ms": 1008.4685,
+      "name": "FocPinion_M2Cbore_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 90,
+      "ms": 412.8602,
+      "name": "FocPinion_BoreChamfer",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ChamferFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 93,
+      "ms": 1.6979,
+      "name": "XL430_Focus_Servo",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "BaseFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 101,
+      "ms": 3.0147,
+      "name": "XY_Spine_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 102,
+      "ms": 12.2956,
+      "name": "XY_Spine_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 103,
+      "ms": 1.5797999999999999,
+      "name": "XY_BayLugs_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 104,
+      "ms": 30.266399999999997,
+      "name": "XY_BayLugs_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 105,
+      "ms": 0.1822,
+      "name": "XY_SpineShelf_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 106,
+      "ms": 46.303700000000006,
+      "name": "XY_SpineShelf_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 107,
+      "ms": 0.0893,
+      "name": "XY_TopBridgeWeb_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 108,
+      "ms": 32.0801,
+      "name": "XY_TopBridgeWeb_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 109,
+      "ms": 0.1435,
+      "name": "XY_ServoY_FrontWall_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 110,
+      "ms": 39.498,
+      "name": "XY_ServoY_FrontWall_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 111,
+      "ms": 0.0855,
+      "name": "XY_RightBoxWall_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 112,
+      "ms": 39.800000000000004,
+      "name": "XY_RightBoxWall_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 113,
+      "ms": 0.1494,
+      "name": "XY_ServoY_Plate_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 114,
+      "ms": 51.4324,
+      "name": "XY_ServoY_Plate_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 115,
+      "ms": 70.1783,
+      "name": "XY_FrontWall_RootFillets",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 116,
+      "ms": 0.09179999999999999,
+      "name": "XY_ServoY_CenterWeb_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 117,
+      "ms": 46.9691,
+      "name": "XY_ServoY_CenterWeb_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 118,
+      "ms": 0.0999,
+      "name": "XY_ServoY_LeftRib_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 119,
+      "ms": 48.7963,
+      "name": "XY_ServoY_LeftRib_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 120,
+      "ms": 0.6606,
+      "name": "XY_ServoY_Slots_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 121,
+      "ms": 564.5509,
+      "name": "XY_ServoY_Slots_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 122,
+      "ms": 0.11019999999999999,
+      "name": "XY_ServoX_FrontCheek_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 123,
+      "ms": 72.867,
+      "name": "XY_ServoX_FrontCheek_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 124,
+      "ms": 0.0911,
+      "name": "XY_ServoX_RearCheek_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 125,
+      "ms": 82.80590000000001,
+      "name": "XY_ServoX_RearCheek_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": "the joined piece doesn't touch `XY_Carrier_Bracket`, so `XY_Carrier_Bracket` is now in 2 separate pieces (New Body makes it a body of its own)"
+    },
+    {
+      "error": null,
+      "id": 126,
+      "ms": 0.0875,
+      "name": "XY_ServoX_TopDeck_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 127,
+      "ms": 83.2437,
+      "name": "XY_ServoX_TopDeck_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 128,
+      "ms": 0.27540000000000003,
+      "name": "XY_ServoX_Plate_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 129,
+      "ms": 95.0226,
+      "name": "XY_ServoX_Plate_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 130,
+      "ms": 0.12789999999999999,
+      "name": "XY_ServoX_TailRib_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 131,
+      "ms": 70.87259999999999,
+      "name": "XY_ServoX_TailRib_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 132,
+      "ms": 0.6357,
+      "name": "XY_ServoX_Slots_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 133,
+      "ms": 575.686,
+      "name": "XY_ServoX_Slots_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 134,
+      "ms": 0.42719999999999997,
+      "name": "XY_ServoX_TailCB_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 135,
+      "ms": 483.9015,
+      "name": "XY_ServoX_TailCB_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 136,
+      "ms": 0.08670000000000001,
+      "name": "XY_Spine_M3Tap_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 137,
+      "ms": 676.3366,
+      "name": "XY_Spine_M3Tap_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 138,
+      "ms": 229.4919,
+      "name": "XY_TopDeck_InternalFillets",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 139,
+      "ms": 231.01330000000002,
+      "name": "XY_ServoX_PlateRootFillets",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 140,
+      "ms": 561.2079,
+      "name": "XY_Carrier_ExternalFillets",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 141,
+      "ms": 284.9236,
+      "name": "XY_BayLug_LeadChamfers",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ChamferFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 145,
+      "ms": 1.7,
+      "name": "XY_ViseBar_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 146,
+      "ms": 12.5348,
+      "name": "XY_ViseBar_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 147,
+      "ms": 0.0948,
+      "name": "XY_ViseBar_M3_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 148,
+      "ms": 265.824,
+      "name": "XY_ViseBar_M3_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 149,
+      "ms": 0.2471,
+      "name": "XY_ViseBar_CB_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 150,
+      "ms": 658.4839999999999,
+      "name": "XY_ViseBar_CB_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 151,
+      "ms": 315.0694,
+      "name": "XY_ViseBar_Fillets",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 152,
+      "ms": 244.4171,
+      "name": "XY_ViseBar_BotFillet",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": "4 edges that the picked edge runs on into smoothly are still sharp because tangent_chain: false rounds only the picked edges (to blend them too, pick them in another fillet, which may fail where the edges meet)"
+    },
+    {
+      "error": null,
+      "id": 156,
+      "ms": 0.1958,
+      "name": "UpperY_Gear_RootSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 157,
+      "ms": 76.4461,
+      "name": "UpperY_Gear_RootCyl",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 158,
+      "ms": 0.8584,
+      "name": "UpperY_Gear_ToothSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 159,
+      "ms": 48.5172,
+      "name": "UpperY_Gear_SeedTooth",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 160,
+      "ms": 1465.8674,
+      "name": "UpperY_Gear_TeethPattern",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CircularPatternFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 161,
+      "ms": 0.13779999999999998,
+      "name": "UpperY_Collar_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 162,
+      "ms": 595.3883,
+      "name": "UpperY_Collar_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 163,
+      "ms": 0.4613,
+      "name": "UpperY_Ear_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 164,
+      "ms": 621.2938,
+      "name": "UpperY_Ear_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 165,
+      "ms": 0.1438,
+      "name": "UpperY_BoreTop_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 166,
+      "ms": 593.3585,
+      "name": "UpperY_BoreTop_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 167,
+      "ms": 0.1226,
+      "name": "UpperY_BoreTaper_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 168,
+      "ms": 528.5994000000001,
+      "name": "UpperY_BoreTaper_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 169,
+      "ms": 0.1426,
+      "name": "UpperY_Slot_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 170,
+      "ms": 373.2561,
+      "name": "UpperY_Slot_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 171,
+      "ms": 0.0644,
+      "name": "UpperY_M3Clr_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 172,
+      "ms": 831.5393,
+      "name": "UpperY_M3Clr_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 173,
+      "ms": 0.0849,
+      "name": "UpperY_M3Tap_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 174,
+      "ms": 445.3672,
+      "name": "UpperY_M3Tap_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 175,
+      "ms": 1364.0117,
+      "name": "UpperY_RimFillets",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": "4 edges that the picked edges run on into smoothly are still sharp because tangent_chain: false rounds only the picked edges (to blend them too, pick them in another fillet, which may fail where the edges meet)"
+    },
+    {
+      "error": null,
+      "id": 179,
+      "ms": 0.131,
+      "name": "LowerX_Gear_RootSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 180,
+      "ms": 67.7256,
+      "name": "LowerX_Gear_RootCyl",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 181,
+      "ms": 0.8377,
+      "name": "LowerX_Gear_ToothSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 182,
+      "ms": 52.4525,
+      "name": "LowerX_Gear_SeedTooth",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 183,
+      "ms": 1574.7900000000002,
+      "name": "LowerX_Gear_TeethPattern",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CircularPatternFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 184,
+      "ms": 0.1756,
+      "name": "LowerX_Collar_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 185,
+      "ms": 552.6856,
+      "name": "LowerX_Collar_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 186,
+      "ms": 0.3436,
+      "name": "LowerX_Ear_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 187,
+      "ms": 527.1008,
+      "name": "LowerX_Ear_Ext",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 188,
+      "ms": 0.14109999999999998,
+      "name": "LowerX_BoreTaper_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 189,
+      "ms": 446.4532,
+      "name": "LowerX_BoreTaper_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 190,
+      "ms": 0.1495,
+      "name": "LowerX_Slot_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 191,
+      "ms": 331.74179999999996,
+      "name": "LowerX_Slot_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 192,
+      "ms": 0.18780000000000002,
+      "name": "LowerX_M3Clr_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 193,
+      "ms": 492.4303,
+      "name": "LowerX_M3Clr_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 194,
+      "ms": 0.1818,
+      "name": "LowerX_M3Tap_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 195,
+      "ms": 373.0138,
+      "name": "LowerX_M3Tap_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 196,
+      "ms": 1077.9217999999998,
+      "name": "LowerX_RimFillets",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": "5 edges that the picked edges run on into smoothly are still sharp because tangent_chain: false rounds only the picked edges (to blend them too, pick them in another fillet, which may fail where the edges meet)"
+    },
+    {
+      "error": null,
+      "id": 200,
+      "ms": 0.1729,
+      "name": "XY_Pinion_RootSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 201,
+      "ms": 74.71,
+      "name": "XY_Pinion_RootCyl",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 202,
+      "ms": 0.6819999999999999,
+      "name": "XY_Pinion_ToothSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 203,
+      "ms": 57.1864,
+      "name": "XY_Pinion_SeedTooth",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 204,
+      "ms": 1642.0886,
+      "name": "XY_Pinion_TeethPattern",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "CircularPatternFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 205,
+      "ms": 0.1957,
+      "name": "XY_Pinion_BoreSk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 206,
+      "ms": 455.18059999999997,
+      "name": "XY_Pinion_BoreCut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 207,
+      "ms": 0.27349999999999997,
+      "name": "XY_Pinion_M2_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 208,
+      "ms": 716.3767,
+      "name": "XY_Pinion_M2_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 209,
+      "ms": 0.12380000000000001,
+      "name": "XY_Pinion_CB_Sk",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "Sketch",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 210,
+      "ms": 923.7487,
+      "name": "XY_Pinion_CB_Cut",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "ExtrudeFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 211,
+      "ms": 766.6547,
+      "name": "XY_Pinion_BoreFillets",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "FilletFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 216,
+      "ms": 1.7628,
+      "name": "Servo_Y_XL430",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "BaseFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 219,
+      "ms": 1.3684999999999998,
+      "name": "Servo_X_XL430",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "BaseFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 223,
+      "ms": 0.06889999999999999,
+      "name": "BodyTransfer1",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "BodyTransferFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 226,
+      "ms": 0.0993,
+      "name": "BodyTransfer2",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "BodyTransferFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 229,
+      "ms": 0.0414,
+      "name": "BodyTransfer3",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "BodyTransferFeature",
+      "warning": null
+    },
+    {
+      "error": null,
+      "id": 232,
+      "ms": 0.1061,
+      "name": "BodyTransfer4",
+      "rolled_back": false,
+      "suppressed": false,
+      "type": "BodyTransferFeature",
+      "warning": null
+    }
+  ],
+  "total": {
+    "area_mm2": 451231.8060899645,
+    "edges": 12726,
+    "faces": 4823,
+    "mass_g": 3580.4216353884794,
+    "open_bodies_skipped": 0,
+    "vertices": 8359,
+    "volume_mm3": 2775520.647587968
+  }
+}

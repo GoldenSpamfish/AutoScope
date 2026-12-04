@@ -1,0 +1,193 @@
+{
+  "loadcase_name": "Pass 2 Concept 2 Focus (Open Vertical L-Plate + 360\u00b0 Spine Collar)",
+  "sc_file": "C:\\Users\\Fish\\AppData\\Local\\Temp\\tmpmvqgot74\\focus_fea.sc",
+  "pitch_mm": 2.65,
+  "torque_Nm": 1.0,
+  "worst_torque_sign": -1,
+  "torque_sign_sweep": {
+    "+1": {
+      "u_max_mm": 0.6494,
+      "delta_C_max_mm": 0.0207,
+      "sigma_vm_max_MPa": 12.44,
+      "sigma_vm_p99_MPa": 4.47
+    },
+    "-1": {
+      "u_max_mm": 0.8583,
+      "delta_C_max_mm": 0.153,
+      "sigma_vm_max_MPa": 12.28,
+      "sigma_vm_p99_MPa": 5.0
+    }
+  },
+  "bump_load_N": 10.0,
+  "mu_friction": 0.25,
+  "preload_total_N": 450.0,
+  "material": {
+    "E_xy_MPa": 2100.0,
+    "nu_xy": 0.35,
+    "fdm_z_factor": 0.7,
+    "yield_MPa": 45.0,
+    "interlayer_yield_MPa": 28.0,
+    "E_z_MPa": 1470.0
+  },
+  "clamp_slip_or_liftoff": false,
+  "excessive_deflection": false,
+  "u_max_mm": 0.9052,
+  "clamp_interface_u_max_mm": 0.0757,
+  "u_seated_max_mm": 0.4725,
+  "delta_C_max_mm": 0.1607,
+  "delta_C_per_servo": {
+    "Focus_Servo": {
+      "delta_C_mm": 0.1607,
+      "u_tangential_mm": 0.4334,
+      "u_horn_mag_mm": 0.4692,
+      "pinion_tilt_deg": 0.4072,
+      "F_t_N": 66.67,
+      "F_sep_N": 24.26
+    }
+  },
+  "sigma_vm_max_MPa": 12.63,
+  "sigma_vm_p99_MPa": 5.12,
+  "sigma_z_interlayer_p99_MPa": 1.6,
+  "safety_factor_p99": 8.79,
+  "contact": {
+    "candidate_nodes": 664,
+    "interbody_candidate_pairs": 0,
+    "active_nodes_seated": 101,
+    "active_nodes_loaded": 75,
+    "contact_retention_pct": 66.3,
+    "N_total_seated_N": 910.2,
+    "N_total_N": 978.3,
+    "F_tangential_rigid_N": 50.8,
+    "F_tangential_scalar_N": 203.5,
+    "friction_slip_sf": 4.82,
+    "slip_nodes_pct": 82.7,
+    "max_liftoff_gap_mm": 0.0253,
+    "interbody_N_total_N": 0.0,
+    "force_balance_err_N": 20.14,
+    "nonlinear_iters_loaded": 4,
+    "cg_iters_loaded": 4
+  },
+  "hotspots": [
+    {
+      "rank": 1,
+      "body": "P2_Focus_Collar_Right",
+      "xyz_mm": [
+        22.27,
+        122.13,
+        159.27
+      ],
+      "sigma_vm_MPa": 12.63,
+      "sigma_vm_centroid_MPa": 4.76,
+      "u_oper_mm": 0.0115
+    },
+    {
+      "rank": 2,
+      "body": "P2_Focus_Collar_Right",
+      "xyz_mm": [
+        24.92,
+        71.78,
+        175.17
+      ],
+      "sigma_vm_MPa": 11.38,
+      "sigma_vm_centroid_MPa": 5.38,
+      "u_oper_mm": 0.0085
+    },
+    {
+      "rank": 3,
+      "body": "P2_Focus_OpenLPlate_Left",
+      "xyz_mm": [
+        -17.48,
+        79.73,
+        183.12
+      ],
+      "sigma_vm_MPa": 9.28,
+      "sigma_vm_centroid_MPa": 5.31,
+      "u_oper_mm": 0.0198
+    },
+    {
+      "rank": 4,
+      "body": "P2_Focus_Collar_Right",
+      "xyz_mm": [
+        19.62,
+        116.83,
+        172.52
+      ],
+      "sigma_vm_MPa": 8.59,
+      "sigma_vm_centroid_MPa": 4.53,
+      "u_oper_mm": 0.0046
+    },
+    {
+      "rank": 5,
+      "body": "P2_Focus_OpenLPlate_Left",
+      "xyz_mm": [
+        -65.18,
+        100.93,
+        130.12
+      ],
+      "sigma_vm_MPa": 6.75,
+      "sigma_vm_centroid_MPa": 3.05,
+      "u_oper_mm": 0.5355
+    }
+  ],
+  "per_body": {
+    "P2_Focus_OpenLPlate_Left": {
+      "voxels": 3460,
+      "nodes": 5095,
+      "stl_volume_cm3": 58.34,
+      "vox_volume_cm3": 64.39,
+      "u_max_mm": 0.9052,
+      "sigma_vm_max_MPa": 9.28,
+      "sigma_vm_p99_MPa": 3.98,
+      "N_rigid_N": 480.9
+    },
+    "P2_Focus_Collar_Right": {
+      "voxels": 1115,
+      "nodes": 1731,
+      "stl_volume_cm3": 18.59,
+      "vox_volume_cm3": 20.75,
+      "u_max_mm": 0.019,
+      "sigma_vm_max_MPa": 12.63,
+      "sigma_vm_p99_MPa": 7.73,
+      "N_rigid_N": 497.4
+    }
+  },
+  "working_load_0p3Nm": {
+    "torque_Nm": 0.3,
+    "u_max_mm": 0.2863,
+    "delta_C_per_servo": {
+      "Focus_Servo": {
+        "delta_C_mm": 0.0526,
+        "u_tangential_mm": 0.1369,
+        "u_horn_mag_mm": 0.1534,
+        "pinion_tilt_deg": 0.1803,
+        "F_t_N": 20.0,
+        "F_sep_N": 7.28
+      }
+    },
+    "delta_C_max_mm": 0.0526,
+    "sigma_vm_max_MPa": 10.86,
+    "sigma_vm_p99_MPa": 4.61,
+    "safety_factor_p99": 9.76,
+    "N_total_N": 922.3,
+    "friction_slip_sf": 26.44
+  },
+  "mesh_stats": {
+    "total_voxels": 4575,
+    "total_nodes": 6826,
+    "total_dofs": 20478,
+    "grid_shape": [
+      37,
+      24,
+      25
+    ]
+  },
+  "timings_s": {
+    "export_s": 14.26,
+    "voxelize_s": 0.03,
+    "contact_detect_s": 0.29,
+    "solve_s": 40.28,
+    "plot_s": 0.81,
+    "total_s": 55.67
+  },
+  "plot_file": "C:\\Code\\Microscope\\scans\\analysis\\p3_focus_dfm\\p3_focus_fea.png"
+}

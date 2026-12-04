@@ -1,0 +1,83 @@
+{
+  "file": "c:\\Code\\Microscope\\cad\\parts\\00_microscope_frame.sc",
+  "body_count": 2,
+  "bodies": [
+    {
+      "name": "Microscope_Frame",
+      "closed": true,
+      "bbox_min": [
+        -67.0,
+        -53.5,
+        18.0
+      ],
+      "bbox_max": [
+        67.0,
+        120.0,
+        310.5
+      ]
+    },
+    {
+      "name": "Microscope_ZCarrier_Optics",
+      "closed": true,
+      "bbox_min": [
+        -66.0,
+        -131.545,
+        0.0
+      ],
+      "bbox_max": [
+        66.0,
+        122.55,
+        389.0
+      ]
+    }
+  ],
+  "overall_bbox_mm": {
+    "min": [
+      -67.0,
+      -131.545,
+      0.0
+    ],
+    "max": [
+      67.0,
+      122.55,
+      389.0
+    ]
+  },
+  "neck_geometry_mm": {
+    "lower_neck": {
+      "X": [
+        -21.0,
+        21.0
+      ],
+      "Y": [
+        62.0,
+        113.0
+      ],
+      "Z": [
+        52.5,
+        155.0
+      ]
+    },
+    "upper_spine": {
+      "X": [
+        -17.0,
+        17.0
+      ],
+      "Y": [
+        77.35,
+        115.85
+      ],
+      "Z": [
+        155.0,
+        186.5
+      ]
+    },
+    "focus_bore_axis": {
+      "Y": 90.5,
+      "Z": 98.0,
+      "dia": 14.5
+    },
+    "bellows_top_z": 97.5
+  },
+  "self_interferences": 0
+}

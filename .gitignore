@@ -1,0 +1,26 @@
+# Secrets
+.env
+**/.env
+
+# Local MCP tool checkout & virtualenv
+tools/onshape-mcp/
+
+# Python caches & virtualenvs
+__pycache__/
+*.pyc
+.venv/
+**/.venv/
+*.egg-info/
+
+# SolidCraft transient lock, backup & local history files
+*.sc.lock
+.~*.lock
+*.sc.bak
+.sc_backups/
+**/.sc_backups/
+.sc_history/
+**/.sc_history/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

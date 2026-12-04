@@ -1,0 +1,119 @@
+{
+  "file": "c:\\Code\\Microscope\\cad\\focus_mod.sc",
+  "components": [
+    "Mod_Focus_NeckClamp_Left",
+    "Mod_Focus_NeckClamp_Right",
+    "Mod_Focus_FineKnob_Clamp_Gear",
+    "Mod_Focus_Motor_Pinion",
+    "XL430_Focus_Servo"
+  ],
+  "bodies": {
+    "Mod_Focus_NeckClamp_Left": {
+      "closed": true,
+      "bbox_mm": {
+        "X": [
+          -64.8,
+          -1.0
+        ],
+        "Y": [
+          67.0,
+          136.5
+        ],
+        "Z": [
+          120.5,
+          180.5
+        ]
+      },
+      "face_types": {
+        "cylinder": 38,
+        "plane": 51,
+        "sphere": 2
+      }
+    },
+    "Mod_Focus_NeckClamp_Right": {
+      "closed": true,
+      "bbox_mm": {
+        "X": [
+          1.0,
+          27.25
+        ],
+        "Y": [
+          74.0,
+          136.5
+        ],
+        "Z": [
+          124.0,
+          161.25
+        ]
+      },
+      "face_types": {
+        "cylinder": 14,
+        "plane": 31
+      }
+    },
+    "Mod_Focus_FineKnob_Clamp_Gear": {
+      "closed": true,
+      "bbox_mm": {
+        "X": [
+          -73.4,
+          -45.5
+        ],
+        "Y": [
+          66.75,
+          114.25
+        ],
+        "Z": [
+          74.25,
+          121.75
+        ]
+      },
+      "face_types": {
+        "cone": 1,
+        "cylinder": 44,
+        "other": 4,
+        "plane": 376
+      }
+    },
+    "Mod_Focus_Motor_Pinion": {
+      "closed": true,
+      "bbox_mm": {
+        "X": [
+          -73.4,
+          -65.4
+        ],
+        "Y": [
+          74.347,
+          106.653
+        ],
+        "Z": [
+          119.347,
+          151.653
+        ]
+      },
+      "face_types": {
+        "cone": 1,
+        "cylinder": 33,
+        "plane": 246
+      }
+    }
+  },
+  "xl430_focus_world_bbox_mm": {
+    "min": [
+      -65.4,
+      76.25,
+      124.25
+    ],
+    "max": [
+      -24.5,
+      104.75,
+      170.75
+    ]
+  },
+  "focus_interferences": 0,
+  "hardware_bom": [
+    "2x M3x20 SHCS (Neck Clamp Right -> 12 mm solid direct-tap Left Boss, zero hex nuts!)",
+    "1x M3x18 SHCS (Fine Focus Split-Collar -> 10 mm solid direct-tap ear, zero hex nut!)",
+    "4x M2.5x14 FHS / Low-Profile Screws (XL430 front-case mounting through recessed \u00b13 mm backlash slots)",
+    "4x M2x8 SHCS (Focus Motor Pinion Gear onto XL430 HN11-N101 horn, counterbored)"
+  ]
+}
