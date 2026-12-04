@@ -1,0 +1,66 @@
+name: CAD Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  sketch-audit:
+    name: Pure-Python Sketch Audit (Cloud)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout AutoScope (with LFS for master CAD)
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Antigravity-CAD (if public)
+        id: install_agcad
+        run: |
+          if pip install --no-deps "git+https://github.com/GoldenSpamfish/Antigravity-CAD.git"; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Could not install Antigravity-CAD without auth (private repo). Skipping cloud sketch_audit."
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run sketch_audit on microscope_motorized_master.sc
+        if: steps.install_agcad.outputs.installed == 'true'
+        run: |
+          python -m antigravity_cad.sketch_audit cad/microscope_motorized_master.sc --allow-compound-custom-planes
+
+  full-brep-verify:
+    name: Full SolidCraft B-Rep Gate (Self-Hosted GPU)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, windows, solidcraft]
+    steps:
+      - name: Checkout AutoScope (with LFS)
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Run Sketch Audit
+        run: python -m antigravity_cad.sketch_audit cad/microscope_motorized_master.sc --allow-compound-custom-planes
+
+      - name: Run Fastener Mate Continuity Check
+        run: >
+          python -m antigravity_cad.mate_check cad/microscope_motorized_master.sc
+          --bodies P2_XY_PinionY P2_XY_PinionX P2_Focus_Pinion P2_Turret_ObjPinion_10T
+          P2_Focus_OpenLPlate_Left P2_XY_ServoY_Mount P2_XY_ServoX_Wing
+          P2_Turret_Servo_Deck P2_Turret_CArm_Clamp_Right P2_Turret_CArm_Clamp_Left
+
+      - name: Run Parametric Adaptation Sweep
+        run: >
+          python -m antigravity_cad.adapt_check cad/microscope_motorized_master.sc
+          --param "base_spine_width=36 mm,32 mm"
+          --keep-components Microscope_Frame Turret_CArm_Clamp_Right Turret_CArm_Clamp_Left Turret_Servo_Deck Turret_ObjPinion_10T
+          --assert-fixed P2_Turret_ObjPinion_10T
+          --check-gap "P2_Turret_CArm_Clamp_Right:x_min-P2_Turret_CArm_Clamp_Left:x_max=2.0:0.05"
