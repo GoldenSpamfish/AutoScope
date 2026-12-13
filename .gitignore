@@ -21,6 +21,10 @@ __pycache__/
 .sc_history/
 **/.sc_history/
 
+# Generated CAD exports, sliced gcode/3mf plates, and transient renders/camera frames
+exports/
+renders/
+
 # OS / editor noise
 .DS_Store
 Thumbs.db
