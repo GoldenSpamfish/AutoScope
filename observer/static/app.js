@@ -37,21 +37,16 @@
     cameraToggleBtn: document.getElementById("camera-toggle-btn"),
     snapshotBtn: document.getElementById("snapshot-btn"),
     cameraLamp: document.getElementById("camera-lamp"),
-    cameraStatusText: document.getElementById("camera-status-text"),
     reticleToggle: document.getElementById("reticle-toggle"),
     reticleOverlay: document.getElementById("reticle-overlay"),
-    axesTitle: document.getElementById("axes-title"),
     viewportAxes: document.getElementById("viewport-axes"),
     cameraVideo: document.getElementById("camera-video"),
     cameraMjpeg: document.getElementById("camera-mjpeg"),
     cameraPlaceholder: document.getElementById("camera-placeholder"),
-    cameraPlaceholderTitle: document.getElementById("camera-placeholder-title"),
-    cameraPlaceholderDesc: document.getElementById("camera-placeholder-desc"),
     placeholderStartBtn: document.getElementById("placeholder-start-btn"),
     cameraErrorBanner: document.getElementById("camera-error-banner"),
     camResVal: document.getElementById("cam-res-val"),
     camFpsVal: document.getElementById("cam-fps-val"),
-    camSrcVal: document.getElementById("cam-src-val"),
   };
 
   let latestState = null;
@@ -100,8 +95,8 @@
     });
 
     if (!latestState || !latestState.running) {
-      el.clearBtnText.textContent = `Clear Slide (${secs.toFixed(1)} s)`;
-      el.countdownReadout.textContent = `0.0 s / ${secs.toFixed(1)} s`;
+      el.clearBtnText.textContent = "Clear Slide";
+      el.countdownReadout.textContent = `0.0 / ${secs.toFixed(1)} s`;
     }
   }
 
@@ -117,7 +112,7 @@
 
   function renderEvents(events) {
     if (!events || events.length === 0) {
-      el.eventLog.innerHTML = `<li class="log-empty">&gt;&gt; No relay events yet.</li>`;
+      el.eventLog.innerHTML = `<li class="log-empty">&gt;&gt;</li>`;
       return;
     }
     el.eventLog.innerHTML = "";
@@ -130,7 +125,7 @@
 
       const ts = document.createElement("span");
       ts.className = "log-ts";
-      ts.textContent = `[${item.timestamp}]`;
+      ts.textContent = item.timestamp;
 
       const msg = document.createElement("span");
       msg.className = `log-msg-${item.level || "info"}`;
@@ -149,30 +144,23 @@
 
     if (state.connected) {
       el.connPill.className = "status-pill status-connected";
-      el.connLabel.textContent = `${state.port} · Connected`;
-      el.portMeta.textContent = `${state.port} · ${state.baudrate} 8N1`;
-      el.footerHardware.textContent = `${state.device_model} · ${state.port} · ${state.baudrate} 8N1`;
+      el.connLabel.textContent = state.port;
+      el.portMeta.textContent = `${state.port} · ${state.baudrate}`;
+      el.footerHardware.textContent = `SH-UR01A · ${state.port}`;
       el.connectBtn.textContent = "Reconnect";
     } else {
       el.connPill.className = "status-pill status-disconnected";
-      el.connLabel.textContent = "Disconnected";
-      el.portMeta.textContent = "Disconnected";
-      el.footerHardware.textContent = `${state.device_model} · Disconnected`;
+      el.connLabel.textContent = "Offline";
+      el.portMeta.textContent = "Offline";
+      el.footerHardware.textContent = "SH-UR01A · Offline";
       el.connectBtn.textContent = "Connect";
     }
 
     const active = Boolean(state.relay_on || state.running);
     el.pumpCard.classList.toggle("is-pumping", active);
-    if (el.relayLamp) {
-      el.relayLamp.className = active ? "ui-lamp lamp-active" : "ui-lamp lamp-idle";
-    }
-    if (active) {
-      el.relayBadge.className = "relay-state relay-on";
-      el.relayBadge.textContent = "RELAY CLOSED · ON";
-    } else {
-      el.relayBadge.className = "relay-state relay-off";
-      el.relayBadge.textContent = "RELAY OPEN · IDLE";
-    }
+    el.relayLamp.className = active ? "ui-lamp lamp-active" : "ui-lamp lamp-idle";
+    el.relayBadge.className = active ? "relay-state relay-on" : "relay-state relay-off";
+    el.relayBadge.textContent = active ? "ON" : "OFF";
 
     const lockInputs = Boolean(state.running);
     el.secondsInput.disabled = lockInputs;
@@ -184,31 +172,27 @@
 
     if (state.running) {
       const pct = Math.min(100, Math.max(0, state.progress * 100));
-      el.progressStatus.textContent = "Pumping — Clearing Slide…";
-      el.countdownReadout.textContent = `${state.remaining_s.toFixed(1)} s left (${state.elapsed_s.toFixed(1)} s / ${state.duration_s.toFixed(1)} s)`;
+      el.progressStatus.textContent = "Running";
+      el.countdownReadout.textContent = `${state.remaining_s.toFixed(1)} s left`;
       el.progressFill.style.width = `${pct}%`;
 
       el.clearBtn.disabled = true;
       el.clearBtn.classList.add("running");
-      el.clearBtnText.textContent = `Clearing (${state.remaining_s.toFixed(1)} s)…`;
+      el.clearBtnText.textContent = `${state.remaining_s.toFixed(1)} s`;
 
       el.stopBtn.classList.add("urgent");
-      el.stopBtnText.textContent = "Stop Pump (Esc)";
-
-      el.footerStatus.textContent = `Busy — Slide clear active (${state.remaining_s.toFixed(1)} s remaining)`;
+      el.footerStatus.textContent = `Busy (${state.remaining_s.toFixed(1)} s)`;
     } else {
-      el.progressStatus.textContent = state.connected ? "Ready" : "Waiting for USB relay";
-      el.countdownReadout.textContent = `0.0 s / ${secs.toFixed(1)} s`;
+      el.progressStatus.textContent = state.connected ? "Idle" : "Offline";
+      el.countdownReadout.textContent = `0.0 / ${secs.toFixed(1)} s`;
       el.progressFill.style.width = "0%";
 
       el.clearBtn.disabled = !state.connected;
       el.clearBtn.classList.remove("running");
-      el.clearBtnText.textContent = `Clear Slide (${secs.toFixed(1)} s)`;
+      el.clearBtnText.textContent = "Clear Slide";
 
       el.stopBtn.classList.remove("urgent");
-      el.stopBtnText.textContent = "Stop Pump (Esc)";
-
-      el.footerStatus.textContent = state.connected ? "Ready" : "Disconnected — Connect SH-UR01A relay";
+      el.footerStatus.textContent = state.connected ? "Ready" : "Offline";
     }
 
     showError(state.last_error);
@@ -234,11 +218,11 @@
       const data = await res.json();
       const currentValue = el.portSelect.value;
 
-      el.portSelect.innerHTML = `<option value="">Auto-detect</option>`;
+      el.portSelect.innerHTML = `<option value="">Auto</option>`;
       for (const p of data.ports || []) {
         const opt = document.createElement("option");
         opt.value = p.device;
-        const badge = p.is_cp210x ? " [SH-UR01A]" : "";
+        const badge = p.is_cp210x ? " (SH-UR01A)" : "";
         opt.textContent = `${p.device}${badge}`;
         opt.title = `${p.device} — ${p.description}`;
         el.portSelect.appendChild(opt);
@@ -261,21 +245,20 @@
     eventSource = new EventSource("/api/events");
     eventSource.onmessage = (evt) => {
       try {
-        const state = JSON.parse(evt.data);
-        renderState(state);
+        renderState(JSON.parse(evt.data));
       } catch (err) {
         console.error("Invalid state payload:", err);
       }
     };
     eventSource.onerror = () => {
       el.connPill.className = "status-pill status-disconnected";
-      el.connLabel.textContent = "Server Reconnecting…";
-      el.footerStatus.textContent = "Reconnecting to local observer server…";
+      el.connLabel.textContent = "Reconnecting";
+      el.footerStatus.textContent = "Reconnecting";
     };
   }
 
   // =========================================================================
-  // Optical Camera Feed (Browser Direct + OpenCV Server)
+  // Optical Camera Feed
   // =========================================================================
   function showCameraError(msg) {
     if (!msg) {
@@ -295,25 +278,22 @@
     }
   }
 
-  function updateCameraChrome(live, label = "STANDBY", resText = "—", fpsText = "—", srcText = "Standby") {
+  function updateCameraChrome(live, resText = "—", fpsText = "—") {
     cameraActive = live;
-    el.viewportAxes.classList.toggle("is-live", live);
     el.cameraPlaceholder.classList.toggle("hidden", live);
     el.cameraLamp.className = live ? "ui-lamp lamp-active" : "ui-lamp lamp-idle";
-    el.cameraStatusText.textContent = label;
     el.camResVal.textContent = resText;
     el.camFpsVal.textContent = fpsText;
-    el.camSrcVal.textContent = srcText;
     el.snapshotBtn.disabled = !live;
 
     if (live) {
-      el.cameraToggleBtn.textContent = "Stop Feed";
-      el.cameraToggleBtn.classList.remove("tool-btn-primary");
+      el.cameraToggleBtn.textContent = "Stop";
+      el.cameraToggleBtn.classList.remove("btn-run-sm");
       el.cameraToggleBtn.classList.add("tool-btn-danger");
     } else {
-      el.cameraToggleBtn.textContent = "Start Feed";
+      el.cameraToggleBtn.textContent = "Start";
       el.cameraToggleBtn.classList.remove("tool-btn-danger");
-      el.cameraToggleBtn.classList.add("tool-btn-primary");
+      el.cameraToggleBtn.classList.add("btn-run-sm");
     }
   }
 
@@ -337,13 +317,12 @@
         el.cameraSelect.innerHTML = "";
 
         if (cams.length === 0) {
-          el.cameraSelect.innerHTML = `<option value="">No cameras detected</option>`;
+          el.cameraSelect.innerHTML = `<option value="">None</option>`;
         } else {
           for (const c of cams) {
             const opt = document.createElement("option");
             opt.value = String(c.index);
-            const tag = c.is_external ? " [USB]" : "";
-            opt.textContent = `${c.name}${tag} (#${c.index})`;
+            opt.textContent = `${c.name} (#${c.index})`;
             el.cameraSelect.appendChild(opt);
           }
           if (prevValue && Array.from(el.cameraSelect.options).some((o) => o.value === prevValue)) {
@@ -356,7 +335,6 @@
       return;
     }
 
-    // Browser Direct mode: enumerate MediaDevices (plus server fallback labels before permission granted)
     let videoDevices = [];
     if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
       try {
@@ -371,24 +349,21 @@
     const hasLabels = videoDevices.some((d) => d.label && d.label.trim().length > 0);
 
     if (videoDevices.length === 0) {
-      el.cameraSelect.innerHTML = `<option value="">Default USB Camera</option>`;
+      el.cameraSelect.innerHTML = `<option value="">Auto USB</option>`;
       return;
     }
 
     if (!hasLabels) {
-      // Browser hides device labels until permission is granted once; offer Auto option
       const autoOpt = document.createElement("option");
       autoOpt.value = "";
-      autoOpt.textContent = "Auto-select USB Microscope Camera";
+      autoOpt.textContent = "Auto USB";
       el.cameraSelect.appendChild(autoOpt);
     }
 
     videoDevices.forEach((d, i) => {
       const opt = document.createElement("option");
       opt.value = d.deviceId;
-      const label = d.label || `Camera ${i + 1}`;
-      const tag = d.label && !INTEGRATED_RE.test(d.label) ? " [USB]" : "";
-      opt.textContent = `${label}${tag}`;
+      opt.textContent = d.label || `Camera ${i + 1}`;
       el.cameraSelect.appendChild(opt);
     });
 
@@ -412,7 +387,7 @@
           }
         }
         if (el.cameraVideo.videoWidth && el.cameraVideo.videoHeight) {
-          el.camResVal.textContent = `${el.cameraVideo.videoWidth} × ${el.cameraVideo.videoHeight}`;
+          el.camResVal.textContent = `${el.cameraVideo.videoWidth}×${el.cameraVideo.videoHeight}`;
           syncViewportAspect(el.cameraVideo.videoWidth, el.cameraVideo.videoHeight);
         }
         browserFpsHandle = el.cameraVideo.requestVideoFrameCallback(onFrame);
@@ -423,14 +398,10 @@
 
   async function startBrowserCamera() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error(
-        "Browser camera API (getUserMedia) is unavailable in this view. Switch Source to 'Server (OpenCV)' or open http://127.0.0.1:8000 in Chrome/Edge."
-      );
+      throw new Error("Camera API unavailable in this view.");
     }
 
     let targetDeviceId = el.cameraSelect.value || null;
-
-    // If we don't know device labels yet, request initial permission and then switch to the external USB camera (e.g. PC Camera)
     const buildConstraints = (deviceId) => ({
       audio: false,
       video: deviceId
@@ -440,7 +411,6 @@
 
     let stream = await navigator.mediaDevices.getUserMedia(buildConstraints(targetDeviceId));
 
-    // Refresh device list now that labels are unlocked
     const devices = sortBrowserDevices(
       (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput")
     );
@@ -452,7 +422,6 @@
       if (preferred && preferred.deviceId && preferred.deviceId !== activeDeviceId) {
         stream.getTracks().forEach((t) => t.stop());
         stream = await navigator.mediaDevices.getUserMedia(buildConstraints(preferred.deviceId));
-        targetDeviceId = preferred.deviceId;
       }
     }
 
@@ -461,9 +430,7 @@
 
     const track = stream.getVideoTracks()[0];
     const settings = track.getSettings ? track.getSettings() : {};
-    const label = track.label || "USB Camera";
 
-    // Repopulate dropdown with real labels & select active camera
     await loadCameras();
     if (settings.deviceId) {
       el.cameraSelect.value = settings.deviceId;
@@ -479,17 +446,16 @@
     const w = el.cameraVideo.videoWidth || settings.width || 0;
     const h = el.cameraVideo.videoHeight || settings.height || 0;
     syncViewportAspect(w, h);
-    const resText = w && h ? `${w} × ${h}` : "Detecting…";
-    const fpsText = settings.frameRate ? `${Number(settings.frameRate).toFixed(1)} fps` : "Live";
+    const resText = w && h ? `${w}×${h}` : "—";
+    const fpsText = settings.frameRate ? `${Number(settings.frameRate).toFixed(1)} fps` : "—";
 
-    el.axesTitle.textContent = `Microscope Camera Feed — ${label}`;
-    updateCameraChrome(true, "LIVE", resText, fpsText, `${label} (Browser)`);
+    updateCameraChrome(true, resText, fpsText);
     startBrowserFpsMonitor();
 
     track.addEventListener("ended", () => {
       if (activeMode === "browser") {
         stopCamera();
-        showCameraError("Camera stream ended (device disconnected).");
+        showCameraError("Camera disconnected.");
       }
     });
   }
@@ -511,13 +477,11 @@
     el.cameraMjpeg.src = `/api/camera/stream?t=${Date.now()}`;
     el.cameraMjpeg.classList.remove("hidden");
 
-    const name = status.name || `Camera ${status.index}`;
     syncViewportAspect(status.width, status.height);
-    const resText = status.width && status.height ? `${status.width} × ${status.height}` : "—";
-    const fpsText = status.fps ? `${status.fps.toFixed(1)} fps` : "Live";
+    const resText = status.width && status.height ? `${status.width}×${status.height}` : "—";
+    const fpsText = status.fps ? `${status.fps.toFixed(1)} fps` : "—";
 
-    el.axesTitle.textContent = `Microscope Camera Feed — ${name}`;
-    updateCameraChrome(true, "LIVE", resText, fpsText, `${name} (OpenCV)`);
+    updateCameraChrome(true, resText, fpsText);
 
     if (serverStatusPoll) clearInterval(serverStatusPoll);
     serverStatusPoll = setInterval(async () => {
@@ -531,7 +495,7 @@
           return;
         }
         if (st.width && st.height) {
-          el.camResVal.textContent = `${st.width} × ${st.height}`;
+          el.camResVal.textContent = `${st.width}×${st.height}`;
           syncViewportAspect(st.width, st.height);
         }
         if (st.fps) el.camFpsVal.textContent = `${st.fps.toFixed(1)} fps`;
@@ -546,7 +510,6 @@
     showCameraError(null);
     const mode = el.cameraModeSelect.value;
     el.cameraToggleBtn.disabled = true;
-    el.cameraStatusText.textContent = "STARTING…";
 
     try {
       if (mode === "browser") {
@@ -554,16 +517,11 @@
       } else {
         await startServerCamera();
       }
-      if (token !== cameraOpToken) {
-        // A newer start/stop superseded this attempt
-        return;
-      }
+      if (token !== cameraOpToken) return;
     } catch (err) {
-      if (token !== cameraOpToken) {
-        return;
-      }
+      if (token !== cameraOpToken) return;
       await stopCamera(false);
-      showCameraError(err.message || "Unable to start camera feed.");
+      showCameraError(err.message || "Unable to start camera.");
     } finally {
       if (token === cameraOpToken) {
         el.cameraToggleBtn.disabled = false;
@@ -572,9 +530,7 @@
   }
 
   async function stopCamera(bumpToken = true) {
-    if (bumpToken) {
-      cameraOpToken++;
-    }
+    if (bumpToken) cameraOpToken++;
     if (browserFpsHandle && typeof el.cameraVideo.cancelVideoFrameCallback === "function") {
       try {
         el.cameraVideo.cancelVideoFrameCallback(browserFpsHandle);
@@ -602,8 +558,7 @@
 
     activeMode = null;
     syncViewportAspect(0, 0);
-    el.axesTitle.textContent = "Microscope Camera Feed";
-    updateCameraChrome(false, "STANDBY", "—", "—", "Standby");
+    updateCameraChrome(false, "—", "—");
   }
 
   function saveSnapshot() {
@@ -666,8 +621,7 @@
     setConfiguredSeconds(seconds);
     showError(null);
     try {
-      const state = await apiPost("/api/pump/clear", { seconds });
-      renderState(state);
+      renderState(await apiPost("/api/pump/clear", { seconds }));
     } catch (err) {
       showError(err.message);
     }
@@ -676,8 +630,7 @@
   el.stopBtn.addEventListener("click", async () => {
     showError(null);
     try {
-      const state = await apiPost("/api/pump/stop");
-      renderState(state);
+      renderState(await apiPost("/api/pump/stop"));
     } catch (err) {
       showError(err.message);
     }
@@ -687,29 +640,21 @@
     showError(null);
     const chosenPort = el.portSelect.value || null;
     try {
-      const state = await apiPost("/api/pump/connect", { port: chosenPort });
-      renderState(state);
+      renderState(await apiPost("/api/pump/connect", { port: chosenPort }));
       loadPorts();
     } catch (err) {
       showError(err.message);
     }
   });
 
-  el.refreshPortsBtn.addEventListener("click", () => {
-    loadPorts();
-  });
+  el.refreshPortsBtn.addEventListener("click", () => loadPorts());
 
-  // Camera listeners
   el.cameraModeSelect.addEventListener("change", async () => {
     localStorage.setItem(STORAGE_KEY_CAM_MODE, el.cameraModeSelect.value);
     const wasActive = cameraActive;
-    if (wasActive) {
-      await stopCamera();
-    }
+    if (wasActive) await stopCamera();
     await loadCameras();
-    if (wasActive) {
-      await startCamera();
-    }
+    if (wasActive) await startCamera();
   });
 
   el.cameraSelect.addEventListener("change", async () => {
@@ -719,35 +664,22 @@
     }
   });
 
-  el.refreshCamerasBtn.addEventListener("click", () => {
-    loadCameras();
-  });
+  el.refreshCamerasBtn.addEventListener("click", () => loadCameras());
 
   el.cameraToggleBtn.addEventListener("click", () => {
-    if (cameraActive) {
-      stopCamera();
-    } else {
-      startCamera();
-    }
+    if (cameraActive) stopCamera();
+    else startCamera();
   });
 
-  el.placeholderStartBtn.addEventListener("click", () => {
-    startCamera();
-  });
-
-  el.snapshotBtn.addEventListener("click", () => {
-    saveSnapshot();
-  });
+  el.placeholderStartBtn.addEventListener("click", () => startCamera());
+  el.snapshotBtn.addEventListener("click", () => saveSnapshot());
 
   el.reticleToggle.addEventListener("change", () => {
     el.reticleOverlay.classList.toggle("hidden", !el.reticleToggle.checked);
   });
 
-  // Safety shortcut: Escape immediately stops the pump
   document.addEventListener("keydown", (evt) => {
-    if (evt.key === "Escape") {
-      el.stopBtn.click();
-    }
+    if (evt.key === "Escape") el.stopBtn.click();
   });
 
   // Initialize
