@@ -543,6 +543,10 @@ class AutonomyController:
             best = next((t for t in self._tracks if t.hits >= 2), None)
             return (best.track_id, best.bbox) if best is not None else (None, None)
 
+    def _active_subject_bbox(self) -> Optional[tuple[int, int, int, int]]:
+        """Return active target bounding box (user ROI, locked track, or best live track)."""
+        return self._active_subject_info()[1]
+
     def _update_user_roi_from_frame(self, bgr: np.ndarray) -> Optional[tuple[int, int, int, int]]:
         """Track the user's drawn ROI box smoothly across frames via local normalized template matching."""
         with self._lock:
