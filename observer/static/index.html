@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=21" />
+  <link rel="stylesheet" href="/static/styles.css?v=24" />
 </head>
 <body>
   <div class="matlab-app">
@@ -19,6 +19,7 @@
           <button type="button" class="ribbon-tab active" data-view="home">HOME</button>
           <button type="button" class="ribbon-tab" data-view="optics">OPTICS</button>
           <button type="button" class="ribbon-tab" data-view="stage">STAGE</button>
+          <button type="button" class="ribbon-tab" data-view="clips">CLIPS <span id="clips-count-badge" class="ribbon-count-badge">0</span></button>
         </nav>
       </div>
 
@@ -369,8 +370,11 @@
             </div>
 
             <div class="encounters-header">
-              <span class="mono-readout">Recent Encounters</span>
-              <button id="encounters-refresh-btn" class="ml-btn btn-xs" type="button">Refresh</button>
+              <span class="mono-readout">Recent Encounters (click to play)</span>
+              <div style="display:flex;gap:4px;">
+                <button id="open-clips-tab-btn" class="ml-btn btn-xs" type="button">Open Clips</button>
+                <button id="encounters-refresh-btn" class="ml-btn btn-xs" type="button">Refresh</button>
+              </div>
             </div>
             <div class="table-wrap setup-table-wrap encounters-table-wrap">
               <table class="ml-table">
@@ -588,6 +592,113 @@
           </div>
         </section>
       </aside>
+
+      <!-- CLIPS View: Built-In Encounter Clip Viewer & Library -->
+      <section id="clips-workspace" class="clips-workspace" aria-label="Encounter Clip Viewer">
+        <!-- Left: Video Player + Transport + Specimen Crop + Annotations -->
+        <div class="dock-panel clip-player-panel">
+          <div class="dock-header">
+            <div class="dock-tabs">
+              <span class="dock-tab active">
+                <span>Clip Player</span>
+              </span>
+            </div>
+            <div class="dock-header-right">
+              <span id="clip-player-id" class="mono-readout">No clip selected</span>
+              <span id="clip-player-obj" class="mono-readout"></span>
+            </div>
+          </div>
+
+          <div class="clip-video-stage">
+            <video id="clip-video" class="clip-video" controls playsinline preload="metadata"></video>
+            <div id="clip-video-placeholder" class="clip-video-placeholder">
+              <span>Select a clip on the right to play &amp; scrub</span>
+            </div>
+            <div id="clip-video-loading" class="clip-video-loading hidden">
+              <span>Preparing browser-playable WebM&hellip;</span>
+            </div>
+          </div>
+
+          <div class="clip-transport-bar">
+            <div class="clip-transport-group">
+              <button id="clip-prev-btn" class="ml-btn btn-xs" type="button" title="Previous clip (Left arrow)">&larr; Prev</button>
+              <button id="clip-next-btn" class="ml-btn btn-xs" type="button" title="Next clip (Right arrow)">Next &rarr;</button>
+            </div>
+
+            <div class="clip-transport-group clip-speed-chips" role="group" aria-label="Playback speed">
+              <button type="button" class="chip-btn clip-speed-btn" data-speed="0.25">0.25&times;</button>
+              <button type="button" class="chip-btn clip-speed-btn" data-speed="0.5">0.5&times;</button>
+              <button type="button" class="chip-btn clip-speed-btn active" data-speed="1">1&times;</button>
+              <button type="button" class="chip-btn clip-speed-btn" data-speed="2">2&times;</button>
+            </div>
+
+            <div class="clip-transport-group">
+              <label class="inline-check" style="font-size:11px;">
+                <input id="clip-loop-toggle" type="checkbox" checked />
+                <span>Loop</span>
+              </label>
+              <button id="clip-star-btn" class="ml-btn btn-xs" type="button" disabled title="Star / keep this clip">&#9734; Star</button>
+              <button id="clip-delete-btn" class="ml-btn btn-xs tool-btn-danger" type="button" disabled title="Delete this clip from disk and catalog">Delete</button>
+            </div>
+          </div>
+
+          <div class="clip-detail-grid">
+            <div class="clip-crop-box">
+              <img id="clip-crop-img" class="clip-crop-img hidden" alt="Sharpest organism crop" />
+              <span id="clip-crop-empty" class="clip-crop-empty">Best Crop</span>
+            </div>
+            <div class="clip-meta-col">
+              <div class="clip-metrics-row">
+                <div class="clip-metric-chip"><span class="k">Quality</span><strong id="clip-m-q">&mdash;</strong></div>
+                <div class="clip-metric-chip"><span class="k">Peak Focus</span><strong id="clip-m-f">&mdash;</strong></div>
+                <div class="clip-metric-chip"><span class="k">Duration</span><strong id="clip-m-dur">&mdash;</strong></div>
+                <div class="clip-metric-chip"><span class="k">Avg Speed</span><strong id="clip-m-spd">&mdash;</strong></div>
+                <div class="clip-metric-chip"><span class="k">Size</span><strong id="clip-m-size">&mdash;</strong></div>
+              </div>
+              <div class="clip-annotate-row">
+                <input id="clip-taxon-input" class="ml-input clip-taxon-input" type="text" placeholder="Taxon / organism label (e.g. Paramecium, Pennate diatom)" />
+                <button id="clip-save-note-btn" class="ml-btn btn-xs btn-run-sm" type="button" disabled>Save Label</button>
+              </div>
+              <textarea id="clip-notes-input" class="ml-input clip-notes-input" rows="2" placeholder="Observation notes (behavior, focus quality, habitat)..."></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Filterable, Sortable Clip Library -->
+        <aside class="dock-panel clip-library-panel">
+          <div class="dock-header">
+            <div class="dock-tabs">
+              <span class="dock-tab active">
+                <span>Clip Library</span>
+              </span>
+            </div>
+            <div class="dock-header-right">
+              <span id="clip-lib-summary" class="mono-readout">0 clips</span>
+              <button id="clip-refresh-btn" class="ml-btn btn-xs" type="button">Refresh</button>
+              <button id="clip-prune-btn" class="ml-btn btn-xs tool-btn-danger" type="button" title="Delete non-starred clips shorter than 2.5s or peak focus under 140">Prune Junk</button>
+            </div>
+          </div>
+
+          <div class="clip-filter-bar">
+            <div class="clip-filter-chips" role="group" aria-label="Filter clips">
+              <button type="button" class="chip-btn clip-filter-btn active" data-filter="all">All</button>
+              <button type="button" class="chip-btn clip-filter-btn" data-filter="sharp">Sharp (F&ge;200)</button>
+              <button type="button" class="chip-btn clip-filter-btn" data-filter="quality">Q&ge;50</button>
+              <button type="button" class="chip-btn clip-filter-btn" data-filter="starred">&#9733; Starred</button>
+            </div>
+            <select id="clip-sort-select" class="ml-select clip-sort-select" aria-label="Sort clips">
+              <option value="newest">Newest</option>
+              <option value="quality">Best Quality</option>
+              <option value="focus">Sharpest</option>
+              <option value="duration">Longest</option>
+            </select>
+          </div>
+
+          <div id="clip-library-list" class="clip-library-list">
+            <div class="muted-cell" style="padding:20px;text-align:center;">Loading encounter clips&hellip;</div>
+          </div>
+        </aside>
+      </section>
     </main>
 
     <!-- Bottom Status Strip -->
@@ -597,6 +708,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=23"></script>
+  <script src="/static/app.js?v=24"></script>
 </body>
 </html>

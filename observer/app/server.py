@@ -236,6 +236,15 @@ class EncounterAnnotateRequest(BaseModel):
     agent_notes: Optional[str] = None
 
 
+class EncounterStarRequest(BaseModel):
+    starred: bool
+
+
+class EncounterPruneRequest(BaseModel):
+    min_duration_s: float = Field(default=2.5, ge=0.0, le=60.0)
+    min_peak_focus: float = Field(default=140.0, ge=0.0, le=5000.0)
+
+
 class AgentControlRequest(BaseModel):
     active: bool
     task: str = Field(default="", max_length=80)
@@ -726,8 +735,26 @@ async def delete_user_roi() -> dict:
 
 
 @app.get("/api/encounters")
-async def list_encounters(limit: int = Query(default=30, ge=1, le=200)) -> dict:
+async def list_encounters(limit: int = Query(default=100, ge=1, le=500)) -> dict:
     return {"encounters": autonomy.catalog.list_encounters(limit=limit)}
+
+
+@app.post("/api/encounters/prune")
+async def prune_encounters(body: EncounterPruneRequest) -> dict:
+    return await asyncio.to_thread(
+        autonomy.catalog.prune_low_quality,
+        body.min_duration_s,
+        body.min_peak_focus,
+    )
+
+
+@app.get("/api/encounters/{enc_id}/video")
+async def get_encounter_video(enc_id: str) -> FileResponse:
+    res = await asyncio.to_thread(autonomy.catalog.ensure_browser_video, enc_id)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Encounter video not available.")
+    video_path, media_type = res
+    return FileResponse(video_path, media_type=media_type, filename=video_path.name)
 
 
 @app.get("/api/encounters/{enc_id}/thumbnail")
@@ -761,6 +788,24 @@ async def annotate_encounter(enc_id: str, body: EncounterAnnotateRequest) -> dic
     if not updated:
         raise HTTPException(status_code=404, detail="Encounter not found.")
     return updated
+
+
+@app.post("/api/encounters/{enc_id}/star")
+async def star_encounter(enc_id: str, body: EncounterStarRequest) -> dict:
+    updated = autonomy.catalog.star_encounter(enc_id, body.starred)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Encounter not found.")
+    return updated
+
+
+@app.delete("/api/encounters/{enc_id}")
+async def delete_encounter(enc_id: str) -> dict:
+    if autonomy.recorder.active_encounter_id == enc_id:
+        raise HTTPException(status_code=409, detail="Cannot delete an encounter while it is actively recording.")
+    ok = await asyncio.to_thread(autonomy.catalog.delete_encounter, enc_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Encounter not found.")
+    return {"deleted": True, "id": enc_id}
 
 
 # ------------------------------------------------------------------

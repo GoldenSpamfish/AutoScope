@@ -389,6 +389,8 @@ class AutonomyController:
         with self._lock:
             if auto_record is not None:
                 self._auto_record = bool(auto_record)
+                if not self._auto_record and self.recorder.is_recording:
+                    self._finish_auto_recording()
             if z_chase_enabled is not None:
                 self._z_chase_enabled = bool(z_chase_enabled)
             if overlay_enabled is not None:
@@ -400,7 +402,7 @@ class AutonomyController:
                 self._auto_state = "IDLE"
                 self._locked_id = None
                 self._tracks = []
-                self.recorder.stop()
+                self._finish_auto_recording()
                 self._stop_worker_locked()
                 self._log("info", "Vision engine stopped")
                 return self.get_status()
@@ -415,12 +417,28 @@ class AutonomyController:
             self._log("ok", f"Vision mode → {mode} (auto_record={self._auto_record}, z_chase={self._z_chase_enabled})")
         return self.get_status()
 
+    def _finish_auto_recording(self) -> Optional[dict]:
+        """Stop an active auto-recorded encounter clip and auto-discard short/blurry/static junk."""
+        if not self.recorder.is_recording:
+            return None
+        res = self.recorder.stop(discard_if_poor=True)
+        if not res:
+            return None
+        if res.get("discarded"):
+            self._log("info", f"Discarded clip {res['id']}: {res.get('reason', 'low quality')}")
+        else:
+            self._log(
+                "ok",
+                f"Saved clip {res['id']} ({res.get('duration_s', 0):.1f}s · F:{res.get('peak_focus', 0):.0f} · Q:{res.get('quality_score', 0):.0f})",
+            )
+        return res
+
     def lock_target(self, track_id: Optional[int]) -> dict:
         with self._lock:
             if track_id is None:
                 self._locked_id = None
                 self.z_chaser.reset()
-                self.recorder.stop()
+                self._finish_auto_recording()
                 self._log("info", "Unlocked target")
             else:
                 self._locked_id = int(track_id)
@@ -465,9 +483,10 @@ class AutonomyController:
 
     def set_ai_control(self, active: bool, task: str = "") -> dict:
         """Toggle the visible 'AI IN CONTROL' indicator banner during agent self-tests or operation."""
+        clean_task = (task or "").replace("—", "-").replace("–", "-").strip()[:64]
         with self._lock:
             self._ai_control_active = bool(active)
-            self._ai_control_task = (task or "").strip()[:60] if active else ""
+            self._ai_control_task = clean_task if active else ""
             if active:
                 self._log("info", f"AI IN CONTROL: {self._ai_control_task or 'Active'}")
             else:
@@ -1060,11 +1079,12 @@ class AutonomyController:
             min_sep = 12.0 if obj_name in ("40x", "100x") else 32.0
             subject_bbox = None if full_range else self._active_subject_bbox()
 
-            # Fast path: if a live microbe track is already active & sharp, do a ~1.3s micro-polish
-            # directly on that organism's ROI; if the result is weak (<60), fall through to band sweep!
+            # Fast path: ONLY short-circuit on a live track if it is ALREADY genuinely sharp (>= 220,
+            # well above the ~75-95 blurry brightfield ROI noise floor!). Blurry matched-filter tracks
+            # MUST fall through to a real sweep so detecting blurry microbes never degrades focus quality!
             if subject_bbox is not None and span_deg is None:
                 best_z, best_s = self._fine_polish_z(cur_z, obj_name, lo, hi, bbox=subject_bbox)
-                if best_s >= 60.0:
+                if best_s >= 220.0:
                     elapsed = round(time.monotonic() - t0, 2)
                     peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
                     with self._lock:
@@ -1074,7 +1094,7 @@ class AutonomyController:
                         self._hold_focus_sharpness = best_s
                     self._log(
                         "ok",
-                        f"Quick Focus [track-lock] ({elapsed:.1f}s): polished live microbe ROI -> Z={best_z:+.1f}° (Sharp {best_s:.0f})",
+                        f"Quick Focus [track-lock] ({elapsed:.1f}s): polished sharp microbe ROI -> Z={best_z:+.1f}° (Sharp {best_s:.0f})",
                     )
                     self.stage.record_focus_sample(best_z, reset=False)
                     return {
@@ -1446,9 +1466,12 @@ class AutonomyController:
             subj_id, subj_bbox = self._active_subject_info()
             new_blurry_swimmer = False
             raw_sharp = self._score_frame_or_subject(bgr, subj_bbox)
+            # Blurry matched-filter swimmers score ~70-150 on 1280x720 brightfield, whereas sharp
+            # microbes score >= 200 -> trigger an immediate adaptive pull whenever a blurry target appears!
+            blurry_target = subj_bbox is not None and raw_sharp < 185.0
             if subj_id is not None and subj_id != last_subj_id:
                 last_subj_id = subj_id
-                if raw_sharp < 70.0:
+                if blurry_target:
                     new_blurry_swimmer = True
                     sharp_ema = raw_sharp
             elif subj_id is None:
@@ -1465,9 +1488,17 @@ class AutonomyController:
 
             cal = self.stage.get_calibration()
             obj_name = cal["active_objective"]
-            probe_step = 1.0 if obj_name in ("40x", "100x") else 2.8
-            max_excursion = 14.0 if obj_name in ("40x", "100x") else 38.0
-            climb_vel = 16 if obj_name in ("40x", "100x") else 36
+            # Use larger adaptive probe & excursion when target is genuinely blurry (<185) so Hold Focus
+            # can actually escape the flat blur plateau and climb onto sharp focus instead of giving up!
+            is_blurry_pull = (subj_bbox is not None and sharp_ema < 185.0)
+            if is_blurry_pull:
+                probe_step = 2.6 if obj_name in ("40x", "100x") else 8.5
+                max_excursion = 24.0 if obj_name in ("40x", "100x") else 78.0
+                climb_vel = 20 if obj_name in ("40x", "100x") else 44
+            else:
+                probe_step = 1.0 if obj_name in ("40x", "100x") else 2.8
+                max_excursion = 14.0 if obj_name in ("40x", "100x") else 38.0
+                climb_vel = 16 if obj_name in ("40x", "100x") else 36
             band = cal["objectives"][obj_name].get("focus_band_deg")
             band_margin = 16.0 if obj_name in ("40x", "100x") else 42.0
             z_cur = pos_now.get("Z")
@@ -1507,11 +1538,12 @@ class AutonomyController:
                 ref_sharp = max(ref_sharp * decay, sharp_ema)
 
             # 2) Damped PD focus pull — instant trigger when a brand-new blurry swimmer appears,
-            #    fast (0.65s) when actively following a descending microbe, ultra-calm (1.25s) when steady!
+            #    adaptive periodic retry if locked target stays blurry (<165), calm when sharp!
             drop_ratio = 0.78 if subj_bbox is not None else 0.84
+            still_blurry_retry = (subj_bbox is not None and sharp_ema < 165.0 and (now - last_cmd_mono) >= 2.8)
             cooldown = 0.0 if new_blurry_swimmer else (0.65 if (subj_bbox is not None and last_climb_dir != 0) else 1.25)
-            min_streak = 1 if new_blurry_swimmer else (3 if subj_bbox is not None else 4)
-            if new_blurry_swimmer or (sharp_ema < ref_sharp * drop_ratio) or (dog_has_blurry and sharp_ema < 18.0):
+            min_streak = 1 if (new_blurry_swimmer or still_blurry_retry) else (3 if subj_bbox is not None else 4)
+            if new_blurry_swimmer or still_blurry_retry or (sharp_ema < ref_sharp * drop_ratio) or (dog_has_blurry and sharp_ema < 18.0):
                 low_sharp_streak += 1
             else:
                 low_sharp_streak = 0
@@ -1564,7 +1596,9 @@ class AutonomyController:
                     ref_sharp = sharp_ema
                     last_cmd_mono = time.monotonic()
                     stable_frames = 0
-                    if ref_sharp >= 40.0:
+                    # Only learn valid focus-band & tilt-plane anchors from genuinely SHARP locks!
+                    min_learn_s = 190.0 if subj_bbox is not None else 110.0
+                    if ref_sharp >= min_learn_s:
                         p_end = self.stage.get_positions_snapshot()
                         with self._lock:
                             self._record_tilt_lock_locked(
@@ -1573,11 +1607,12 @@ class AutonomyController:
                                 float(final_z),
                             )
                         self.stage.record_focus_sample(float(final_z), reset=False)
-                ui_state = "LOCKED"
+                ui_state = "LOCKED" if (sharp_ema >= (185.0 if subj_bbox is not None else 35.0)) else "SOFT"
             else:
-                ui_state = "LOCKED"
+                ui_state = "LOCKED" if (sharp_ema >= (185.0 if subj_bbox is not None else 35.0)) else "SOFT"
                 stable_frames += 1
-                if stable_frames == 12 and z_cur is not None and sharp_ema >= 40.0:
+                min_learn_s = 190.0 if subj_bbox is not None else 110.0
+                if stable_frames == 12 and z_cur is not None and sharp_ema >= min_learn_s:
                     with self._lock:
                         self._record_tilt_lock_locked(
                             float(pos_now.get("X") or 0.0),
@@ -1818,33 +1853,39 @@ class AutonomyController:
                         and (now_mono - self._chase_started_mono) > self._max_chase_s
                     ):
                         self._locked_id = None
-                        self.recorder.stop()
+                        self._finish_auto_recording()
                         self._log("info", f"Max chase duration ({self._max_chase_s:.0f}s) reached — resuming patrol")
                         locked = None
 
-                # Recording management
-                if auto_record and locked is not None and locked.hits >= 6:
+                # Smart Quality-Gated Recording: only open a clip when a confirmed, motile organism
+                # reaches genuine optical sharpness (4s pre-roll still captures the focus pull-in!).
+                if auto_record and locked is not None and locked.hits >= 10:
+                    t_dict = locked.to_dict(um_per_px=um_per_px)
                     if not self.recorder.is_recording:
-                        try:
-                            preroll = self.camera.get_preroll_jpegs(max_seconds=4.0)
-                            enc_id = self.recorder.start(
-                                frame_shape=(h, w),
-                                fps=self.camera.get_status().get("fps", 15.0),
-                                objective=obj_name,
-                                track_id=locked.track_id,
-                                preroll_jpegs=preroll,
-                            )
-                            self._log("ok", f"Recording encounter {enc_id}")
-                        except Exception as exc:
-                            self._log("error", f"Recorder start failed: {exc}")
+                        is_motile = float(t_dict.get("speed_um_s", 0.0)) >= 6.0 or len(locked.trail) >= 8
+                        roi_sharp = self._score_frame_or_subject(bgr, locked.bbox)
+                        is_sharp = float(t_dict.get("focus_score", 0.0)) >= 145.0 or roi_sharp >= 195.0
+                        if is_motile and is_sharp:
+                            try:
+                                preroll = self.camera.get_preroll_jpegs(max_seconds=4.0)
+                                enc_id = self.recorder.start(
+                                    frame_shape=(h, w),
+                                    fps=self.camera.get_status().get("fps", 20.0),
+                                    objective=obj_name,
+                                    track_id=locked.track_id,
+                                    preroll_jpegs=preroll,
+                                )
+                                self._log("ok", f"Recording sharp encounter {enc_id} (F:{t_dict.get('focus_score', 0):.0f})")
+                            except Exception as exc:
+                                self._log("error", f"Recorder start failed: {exc}")
                     if self.recorder.is_recording:
                         self.recorder.write_frame(
                             bgr,
-                            locked.to_dict(um_per_px=um_per_px),
+                            t_dict,
                             self.stage.get_positions_snapshot(),
                         )
-                elif self.recorder.is_recording and locked is None:
-                    self.recorder.stop()
+                elif self.recorder.is_recording and (locked is None or not auto_record):
+                    self._finish_auto_recording()
 
                 # Smooth Critically-Damped PD Visual Servoing & Z-Focus Chasing
                 dx_deg = dy_deg = dz_deg = 0.0

@@ -1,8 +1,9 @@
-"""Encounter clip recorder (pre-roll MP4 + JSONL telemetry + sharpest vignettes) & SQLite catalog."""
+"""Encounter clip recorder (browser-native WebM + JSONL telemetry + sharpest vignettes) & SQLite catalog."""
 
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import threading
 import time
@@ -24,6 +25,7 @@ class EncounterCatalog:
         self.encounters_dir = self.data_dir / "encounters"
         self.db_path = self.data_dir / "catalog.db"
         self._lock = threading.RLock()
+        self._transcode_lock = threading.Lock()
         self.encounters_dir.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
@@ -48,6 +50,9 @@ class EncounterCatalog:
                     avg_speed_um_s REAL DEFAULT 0.0,
                     equiv_diam_um REAL DEFAULT 0.0,
                     quality_score REAL DEFAULT 0.0,
+                    sharp_frames INTEGER DEFAULT 0,
+                    active_frames INTEGER DEFAULT 0,
+                    starred INTEGER DEFAULT 0,
                     taxon_label TEXT DEFAULT 'Unclassified',
                     taxon_confidence REAL DEFAULT 0.0,
                     behavior_tags TEXT DEFAULT '[]',
@@ -59,6 +64,14 @@ class EncounterCatalog:
                 )
                 """
             )
+            # Safe forward migration for existing catalog.db files
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(encounters)").fetchall()}
+            if "sharp_frames" not in cols:
+                conn.execute("ALTER TABLE encounters ADD COLUMN sharp_frames INTEGER DEFAULT 0")
+            if "active_frames" not in cols:
+                conn.execute("ALTER TABLE encounters ADD COLUMN active_frames INTEGER DEFAULT 0")
+            if "starred" not in cols:
+                conn.execute("ALTER TABLE encounters ADD COLUMN starred INTEGER DEFAULT 0")
             conn.commit()
 
     def create_encounter(
@@ -93,13 +106,16 @@ class EncounterCatalog:
         avg_speed_um_s: float,
         equiv_diam_um: float,
         quality_score: float,
+        sharp_frames: int = 0,
+        active_frames: int = 0,
     ) -> None:
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
                 UPDATE encounters
                 SET ended_at = ?, duration_s = ?, frame_count = ?, peak_focus = ?,
-                    avg_speed_um_s = ?, equiv_diam_um = ?, quality_score = ?
+                    avg_speed_um_s = ?, equiv_diam_um = ?, quality_score = ?,
+                    sharp_frames = ?, active_frames = ?
                 WHERE id = ?
                 """,
                 (
@@ -110,6 +126,8 @@ class EncounterCatalog:
                     round(avg_speed_um_s, 1),
                     round(equiv_diam_um, 1),
                     round(quality_score, 3),
+                    int(sharp_frames),
+                    int(active_frames),
                     enc_id,
                 ),
             )
@@ -143,11 +161,60 @@ class EncounterCatalog:
             updated = conn.execute("SELECT * FROM encounters WHERE id = ?", (enc_id,)).fetchone()
             return self._row_to_dict(updated) if updated else None
 
-    def list_encounters(self, limit: int = 30) -> list[dict]:
+    def star_encounter(self, enc_id: str, starred: bool) -> Optional[dict]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM encounters WHERE id = ?", (enc_id,)).fetchone()
+            if row is None:
+                return None
+            conn.execute("UPDATE encounters SET starred = ? WHERE id = ?", (1 if starred else 0, enc_id))
+            conn.commit()
+            updated = conn.execute("SELECT * FROM encounters WHERE id = ?", (enc_id,)).fetchone()
+            return self._row_to_dict(updated) if updated else None
+
+    def delete_encounter(self, enc_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM encounters WHERE id = ?", (enc_id,)).fetchone()
+            if row is None:
+                return False
+            video_path = row["video_path"]
+            conn.execute("DELETE FROM encounters WHERE id = ?", (enc_id,))
+            conn.commit()
+        # Clean up disk folder safely (only if inside self.encounters_dir)
+        try:
+            enc_dir = self.encounters_dir / enc_id
+            if enc_dir.exists() and enc_dir.is_dir():
+                shutil.rmtree(enc_dir, ignore_errors=True)
+            elif video_path:
+                vp = Path(video_path)
+                if vp.parent.parent.resolve() == self.encounters_dir.resolve():
+                    shutil.rmtree(vp.parent, ignore_errors=True)
+        except Exception:
+            pass
+        return True
+
+    def prune_low_quality(self, min_duration_s: float = 2.5, min_peak_focus: float = 140.0) -> dict:
+        """Delete non-starred clips that are too short or blurry to be watchable."""
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id FROM encounters
+                WHERE COALESCE(starred, 0) = 0
+                  AND (duration_s < ? OR peak_focus < ? OR (avg_speed_um_s < 2.0 AND duration_s < 6.0))
+                """,
+                (float(min_duration_s), float(min_peak_focus)),
+            ).fetchall()
+            ids = [str(r["id"]) for r in rows]
+        deleted: list[str] = []
+        for eid in ids:
+            if self.delete_encounter(eid):
+                deleted.append(eid)
+        return {"deleted_count": len(deleted), "deleted_ids": deleted}
+
+    def list_encounters(self, limit: int = 100) -> list[dict]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM encounters ORDER BY started_at DESC LIMIT ?",
-                (max(1, min(200, int(limit))),),
+                (max(1, min(500, int(limit))),),
             ).fetchall()
             return [self._row_to_dict(r) for r in rows]
 
@@ -156,9 +223,75 @@ class EncounterCatalog:
             row = conn.execute("SELECT * FROM encounters WHERE id = ?", (enc_id,)).fetchone()
             return self._row_to_dict(row) if row else None
 
+    def ensure_browser_video(self, enc_id: str) -> Optional[tuple[Path, str]]:
+        """Return a browser-playable (path, media_type) for an encounter, transcoding legacy mp4v -> VP8 WebM once."""
+        enc = self.get_encounter(enc_id)
+        if not enc or not enc.get("video_path"):
+            return None
+        vp = Path(enc["video_path"])
+        if not vp.exists():
+            # Maybe clip.webm exists in the folder even if DB still points to clip.mp4
+            alt = vp.with_suffix(".webm")
+            if alt.exists() and alt.stat().st_size > 128:
+                return alt, "video/webm"
+            return None
+        if vp.suffix.lower() == ".webm":
+            return vp, "video/webm"
+
+        webm_path = vp.with_suffix(".webm")
+        if webm_path.exists() and webm_path.stat().st_size > 128:
+            return webm_path, "video/webm"
+
+        # Transcode legacy mp4v MP4 -> Chrome/Edge-playable VP8 WebM (cached beside clip.mp4)
+        with self._transcode_lock:
+            if webm_path.exists() and webm_path.stat().st_size > 128:
+                return webm_path, "video/webm"
+            cap = cv2.VideoCapture(str(vp))
+            if not cap.isOpened():
+                return vp, "video/mp4"
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 15.0)
+            if fps < 4.0 or fps > 60.0:
+                fps = 20.0
+            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1280)
+            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 720)
+            # Downscale slightly if > 960px wide for ultra-fast interactive browser scrubbing
+            out_w, out_h = (960, int(round(h * 960 / w))) if w > 960 else (w, h)
+            out_h = out_h - (out_h % 2)
+            tmp_path = vp.with_name(f".{vp.stem}.tmp.webm")
+            writer = cv2.VideoWriter(str(tmp_path), cv2.VideoWriter_fourcc(*"VP80"), fps, (out_w, out_h))
+            if not writer.isOpened():
+                cap.release()
+                return vp, "video/mp4"
+            n_written = 0
+            try:
+                while True:
+                    ok, frame = cap.read()
+                    if not ok or frame is None:
+                        break
+                    if frame.shape[1] != out_w or frame.shape[0] != out_h:
+                        frame = cv2.resize(frame, (out_w, out_h), interpolation=cv2.INTER_AREA)
+                    writer.write(frame)
+                    n_written += 1
+            finally:
+                cap.release()
+                writer.release()
+
+            if n_written > 0 and tmp_path.exists() and tmp_path.stat().st_size > 128:
+                tmp_path.replace(webm_path)
+                return webm_path, "video/webm"
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except Exception:
+                    pass
+            return vp, "video/mp4"
+
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict:
         d = dict(row)
+        d["starred"] = bool(d.get("starred", 0))
+        d["sharp_frames"] = int(d.get("sharp_frames") or 0)
+        d["active_frames"] = int(d.get("active_frames") or 0)
         try:
             d["behavior_tags"] = json.loads(d.get("behavior_tags") or "[]")
         except Exception:
@@ -167,7 +300,7 @@ class EncounterCatalog:
 
 
 class EncounterRecorder:
-    """Records clean MP4 encounter clips with pre-roll, JSONL telemetry, and sharpest vignette crops."""
+    """Records browser-native WebM/MP4 encounter clips with pre-roll, telemetry, sharpest crops, and quality gating."""
 
     def __init__(self, catalog: EncounterCatalog) -> None:
         self.catalog = catalog
@@ -177,7 +310,11 @@ class EncounterRecorder:
         self._telemetry_fp = None
         self._started_mono: float = 0.0
         self._frame_count: int = 0
+        self._live_frames: int = 0
+        self._sharp_frames: int = 0
+        self._active_frames: int = 0
         self._peak_focus: float = 0.0
+        self._peak_speed: float = 0.0
         self._speed_sum: float = 0.0
         self._diam_sum: float = 0.0
         self._best_frame_path: Optional[Path] = None
@@ -213,16 +350,19 @@ class EncounterRecorder:
             enc_dir = self.catalog.encounters_dir / enc_id
             enc_dir.mkdir(parents=True, exist_ok=True)
 
-            video_path = enc_dir / "clip.mp4"
             best_frame_path = enc_dir / "best_frame.jpg"
             best_crop_path = enc_dir / "best_crop.jpg"
             telemetry_path = enc_dir / "telemetry.jsonl"
 
-            target_fps = max(5.0, min(60.0, float(fps) if fps and fps > 1.0 else 15.0))
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            writer = cv2.VideoWriter(str(video_path), fourcc, target_fps, (w, h))
+            target_fps = max(5.0, min(60.0, float(fps) if fps and fps > 1.0 else 20.0))
+            # Prefer browser-native VP8 WebM so HTML5 <video> plays & scrubs immediately with zero transcode!
+            video_path = enc_dir / "clip.webm"
+            writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"VP80"), target_fps, (w, h))
             if not writer.isOpened():
-                raise RuntimeError(f"Could not open MP4 VideoWriter at {video_path}")
+                video_path = enc_dir / "clip.mp4"
+                writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), target_fps, (w, h))
+            if not writer.isOpened():
+                raise RuntimeError(f"Could not open VideoWriter at {video_path}")
 
             # Write pre-roll frames first so the lead-in to the encounter is never lost
             written = 0
@@ -241,7 +381,11 @@ class EncounterRecorder:
             self._telemetry_fp = telemetry_path.open("w", encoding="utf-8")
             self._started_mono = time.monotonic()
             self._frame_count = written
+            self._live_frames = 0
+            self._sharp_frames = 0
+            self._active_frames = 0
             self._peak_focus = 0.0
+            self._peak_speed = 0.0
             self._speed_sum = 0.0
             self._diam_sum = 0.0
             self._best_frame_path = best_frame_path
@@ -274,25 +418,32 @@ class EncounterRecorder:
             frame = bgr if (bgr.shape[1] == w and bgr.shape[0] == h) else cv2.resize(bgr, (w, h))
             self._writer.write(frame)
             self._frame_count += 1
+            self._live_frames += 1
 
             focus = float(track_dict.get("focus_score", 0.0)) if track_dict else 0.0
             speed = float(track_dict.get("speed_um_s", 0.0)) if track_dict else 0.0
             diam = float(track_dict.get("equiv_diam_um", 0.0)) if track_dict else 0.0
             self._speed_sum += speed
             self._diam_sum += diam
+            if focus >= 150.0:
+                self._sharp_frames += 1
+            if speed >= 5.0:
+                self._active_frames += 1
+            if speed > self._peak_speed:
+                self._peak_speed = speed
 
-            # Save sharpest frame & padded organism crop for classification & VLM narration
+            # Save sharpest frame & padded organism crop for classification & clip viewer thumbnails
             if focus >= self._peak_focus or (self._best_frame_path and not self._best_frame_path.exists()):
                 self._peak_focus = max(self._peak_focus, focus)
                 if self._best_frame_path:
                     cv2.imwrite(str(self._best_frame_path), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
                 if self._best_crop_path and track_dict and "bbox" in track_dict:
                     x, y, bw, bh = track_dict["bbox"]
-                    pad = max(24, int(max(bw, bh) * 0.45))
-                    x0 = max(0, x - pad)
-                    y0 = max(0, y - pad)
-                    x1 = min(w, x + bw + pad)
-                    y1 = min(h, y + bh + pad)
+                    pad = max(32, int(max(bw, bh) * 0.65))
+                    x0 = max(0, int(x) - pad)
+                    y0 = max(0, int(y) - pad)
+                    x1 = min(w, int(x + bw) + pad)
+                    y1 = min(h, int(y + bh) + pad)
                     crop = frame[y0:y1, x0:x1]
                     if crop.size > 0:
                         cv2.imwrite(str(self._best_crop_path), crop, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
@@ -305,20 +456,32 @@ class EncounterRecorder:
                 }
                 self._telemetry_fp.write(json.dumps(rec) + "\n")
 
-    def stop(self) -> Optional[dict]:
+    def stop(
+        self,
+        discard_if_poor: bool = False,
+        min_duration_s: float = 2.5,
+        min_peak_focus: float = 150.0,
+    ) -> Optional[dict]:
         with self._lock:
             if self._active_id is None:
                 return None
             enc_id = self._active_id
             duration_s = max(0.0, time.monotonic() - self._started_mono)
             frames = self._frame_count
-            avg_speed = self._speed_sum / max(1, frames)
-            avg_diam = self._diam_sum / max(1, frames)
-            # Composite cinema-readiness score (0..100)
-            sharp_pts = min(40.0, (self._peak_focus / 400.0) * 40.0)
-            dur_pts = min(30.0, (duration_s / 20.0) * 30.0)
-            motil_pts = min(30.0, (avg_speed / 80.0) * 30.0)
-            quality = sharp_pts + dur_pts + motil_pts
+            live_n = max(1, self._live_frames)
+            avg_speed = self._speed_sum / live_n
+            avg_diam = self._diam_sum / live_n
+            sharp_ratio = self._sharp_frames / live_n
+            active_ratio = self._active_frames / live_n
+
+            # Composite documentary-readiness quality score (0..100): heavily rewards sustained sharpness + real motility
+            sharp_pts = min(48.0, (min(self._peak_focus, 700.0) / 700.0) * 24.0 + sharp_ratio * 26.0)
+            motil_pts = min(30.0, (min(avg_speed, 50.0) / 50.0) * 18.0 + active_ratio * 14.0)
+            dur_pts = min(22.0, (min(duration_s, 20.0) / 20.0) * 22.0)
+            quality = sharp_pts + motil_pts + dur_pts
+            # Never let a completely blurry clip score high just for being long!
+            if self._peak_focus < min_peak_focus:
+                quality = min(quality, 26.0)
 
             if self._writer is not None:
                 try:
@@ -335,6 +498,27 @@ class EncounterRecorder:
                 self._telemetry_fp = None
 
             self._active_id = None
+
+            if discard_if_poor:
+                too_short = duration_s < min_duration_s
+                too_blurry = self._peak_focus < min_peak_focus and self._sharp_frames < 8
+                too_static = self._peak_speed < 6.0 and self._active_frames < 10 and duration_s < 8.0
+                if too_short or too_blurry or too_static:
+                    reason = (
+                        f"too short ({duration_s:.1f}s)"
+                        if too_short
+                        else (f"out of focus (peakF={self._peak_focus:.0f})" if too_blurry else f"static (avgV={avg_speed:.1f} um/s)")
+                    )
+                    self.catalog.delete_encounter(enc_id)
+                    return {
+                        "id": enc_id,
+                        "discarded": True,
+                        "reason": reason,
+                        "duration_s": round(duration_s, 2),
+                        "peak_focus": round(self._peak_focus, 1),
+                        "avg_speed_um_s": round(avg_speed, 1),
+                    }
+
             self.catalog.finish_encounter(
                 enc_id=enc_id,
                 ended_at=datetime.now().isoformat(timespec="seconds"),
@@ -344,5 +528,7 @@ class EncounterRecorder:
                 avg_speed_um_s=avg_speed,
                 equiv_diam_um=avg_diam,
                 quality_score=quality,
+                sharp_frames=self._sharp_frames,
+                active_frames=self._active_frames,
             )
             return self.catalog.get_encounter(enc_id)

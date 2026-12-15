@@ -89,7 +89,36 @@
     calStatusText: document.getElementById("cal-status-text"),
     visionTracksTbody: document.getElementById("vision-tracks-tbody"),
     encountersRefreshBtn: document.getElementById("encounters-refresh-btn"),
+    openClipsTabBtn: document.getElementById("open-clips-tab-btn"),
     encountersTbody: document.getElementById("encounters-tbody"),
+    clipsCountBadge: document.getElementById("clips-count-badge"),
+    clipVideo: document.getElementById("clip-video"),
+    clipVideoPlaceholder: document.getElementById("clip-video-placeholder"),
+    clipVideoLoading: document.getElementById("clip-video-loading"),
+    clipPlayerId: document.getElementById("clip-player-id"),
+    clipPlayerObj: document.getElementById("clip-player-obj"),
+    clipPrevBtn: document.getElementById("clip-prev-btn"),
+    clipNextBtn: document.getElementById("clip-next-btn"),
+    clipSpeedBtns: Array.from(document.querySelectorAll(".clip-speed-btn")),
+    clipLoopToggle: document.getElementById("clip-loop-toggle"),
+    clipStarBtn: document.getElementById("clip-star-btn"),
+    clipDeleteBtn: document.getElementById("clip-delete-btn"),
+    clipCropImg: document.getElementById("clip-crop-img"),
+    clipCropEmpty: document.getElementById("clip-crop-empty"),
+    clipMQ: document.getElementById("clip-m-q"),
+    clipMF: document.getElementById("clip-m-f"),
+    clipMDur: document.getElementById("clip-m-dur"),
+    clipMSpd: document.getElementById("clip-m-spd"),
+    clipMSize: document.getElementById("clip-m-size"),
+    clipTaxonInput: document.getElementById("clip-taxon-input"),
+    clipNotesInput: document.getElementById("clip-notes-input"),
+    clipSaveNoteBtn: document.getElementById("clip-save-note-btn"),
+    clipLibSummary: document.getElementById("clip-lib-summary"),
+    clipRefreshBtn: document.getElementById("clip-refresh-btn"),
+    clipPruneBtn: document.getElementById("clip-prune-btn"),
+    clipFilterBtns: Array.from(document.querySelectorAll(".clip-filter-btn")),
+    clipSortSelect: document.getElementById("clip-sort-select"),
+    clipLibraryList: document.getElementById("clip-library-list"),
     visionErrorBanner: document.getElementById("vision-error-banner"),
     stepChips: Array.from(document.querySelectorAll(".step-chip")),
     speedChips: Array.from(document.querySelectorAll(".speed-chip")),
@@ -1164,28 +1193,254 @@
   }
 
   // =========================================================================
-  // Autonomous Vision, Tracker & Encounters UI
+  // Autonomous Vision, Tracker & Built-In Clip Viewer UI
   // =========================================================================
-  async function loadEncounters() {
+  let allEncounters = [];
+  let selectedClipId = null;
+  let clipFilter = "all";
+  let clipSort = "newest";
+  let clipPlaybackRate = 1.0;
+
+  function switchWorkspaceView(view) {
+    const v = view || "home";
+    el.ribbonTabs.forEach((t) => t.classList.toggle("active", (t.dataset.view || "home") === v));
+    el.workspace.className = `desktop-workspace view-${v}`;
+    if (v === "clips") {
+      loadEncounters(selectedClipId);
+    } else if (el.clipVideo && !el.clipVideo.paused) {
+      el.clipVideo.pause();
+    }
+  }
+
+  function getFilteredEncounters() {
+    let list = allEncounters.slice();
+    if (clipFilter === "sharp") {
+      list = list.filter((e) => Number(e.peak_focus || 0) >= 200);
+    } else if (clipFilter === "quality") {
+      list = list.filter((e) => Number(e.quality_score || 0) >= 50);
+    } else if (clipFilter === "starred") {
+      list = list.filter((e) => Boolean(e.starred));
+    }
+
+    if (clipSort === "quality") {
+      list.sort((a, b) => Number(b.quality_score || 0) - Number(a.quality_score || 0));
+    } else if (clipSort === "focus") {
+      list.sort((a, b) => Number(b.peak_focus || 0) - Number(a.peak_focus || 0));
+    } else if (clipSort === "duration") {
+      list.sort((a, b) => Number(b.duration_s || 0) - Number(a.duration_s || 0));
+    } else {
+      list.sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")));
+    }
+    return list;
+  }
+
+  function focusPillClass(f) {
+    if (f >= 300) return "good";
+    if (f >= 140) return "mid";
+    return "poor";
+  }
+
+  function qualityPillClass(q) {
+    if (q >= 55) return "good";
+    if (q >= 32) return "mid";
+    return "poor";
+  }
+
+  function renderClipLibrary() {
+    const list = getFilteredEncounters();
+    if (el.clipsCountBadge) el.clipsCountBadge.textContent = String(allEncounters.length);
+    if (el.clipLibSummary) {
+      el.clipLibSummary.textContent =
+        list.length === allEncounters.length
+          ? `${allEncounters.length} clip${allEncounters.length === 1 ? "" : "s"}`
+          : `${list.length} / ${allEncounters.length} shown`;
+    }
+    if (!el.clipLibraryList) return;
+
+    if (list.length === 0) {
+      el.clipLibraryList.innerHTML = `<div class="muted-cell" style="padding:20px;text-align:center;">No clips match this filter.</div>`;
+      return;
+    }
+
+    el.clipLibraryList.innerHTML = "";
+    for (const enc of list) {
+      const card = document.createElement("div");
+      card.className = "clip-card" + (enc.id === selectedClipId ? " active" : "");
+      card.dataset.encId = enc.id;
+      const peakF = Math.round(Number(enc.peak_focus || 0));
+      const qual = Math.round(Number(enc.quality_score || 0));
+      const dur = Number(enc.duration_s || 0).toFixed(1);
+      const spd = Number(enc.avg_speed_um_s || 0).toFixed(1);
+      const title = (enc.taxon_label && enc.taxon_label !== "Unclassified")
+        ? enc.taxon_label
+        : (enc.id || "").replace(/^enc_/, "");
+      card.innerHTML = `
+        <img class="clip-card-thumb" src="/api/encounters/${encodeURIComponent(enc.id)}/thumbnail?kind=crop" alt="" loading="lazy" />
+        <div class="clip-card-body">
+          <div class="clip-card-top">
+            <span class="clip-card-title" title="${title}">${title}</span>
+            ${enc.starred ? `<span class="clip-card-star" title="Starred">&#9733;</span>` : ""}
+          </div>
+          <div class="clip-card-meta">
+            <span class="clip-pill ${qualityPillClass(qual)}">Q:${qual}</span>
+            <span class="clip-pill ${focusPillClass(peakF)}">F:${peakF}</span>
+            <span>${dur}s</span>
+            <span>${spd} &mu;m/s</span>
+          </div>
+        </div>
+      `;
+      card.addEventListener("click", () => selectClip(enc.id, true));
+      el.clipLibraryList.appendChild(card);
+    }
+  }
+
+  function clearClipPlayer() {
+    selectedClipId = null;
+    if (el.clipPlayerId) el.clipPlayerId.textContent = "No clip selected";
+    if (el.clipPlayerObj) el.clipPlayerObj.textContent = "";
+    if (el.clipVideo) {
+      el.clipVideo.pause();
+      el.clipVideo.removeAttribute("src");
+      el.clipVideo.load();
+    }
+    if (el.clipVideoPlaceholder) el.clipVideoPlaceholder.classList.remove("hidden");
+    if (el.clipVideoLoading) el.clipVideoLoading.classList.add("hidden");
+    if (el.clipCropImg) el.clipCropImg.classList.add("hidden");
+    if (el.clipCropEmpty) el.clipCropEmpty.classList.remove("hidden");
+    if (el.clipMQ) el.clipMQ.textContent = "—";
+    if (el.clipMF) el.clipMF.textContent = "—";
+    if (el.clipMDur) el.clipMDur.textContent = "—";
+    if (el.clipMSpd) el.clipMSpd.textContent = "—";
+    if (el.clipMSize) el.clipMSize.textContent = "—";
+    if (el.clipTaxonInput) el.clipTaxonInput.value = "";
+    if (el.clipNotesInput) el.clipNotesInput.value = "";
+    if (el.clipStarBtn) {
+      el.clipStarBtn.disabled = true;
+      el.clipStarBtn.classList.remove("starred");
+      el.clipStarBtn.innerHTML = "&#9734; Star";
+    }
+    if (el.clipDeleteBtn) el.clipDeleteBtn.disabled = true;
+    if (el.clipSaveNoteBtn) el.clipSaveNoteBtn.disabled = true;
+  }
+
+  function selectClip(encId, autoplay = true) {
+    const enc = allEncounters.find((e) => e.id === encId);
+    if (!enc) {
+      clearClipPlayer();
+      return;
+    }
+    selectedClipId = enc.id;
+    renderClipLibrary();
+
+    if (el.clipPlayerId) el.clipPlayerId.textContent = enc.id;
+    if (el.clipPlayerObj) {
+      const ts = (enc.started_at || "").replace("T", " ");
+      el.clipPlayerObj.textContent = `${enc.objective || "10x"} · ${ts}`;
+    }
+
+    if (el.clipMQ) el.clipMQ.textContent = `${Math.round(Number(enc.quality_score || 0))} / 100`;
+    if (el.clipMF) el.clipMF.textContent = `${Math.round(Number(enc.peak_focus || 0))}`;
+    if (el.clipMDur) el.clipMDur.textContent = `${Number(enc.duration_s || 0).toFixed(1)} s`;
+    if (el.clipMSpd) el.clipMSpd.textContent = `${Number(enc.avg_speed_um_s || 0).toFixed(1)} µm/s`;
+    if (el.clipMSize) el.clipMSize.textContent = `${Number(enc.equiv_diam_um || 0).toFixed(1)} µm`;
+
+    if (el.clipTaxonInput) el.clipTaxonInput.value = enc.taxon_label || "";
+    if (el.clipNotesInput) el.clipNotesInput.value = enc.agent_notes || "";
+    if (el.clipSaveNoteBtn) el.clipSaveNoteBtn.disabled = false;
+    if (el.clipDeleteBtn) el.clipDeleteBtn.disabled = false;
+    if (el.clipStarBtn) {
+      el.clipStarBtn.disabled = false;
+      el.clipStarBtn.classList.toggle("starred", Boolean(enc.starred));
+      el.clipStarBtn.innerHTML = enc.starred ? "&#9733; Starred" : "&#9734; Star";
+    }
+
+    if (el.clipCropImg && el.clipCropEmpty) {
+      el.clipCropImg.onload = () => {
+        el.clipCropImg.classList.remove("hidden");
+        el.clipCropEmpty.classList.add("hidden");
+      };
+      el.clipCropImg.onerror = () => {
+        el.clipCropImg.classList.add("hidden");
+        el.clipCropEmpty.classList.remove("hidden");
+      };
+      el.clipCropImg.src = `/api/encounters/${encodeURIComponent(enc.id)}/thumbnail?kind=crop`;
+    }
+
+    if (el.clipVideo) {
+      if (el.clipVideoPlaceholder) el.clipVideoPlaceholder.classList.add("hidden");
+      if (el.clipVideoLoading) el.clipVideoLoading.classList.remove("hidden");
+      el.clipVideo.loop = Boolean(el.clipLoopToggle?.checked);
+      el.clipVideo.src = `/api/encounters/${encodeURIComponent(enc.id)}/video`;
+      el.clipVideo.load();
+      el.clipVideo.onloadeddata = () => {
+        if (el.clipVideoLoading) el.clipVideoLoading.classList.add("hidden");
+        el.clipVideo.playbackRate = clipPlaybackRate;
+        if (autoplay) {
+          el.clipVideo.play().catch(() => {});
+        }
+      };
+      el.clipVideo.onerror = () => {
+        if (el.clipVideoLoading) el.clipVideoLoading.classList.add("hidden");
+      };
+    }
+  }
+
+  function stepSelectedClip(delta) {
+    const list = getFilteredEncounters();
+    if (!list.length) return;
+    const idx = list.findIndex((e) => e.id === selectedClipId);
+    const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+    selectClip(list[nextIdx].id, true);
+  }
+
+  async function loadEncounters(preferClipId = null) {
     try {
-      const res = await fetch("/api/encounters?limit=12");
+      const res = await fetch("/api/encounters?limit=200");
       const data = await res.json();
-      const rows = data.encounters || [];
-      if (rows.length === 0) {
-        el.encountersTbody.innerHTML = `<tr><td colspan="4" class="muted-cell">No encounters recorded yet</td></tr>`;
-        return;
+      allEncounters = data.encounters || [];
+      if (el.clipsCountBadge) el.clipsCountBadge.textContent = String(allEncounters.length);
+
+      // Update compact Recent Encounters table in Tracker tab (clickable to open in Clip Viewer!)
+      if (el.encountersTbody) {
+        const recent = allEncounters.slice(0, 14);
+        if (recent.length === 0) {
+          el.encountersTbody.innerHTML = `<tr><td colspan="4" class="muted-cell">No encounters recorded yet</td></tr>`;
+        } else {
+          el.encountersTbody.innerHTML = "";
+          for (const enc of recent) {
+            const tr = document.createElement("tr");
+            tr.className = "enc-clickable";
+            tr.title = `Click to play ${enc.id} in Clip Viewer`;
+            const shortId = (enc.id || "").replace(/^enc_/, "");
+            tr.innerHTML = `
+              <td class="mono">${enc.starred ? "★ " : ""}${shortId}</td>
+              <td class="mono">${Number(enc.duration_s || 0).toFixed(1)}s</td>
+              <td class="mono">${Math.round(Number(enc.quality_score || 0))}</td>
+              <td>${enc.taxon_label || "Unclassified"}</td>
+            `;
+            tr.addEventListener("click", () => {
+              switchWorkspaceView("clips");
+              selectClip(enc.id, true);
+            });
+            el.encountersTbody.appendChild(tr);
+          }
+        }
       }
-      el.encountersTbody.innerHTML = "";
-      for (const enc of rows) {
-        const tr = document.createElement("tr");
-        const shortId = (enc.id || "").replace(/^enc_/, "");
-        tr.innerHTML = `
-          <td class="mono" title="${enc.video_path || ""}">${shortId}</td>
-          <td class="mono">${Number(enc.duration_s || 0).toFixed(1)}s</td>
-          <td class="mono">${Math.round(Number(enc.quality_score || 0))}</td>
-          <td>${enc.taxon_label || "Unclassified"}</td>
-        `;
-        el.encountersTbody.appendChild(tr);
+
+      renderClipLibrary();
+
+      // If we're currently in CLIPS view, select requested or first available clip
+      const inClipsView = el.workspace?.classList.contains("view-clips");
+      if (inClipsView) {
+        const list = getFilteredEncounters();
+        const targetId = preferClipId || selectedClipId;
+        if (targetId && allEncounters.some((e) => e.id === targetId)) {
+          if (selectedClipId !== targetId) selectClip(targetId, false);
+        } else if (list.length > 0) {
+          selectClip(list[0].id, false);
+        } else {
+          clearClipPlayer();
+        }
       }
     } catch (err) {
       console.error("Failed to load encounters:", err);
@@ -1765,9 +2020,7 @@
   // Top ribbon workspace tabs
   el.ribbonTabs.forEach((tab) => {
     tab.addEventListener("click", () => {
-      const view = tab.dataset.view || "home";
-      el.ribbonTabs.forEach((t) => t.classList.toggle("active", t === tab));
-      el.workspace.className = `desktop-workspace view-${view}`;
+      switchWorkspaceView(tab.dataset.view || "home");
     });
   });
 
@@ -1991,6 +2244,148 @@
   });
 
   el.encountersRefreshBtn.addEventListener("click", () => loadEncounters());
+  if (el.openClipsTabBtn) {
+    el.openClipsTabBtn.addEventListener("click", () => switchWorkspaceView("clips"));
+  }
+
+  // Built-in Clip Viewer controls
+  if (el.clipRefreshBtn) {
+    el.clipRefreshBtn.addEventListener("click", () => loadEncounters(selectedClipId));
+  }
+  if (el.clipPrevBtn) {
+    el.clipPrevBtn.addEventListener("click", () => stepSelectedClip(-1));
+  }
+  if (el.clipNextBtn) {
+    el.clipNextBtn.addEventListener("click", () => stepSelectedClip(1));
+  }
+  if (el.clipLoopToggle && el.clipVideo) {
+    el.clipLoopToggle.addEventListener("change", () => {
+      el.clipVideo.loop = Boolean(el.clipLoopToggle.checked);
+    });
+  }
+  el.clipSpeedBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      clipPlaybackRate = parseFloat(btn.dataset.speed || "1") || 1.0;
+      el.clipSpeedBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      if (el.clipVideo) el.clipVideo.playbackRate = clipPlaybackRate;
+    });
+  });
+  el.clipFilterBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      clipFilter = btn.dataset.filter || "all";
+      el.clipFilterBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      renderClipLibrary();
+      const list = getFilteredEncounters();
+      if (list.length && !list.some((e) => e.id === selectedClipId)) {
+        selectClip(list[0].id, false);
+      } else if (!list.length) {
+        clearClipPlayer();
+      }
+    });
+  });
+  if (el.clipSortSelect) {
+    el.clipSortSelect.addEventListener("change", () => {
+      clipSort = el.clipSortSelect.value || "newest";
+      renderClipLibrary();
+    });
+  }
+  if (el.clipStarBtn) {
+    el.clipStarBtn.addEventListener("click", async () => {
+      if (!selectedClipId) return;
+      const cur = allEncounters.find((e) => e.id === selectedClipId);
+      if (!cur) return;
+      try {
+        const updated = await apiPost(`/api/encounters/${encodeURIComponent(selectedClipId)}/star`, {
+          starred: !cur.starred,
+        });
+        const idx = allEncounters.findIndex((e) => e.id === updated.id);
+        if (idx >= 0) allEncounters[idx] = updated;
+        el.clipStarBtn.classList.toggle("starred", Boolean(updated.starred));
+        el.clipStarBtn.innerHTML = updated.starred ? "&#9733; Starred" : "&#9734; Star";
+        renderClipLibrary();
+      } catch (err) {
+        console.error("Star toggle failed:", err);
+      }
+    });
+  }
+  if (el.clipSaveNoteBtn) {
+    el.clipSaveNoteBtn.addEventListener("click", async () => {
+      if (!selectedClipId) return;
+      el.clipSaveNoteBtn.disabled = true;
+      try {
+        const updated = await apiPost(`/api/encounters/${encodeURIComponent(selectedClipId)}/annotate`, {
+          taxon_label: (el.clipTaxonInput?.value || "").trim() || "Unclassified",
+          agent_notes: (el.clipNotesInput?.value || "").trim(),
+        });
+        const idx = allEncounters.findIndex((e) => e.id === updated.id);
+        if (idx >= 0) allEncounters[idx] = updated;
+        renderClipLibrary();
+        el.clipSaveNoteBtn.textContent = "Saved!";
+        setTimeout(() => { el.clipSaveNoteBtn.textContent = "Save Label"; }, 1100);
+      } catch (err) {
+        console.error("Save annotation failed:", err);
+      } finally {
+        el.clipSaveNoteBtn.disabled = false;
+      }
+    });
+  }
+  if (el.clipDeleteBtn) {
+    el.clipDeleteBtn.addEventListener("click", async () => {
+      if (!selectedClipId) return;
+      const toDelete = selectedClipId;
+      const listBefore = getFilteredEncounters();
+      const idxBefore = listBefore.findIndex((e) => e.id === toDelete);
+      const nextCand = listBefore[idxBefore + 1]?.id || listBefore[idxBefore - 1]?.id || null;
+      el.clipDeleteBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/encounters/${encodeURIComponent(toDelete)}`, { method: "DELETE" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        selectedClipId = null;
+        await loadEncounters(nextCand);
+      } catch (err) {
+        console.error("Delete clip failed:", err);
+        el.clipDeleteBtn.disabled = false;
+      }
+    });
+  }
+  if (el.clipPruneBtn) {
+    el.clipPruneBtn.addEventListener("click", async () => {
+      const junkCount = allEncounters.filter(
+        (e) => !e.starred && (Number(e.duration_s || 0) < 2.5 || Number(e.peak_focus || 0) < 140 || (Number(e.avg_speed_um_s || 0) < 2.0 && Number(e.duration_s || 0) < 6.0))
+      ).length;
+      if (junkCount === 0) {
+        el.clipPruneBtn.textContent = "No Junk!";
+        setTimeout(() => { el.clipPruneBtn.textContent = "Prune Junk"; }, 1200);
+        return;
+      }
+      if (!window.confirm(`Delete ${junkCount} unstarred blurry/short clip(s) from disk?`)) return;
+      el.clipPruneBtn.disabled = true;
+      try {
+        await apiPost("/api/encounters/prune", { min_duration_s: 2.5, min_peak_focus: 140.0 });
+        await loadEncounters();
+      } catch (err) {
+        console.error("Prune failed:", err);
+      } finally {
+        el.clipPruneBtn.disabled = false;
+      }
+    });
+  }
+  document.addEventListener("keydown", (ev) => {
+    if (!el.workspace?.classList.contains("view-clips")) return;
+    const tag = (ev.target?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      stepSelectedClip(-1);
+    } else if (ev.key === "ArrowRight") {
+      ev.preventDefault();
+      stepSelectedClip(1);
+    } else if (ev.key === " " && el.clipVideo) {
+      ev.preventDefault();
+      if (el.clipVideo.paused) el.clipVideo.play().catch(() => {});
+      else el.clipVideo.pause();
+    }
+  });
 
   // Jog step & speed chips
   el.stepChips.forEach((chip) => {

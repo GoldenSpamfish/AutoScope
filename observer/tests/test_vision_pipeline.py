@@ -216,6 +216,51 @@ class TestVisionPipeline(unittest.TestCase):
         sc_frosted = AutonomyController._score_frame_or_subject(_Dummy(), frosted, roi_box)
         self.assertEqual(sc_frosted, 0.0, "Uniform frosted back-pane must be rejected even inside ROI mode")
 
+    def test_recorder_quality_gate_webm_star_prune_and_delete(self) -> None:
+        """Verify blurry/short clips auto-discard, sharp clips save as browser-native WebM, and star/prune work."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cat = EncounterCatalog(data_dir=Path(tmp))
+            rec = EncounterRecorder(cat)
+            frame = np.full((240, 320, 3), 185, dtype=np.uint8)
+            cv2.circle(frame, (160, 120), 14, (45, 55, 50), -1)
+
+            # 1. Blurry clip must be auto-discarded (both DB row & folder cleaned up!)
+            blur_id = rec.start(frame_shape=(240, 320), fps=20.0, objective="10x", track_id=1)
+            for _ in range(10):
+                rec.write_frame(
+                    frame,
+                    {"track_id": 1, "bbox": [140, 100, 40, 40], "focus_score": 68.0, "speed_um_s": 12.0, "equiv_diam_um": 24.0},
+                    {"X": -90.0, "Y": 0.0, "Z": -520.0},
+                )
+            res_blur = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=150.0)
+            self.assertTrue(res_blur["discarded"])
+            self.assertIsNone(cat.get_encounter(blur_id))
+            self.assertFalse((cat.encounters_dir / blur_id).exists())
+
+            # 2. Sharp, motile clip is kept, produces a browser-playable video, and supports star + prune protection
+            sharp_id = rec.start(frame_shape=(240, 320), fps=20.0, objective="10x", track_id=2)
+            for _ in range(15):
+                rec.write_frame(
+                    frame,
+                    {"track_id": 2, "bbox": [140, 100, 40, 40], "focus_score": 520.0, "speed_um_s": 34.0, "equiv_diam_um": 30.0},
+                    {"X": -72.0, "Y": 0.0, "Z": -495.0},
+                )
+            done = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=150.0)
+            self.assertFalse(done.get("discarded", False))
+            self.assertGreater(done["quality_score"], 50.0)
+            self.assertEqual(done["sharp_frames"], 15)
+            v_info = cat.ensure_browser_video(sharp_id)
+            self.assertIsNotNone(v_info)
+            self.assertTrue(v_info[0].exists())
+
+            starred = cat.star_encounter(sharp_id, True)
+            self.assertTrue(starred["starred"])
+            # Pruning even with huge threshold must NEVER delete starred clips!
+            pruned = cat.prune_low_quality(min_duration_s=999.0, min_peak_focus=9999.0)
+            self.assertEqual(pruned["deleted_count"], 0)
+            self.assertTrue(cat.delete_encounter(sharp_id))
+            self.assertIsNone(cat.get_encounter(sharp_id))
+
 
 if __name__ == "__main__":
     unittest.main()
