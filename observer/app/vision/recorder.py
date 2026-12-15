@@ -640,7 +640,12 @@ class EncounterRecorder:
                 has_amoeba_motion = (
                     avg_diam >= 34.0 and med_focus >= 1100.0 and self._sharp_frames >= 30 and self._active_frames >= 6
                 )
-                too_static = not (has_swim_motion or has_amoeba_motion)
+                has_multi_scene = (
+                    self._max_sharp_microbes >= 2
+                    and self._multi_frames >= 18
+                    and (self._interaction_events >= 1 or self._peak_speed >= 8.0)
+                )
+                too_static = not (has_swim_motion or has_amoeba_motion or has_multi_scene)
                 if too_short or too_empty or too_blurry or tiny_phantom or too_static:
                     if too_short:
                         reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
