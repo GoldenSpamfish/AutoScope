@@ -52,6 +52,9 @@ class EncounterCatalog:
                     quality_score REAL DEFAULT 0.0,
                     sharp_frames INTEGER DEFAULT 0,
                     active_frames INTEGER DEFAULT 0,
+                    max_sharp_microbes INTEGER DEFAULT 1,
+                    multi_frames INTEGER DEFAULT 0,
+                    interaction_events INTEGER DEFAULT 0,
                     starred INTEGER DEFAULT 0,
                     taxon_label TEXT DEFAULT 'Unclassified',
                     taxon_confidence REAL DEFAULT 0.0,
@@ -70,6 +73,12 @@ class EncounterCatalog:
                 conn.execute("ALTER TABLE encounters ADD COLUMN sharp_frames INTEGER DEFAULT 0")
             if "active_frames" not in cols:
                 conn.execute("ALTER TABLE encounters ADD COLUMN active_frames INTEGER DEFAULT 0")
+            if "max_sharp_microbes" not in cols:
+                conn.execute("ALTER TABLE encounters ADD COLUMN max_sharp_microbes INTEGER DEFAULT 1")
+            if "multi_frames" not in cols:
+                conn.execute("ALTER TABLE encounters ADD COLUMN multi_frames INTEGER DEFAULT 0")
+            if "interaction_events" not in cols:
+                conn.execute("ALTER TABLE encounters ADD COLUMN interaction_events INTEGER DEFAULT 0")
             if "starred" not in cols:
                 conn.execute("ALTER TABLE encounters ADD COLUMN starred INTEGER DEFAULT 0")
             conn.commit()
@@ -108,29 +117,66 @@ class EncounterCatalog:
         quality_score: float,
         sharp_frames: int = 0,
         active_frames: int = 0,
+        max_sharp_microbes: int = 1,
+        multi_frames: int = 0,
+        interaction_events: int = 0,
+        behavior_tags: Optional[list[str]] = None,
     ) -> None:
         with self._lock, self._connect() as conn:
-            conn.execute(
-                """
-                UPDATE encounters
-                SET ended_at = ?, duration_s = ?, frame_count = ?, peak_focus = ?,
-                    avg_speed_um_s = ?, equiv_diam_um = ?, quality_score = ?,
-                    sharp_frames = ?, active_frames = ?
-                WHERE id = ?
-                """,
-                (
-                    ended_at,
-                    round(duration_s, 2),
-                    int(frame_count),
-                    round(peak_focus, 1),
-                    round(avg_speed_um_s, 1),
-                    round(equiv_diam_um, 1),
-                    round(quality_score, 3),
-                    int(sharp_frames),
-                    int(active_frames),
-                    enc_id,
-                ),
-            )
+            if behavior_tags is not None:
+                conn.execute(
+                    """
+                    UPDATE encounters
+                    SET ended_at = ?, duration_s = ?, frame_count = ?, peak_focus = ?,
+                        avg_speed_um_s = ?, equiv_diam_um = ?, quality_score = ?,
+                        sharp_frames = ?, active_frames = ?,
+                        max_sharp_microbes = ?, multi_frames = ?, interaction_events = ?,
+                        behavior_tags = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        ended_at,
+                        round(duration_s, 2),
+                        int(frame_count),
+                        round(peak_focus, 1),
+                        round(avg_speed_um_s, 1),
+                        round(equiv_diam_um, 1),
+                        round(quality_score, 3),
+                        int(sharp_frames),
+                        int(active_frames),
+                        int(max_sharp_microbes),
+                        int(multi_frames),
+                        int(interaction_events),
+                        json.dumps(behavior_tags),
+                        enc_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE encounters
+                    SET ended_at = ?, duration_s = ?, frame_count = ?, peak_focus = ?,
+                        avg_speed_um_s = ?, equiv_diam_um = ?, quality_score = ?,
+                        sharp_frames = ?, active_frames = ?,
+                        max_sharp_microbes = ?, multi_frames = ?, interaction_events = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        ended_at,
+                        round(duration_s, 2),
+                        int(frame_count),
+                        round(peak_focus, 1),
+                        round(avg_speed_um_s, 1),
+                        round(equiv_diam_um, 1),
+                        round(quality_score, 3),
+                        int(sharp_frames),
+                        int(active_frames),
+                        int(max_sharp_microbes),
+                        int(multi_frames),
+                        int(interaction_events),
+                        enc_id,
+                    ),
+                )
             conn.commit()
 
     def annotate_encounter(
@@ -292,6 +338,9 @@ class EncounterCatalog:
         d["starred"] = bool(d.get("starred", 0))
         d["sharp_frames"] = int(d.get("sharp_frames") or 0)
         d["active_frames"] = int(d.get("active_frames") or 0)
+        d["max_sharp_microbes"] = int(d.get("max_sharp_microbes") or 1)
+        d["multi_frames"] = int(d.get("multi_frames") or 0)
+        d["interaction_events"] = int(d.get("interaction_events") or 0)
         try:
             d["behavior_tags"] = json.loads(d.get("behavior_tags") or "[]")
         except Exception:
@@ -321,6 +370,12 @@ class EncounterRecorder:
         self._focus_samples: list[float] = []
         self._max_net_disp_um: float = 0.0
         self._max_travel_um: float = 0.0
+        self._max_sharp_microbes: int = 0
+        self._multi_frames: int = 0
+        self._interaction_events: int = 0
+        self._close_encounter_frames: int = 0
+        self._turn_events: int = 0
+        self._in_close_encounter: bool = False
         self._best_frame_path: Optional[Path] = None
         self._best_crop_path: Optional[Path] = None
         self._enc_dir: Optional[Path] = None
@@ -396,6 +451,12 @@ class EncounterRecorder:
             self._focus_samples = []
             self._max_net_disp_um = 0.0
             self._max_travel_um = 0.0
+            self._max_sharp_microbes = 0
+            self._multi_frames = 0
+            self._interaction_events = 0
+            self._close_encounter_frames = 0
+            self._turn_events = 0
+            self._in_close_encounter = False
             self._best_frame_path = best_frame_path
             self._best_crop_path = best_crop_path
             self._enc_dir = enc_dir
@@ -418,6 +479,7 @@ class EncounterRecorder:
         bgr: np.ndarray,
         track_dict: Optional[dict],
         stage_pos: dict,
+        scene_dict: Optional[dict] = None,
     ) -> None:
         with self._lock:
             if self._active_id is None or self._writer is None:
@@ -456,6 +518,27 @@ class EncounterRecorder:
                     self._active_frames += 1
                 if speed > self._peak_speed:
                     self._peak_speed = speed
+
+                # Multi-microbe & complex interaction tracking (documentary gold!)
+                if scene_dict and not suppressed:
+                    n_sharp = int(scene_dict.get("sharp_microbe_count", 1 if focus >= 950.0 else 0))
+                    if n_sharp > self._max_sharp_microbes:
+                        self._max_sharp_microbes = n_sharp
+                    if n_sharp >= 2:
+                        self._multi_frames += 1
+                    is_close = bool(scene_dict.get("close_encounter", False))
+                    if is_close:
+                        self._close_encounter_frames += 1
+                        if not self._in_close_encounter:
+                            self._interaction_events += 1
+                            self._in_close_encounter = True
+                    else:
+                        self._in_close_encounter = False
+                    if bool(scene_dict.get("turning_event", False)):
+                        self._turn_events += 1
+                        self._interaction_events += 1
+                elif focus >= 950.0 and self._max_sharp_microbes < 1:
+                    self._max_sharp_microbes = 1
 
             # Save sharpest VALID (non-clipped, non-suppressed) frame & padded organism crop
             if (is_valid_frame and focus >= self._peak_focus) or (self._best_frame_path and not self._best_frame_path.exists()):
@@ -503,11 +586,21 @@ class EncounterRecorder:
             sharp_ratio = self._sharp_frames / live_n
             active_ratio = self._active_frames / live_n
 
-            # Honest documentary-readiness quality score (0..100), calibrated against blind visual verifier:
-            sharp_pts = min(46.0, (min(med_focus, 2600.0) / 2600.0) * 24.0 + sharp_ratio * 24.0)
-            motil_pts = min(34.0, (min(avg_speed, 45.0) / 45.0) * 18.0 + active_ratio * 18.0)
-            dur_pts = min(20.0, (min(duration_s, 18.0) / 18.0) * 20.0)
-            quality = (sharp_pts + motil_pts + dur_pts) * min(1.0, valid_ratio / 0.55)
+            # Honest documentary-readiness quality score (0..100):
+            # Solo sharp swimmer tops out around ~74; 2+ simultaneous sharp microbes + complex
+            # interactions (close approaches, avoidance turns, grazing together) unlock 80-100!
+            sharp_pts = min(36.0, (min(med_focus, 2600.0) / 2600.0) * 18.0 + sharp_ratio * 18.0)
+            motil_pts = min(24.0, (min(avg_speed, 45.0) / 45.0) * 12.0 + active_ratio * 12.0)
+            dur_pts = min(14.0, (min(duration_s, 18.0) / 18.0) * 14.0)
+            multi_ratio = self._multi_frames / max(1, live_n)
+            multi_pts = min(
+                14.0,
+                (6.0 if self._max_sharp_microbes >= 2 else 0.0)
+                + (4.0 if self._max_sharp_microbes >= 3 else 0.0)
+                + multi_ratio * 8.0,
+            )
+            interact_pts = min(12.0, self._interaction_events * 3.5 + (4.0 if self._close_encounter_frames >= 8 else 0.0))
+            quality = (sharp_pts + motil_pts + dur_pts + multi_pts + interact_pts) * min(1.0, valid_ratio / 0.55)
             if self._peak_focus < min_peak_focus or med_focus < 900.0 or sharp_ratio < 0.35:
                 quality = min(quality, 28.0)
             if self._active_frames < 10 and self._max_net_disp_um < 12.0:
@@ -569,6 +662,14 @@ class EncounterRecorder:
                         "avg_speed_um_s": round(avg_speed, 1),
                     }
 
+            auto_tags: list[str] = []
+            if self._max_sharp_microbes >= 2 and self._multi_frames >= 6:
+                auto_tags.append(f"{self._max_sharp_microbes}x_in_focus")
+            if self._close_encounter_frames >= 5:
+                auto_tags.append("close_interaction")
+            if self._turn_events >= 2:
+                auto_tags.append("active_maneuvers")
+
             self.catalog.finish_encounter(
                 enc_id=enc_id,
                 ended_at=datetime.now().isoformat(timespec="seconds"),
@@ -580,5 +681,9 @@ class EncounterRecorder:
                 quality_score=quality,
                 sharp_frames=self._sharp_frames,
                 active_frames=self._active_frames,
+                max_sharp_microbes=max(1, self._max_sharp_microbes),
+                multi_frames=self._multi_frames,
+                interaction_events=self._interaction_events,
+                behavior_tags=auto_tags if auto_tags else None,
             )
             return self.catalog.get_encounter(enc_id)

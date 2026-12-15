@@ -109,6 +109,7 @@
     clipMF: document.getElementById("clip-m-f"),
     clipMDur: document.getElementById("clip-m-dur"),
     clipMSpd: document.getElementById("clip-m-spd"),
+    clipMMulti: document.getElementById("clip-m-multi"),
     clipMSize: document.getElementById("clip-m-size"),
     clipTaxonInput: document.getElementById("clip-taxon-input"),
     clipNotesInput: document.getElementById("clip-notes-input"),
@@ -1214,15 +1215,23 @@
 
   function getFilteredEncounters() {
     let list = allEncounters.slice();
-    if (clipFilter === "sharp") {
-      list = list.filter((e) => Number(e.peak_focus || 0) >= 200);
+    if (clipFilter === "multi") {
+      list = list.filter((e) => Number(e.max_sharp_microbes || 1) >= 2 || Number(e.interaction_events || 0) >= 1);
+    } else if (clipFilter === "sharp") {
+      list = list.filter((e) => Number(e.peak_focus || 0) >= 900);
     } else if (clipFilter === "quality") {
       list = list.filter((e) => Number(e.quality_score || 0) >= 50);
     } else if (clipFilter === "starred") {
       list = list.filter((e) => Boolean(e.starred));
     }
 
-    if (clipSort === "quality") {
+    if (clipSort === "interactive") {
+      list.sort(
+        (a, b) =>
+          (Number(b.max_sharp_microbes || 1) * 20 + Number(b.interaction_events || 0) * 15 + Number(b.quality_score || 0)) -
+          (Number(a.max_sharp_microbes || 1) * 20 + Number(a.interaction_events || 0) * 15 + Number(a.quality_score || 0))
+      );
+    } else if (clipSort === "quality") {
       list.sort((a, b) => Number(b.quality_score || 0) - Number(a.quality_score || 0));
     } else if (clipSort === "focus") {
       list.sort((a, b) => Number(b.peak_focus || 0) - Number(a.peak_focus || 0));
@@ -1235,8 +1244,8 @@
   }
 
   function focusPillClass(f) {
-    if (f >= 300) return "good";
-    if (f >= 140) return "mid";
+    if (f >= 1350) return "good";
+    if (f >= 500) return "mid";
     return "poor";
   }
 
@@ -1271,6 +1280,8 @@
       const qual = Math.round(Number(enc.quality_score || 0));
       const dur = Number(enc.duration_s || 0).toFixed(1);
       const spd = Number(enc.avg_speed_um_s || 0).toFixed(1);
+      const maxM = Number(enc.max_sharp_microbes || 1);
+      const nInt = Number(enc.interaction_events || 0);
       const title = (enc.taxon_label && enc.taxon_label !== "Unclassified")
         ? enc.taxon_label
         : (enc.id || "").replace(/^enc_/, "");
@@ -1284,6 +1295,8 @@
           <div class="clip-card-meta">
             <span class="clip-pill ${qualityPillClass(qual)}">Q:${qual}</span>
             <span class="clip-pill ${focusPillClass(peakF)}">F:${peakF}</span>
+            ${maxM >= 2 ? `<span class="clip-pill multi">${maxM}&times; LIVE</span>` : ""}
+            ${nInt >= 1 ? `<span class="clip-pill interact">INT:${nInt}</span>` : ""}
             <span>${dur}s</span>
             <span>${spd} &mu;m/s</span>
           </div>
@@ -1311,6 +1324,7 @@
     if (el.clipMF) el.clipMF.textContent = "—";
     if (el.clipMDur) el.clipMDur.textContent = "—";
     if (el.clipMSpd) el.clipMSpd.textContent = "—";
+    if (el.clipMMulti) el.clipMMulti.textContent = "—";
     if (el.clipMSize) el.clipMSize.textContent = "—";
     if (el.clipTaxonInput) el.clipTaxonInput.value = "";
     if (el.clipNotesInput) el.clipNotesInput.value = "";
@@ -1342,6 +1356,11 @@
     if (el.clipMF) el.clipMF.textContent = `${Math.round(Number(enc.peak_focus || 0))}`;
     if (el.clipMDur) el.clipMDur.textContent = `${Number(enc.duration_s || 0).toFixed(1)} s`;
     if (el.clipMSpd) el.clipMSpd.textContent = `${Number(enc.avg_speed_um_s || 0).toFixed(1)} µm/s`;
+    if (el.clipMMulti) {
+      const m = Number(enc.max_sharp_microbes || 1);
+      const ie = Number(enc.interaction_events || 0);
+      el.clipMMulti.textContent = ie > 0 ? `${m}× · ${ie} int` : `${m}×`;
+    }
     if (el.clipMSize) el.clipMSize.textContent = `${Number(enc.equiv_diam_um || 0).toFixed(1)} µm`;
 
     if (el.clipTaxonInput) el.clipTaxonInput.value = enc.taxon_label || "";

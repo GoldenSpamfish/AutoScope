@@ -1670,7 +1670,7 @@ button.dock-tab:hover:not(.active) {
 
 .clip-metrics-row {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 5px;
 }
 
@@ -1855,6 +1855,18 @@ button.dock-tab:hover:not(.active) {
   background: rgba(239, 68, 68, 0.14);
   border-color: rgba(239, 68, 68, 0.35);
   color: #fca5a5;
+}
+
+.clip-pill.multi {
+  background: rgba(217, 90, 17, 0.22);
+  border-color: rgba(242, 108, 29, 0.55);
+  color: #ffb067;
+}
+
+.clip-pill.interact {
+  background: rgba(0, 114, 189, 0.24);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #7dd3fc;
 }
 
 #encounters-tbody tr.enc-clickable {

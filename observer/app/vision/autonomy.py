@@ -1916,6 +1916,7 @@ class AutonomyController:
         last_frame_mono = time.monotonic()
         border_clip_streak = 0
         recent_recorded_tracks: dict[int, float] = {}  # track_id -> mono_ts cooldown (prevents duplicate fragments!)
+        prev_headings: dict[int, tuple[float, float]] = {}  # track_id -> (heading_rad, last_turn_mono)
 
         while not self._stop_event.is_set():
             if not self.camera.get_status()["streaming"]:
@@ -2037,19 +2038,81 @@ class AutonomyController:
                     self._auto_state = "CHASE"
 
                     # Check max chase duration (unless AI agent requested hold)
+                    # Extend max chase duration (+15s) automatically when multiple microbes are interacting in focus!
+                    live_sharp_peers = sum(
+                        1 for t in tracks
+                        if t.hits >= 4 and t.misses == 0 and t.focus_score >= 950.0
+                        and ((t.speed_px_s * um_per_px) >= 5.0 or (t.net_disp_px * um_per_px) >= 10.0)
+                    )
+                    eff_max_chase = self._max_chase_s + (15.0 if live_sharp_peers >= 2 else 0.0)
                     if (
                         mode == "autonomous"
                         and not self._agent_directive.get("hold_current_target")
-                        and (now_mono - self._chase_started_mono) > self._max_chase_s
+                        and (now_mono - self._chase_started_mono) > eff_max_chase
                     ):
                         self._locked_id = None
                         self._finish_auto_recording()
-                        self._log("info", f"Max chase duration ({self._max_chase_s:.0f}s) reached — resuming patrol")
+                        self._log("info", f"Max chase duration ({eff_max_chase:.0f}s) reached — resuming patrol")
                         locked = None
+
+                # Compute real-time multi-microbe & complex-interaction scene telemetry
+                is_suppressed = bool(metrics.get("suppressed"))
+                sharp_live_tracks = [
+                    t for t in tracks
+                    if t.hits >= 4
+                    and t.misses == 0
+                    and t.focus_score >= 950.0
+                    and not (
+                        t.bbox[0] <= 8 or t.bbox[1] <= 8
+                        or (t.bbox[0] + t.bbox[2]) >= (w - 8)
+                        or (t.bbox[1] + t.bbox[3]) >= (h - 8)
+                    )
+                    and ((t.speed_px_s * um_per_px) >= 5.0 or (t.net_disp_px * um_per_px) >= 10.0)
+                ]
+                motile_live = [
+                    t for t in tracks
+                    if t.hits >= 4 and t.misses == 0
+                    and ((t.speed_px_s * um_per_px) >= 5.0 or (t.net_disp_px * um_per_px) >= 10.0)
+                ]
+                close_encounter = False
+                nearest_partner: Optional[TrackedMicrobe] = None
+                nearest_partner_um = 1e9
+                for ia in range(len(motile_live)):
+                    ta = motile_live[ia]
+                    for ib in range(ia + 1, len(motile_live)):
+                        tb = motile_live[ib]
+                        d_um = math.hypot(ta.cx - tb.cx, ta.cy - tb.cy) * um_per_px
+                        if d_um <= 125.0 and max(ta.focus_score, tb.focus_score) >= 900.0:
+                            close_encounter = True
+                        if locked is not None and (ta.track_id == locked.track_id or tb.track_id == locked.track_id):
+                            other = tb if ta.track_id == locked.track_id else ta
+                            if other.focus_score >= 900.0 and d_um < nearest_partner_um:
+                                nearest_partner_um = d_um
+                                nearest_partner = other
+
+                turning_event = False
+                for tr in motile_live:
+                    if (tr.speed_px_s * um_per_px) >= 12.0:
+                        hdg = math.atan2(tr.vy_px_s, tr.vx_px_s)
+                        prev_h = prev_headings.get(tr.track_id)
+                        if prev_h is not None:
+                            d_ang = abs((hdg - prev_h[0] + math.pi) % (2.0 * math.pi) - math.pi)
+                            if d_ang >= math.radians(48.0) and (now_mono - prev_h[1]) >= 1.2:
+                                turning_event = True
+                                prev_headings[tr.track_id] = (hdg, now_mono)
+                            elif (now_mono - prev_h[1]) >= 0.35:
+                                prev_headings[tr.track_id] = (hdg, prev_h[1])
+                        else:
+                            prev_headings[tr.track_id] = (hdg, now_mono - 1.2)
+
+                scene_info = {
+                    "sharp_microbe_count": len(sharp_live_tracks),
+                    "close_encounter": close_encounter,
+                    "turning_event": turning_event,
+                }
 
                 # Strict Documentary Clip Gate: NEVER open a clip on static dust, tiny phantoms,
                 # border-clipped organisms, suppressed focus sweeps, or blurry ghosts!
-                is_suppressed = bool(metrics.get("suppressed"))
                 if auto_record and locked is not None and locked.hits >= 8:
                     t_dict = locked.to_dict(um_per_px=um_per_px)
                     bx, by, bw, bh = locked.bbox
@@ -2076,6 +2139,7 @@ class AutonomyController:
                                 bgr,
                                 t_dict,
                                 self.stage.get_positions_snapshot(),
+                                scene_dict=scene_info,
                             )
                     else:
                         border_clip_streak = 0
@@ -2090,9 +2154,10 @@ class AutonomyController:
                         is_motile = (
                             (spd_um >= 7.5 or disp_um >= 12.0)
                             or (diam_um >= 34.0 and trav_um >= 14.0)
+                            or (len(sharp_live_tracks) >= 2 and spd_um >= 5.0)
                         )
-                        # Verifier-calibrated foreground sharpness start gate (>= 1100!)
-                        is_sharp = foc_now >= 1100.0
+                        # Verifier-calibrated foreground sharpness start gate (>= 1100, or >= 950 when 2+ in focus!)
+                        is_sharp = foc_now >= (950.0 if len(sharp_live_tracks) >= 2 else 1100.0)
                         if (
                             not on_cooldown
                             and locked.misses == 0
@@ -2111,11 +2176,13 @@ class AutonomyController:
                                     track_id=locked.track_id,
                                     preroll_jpegs=preroll,
                                 )
-                                self._log("ok", f"Recording sharp encounter {enc_id} (F:{foc_now:.0f}, V:{spd_um:.0f}um/s)")
+                                multi_note = f" [{len(sharp_live_tracks)}x IN FOCUS!]" if len(sharp_live_tracks) >= 2 else ""
+                                self._log("ok", f"Recording sharp encounter {enc_id} (F:{foc_now:.0f}, V:{spd_um:.0f}um/s){multi_note}")
                                 self.recorder.write_frame(
                                     bgr,
                                     t_dict,
                                     self.stage.get_positions_snapshot(),
+                                    scene_dict=scene_info,
                                 )
                             except Exception as exc:
                                 self._log("error", f"Recorder start failed: {exc}")
@@ -2124,10 +2191,16 @@ class AutonomyController:
                     self._finish_auto_recording()
 
                 # Smooth Critically-Damped PD Visual Servoing & Z-Focus Chasing
+                # When 2 sharp microbes interact closely (<= 220um), aim at their blended midpoint so BOTH stay framed!
                 dx_deg = dy_deg = dz_deg = 0.0
                 if locked is not None and mode in ("track_dry_run", "track_live", "autonomous"):
-                    ex = (locked.cx + locked.vx_px_s * self._ff_vel_s) - cx0
-                    ey = (locked.cy + locked.vy_px_s * self._ff_vel_s) - cy0
+                    aim_x = locked.cx + locked.vx_px_s * self._ff_vel_s
+                    aim_y = locked.cy + locked.vy_px_s * self._ff_vel_s
+                    if nearest_partner is not None and nearest_partner_um <= 220.0:
+                        aim_x = 0.60 * aim_x + 0.40 * nearest_partner.cx
+                        aim_y = 0.60 * aim_y + 0.40 * nearest_partner.cy
+                    ex = aim_x - cx0
+                    ey = aim_y - cy0
                     err_mag = math.hypot(ex, ey)
                     dex = (ex - self._prev_err_xy[0]) / max(0.02, dt)
                     dey = (ey - self._prev_err_xy[1]) / max(0.02, dt)

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=24" />
+  <link rel="stylesheet" href="/static/styles.css?v=25" />
 </head>
 <body>
   <div class="matlab-app">
@@ -653,6 +653,7 @@
                 <div class="clip-metric-chip"><span class="k">Peak Focus</span><strong id="clip-m-f">&mdash;</strong></div>
                 <div class="clip-metric-chip"><span class="k">Duration</span><strong id="clip-m-dur">&mdash;</strong></div>
                 <div class="clip-metric-chip"><span class="k">Avg Speed</span><strong id="clip-m-spd">&mdash;</strong></div>
+                <div class="clip-metric-chip"><span class="k">In Focus</span><strong id="clip-m-multi">&mdash;</strong></div>
                 <div class="clip-metric-chip"><span class="k">Size</span><strong id="clip-m-size">&mdash;</strong></div>
               </div>
               <div class="clip-annotate-row">
@@ -682,12 +683,14 @@
           <div class="clip-filter-bar">
             <div class="clip-filter-chips" role="group" aria-label="Filter clips">
               <button type="button" class="chip-btn clip-filter-btn active" data-filter="all">All</button>
-              <button type="button" class="chip-btn clip-filter-btn" data-filter="sharp">Sharp (F&ge;200)</button>
+              <button type="button" class="chip-btn clip-filter-btn" data-filter="multi">Multi / Interact</button>
+              <button type="button" class="chip-btn clip-filter-btn" data-filter="sharp">Sharp</button>
               <button type="button" class="chip-btn clip-filter-btn" data-filter="quality">Q&ge;50</button>
               <button type="button" class="chip-btn clip-filter-btn" data-filter="starred">&#9733; Starred</button>
             </div>
             <select id="clip-sort-select" class="ml-select clip-sort-select" aria-label="Sort clips">
               <option value="newest">Newest</option>
+              <option value="interactive">Most Interactive</option>
               <option value="quality">Best Quality</option>
               <option value="focus">Sharpest</option>
               <option value="duration">Longest</option>
@@ -708,6 +711,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=24"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 </html>

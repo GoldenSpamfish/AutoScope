@@ -310,6 +310,57 @@ class TestVisionPipeline(unittest.TestCase):
         sc_live = compute_tenengrad_focus(live, (260, 140, 80, 80), bg_small=bg.astype(np.float32))
         self.assertGreater(sc_live, 300.0)
 
+    def test_multi_microbe_interaction_scoring_outranks_solo_clip(self) -> None:
+        """Verify clips with 2+ sharp microbes interacting score higher & auto-tag than a solo swimmer."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cat = EncounterCatalog(data_dir=Path(tmp))
+            rec = EncounterRecorder(cat)
+            frame = np.full((240, 320, 3), 185, dtype=np.uint8)
+            cv2.circle(frame, (160, 120), 14, (45, 55, 50), -1)
+
+            # Solo swimmer clip
+            rec.start(frame_shape=(240, 320), fps=20.0, objective="10x", track_id=10)
+            for _ in range(20):
+                rec.write_frame(
+                    frame,
+                    {
+                        "track_id": 10, "bbox": [120, 90, 40, 40], "focus_score": 2100.0,
+                        "speed_um_s": 28.0, "net_disp_um": 40.0, "equiv_diam_um": 30.0,
+                        "misses": 0, "suppressed": False, "border_clipped": False,
+                    },
+                    {"X": -90.0, "Y": 0.0, "Z": -490.0},
+                    scene_dict={"sharp_microbe_count": 1, "close_encounter": False, "turning_event": False},
+                )
+            solo = rec.stop(discard_if_poor=True, min_duration_s=0.0)
+
+            # Multi-microbe interaction clip (3 sharp microbes + close encounter + avoidance turns!)
+            rec.start(frame_shape=(240, 320), fps=20.0, objective="10x", track_id=11)
+            for i in range(20):
+                rec.write_frame(
+                    frame,
+                    {
+                        "track_id": 11, "bbox": [120, 90, 40, 40], "focus_score": 2100.0,
+                        "speed_um_s": 28.0, "net_disp_um": 40.0, "equiv_diam_um": 30.0,
+                        "misses": 0, "suppressed": False, "border_clipped": False,
+                    },
+                    {"X": -90.0, "Y": 0.0, "Z": -490.0},
+                    scene_dict={
+                        "sharp_microbe_count": 3,
+                        "close_encounter": (5 <= i <= 14),
+                        "turning_event": (i in (7, 13)),
+                    },
+                )
+            multi = rec.stop(discard_if_poor=True, min_duration_s=0.0)
+
+            self.assertIsNotNone(solo)
+            self.assertIsNotNone(multi)
+            self.assertGreater(multi["quality_score"], solo["quality_score"] + 15.0)
+            self.assertEqual(multi["max_sharp_microbes"], 3)
+            self.assertGreaterEqual(multi["interaction_events"], 3)
+            self.assertIn("3x_in_focus", multi["behavior_tags"])
+            self.assertIn("close_interaction", multi["behavior_tags"])
+            self.assertIn("active_maneuvers", multi["behavior_tags"])
+
 
 if __name__ == "__main__":
     unittest.main()
