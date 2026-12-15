@@ -81,14 +81,14 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "max_step_deg": 0.8,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
-        "sharp_track_min": 750.0,
-        "clip_start_solo": 950.0,
-        "clip_start_multi": 720.0,
-        "clip_keep_peak": 1050.0,
-        "clip_keep_med": 620.0,
+        "sharp_track_min": 700.0,
+        "clip_start_solo": 850.0,
+        "clip_start_multi": 680.0,
+        "clip_keep_peak": 950.0,
+        "clip_keep_med": 540.0,
         "close_encounter_um": 125.0,
         "group_frame_um": 220.0,
-        "min_diam_um": 24.0,
+        "min_diam_um": 16.0,
     },
     "40x": {
         "min_area_px": 110.0,
@@ -2571,11 +2571,11 @@ class AutonomyController:
 
                 # Strict Documentary Clip Gate: NEVER open a clip on static dust, tiny phantoms,
                 # border-clipped organisms, suppressed focus sweeps, frosted diffuser, or blurry ghosts!
-                if auto_record and locked is not None and locked.hits >= 8:
+                if auto_record and locked is not None and locked.hits >= 5:
                     t_dict = locked.to_dict(um_per_px=um_per_px)
                     bx, by, bw, bh = locked.bbox
-                    is_border_clipped = (bx <= 40) or (by <= 32) or ((bx + bw) >= (w - 40)) or ((by + bh) >= (h - 32))
-                    is_well_framed = (bx >= 90) and (by >= 64) and ((bx + bw) <= (w - 90)) and ((by + bh) <= (h - 64))
+                    is_border_clipped = (bx <= 24) or (by <= 20) or ((bx + bw) >= (w - 24)) or ((by + bh) >= (h - 20))
+                    is_well_framed = (bx >= 55) and (by >= 40) and ((bx + bw) <= (w - 55)) and ((by + bh) <= (h - 40))
                     t_dict["border_clipped"] = is_border_clipped
                     t_dict["suppressed"] = is_suppressed
 
@@ -2607,7 +2607,7 @@ class AutonomyController:
                                 border_clip_streak = 0
                                 rec_tid = locked.track_id
                                 done = self._finish_auto_recording()
-                                if done and not done.get("discarded"):
+                                if done and (not done.get("discarded") or "static" in str(done.get("reason", ""))):
                                     recent_recorded_tracks[rec_tid] = now_mono
                                 self._locked_id = None
                                 locked = None
@@ -2643,9 +2643,9 @@ class AutonomyController:
                             and ((diam_um >= min_diam_um) or (spd_um >= 22.0))
                         )
                         is_motile = (
-                            (disp_um >= 24.0 and (spd_um >= 8.0 or trav_um >= 36.0))
-                            or (diam_um >= 40.0 and disp_um >= 18.0 and trav_um >= 28.0)
-                            or (len(sharp_live_tracks) >= 2 and disp_um >= 20.0 and spd_um >= 6.5)
+                            (disp_um >= 18.0 and spd_um >= 6.0 and (spd_um >= 7.0 or trav_um >= 28.0))
+                            or (diam_um >= 34.0 and disp_um >= 14.0 and spd_um >= 4.0 and trav_um >= 22.0)
+                            or (len(sharp_live_tracks) >= 2 and disp_um >= 15.0 and spd_um >= 5.5)
                         )
                         # Objective-calibrated foreground sharpness start gate!
                         is_sharp = foc_now >= (clip_start_multi if len(sharp_live_tracks) >= 2 else clip_start_solo)
@@ -2865,7 +2865,16 @@ class AutonomyController:
 
         if not self.stage.get_status().get("connected") or not self._patrol_waypoints:
             return
-        dwell_s = 3.0 if self._post_pump_search_active else 5.0
+        # Rapid-search discipline: NEVER pause staring at empty water, trapped bubbles (MENISCUS),
+        # or diffuser planes! Advance every 2.0-2.5s when empty, and linger up to 4.5s only when
+        # candidate tracks are present and building confirmation hits.
+        sup_now = self._frame_metrics.get("suppressed")
+        if sup_now in ("MENISCUS", "DIFFUSER"):
+            dwell_s = 1.2
+        elif not self._tracks:
+            dwell_s = 2.0 if self._post_pump_search_active else 2.5
+        else:
+            dwell_s = 3.0 if self._post_pump_search_active else 4.5
         if (now_mono - self._last_patrol_step_mono) < dwell_s:
             return
 

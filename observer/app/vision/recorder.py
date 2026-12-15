@@ -653,7 +653,7 @@ class EncounterRecorder:
     def stop(
         self,
         discard_if_poor: bool = False,
-        min_duration_s: float = 4.2,
+        min_duration_s: float = 2.6,
         min_peak_focus: float = 1350.0,
         min_med_focus: Optional[float] = None,
     ) -> Optional[dict]:
@@ -731,27 +731,24 @@ class EncounterRecorder:
                     or self._sharp_frames < 14
                     or sharp_ratio < 0.35
                 )
-                tiny_phantom = (
-                    (avg_diam < 22.0 and self._peak_diam_um < 26.0 and self._max_sharp_microbes < 2)
-                    or (avg_diam < 15.0 and self._peak_diam_um < 22.0 and avg_speed < 25.0)
-                )
+                tiny_phantom = avg_diam < 15.0 and self._peak_diam_um < 20.0 and avg_speed < 20.0
                 has_swim_motion = (
-                    self._active_frames >= 16
-                    and avg_speed >= 9.5
-                    and (self._max_net_disp_um >= 30.0 or self._max_travel_um >= 55.0)
+                    self._active_frames >= 12
+                    and avg_speed >= 7.5
+                    and (self._max_net_disp_um >= 20.0 or self._max_travel_um >= 38.0)
                 )
                 has_amoeba_motion = (
-                    avg_diam >= 45.0
-                    and med_focus >= (eff_med_min * 1.25)
-                    and self._sharp_frames >= 35
-                    and self._active_frames >= 12
-                    and self._max_net_disp_um >= 26.0
+                    avg_diam >= 36.0
+                    and med_focus >= (eff_med_min * 1.15)
+                    and self._sharp_frames >= 25
+                    and self._active_frames >= 8
+                    and self._max_net_disp_um >= 18.0
                 )
                 has_multi_scene = (
                     self._max_sharp_microbes >= 2
-                    and self._multi_frames >= 20
-                    and avg_speed >= 7.5
-                    and (self._max_net_disp_um >= 24.0 or self._interaction_events >= 1)
+                    and self._multi_frames >= 14
+                    and avg_speed >= 6.0
+                    and (self._max_net_disp_um >= 18.0 or self._interaction_events >= 1)
                 )
                 too_static = not (has_swim_motion or has_amoeba_motion or has_multi_scene)
                 if too_short or too_empty or too_blurry or tiny_phantom or too_static:
