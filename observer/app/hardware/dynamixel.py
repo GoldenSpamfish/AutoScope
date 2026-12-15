@@ -1,0 +1,2386 @@
+"""ROBOTIS Dynamixel XL430-W250-T 3-Axis Stage & Focus controller over U2D2 (Protocol 2.0).
+
+Features:
+  - Auto-detection of FTDI U2D2 USB-to-TTL adapter (VID 0x0403), isolated from CP210x relay.
+  - Extended Position Control Mode (Operating Mode 4, +/-256 rev, 4096 ticks/rev).
+  - Persistent multi-turn position memory across server restarts and 12V power cycles
+    (unwraps single-turn 12-bit magnetic encoder against last saved multi-turn tick count).
+  - Manual Set-Zero homing + Soft Min/Max travel limits + per-axis gear ratio & direction.
+  - One-at-a-time Factory ID Setup helper (bus scan, LED blink identify, safe ID assignment).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Optional
+
+from dynamixel_sdk import COMM_SUCCESS, GroupSyncRead, GroupSyncWrite, PacketHandler, PortHandler
+
+from app.hardware.relay import list_serial_ports
+
+# ---------------------------------------------------------------------------
+# XL430-W250-T Protocol 2.0 Control Table (verified against ROBOTIS e-Manual)
+# ---------------------------------------------------------------------------
+PROTOCOL_VERSION = 2.0
+DEFAULT_BAUD = 1000000
+FACTORY_BAUD = 57600
+SUPPORTED_BAUDS = (1000000, 57600, 115200, 9600)
+
+ADDR_MODEL_NUMBER = 0       # 2B, R   (1060 = XL430-W250-T)
+ADDR_ID = 7                 # 1B, RW  (EEPROM, 0..252, default 1)
+ADDR_BAUD_RATE = 8          # 1B, RW  (EEPROM, 1 = 57600, 3 = 1M)
+ADDR_RETURN_DELAY = 9       # 1B, RW  (EEPROM, 2 us/unit, default 250 = 500 us; 0 = instant)
+ADDR_OPERATING_MODE = 11    # 1B, RW  (EEPROM, 4 = Extended Position)
+
+BAUD_CODE_MAP = {
+    9600: 0,
+    57600: 1,
+    115200: 2,
+    1000000: 3,
+}
+
+OBJECTIVE_ORDER = ("4x", "10x", "40x", "100x")
+
+
+def _default_objective_entry(
+    label: str,
+    barrel_mm: float,
+    wd_mm: float,
+    um_per_px: float,
+    deg_per_px: float,
+    parfocal_z: Optional[float] = None,
+) -> dict:
+    return {
+        "label": label,
+        "barrel_length_mm": barrel_mm,
+        "working_distance_mm": wd_mm,
+        "um_per_px": um_per_px,
+        "deg_per_px_matrix": [[deg_per_px, 0.0], [0.0, deg_per_px]],
+        "parfocal_z_deg": parfocal_z,
+        "parcentric_xy_deg": [0.0, 0.0],
+        "z_floor_deg": None,
+        "z_ceiling_deg": None,
+        "focus_history_z_deg": [],
+        "focus_band_deg": None,
+        "xy_bounds_deg": {"x_min": None, "x_max": None, "y_min": None, "y_max": None},
+        "calibrated": False,
+    }
+
+
+DEFAULT_OPTICAL_CALIBRATION = {
+    "active_objective": "10x",
+    "z_up_sign": 1,  # +1: +Z deg moves stage UP toward objective; -1: -Z moves stage UP
+    "z_swap_retract_deg": None,  # Memorized safe Z drop for turret spin (~2.5 mm clear of 2x2 funnel)
+    "swap_drop_delta_deg": 4500.0,  # ~12.5 fine-focus knob turns (~2.5 mm) fallback retract distance
+    "objectives": {
+        "4x": _default_objective_entry("4x", 31.0, 18.0, 1.62, 0.030),
+        "10x": _default_objective_entry("10x", 38.0, 6.0, 0.65, 0.012, parfocal_z=0.0),
+        "40x": _default_objective_entry("40x", 45.5, 0.60, 0.16, 0.003),
+        "100x": _default_objective_entry("100x", 46.5, 0.15, 0.065, 0.0012),
+    },
+}
+ADDR_HOMING_OFFSET = 20     # 4B, RW  (EEPROM, int32)
+ADDR_TORQUE_ENABLE = 64     # 1B, RW  (RAM, 0/1)
+ADDR_LED = 65               # 1B, RW  (RAM, 0/1)
+ADDR_HARDWARE_ERROR = 70    # 1B, R   (RAM, bitmask)
+ADDR_GOAL_PWM = 100         # 2B, RW  (RAM, 0..885; caps max torque in Extended Position Mode!)
+ADDR_PROFILE_ACCEL = 108    # 4B, RW  (RAM, uint32)
+ADDR_PROFILE_VEL = 112      # 4B, RW  (RAM, uint32)
+ADDR_GOAL_POSITION = 116    # 4B, RW  (RAM, int32)
+ADDR_MOVING = 122           # 1B, R   (RAM, 0/1)
+ADDR_PRESENT_LOAD = 126     # 2B, R   (RAM, int16, 0.1%)
+ADDR_PRESENT_VELOCITY = 128 # 4B, R   (RAM, int32)
+ADDR_PRESENT_POSITION = 132 # 4B, R   (RAM, int32)
+ADDR_PRESENT_VOLTAGE = 144  # 2B, R   (RAM, uint16, 0.1 V)
+ADDR_PRESENT_TEMP = 146     # 1B, R   (RAM, uint8, deg C)
+
+MODE_EXTENDED_POSITION = 4
+TICKS_PER_REV = 4096
+EXTENDED_POS_MIN = -1_048_575
+EXTENDED_POS_MAX = 1_048_575
+
+# Drift threshold (ticks) beyond which a power-cycle recovery raises a verification warning (~30 deg)
+POWER_CYCLE_DRIFT_WARN_TICKS = 341
+MAX_CONSECUTIVE_FAILURES = 5
+OFFLINE_REPING_INTERVAL_S = 2.5
+
+# Contiguous RAM telemetry block: Addr 122 (Moving) .. Addr 146 (Present Temperature) = 25 bytes
+TELEMETRY_BLOCK_START = ADDR_MOVING   # 122
+TELEMETRY_BLOCK_LEN = (ADDR_PRESENT_TEMP - ADDR_MOVING) + 1  # 25 bytes
+# Contiguous RAM status block: Addr 64 (Torque Enable) .. Addr 70 (Hardware Error) = 7 bytes
+STATUS_BLOCK_START = ADDR_TORQUE_ENABLE  # 64
+STATUS_BLOCK_LEN = (ADDR_HARDWARE_ERROR - ADDR_TORQUE_ENABLE) + 1  # 7 bytes
+
+MODEL_NAMES = {
+    1060: "XL430-W250-T",
+    1020: "XM430-W350",
+    1030: "XM430-W210",
+    1070: "XC430-W150",
+    1080: "XC430-W240",
+    1160: "2XL430-W250",
+    1190: "XL330-M077",
+    1200: "XL330-M288",
+}
+
+HW_ERROR_FLAGS = (
+    (0x01, "Input Voltage"),
+    (0x04, "Overheating"),
+    (0x08, "Motor Encoder"),
+    (0x10, "Electrical Shock"),
+    (0x20, "Overload"),
+)
+
+AXIS_ORDER = ("X", "Y", "Z")
+DEFAULT_AXIS_SPECS = {
+    "X": {"label": "X Stage", "servo_id": 1, "gear_ratio": 1.0, "profile_velocity": 14, "profile_acceleration": 10},
+    "Y": {"label": "Y Stage", "servo_id": 2, "gear_ratio": 1.0, "profile_velocity": 14, "profile_acceleration": 10},
+    "Z": {"label": "Z Focus", "servo_id": 3, "gear_ratio": 1.5, "profile_velocity": 45, "profile_acceleration": 15},
+}
+
+HOLD_JOG_PRESETS = {
+    "XY": {
+        # Profile Velocity sets exact smooth glide speed (1 unit = 1.374 deg/s); lookahead stays
+        # >= 3 deg so the XL430 always applies clean breakaway torque past rack stiction!
+        "fine": (2.75, 2, 6),      # ~2.7 deg/s (breaks stiction cleanly, smooth 10x framing)
+        "normal": (6.87, 5, 10),   # ~6.9 deg/s (smooth slide scan)
+        "fast": (19.2, 14, 18),    # ~19.2 deg/s (~4s across full X travel)
+    },
+    "Z": {
+        "fine": (20.0, 20, 20),    # ~11 um/s (crisp 10x/40x fine focus)
+        "normal": (110.0, 70, 35), # ~61 um/s
+        "fast": (320.0, 180, 60),  # ~180 um/s
+    },
+}
+
+# XL430 kinematic unit conversions for zero-overshoot braking stop
+XL430_VEL_TICKS_PER_S = (0.229 * TICKS_PER_REV) / 60.0       # 15.633 ticks/s per Present Velocity unit
+XL430_ACCEL_TICKS_PER_S2 = (214.577 * TICKS_PER_REV) / 3600.0  # 244.14 ticks/s^2 per Profile Accel unit
+BRAKE_PROFILE_ACCEL = 200  # 48,828 ticks/s^2 -> crisp <30 ms halt without reversal!
+
+# Crash Guard & Gentle Stall-Seek Defaults (XL430 PWM scale: 0..885)
+# Z fine-focus (~200 um/rev x 1.5:1 gear) has ~180x higher mechanical advantage than XY,
+# so Z gets a much gentler PWM cap and tighter stall-load trip threshold!
+DEFAULT_NORMAL_PWM_CAP = 460      # ~52% max torque for XY rack-and-pinion
+DEFAULT_Z_PWM_CAP = 420           # ~47% max torque so Z Fast jog/sweep isn't speed-starved (Crash Guard still trips at 22%!)
+DEFAULT_CRASH_LOAD_PCT = 38.0     # XY crash guard stall load trip
+DEFAULT_Z_CRASH_LOAD_PCT = 22.0   # Z crash guard stall load trip (ultra-sensitive)
+SEEK_PWM_CAP = {"XY": 280, "Z": 160}
+SEEK_STALL_LOAD_PCT = {"XY": 26.0, "Z": 18.0}
+SEEK_PROFILE_VEL = 16             # ~3.7 RPM slow gentle creep
+SEEK_RATE_DEG_S = {"XY": 18.0, "Z": 80.0}
+CRASH_BACKOFF_DEG = {"XY": 3.0, "Z": 12.0}
+
+DEFAULT_MEMORY_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "stage_memory.json"
+
+
+# ---------------------------------------------------------------------------
+# Exceptions & pure math helpers
+# ---------------------------------------------------------------------------
+class StageConnectionError(RuntimeError):
+    """Raised when the U2D2 bus cannot be opened or a servo cannot be reached."""
+
+
+class StageLimitError(ValueError):
+    """Raised when a commanded position violates soft or hardware travel limits."""
+
+
+class StageConfigError(ValueError):
+    """Raised on invalid axis/servo configuration or ID assignment conflict."""
+
+
+def to_signed32(val: int) -> int:
+    val &= 0xFFFFFFFF
+    return val - 0x100000000 if val >= 0x80000000 else val
+
+
+def to_unsigned32(val: int) -> int:
+    return int(val) & 0xFFFFFFFF
+
+
+def to_signed16(val: int) -> int:
+    val &= 0xFFFF
+    return val - 0x10000 if val >= 0x8000 else val
+
+
+def decode_hw_errors(mask: int) -> list[str]:
+    return [name for bit, name in HW_ERROR_FLAGS if mask & bit]
+
+
+def unwrap_multiturn_offset(raw_now: int, last_unwrapped_raw: int) -> tuple[int, int]:
+    """Compute integer-revolution offset (k * 4096) reconciling raw_now to last_unwrapped_raw.
+
+    Returns (session_raw_offset, residual_ticks) where:
+      recovered_unwrapped = raw_now + session_raw_offset
+      residual_ticks = recovered_unwrapped - last_unwrapped_raw  (in [-2048, +2048])
+    """
+    k = round((last_unwrapped_raw - raw_now) / float(TICKS_PER_REV))
+    offset = int(k) * TICKS_PER_REV
+    residual = (raw_now + offset) - last_unwrapped_raw
+    return offset, int(residual)
+
+
+# ---------------------------------------------------------------------------
+# Data models
+# ---------------------------------------------------------------------------
+@dataclass
+class StageEvent:
+    timestamp: str
+    level: str  # "info" | "ok" | "warn" | "error"
+    message: str
+
+    def to_dict(self) -> dict:
+        return {
+            "timestamp": self.timestamp,
+            "level": self.level,
+            "message": self.message,
+        }
+
+
+@dataclass
+class AxisState:
+    name: str
+    label: str
+    servo_id: int
+    gear_ratio: float = 1.0
+    invert: bool = False
+    profile_velocity: int = 60
+    profile_acceleration: int = 20
+    backlash_ticks: int = 0
+
+    # Persistent calibration & multi-turn memory
+    homed: bool = False
+    zero_raw: int = 0
+    min_pos_ticks: Optional[int] = None
+    max_pos_ticks: Optional[int] = None
+    last_unwrapped_raw: Optional[int] = None
+
+    # Session runtime state
+    online: bool = False
+    model_number: Optional[int] = None
+    model_name: Optional[str] = None
+    operating_mode: Optional[int] = None
+    session_raw_offset: int = 0
+    last_move_dir: int = 0
+    recovery_status: str = "unhomed"  # "homed" | "restored" | "drift_warning" | "unhomed"
+    recovery_residual_deg: float = 0.0
+
+    raw_position: int = 0
+    goal_logical_ticks: Optional[int] = None
+    torque_enabled: bool = False
+    moving: bool = False
+    present_velocity: int = 0
+    load_pct: float = 0.0
+    voltage_v: float = 0.0
+    temp_c: int = 0
+    hw_error: int = 0
+    comm_failures: int = 0
+    stall_ticks: int = 0
+    crash_guard_tripped: bool = False
+    last_saved_raw: Optional[int] = None
+    last_error: Optional[str] = None
+
+    @property
+    def ticks_per_deg(self) -> float:
+        return (TICKS_PER_REV * max(0.05, float(self.gear_ratio))) / 360.0
+
+    @property
+    def dir_sign(self) -> int:
+        return -1 if self.invert else 1
+
+    @property
+    def unwrapped_raw(self) -> int:
+        return self.raw_position + self.session_raw_offset
+
+    @property
+    def logical_ticks(self) -> int:
+        return self.dir_sign * (self.unwrapped_raw - self.zero_raw)
+
+    @property
+    def position_deg(self) -> float:
+        return self.logical_ticks / self.ticks_per_deg
+
+    def deg_to_logical_ticks(self, deg: float) -> int:
+        return int(round(float(deg) * self.ticks_per_deg))
+
+    def logical_ticks_to_deg(self, ticks: Optional[int]) -> Optional[float]:
+        if ticks is None:
+            return None
+        return round(ticks / self.ticks_per_deg, 2)
+
+    def logical_to_raw_goal(self, target_logical_ticks: int) -> int:
+        target_unwrapped = self.zero_raw + self.dir_sign * int(target_logical_ticks)
+        return int(target_unwrapped - self.session_raw_offset)
+
+    def to_memory_dict(self) -> dict:
+        return {
+            "servo_id": self.servo_id,
+            "gear_ratio": self.gear_ratio,
+            "invert": self.invert,
+            "profile_velocity": self.profile_velocity,
+            "profile_acceleration": self.profile_acceleration,
+            "backlash_ticks": self.backlash_ticks,
+            "homed": self.homed,
+            "zero_raw": self.zero_raw,
+            "min_pos_ticks": self.min_pos_ticks,
+            "max_pos_ticks": self.max_pos_ticks,
+            "last_unwrapped_raw": self.last_unwrapped_raw,
+        }
+
+    def to_status_dict(self) -> dict:
+        pos_deg = round(self.position_deg, 2) if self.online else (
+            round(self.dir_sign * ((self.last_unwrapped_raw or 0) - self.zero_raw) / self.ticks_per_deg, 2)
+            if self.last_unwrapped_raw is not None
+            else None
+        )
+        return {
+            "name": self.name,
+            "label": self.label,
+            "servo_id": self.servo_id,
+            "online": self.online,
+            "model_name": self.model_name or "XL430-W250-T",
+            "operating_mode": self.operating_mode,
+            "gear_ratio": self.gear_ratio,
+            "invert": self.invert,
+            "profile_velocity": self.profile_velocity,
+            "profile_acceleration": self.profile_acceleration,
+            "backlash_ticks": self.backlash_ticks,
+            "homed": self.homed,
+            "recovery_status": self.recovery_status,
+            "recovery_residual_deg": round(self.recovery_residual_deg, 2),
+            "position_deg": pos_deg,
+            "position_ticks": self.logical_ticks if self.online else None,
+            "raw_ticks": self.raw_position if self.online else None,
+            "goal_deg": self.logical_ticks_to_deg(self.goal_logical_ticks),
+            "min_deg": self.logical_ticks_to_deg(self.min_pos_ticks),
+            "max_deg": self.logical_ticks_to_deg(self.max_pos_ticks),
+            "torque_enabled": self.torque_enabled,
+            "moving": self.moving,
+            "present_velocity": self.present_velocity,
+            "load_pct": round(self.load_pct, 1),
+            "crash_guard_tripped": self.crash_guard_tripped,
+            "voltage_v": round(self.voltage_v, 1),
+            "temp_c": self.temp_c,
+            "hw_error": self.hw_error,
+            "hw_errors": decode_hw_errors(self.hw_error),
+            "last_error": self.last_error,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Controller
+# ---------------------------------------------------------------------------
+class DynamixelStageController:
+    """Thread-safe U2D2 / XL430-W250-T 3-axis stage controller with persistent memory."""
+
+    def __init__(
+        self,
+        memory_path: Optional[Path] = None,
+        default_baud: int = DEFAULT_BAUD,
+        port_handler_cls=PortHandler,
+        packet_handler_cls=PacketHandler,
+    ) -> None:
+        self.memory_path = Path(memory_path) if memory_path else DEFAULT_MEMORY_PATH
+        self._port_handler_cls = port_handler_cls
+        self._packet_handler_cls = packet_handler_cls
+
+        self._lock = threading.RLock()
+        self._port_handler: Optional[PortHandler] = None
+        self._packet_handler: Optional[PacketHandler] = None
+        self._port: Optional[str] = None
+        self._baudrate: int = default_baud
+        self._connected: bool = False
+        self._last_error: Optional[str] = None
+        self._last_scan: list[dict] = []
+
+        self._axes: dict[str, AxisState] = {
+            name: AxisState(name=name, **spec) for name, spec in DEFAULT_AXIS_SPECS.items()
+        }
+        self._calibration: dict = json.loads(json.dumps(DEFAULT_OPTICAL_CALIBRATION))
+        self._sync_read: Optional[GroupSyncRead] = None
+        self._sync_write_goal: Optional[GroupSyncWrite] = None
+        self._use_group_sync: bool = (port_handler_cls is PortHandler and packet_handler_cls is PacketHandler)
+
+        self._events: deque[StageEvent] = deque(maxlen=50)
+        self._subscribers: set[Callable[[], None]] = set()
+
+        self._stop_poll = threading.Event()
+        self._poll_thread: Optional[threading.Thread] = None
+        self._last_disk_save_mono: float = 0.0
+        self._dirty_memory: bool = False
+        self._hold_jogs: dict[str, dict] = {}
+        self._crash_guard_enabled: bool = True
+        self._crash_load_pct: float = DEFAULT_CRASH_LOAD_PCT
+        self._z_crash_load_pct: float = DEFAULT_Z_CRASH_LOAD_PCT
+        self._normal_pwm_cap: int = DEFAULT_NORMAL_PWM_CAP
+        self._z_pwm_cap: int = DEFAULT_Z_PWM_CAP
+        self._seeking_axis: Optional[str] = None
+        self._cancel_seek = threading.Event()
+
+        self._load_memory()
+
+    # ------------------------------------------------------------------
+    # Subscriptions & logging
+    # ------------------------------------------------------------------
+    def subscribe(self, callback: Callable[[], None]) -> None:
+        with self._lock:
+            self._subscribers.add(callback)
+
+    def unsubscribe(self, callback: Callable[[], None]) -> None:
+        with self._lock:
+            self._subscribers.discard(callback)
+
+    def _notify(self) -> None:
+        with self._lock:
+            subs = list(self._subscribers)
+        for cb in subs:
+            try:
+                cb()
+            except Exception:
+                pass
+
+    def _log(self, level: str, message: str) -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        with self._lock:
+            self._events.appendleft(StageEvent(timestamp=ts, level=level, message=message))
+
+    # ------------------------------------------------------------------
+    # Persistent JSON memory (atomic writes)
+    # ------------------------------------------------------------------
+    def _load_memory(self) -> None:
+        if not self.memory_path.exists():
+            return
+        try:
+            data = json.loads(self.memory_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            self._log("warn", f"Could not read stage memory file: {exc}")
+            return
+
+        saved_baud = data.get("baudrate")
+        if isinstance(saved_baud, int) and saved_baud in SUPPORTED_BAUDS:
+            self._baudrate = saved_baud
+
+        saved_axes = data.get("axes", {})
+        for name, ax in self._axes.items():
+            cfg = saved_axes.get(name)
+            if not isinstance(cfg, dict):
+                continue
+            if isinstance(cfg.get("servo_id"), int) and 0 <= cfg["servo_id"] <= 252:
+                ax.servo_id = cfg["servo_id"]
+            if isinstance(cfg.get("gear_ratio"), (int, float)) and cfg["gear_ratio"] > 0:
+                ax.gear_ratio = float(cfg["gear_ratio"])
+            if isinstance(cfg.get("invert"), bool):
+                ax.invert = cfg["invert"]
+            if isinstance(cfg.get("profile_velocity"), int) and cfg["profile_velocity"] > 0:
+                ax.profile_velocity = cfg["profile_velocity"]
+            if isinstance(cfg.get("profile_acceleration"), int) and cfg["profile_acceleration"] >= 0:
+                ax.profile_acceleration = cfg["profile_acceleration"]
+            if isinstance(cfg.get("backlash_ticks"), int) and 0 <= cfg["backlash_ticks"] <= 4096:
+                ax.backlash_ticks = cfg["backlash_ticks"]
+            if isinstance(cfg.get("homed"), bool):
+                ax.homed = cfg["homed"]
+            if isinstance(cfg.get("zero_raw"), int):
+                ax.zero_raw = cfg["zero_raw"]
+            if isinstance(cfg.get("min_pos_ticks"), int):
+                ax.min_pos_ticks = cfg["min_pos_ticks"]
+            if isinstance(cfg.get("max_pos_ticks"), int):
+                ax.max_pos_ticks = cfg["max_pos_ticks"]
+            if isinstance(cfg.get("last_unwrapped_raw"), int):
+                ax.last_unwrapped_raw = cfg["last_unwrapped_raw"]
+                ax.last_saved_raw = ax.last_unwrapped_raw
+
+        saved_cal = data.get("calibration")
+        if isinstance(saved_cal, dict):
+            active = saved_cal.get("active_objective")
+            if active in self._calibration["objectives"]:
+                self._calibration["active_objective"] = active
+            if saved_cal.get("z_up_sign") in (-1, 1):
+                self._calibration["z_up_sign"] = int(saved_cal["z_up_sign"])
+            if isinstance(saved_cal.get("z_swap_retract_deg"), (int, float)):
+                self._calibration["z_swap_retract_deg"] = float(saved_cal["z_swap_retract_deg"])
+            if isinstance(saved_cal.get("swap_drop_delta_deg"), (int, float)) and saved_cal["swap_drop_delta_deg"] > 0:
+                self._calibration["swap_drop_delta_deg"] = float(saved_cal["swap_drop_delta_deg"])
+            objs = saved_cal.get("objectives")
+            if isinstance(objs, dict):
+                for obj_key, obj_val in objs.items():
+                    if obj_key in self._calibration["objectives"] and isinstance(obj_val, dict):
+                        dst = self._calibration["objectives"][obj_key]
+                        for k, v in obj_val.items():
+                            if k == "xy_bounds_deg" and isinstance(v, dict):
+                                dst["xy_bounds_deg"].update(v)
+                            else:
+                                dst[k] = v
+
+    def _save_memory_locked(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and (not self._dirty_memory or (now - self._last_disk_save_mono) < 1.0):
+            return
+        try:
+            self.memory_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "version": 2,
+                "updated_at": datetime.now().isoformat(timespec="seconds"),
+                "baudrate": self._baudrate,
+                "axes": {name: ax.to_memory_dict() for name, ax in self._axes.items()},
+                "calibration": self._calibration,
+            }
+            tmp_path = self.memory_path.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            os.replace(tmp_path, self.memory_path)
+            self._last_disk_save_mono = now
+            self._dirty_memory = False
+            for ax in self._axes.values():
+                if ax.online:
+                    ax.last_saved_raw = ax.unwrapped_raw
+        except Exception as exc:
+            self._log("error", f"Failed to persist stage memory: {exc}")
+
+    # ------------------------------------------------------------------
+    # Low-level Dynamixel Protocol 2.0 I/O helpers (call with lock held)
+    # ------------------------------------------------------------------
+    def _require_connected_locked(self) -> tuple[PortHandler, PacketHandler]:
+        if not self._connected or self._port_handler is None or self._packet_handler is None:
+            raise StageConnectionError("U2D2 stage controller is not connected.")
+        return self._port_handler, self._packet_handler
+
+    def _get_axis_locked(self, axis_name: str) -> AxisState:
+        key = (axis_name or "").strip().upper()
+        if key not in self._axes:
+            raise StageConfigError(f"Unknown axis {axis_name!r}. Expected one of {AXIS_ORDER}.")
+        return self._axes[key]
+
+    def _ping_locked(self, servo_id: int) -> Optional[int]:
+        ph, pkt = self._require_connected_locked()
+        model, comm, _err = pkt.ping(ph, int(servo_id))
+        if comm == COMM_SUCCESS:
+            return int(model)
+        return None
+
+    def _read1_locked(self, servo_id: int, addr: int) -> int:
+        ph, pkt = self._require_connected_locked()
+        val, comm, err = pkt.read1ByteTxRx(ph, int(servo_id), addr)
+        if comm != COMM_SUCCESS:
+            raise StageConnectionError(f"ID {servo_id} read1@{addr}: {pkt.getTxRxResult(comm)}")
+        if err != 0 and addr != ADDR_HARDWARE_ERROR:
+            # Non-fatal hardware error flag may accompany valid data; still return val
+            pass
+        return int(val)
+
+    def _read2_locked(self, servo_id: int, addr: int) -> int:
+        ph, pkt = self._require_connected_locked()
+        val, comm, _err = pkt.read2ByteTxRx(ph, int(servo_id), addr)
+        if comm != COMM_SUCCESS:
+            raise StageConnectionError(f"ID {servo_id} read2@{addr}: {pkt.getTxRxResult(comm)}")
+        return int(val)
+
+    def _read4_locked(self, servo_id: int, addr: int) -> int:
+        ph, pkt = self._require_connected_locked()
+        val, comm, _err = pkt.read4ByteTxRx(ph, int(servo_id), addr)
+        if comm != COMM_SUCCESS:
+            raise StageConnectionError(f"ID {servo_id} read4@{addr}: {pkt.getTxRxResult(comm)}")
+        return int(val)
+
+    def _read_block_locked(self, servo_id: int, addr: int, length: int, retries: int = 1) -> tuple[list[int], int]:
+        """Read a contiguous block of registers with automatic single retry on transient glitches."""
+        ph, pkt = self._require_connected_locked()
+        last_comm = COMM_SUCCESS
+        for attempt in range(retries + 1):
+            data, comm, err = pkt.readTxRx(ph, int(servo_id), addr, length)
+            if comm == COMM_SUCCESS and len(data) == length:
+                return data, int(err)
+            last_comm = comm
+            if attempt < retries:
+                try:
+                    ph.clearPort()
+                except Exception:
+                    pass
+                time.sleep(0.015)
+        raise StageConnectionError(
+            f"ID {servo_id} read[{addr}..{addr + length - 1}]: {pkt.getTxRxResult(last_comm)}"
+        )
+
+    def _write1_locked(self, servo_id: int, addr: int, val: int) -> None:
+        ph, pkt = self._require_connected_locked()
+        comm, _err = pkt.write1ByteTxRx(ph, int(servo_id), addr, int(val) & 0xFF)
+        if comm != COMM_SUCCESS:
+            try:
+                ph.clearPort()
+            except Exception:
+                pass
+            time.sleep(0.015)
+            comm, _err = pkt.write1ByteTxRx(ph, int(servo_id), addr, int(val) & 0xFF)
+        if comm != COMM_SUCCESS:
+            raise StageConnectionError(f"ID {servo_id} write1@{addr}: {pkt.getTxRxResult(comm)}")
+
+    def _write2_locked(self, servo_id: int, addr: int, val: int) -> None:
+        ph, pkt = self._require_connected_locked()
+        u16 = int(val) & 0xFFFF
+        comm, _err = pkt.write2ByteTxRx(ph, int(servo_id), addr, u16)
+        if comm != COMM_SUCCESS:
+            try:
+                ph.clearPort()
+            except Exception:
+                pass
+            time.sleep(0.015)
+            comm, _err = pkt.write2ByteTxRx(ph, int(servo_id), addr, u16)
+        if comm != COMM_SUCCESS:
+            raise StageConnectionError(f"ID {servo_id} write2@{addr}: {pkt.getTxRxResult(comm)}")
+
+    def _write4_locked(self, servo_id: int, addr: int, val: int) -> None:
+        ph, pkt = self._require_connected_locked()
+        u32 = to_unsigned32(val)
+        comm, _err = pkt.write4ByteTxRx(ph, int(servo_id), addr, u32)
+        if comm != COMM_SUCCESS:
+            try:
+                ph.clearPort()
+            except Exception:
+                pass
+            time.sleep(0.015)
+            comm, _err = pkt.write4ByteTxRx(ph, int(servo_id), addr, u32)
+        if comm != COMM_SUCCESS:
+            raise StageConnectionError(f"ID {servo_id} write4@{addr}: {pkt.getTxRxResult(comm)}")
+
+    # ------------------------------------------------------------------
+    # Port auto-detection & connection lifecycle
+    # ------------------------------------------------------------------
+    def auto_detect_port(self, exclude_port: Optional[str] = None) -> Optional[str]:
+        ports = list_serial_ports()
+        for p in ports:
+            if exclude_port and p["device"].upper() == exclude_port.upper():
+                continue
+            if p.get("is_ftdi"):
+                return p["device"]
+        return None
+
+    def connect(
+        self,
+        port: Optional[str] = None,
+        baudrate: Optional[int] = None,
+        exclude_port: Optional[str] = None,
+    ) -> dict:
+        with self._lock:
+            target = port or self.auto_detect_port(exclude_port=exclude_port)
+            if not target:
+                self._last_error = "No FTDI U2D2 adapter detected."
+                self._log("warn", self._last_error)
+                self._notify()
+                raise StageConnectionError(self._last_error)
+
+            self._disconnect_locked(log_event=False)
+
+            # Default to 1 Mbps; if caller didn't pin a lower baud, auto-discover & upgrade any 57600 factory servos
+            chosen_baud = int(baudrate) if baudrate else DEFAULT_BAUD
+            ph = self._port_handler_cls(target)
+            if not ph.openPort():
+                self._last_error = f"Could not open U2D2 port {target}."
+                self._log("error", self._last_error)
+                self._notify()
+                raise StageConnectionError(self._last_error)
+
+            if not ph.setBaudRate(chosen_baud):
+                ph.closePort()
+                self._last_error = f"Could not set baud {chosen_baud} on {target}."
+                self._log("error", self._last_error)
+                self._notify()
+                raise StageConnectionError(self._last_error)
+
+            self._port_handler = ph
+            self._packet_handler = self._packet_handler_cls(PROTOCOL_VERSION)
+            if self._use_group_sync:
+                self._sync_read = GroupSyncRead(ph, self._packet_handler, TELEMETRY_BLOCK_START, TELEMETRY_BLOCK_LEN)
+                self._sync_write_goal = GroupSyncWrite(ph, self._packet_handler, ADDR_GOAL_POSITION, 4)
+            else:
+                self._sync_read = None
+                self._sync_write_goal = None
+            self._port = target
+            self._baudrate = chosen_baud
+            self._connected = True
+            self._last_error = None
+
+            online_axes = self._sync_all_axes_on_connect_locked()
+
+            # Auto-upgrade any remaining factory-57600 servos straight to 1 Mbps + Return Delay 0
+            if baudrate is None and chosen_baud == DEFAULT_BAUD and len(online_axes) < len(AXIS_ORDER):
+                upgraded = self._auto_upgrade_factory_servos_locked()
+                if upgraded:
+                    online_axes = self._sync_all_axes_on_connect_locked()
+
+            self._save_memory_locked(force=True)
+
+            if online_axes:
+                self._log(
+                    "ok",
+                    f"U2D2 connected on {target} ({chosen_baud} baud) — online: {', '.join(online_axes)}",
+                )
+            else:
+                self._log(
+                    "warn",
+                    f"U2D2 opened on {target} ({chosen_baud} baud) — 0 mapped servos responded (check 12V power or use ID Setup)",
+                )
+
+            self._start_poller_locked()
+
+        self._notify()
+        return self.get_status()
+
+    def _auto_upgrade_factory_servos_locked(self) -> list[int]:
+        """Probe factory 57600 baud for any offline mapped servos and upgrade them to 1 Mbps + Return Delay 0."""
+        ph, _pkt = self._require_connected_locked()
+        missing_ids = [self._axes[n].servo_id for n in AXIS_ORDER if not self._axes[n].online]
+        if not missing_ids:
+            return []
+
+        if not ph.setBaudRate(FACTORY_BAUD):
+            return []
+        self._baudrate = FACTORY_BAUD
+        upgraded: list[int] = []
+        try:
+            for sid in missing_ids:
+                if self._ping_locked(sid) is None:
+                    continue
+                try:
+                    self._write1_locked(sid, ADDR_TORQUE_ENABLE, 0)
+                    self._write1_locked(sid, ADDR_RETURN_DELAY, 0)
+                    self._write1_locked(sid, ADDR_OPERATING_MODE, MODE_EXTENDED_POSITION)
+                    self._write1_locked(sid, ADDR_BAUD_RATE, BAUD_CODE_MAP[DEFAULT_BAUD])
+                    upgraded.append(sid)
+                except Exception as exc:
+                    self._log("warn", f"Could not auto-upgrade ID {sid} from 57600 -> 1M: {exc}")
+            if upgraded:
+                time.sleep(0.15)
+                self._log(
+                    "ok",
+                    f"Auto-upgraded factory 57600 servos {upgraded} → 1,000,000 baud (Return Delay=0)",
+                )
+        finally:
+            ph.setBaudRate(DEFAULT_BAUD)
+            self._baudrate = DEFAULT_BAUD
+        return upgraded
+
+    def _sync_single_axis_locked(self, ax: AxisState) -> bool:
+        model = self._ping_locked(ax.servo_id)
+        if model is None:
+            ax.online = False
+            ax.moving = False
+            ax.torque_enabled = False
+            return False
+
+        ax.online = True
+        ax.comm_failures = 0
+        ax.model_number = model
+        ax.model_name = MODEL_NAMES.get(model, f"DXL-{model}")
+        ax.last_error = None
+
+        # Ensure Extended Position Control Mode (4) for multi-turn microscope knobs
+        op_mode = self._read1_locked(ax.servo_id, ADDR_OPERATING_MODE)
+        if op_mode != MODE_EXTENDED_POSITION:
+            self._write1_locked(ax.servo_id, ADDR_TORQUE_ENABLE, 0)
+            self._write1_locked(ax.servo_id, ADDR_OPERATING_MODE, MODE_EXTENDED_POSITION)
+            op_mode = MODE_EXTENDED_POSITION
+            self._log("info", f"{ax.name} (ID {ax.servo_id}): switched to Extended Position Mode (4)")
+        ax.operating_mode = op_mode
+
+        # Apply smooth safe motion profile & axis-appropriate torque/PWM cap (Z much gentler than XY!)
+        self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, ax.profile_acceleration))
+        self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, ax.profile_velocity))
+        try:
+            pwm_cap = self._z_pwm_cap if ax.name == "Z" else self._normal_pwm_cap
+            self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, pwm_cap)
+        except Exception:
+            pass
+
+        # Read live encoder & telemetry WITHOUT overwriting saved last_unwrapped_raw yet
+        self._read_axis_telemetry_locked(ax, update_memory=False, read_status_block=True)
+        self._reconcile_multiturn_locked(ax)
+        return True
+
+    def _sync_all_axes_on_connect_locked(self) -> list[str]:
+        online_axes: list[str] = []
+        for name in AXIS_ORDER:
+            ax = self._axes[name]
+            try:
+                if self._sync_single_axis_locked(ax):
+                    online_axes.append(f"{ax.name}:ID{ax.servo_id}")
+            except Exception as exc:
+                ax.online = False
+                ax.last_error = str(exc)
+        return online_axes
+
+    def _reconcile_multiturn_locked(self, ax: AxisState) -> None:
+        raw_now = ax.raw_position
+        if ax.homed and ax.last_unwrapped_raw is not None:
+            offset, residual = unwrap_multiturn_offset(raw_now, ax.last_unwrapped_raw)
+            ax.session_raw_offset = offset
+            ax.recovery_residual_deg = residual / ax.ticks_per_deg
+            if offset == 0 and abs(residual) <= 40:
+                ax.recovery_status = "homed"
+            elif abs(residual) <= POWER_CYCLE_DRIFT_WARN_TICKS:
+                ax.recovery_status = "restored"
+                self._log(
+                    "ok",
+                    f"{ax.name} multi-turn memory restored ({ax.position_deg:+.1f}°, Δ{ax.recovery_residual_deg:+.1f}°)",
+                )
+            else:
+                ax.recovery_status = "drift_warning"
+                self._log(
+                    "warn",
+                    f"{ax.name} moved {ax.recovery_residual_deg:+.1f}° while off — verify zero before moving",
+                )
+        else:
+            ax.session_raw_offset = 0
+            ax.recovery_residual_deg = 0.0
+            has_limits = ax.min_pos_ticks is not None or ax.max_pos_ticks is not None
+            if not ax.homed and not has_limits:
+                ax.zero_raw = raw_now
+                ax.recovery_status = "unhomed"
+            else:
+                if has_limits and not ax.homed:
+                    ax.homed = True
+                ax.recovery_status = "homed"
+
+        ax.last_unwrapped_raw = ax.unwrapped_raw
+        self._dirty_memory = True
+
+    def _apply_telemetry_bytes_locked(self, ax: AxisState, buf: list[int], update_memory: bool = True) -> None:
+        ax.moving = bool(buf[0])
+        raw_load = buf[4] | (buf[5] << 8)
+        raw_vel = buf[6] | (buf[7] << 8) | (buf[8] << 16) | (buf[9] << 24)
+        raw_pos = buf[10] | (buf[11] << 8) | (buf[12] << 16) | (buf[13] << 24)
+        raw_volt = buf[22] | (buf[23] << 8)
+        raw_temp = buf[24]
+
+        ax.load_pct = to_signed16(raw_load) * 0.1
+        ax.present_velocity = to_signed32(raw_vel)
+        ax.raw_position = to_signed32(raw_pos)
+        ax.voltage_v = raw_volt * 0.1
+        ax.temp_c = raw_temp
+        ax.comm_failures = 0
+        ax.last_error = None
+
+        if update_memory:
+            unwrapped = ax.unwrapped_raw
+            ax.last_unwrapped_raw = unwrapped
+            if ax.last_saved_raw is None or abs(unwrapped - ax.last_saved_raw) >= 4:
+                self._dirty_memory = True
+
+    def _sync_read_online_axes_locked(self) -> set[str]:
+        """Attempt a single GroupSyncRead across all online axes; returns names updated."""
+        updated: set[str] = set()
+        if not self._use_group_sync or self._sync_read is None:
+            return updated
+        online_axes = [self._axes[n] for n in AXIS_ORDER if self._axes[n].online]
+        if len(online_axes) < 2:
+            return updated
+        sr = self._sync_read
+        sr.clearParam()
+        for ax in online_axes:
+            sr.addParam(ax.servo_id)
+        comm = sr.txRxPacket()
+        if comm != COMM_SUCCESS:
+            return updated
+        for ax in online_axes:
+            if sr.isAvailable(ax.servo_id, TELEMETRY_BLOCK_START, TELEMETRY_BLOCK_LEN):
+                buf = sr.data_dict.get(ax.servo_id)
+                if buf is not None and len(buf) >= TELEMETRY_BLOCK_LEN:
+                    self._apply_telemetry_bytes_locked(ax, buf[:TELEMETRY_BLOCK_LEN], update_memory=True)
+                    updated.add(ax.name)
+        return updated
+
+    def _read_axis_telemetry_locked(
+        self,
+        ax: AxisState,
+        update_memory: bool = True,
+        read_status_block: bool = False,
+    ) -> None:
+        # 1 contiguous 25-byte read covers Moving (122), Load (126), Position (132), Voltage (144), Temp (146)
+        buf, pkt_err = self._read_block_locked(ax.servo_id, TELEMETRY_BLOCK_START, TELEMETRY_BLOCK_LEN)
+        self._apply_telemetry_bytes_locked(ax, buf, update_memory=update_memory)
+
+        # Protocol 2.0 sets bit 7 (0x80 Alert) in every status packet if Hardware Error != 0
+        alert_bit = bool(pkt_err & 0x80)
+        if read_status_block or alert_bit or ax.hw_error != 0:
+            sbuf, _serr = self._read_block_locked(ax.servo_id, STATUS_BLOCK_START, STATUS_BLOCK_LEN)
+            ax.torque_enabled = bool(sbuf[0])
+            ax.hw_error = int(sbuf[6])
+
+    def _disconnect_locked(self, log_event: bool = True) -> None:
+        self._stop_poll.set()
+        worker = self._poll_thread
+        self._poll_thread = None
+        if worker is not None and worker is not threading.current_thread():
+            self._lock.release()
+            try:
+                worker.join(timeout=1.5)
+            finally:
+                self._lock.acquire()
+
+        if self._connected:
+            # Capture final live encoder positions before persisting multi-turn memory
+            for ax in self._axes.values():
+                if ax.online:
+                    try:
+                        self._read_axis_telemetry_locked(ax)
+                    except Exception:
+                        pass
+            self._save_memory_locked(force=True)
+
+        port = self._port
+        if self._port_handler is not None:
+            try:
+                self._port_handler.closePort()
+            except Exception:
+                pass
+            self._port_handler = None
+        self._packet_handler = None
+        self._sync_read = None
+        self._sync_write_goal = None
+        self._hold_jogs.clear()
+        self._connected = False
+        for ax in self._axes.values():
+            ax.online = False
+            ax.moving = False
+            ax.torque_enabled = False
+        if log_event and port:
+            self._log("info", f"Disconnected U2D2 ({port})")
+
+    def disconnect(self) -> dict:
+        with self._lock:
+            self._disconnect_locked(log_event=True)
+        self._notify()
+        return self.get_status()
+
+    def shutdown(self) -> None:
+        try:
+            with self._lock:
+                self._save_memory_locked(force=True)
+                self._disconnect_locked(log_event=False)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # Background telemetry poller
+    # ------------------------------------------------------------------
+    def _start_poller_locked(self) -> None:
+        self._stop_poll.clear()
+        if self._poll_thread is not None and self._poll_thread.is_alive():
+            return
+        t = threading.Thread(target=self._poll_loop, name="dxl-stage-poller", daemon=True)
+        self._poll_thread = t
+        t.start()
+
+    def _poll_loop(self) -> None:
+        poll_tick = 0
+        last_reping_mono = time.monotonic()
+
+        while not self._stop_poll.is_set():
+            any_moving = False
+            changed = False
+            poll_tick += 1
+            read_status = (poll_tick % 8) == 0
+            now = time.monotonic()
+            try_reping = (now - last_reping_mono) >= OFFLINE_REPING_INTERVAL_S
+            if try_reping:
+                last_reping_mono = now
+
+            with self._lock:
+                if not self._connected:
+                    break
+                prev_snap = {
+                    n: (self._axes[n].raw_position, self._axes[n].moving, self._axes[n].torque_enabled, self._axes[n].hw_error)
+                    for n in AXIS_ORDER
+                }
+                sync_updated = set() if read_status else self._sync_read_online_axes_locked()
+                for name in AXIS_ORDER:
+                    ax = self._axes[name]
+                    if not ax.online:
+                        if try_reping:
+                            try:
+                                if self._sync_single_axis_locked(ax):
+                                    changed = True
+                                    self._log("ok", f"{ax.name} (ID {ax.servo_id}) reconnected")
+                            except Exception:
+                                pass
+                        continue
+                    prev_pos, prev_mov, prev_trq, prev_err = prev_snap[name]
+                    try:
+                        if name not in sync_updated:
+                            self._read_axis_telemetry_locked(ax, read_status_block=read_status)
+                        if ax.moving:
+                            any_moving = True
+                        if (
+                            ax.raw_position != prev_pos
+                            or ax.moving != prev_mov
+                            or ax.torque_enabled != prev_trq
+                            or ax.hw_error != prev_err
+                        ):
+                            changed = True
+                        if prev_mov and not ax.moving:
+                            self._save_memory_locked(force=True)
+                    except StageConnectionError as exc:
+                        ax.comm_failures += 1
+                        if ax.comm_failures >= MAX_CONSECUTIVE_FAILURES:
+                            ax.online = False
+                            ax.moving = False
+                            ax.last_error = str(exc)
+                            changed = True
+                            self._log("error", f"{ax.name} (ID {ax.servo_id}) lost communication")
+
+                if self._dirty_memory:
+                    self._save_memory_locked(force=False)
+
+                # Drive any active hold-to-jog axes at 25 Hz (auto-halts on 0.45s deadman expiry)
+                hold_active = self._step_hold_jogs_locked(time.monotonic())
+                if hold_active:
+                    any_moving = True
+
+                # Real-time Crash Guard: monitor load + stalled velocity on moving/held axes
+                if self._crash_guard_enabled and self._seeking_axis is None:
+                    if self._check_crash_guard_locked():
+                        changed = True
+
+            if changed:
+                self._notify()
+            self._stop_poll.wait(0.04 if hold_active else (0.08 if any_moving else 0.25))
+
+    # ------------------------------------------------------------------
+    # Motion, Torque & Emergency Stop
+    # ------------------------------------------------------------------
+    def _require_axis_online_locked(self, axis_name: str) -> AxisState:
+        self._require_connected_locked()
+        ax = self._get_axis_locked(axis_name)
+        if not ax.online:
+            raise StageConnectionError(f"Axis {ax.name} (ID {ax.servo_id}) is offline.")
+        if ax.hw_error != 0:
+            errs = ", ".join(decode_hw_errors(ax.hw_error)) or hex(ax.hw_error)
+            raise StageConnectionError(f"Axis {ax.name} hardware error ({errs}) — click Reboot to clear.")
+        return ax
+
+    def set_torque(self, axis_name: Optional[str], enable: bool) -> dict:
+        with self._lock:
+            self._require_connected_locked()
+            targets = [self._require_axis_online_locked(axis_name)] if axis_name else [
+                ax for ax in self._axes.values() if ax.online
+            ]
+            if not targets:
+                raise StageConnectionError("No online servos available.")
+            for ax in targets:
+                if enable:
+                    # Sync Goal = Present first to guarantee zero jump on torque enable
+                    cur_raw = to_signed32(self._read4_locked(ax.servo_id, ADDR_PRESENT_POSITION))
+                    ax.raw_position = cur_raw
+                    self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, cur_raw)
+                self._write1_locked(ax.servo_id, ADDR_TORQUE_ENABLE, 1 if enable else 0)
+                ax.torque_enabled = enable
+                if not enable:
+                    ax.moving = False
+            label = axis_name.upper() if axis_name else "ALL"
+            self._log("info", f"Torque {'ON' if enable else 'OFF (freewheel)'} → {label}")
+            self._save_memory_locked(force=True)
+        self._notify()
+        return self.get_status()
+
+    def _effective_limits_locked(
+        self,
+        ax: AxisState,
+        enforce_z_channel: bool = False,
+    ) -> tuple[Optional[int], Optional[int], str, str]:
+        """Intersect global machine soft limits with the active objective's 3D safety envelope.
+
+        Returns (min_ticks, max_ticks, min_reason, max_reason).
+        - For X/Y: intersects global min/max with active objective's funnel clearance xy_bounds_deg.
+        - For Z: enforces active objective's z_ceiling_deg crash guard (respecting z_up_sign) on ALL moves,
+          and optionally clamps to [z_floor_deg, z_ceiling_deg] during autonomous Z focus chasing.
+        """
+        eff_min = ax.min_pos_ticks
+        eff_max = ax.max_pos_ticks
+        min_reason = "soft min"
+        max_reason = "soft max"
+
+        obj_key = self._calibration["active_objective"]
+        obj = self._calibration["objectives"][obj_key]
+        z_up_sign = int(self._calibration.get("z_up_sign", 1))
+
+        if ax.name in ("X", "Y"):
+            xyb = obj.get("xy_bounds_deg") or {}
+            k_min = "x_min" if ax.name == "X" else "y_min"
+            k_max = "x_max" if ax.name == "X" else "y_max"
+            if xyb.get(k_min) is not None:
+                o_min = ax.deg_to_logical_ticks(float(xyb[k_min]))
+                if eff_min is None or o_min > eff_min:
+                    eff_min = o_min
+                    min_reason = f"{obj_key} funnel min"
+            if xyb.get(k_max) is not None:
+                o_max = ax.deg_to_logical_ticks(float(xyb[k_max]))
+                if eff_max is None or o_max < eff_max:
+                    eff_max = o_max
+                    max_reason = f"{obj_key} funnel max"
+        elif ax.name == "Z":
+            z_ceil = obj.get("z_ceiling_deg")
+            z_floor = obj.get("z_floor_deg")
+            if z_ceil is not None:
+                ceil_ticks = ax.deg_to_logical_ticks(float(z_ceil))
+                if z_up_sign >= 0:
+                    # +Z moves stage UP toward objective -> z_ceiling is an UPPER hard crash stop
+                    if eff_max is None or ceil_ticks < eff_max:
+                        eff_max = ceil_ticks
+                        max_reason = f"{obj_key} coverslip crash ceiling"
+                else:
+                    # -Z moves stage UP toward objective -> z_ceiling is a LOWER hard crash stop
+                    if eff_min is None or ceil_ticks > eff_min:
+                        eff_min = ceil_ticks
+                        min_reason = f"{obj_key} coverslip crash ceiling"
+            if enforce_z_channel and z_floor is not None:
+                floor_ticks = ax.deg_to_logical_ticks(float(z_floor))
+                if z_up_sign >= 0:
+                    if eff_min is None or floor_ticks > eff_min:
+                        eff_min = floor_ticks
+                        min_reason = f"{obj_key} channel floor"
+                else:
+                    if eff_max is None or floor_ticks < eff_max:
+                        eff_max = floor_ticks
+                        max_reason = f"{obj_key} channel floor"
+
+        return eff_min, eff_max, min_reason, max_reason
+
+    def _command_logical_ticks_locked(
+        self,
+        ax: AxisState,
+        target_logical: int,
+        clamp_limits: bool,
+        enforce_objective_limits: bool = True,
+    ) -> int:
+        if enforce_objective_limits:
+            eff_min, eff_max, min_reason, max_reason = self._effective_limits_locked(ax, enforce_z_channel=False)
+        else:
+            eff_min, eff_max, min_reason, max_reason = ax.min_pos_ticks, ax.max_pos_ticks, "soft min", "soft max"
+
+        if eff_min is not None and target_logical < eff_min:
+            if clamp_limits or (eff_min - target_logical) <= 2:
+                target_logical = eff_min
+            else:
+                raise StageLimitError(
+                    f"Blocked: {ax.name} target {ax.logical_ticks_to_deg(target_logical)}° violates {min_reason} ({ax.logical_ticks_to_deg(eff_min)}°)."
+                )
+        if eff_max is not None and target_logical > eff_max:
+            if clamp_limits or (target_logical - eff_max) <= 2:
+                target_logical = eff_max
+            else:
+                raise StageLimitError(
+                    f"Blocked: {ax.name} target {ax.logical_ticks_to_deg(target_logical)}° violates {max_reason} ({ax.logical_ticks_to_deg(eff_max)}°)."
+                )
+
+        raw_goal = ax.logical_to_raw_goal(target_logical)
+        # Optional software backlash take-up on direction reversal
+        delta = target_logical - ax.logical_ticks
+        if abs(delta) >= 2:
+            new_dir = 1 if delta > 0 else -1
+            if ax.backlash_ticks > 0 and ax.last_move_dir != 0 and new_dir != ax.last_move_dir:
+                raw_goal += ax.dir_sign * new_dir * ax.backlash_ticks
+            ax.last_move_dir = new_dir
+
+        if raw_goal < EXTENDED_POS_MIN or raw_goal > EXTENDED_POS_MAX:
+            raise StageLimitError(
+                f"{ax.name} raw target {raw_goal} exceeds XL430 extended range (±256 rev)."
+            )
+
+        if not ax.torque_enabled:
+            cur_raw = to_signed32(self._read4_locked(ax.servo_id, ADDR_PRESENT_POSITION))
+            ax.raw_position = cur_raw
+            self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, cur_raw)
+            self._write1_locked(ax.servo_id, ADDR_TORQUE_ENABLE, 1)
+            ax.torque_enabled = True
+
+        self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, raw_goal)
+        ax.goal_logical_ticks = target_logical
+        ax.moving = True
+        ax.crash_guard_tripped = False
+        return target_logical
+
+    def move_abs(self, axis_name: str, target_deg: float) -> dict:
+        with self._lock:
+            ax = self._require_axis_online_locked(axis_name)
+            target_logical = ax.deg_to_logical_ticks(target_deg)
+            applied = self._command_logical_ticks_locked(ax, target_logical, clamp_limits=False)
+            self._log("ok", f"{ax.name} → {ax.logical_ticks_to_deg(applied):+.2f}°")
+        self._notify()
+        return self.get_status()
+
+    def jog(self, axis_name: str, delta_deg: float) -> dict:
+        with self._lock:
+            ax = self._require_axis_online_locked(axis_name)
+            # Base jog off current goal while moving so rapid clicks accumulate smoothly
+            base_ticks = ax.goal_logical_ticks if (ax.moving and ax.goal_logical_ticks is not None) else ax.logical_ticks
+            requested = base_ticks + ax.deg_to_logical_ticks(delta_deg)
+            applied = self._command_logical_ticks_locked(ax, requested, clamp_limits=True)
+            clamped_note = " (clamped at limit)" if applied != requested else ""
+            self._log("info", f"{ax.name} jog {delta_deg:+.2f}° → {ax.logical_ticks_to_deg(applied):+.2f}°{clamped_note}")
+        self._notify()
+        return self.get_status()
+
+    def go_home(self, axis_name: Optional[str] = None) -> dict:
+        with self._lock:
+            self._require_connected_locked()
+            targets = [self._require_axis_online_locked(axis_name)] if axis_name else [
+                ax for ax in self._axes.values() if ax.online
+            ]
+            if not targets:
+                raise StageConnectionError("No online servos to move to zero.")
+            for ax in targets:
+                self._command_logical_ticks_locked(ax, 0, clamp_limits=False)
+            label = axis_name.upper() if axis_name else "ALL"
+            self._log("ok", f"Go Home (0.0°) → {label}")
+        self._notify()
+        return self.get_status()
+
+    def _hold_jog_params(self, axis_name: str, speed: str) -> tuple[float, int, int]:
+        group = "Z" if axis_name == "Z" else "XY"
+        table = HOLD_JOG_PRESETS[group]
+        return table.get(speed, table["normal"])
+
+    def _halt_axis_locked(self, ax: AxisState) -> None:
+        """Brake crisply in the direction of motion so the servo never overshoots and pulls back."""
+        if not ax.online:
+            return
+        try:
+            # Read live position & velocity in one block to compute exact forward stopping point
+            self._read_axis_telemetry_locked(ax)
+            cur_raw = ax.raw_position
+            v_ticks_s = ax.present_velocity * XL430_VEL_TICKS_PER_S
+            brake_a = BRAKE_PROFILE_ACCEL * XL430_ACCEL_TICKS_PER_S2
+
+            if ax.torque_enabled:
+                # Project forward by ~12 ms comm/loop latency + kinematic stopping distance v^2/(2a)
+                v_sign = 1 if v_ticks_s > 0 else (-1 if v_ticks_s < 0 else 0)
+                stop_dist = v_sign * ((v_ticks_s * v_ticks_s) / (2.0 * brake_a)) + v_ticks_s * 0.012
+                stop_ticks = int(round(max(-120.0, min(120.0, stop_dist))))
+                stop_raw = max(EXTENDED_POS_MIN, min(EXTENDED_POS_MAX, cur_raw + stop_ticks))
+
+                # Clamp forward braking point inside active safety limits
+                stop_logical = ax.dir_sign * ((stop_raw + ax.session_raw_offset) - ax.zero_raw)
+                eff_min, eff_max, _rmin, _rmax = self._effective_limits_locked(ax, enforce_z_channel=False)
+                if eff_min is not None:
+                    stop_logical = max(eff_min, stop_logical)
+                if eff_max is not None:
+                    stop_logical = min(eff_max, stop_logical)
+                stop_raw = max(EXTENDED_POS_MIN, min(EXTENDED_POS_MAX, ax.logical_to_raw_goal(stop_logical)))
+
+                # Temporarily raise braking acceleration so servo stops smoothly in <30 ms with zero reversal
+                self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, BRAKE_PROFILE_ACCEL)
+                self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, stop_raw)
+                time.sleep(0.04)
+                ax.goal_logical_ticks = stop_logical
+
+            self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, ax.profile_acceleration))
+            self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, ax.profile_velocity))
+            ax.moving = False
+            ax.last_unwrapped_raw = ax.unwrapped_raw
+            self._dirty_memory = True
+        except Exception as exc:
+            ax.last_error = str(exc)
+
+    def _step_hold_jogs_locked(self, now_mono: float) -> bool:
+        if not self._hold_jogs or not self._connected:
+            return False
+        expired: list[str] = []
+        active_any = False
+        for name, spec in list(self._hold_jogs.items()):
+            ax = self._axes[name]
+            if not ax.online or ax.hw_error != 0 or now_mono >= spec["expires_mono"]:
+                expired.append(name)
+                continue
+            rate_deg_s, _pvel, _pacc = self._hold_jog_params(name, spec["speed"])
+            # Keep goal far enough ahead (>=3 deg on XY) to immediately break rack stiction, while
+            # ADDR_PROFILE_VEL governs exact smooth glide speed and release brakes crisply in <30 ms!
+            lead_deg = spec["dir"] * max(rate_deg_s * 0.45, 3.0 if name != "Z" else 6.0)
+            target_logical = ax.logical_ticks + ax.deg_to_logical_ticks(lead_deg)
+            try:
+                self._command_logical_ticks_locked(ax, target_logical, clamp_limits=True)
+                active_any = True
+            except Exception:
+                expired.append(name)
+        for name in expired:
+            self._hold_jogs.pop(name, None)
+            self._halt_axis_locked(self._axes[name])
+            self._save_memory_locked(force=True)
+        return active_any
+
+    def hold_jog(
+        self,
+        axis_name: str,
+        direction: int,
+        speed: str = "normal",
+        ttl_s: float = 0.45,
+    ) -> dict:
+        """Start or refresh a deadman-protected continuous hold-to-jog on an axis."""
+        if direction not in (-1, 1):
+            raise StageConfigError("Hold-jog direction must be -1 or +1.")
+        if speed not in ("fine", "normal", "fast"):
+            speed = "normal"
+
+        with self._lock:
+            ax = self._require_axis_online_locked(axis_name)
+            rate_deg_s, pvel, pacc = self._hold_jog_params(ax.name, speed)
+            prev = self._hold_jogs.get(ax.name)
+            if prev is None or prev["speed"] != speed:
+                self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, pacc)
+                self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, pvel)
+            self._hold_jogs[ax.name] = {
+                "dir": int(direction),
+                "speed": speed,
+                "expires_mono": time.monotonic() + max(0.2, min(1.5, float(ttl_s))),
+            }
+            # Immediately issue breakaway lookahead step (speed strictly capped by ADDR_PROFILE_VEL)
+            lead_deg = int(direction) * max(rate_deg_s * 0.45, 3.0 if ax.name != "Z" else 6.0)
+            target_logical = ax.logical_ticks + ax.deg_to_logical_ticks(lead_deg)
+            self._command_logical_ticks_locked(ax, target_logical, clamp_limits=True)
+        return self.get_status()
+
+    def stop_hold_jog(self, axis_name: Optional[str] = None) -> dict:
+        """Immediately halt continuous hold-to-jog at present encoder position (zero coast)."""
+        with self._lock:
+            if not self._connected:
+                self._hold_jogs.clear()
+                return self.get_status()
+            names = [self._get_axis_locked(axis_name).name] if axis_name else list(self._hold_jogs.keys())
+            for name in names:
+                self._hold_jogs.pop(name, None)
+                self._halt_axis_locked(self._axes[name])
+            if names:
+                self._save_memory_locked(force=True)
+        self._notify()
+        return self.get_status()
+
+    def _check_crash_guard_locked(self) -> bool:
+        """Trip immediately if an energized moving/stalled axis hits a mechanical hard stop."""
+        tripped_any = False
+        for name in AXIS_ORDER:
+            ax = self._axes[name]
+            if not ax.online or not ax.torque_enabled or ax.hw_error != 0:
+                ax.stall_ticks = 0
+                continue
+            following_err = (
+                abs(ax.goal_logical_ticks - ax.logical_ticks)
+                if ax.goal_logical_ticks is not None
+                else 0
+            )
+            load_limit = self._z_crash_load_pct if name == "Z" else self._crash_load_pct
+            under_cmd = ax.moving or (name in self._hold_jogs) or following_err > 25
+            high_load = abs(ax.load_pct) >= load_limit
+            stalled = abs(ax.present_velocity) <= 2
+            extreme_spike = abs(ax.load_pct) >= min(85.0, load_limit + 16.0)
+
+            if under_cmd and ((high_load and stalled) or extreme_spike):
+                ax.stall_ticks += 1
+            else:
+                ax.stall_ticks = 0
+
+            if ax.stall_ticks >= 2 or extreme_spike:
+                ax.stall_ticks = 0
+                ax.crash_guard_tripped = True
+                # Determine push direction so we back off cleanly away from the stop
+                hold_spec = self._hold_jogs.pop(name, None)
+                if hold_spec is not None:
+                    push_dir = int(hold_spec["dir"])
+                elif ax.goal_logical_ticks is not None and ax.goal_logical_ticks != ax.logical_ticks:
+                    push_dir = 1 if ax.goal_logical_ticks > ax.logical_ticks else -1
+                elif ax.load_pct != 0.0:
+                    push_dir = 1 if (ax.load_pct * ax.dir_sign) > 0 else -1
+                else:
+                    push_dir = ax.last_move_dir or 1
+
+                backoff_deg = CRASH_BACKOFF_DEG["Z" if name == "Z" else "XY"]
+                try:
+                    cur_raw = to_signed32(self._read4_locked(ax.servo_id, ADDR_PRESENT_POSITION))
+                    ax.raw_position = cur_raw
+                    backoff_logical = ax.logical_ticks - push_dir * ax.deg_to_logical_ticks(backoff_deg)
+                    backoff_raw = ax.logical_to_raw_goal(backoff_logical)
+                    backoff_raw = max(EXTENDED_POS_MIN, min(EXTENDED_POS_MAX, backoff_raw))
+                    self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, ax.profile_velocity))
+                    self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, backoff_raw)
+                    ax.goal_logical_ticks = backoff_logical
+                    ax.moving = False
+                except Exception as exc:
+                    ax.last_error = str(exc)
+
+                self._log(
+                    "warn",
+                    f"CRASH GUARD: {name} hit stop (load {abs(ax.load_pct):.0f}%) — halted & backed off {backoff_deg:.0f}°",
+                )
+                self._save_memory_locked(force=True)
+                tripped_any = True
+        return tripped_any
+
+    def set_crash_guard(
+        self,
+        enabled: Optional[bool] = None,
+        load_threshold_pct: Optional[float] = None,
+        pwm_cap: Optional[int] = None,
+    ) -> dict:
+        with self._lock:
+            if enabled is not None:
+                self._crash_guard_enabled = bool(enabled)
+            if load_threshold_pct is not None:
+                self._crash_load_pct = max(15.0, min(85.0, float(load_threshold_pct)))
+            if pwm_cap is not None:
+                self._normal_pwm_cap = max(180, min(885, int(pwm_cap)))
+                if self._connected:
+                    for ax in self._axes.values():
+                        if ax.online:
+                            try:
+                                cap = self._z_pwm_cap if ax.name == "Z" else self._normal_pwm_cap
+                                self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, cap)
+                            except Exception:
+                                pass
+            self._log(
+                "info",
+                f"Crash Guard: {'ON' if self._crash_guard_enabled else 'OFF'} (XY≥{self._crash_load_pct:.0f}%/PWM {self._normal_pwm_cap} | Z≥{self._z_crash_load_pct:.0f}%/PWM {self._z_pwm_cap})",
+            )
+        self._notify()
+        return self.get_status()
+
+    def seek_stop(
+        self,
+        axis_name: str,
+        direction: int,
+        auto_set_limit: bool = True,
+        timeout_s: float = 25.0,
+    ) -> dict:
+        """Gently creep an axis at low torque (Goal PWM=280) until kissing its physical end-stop,
+        back off cleanly to relieve preload, and optionally memorize it as Soft MIN or Soft MAX.
+
+        Safety interlock: Refuses upward Z stall-seeking toward the objective/Willow Glass coverslip!
+        """
+        if direction not in (-1, 1):
+            raise StageConfigError("Seek direction must be -1 or +1.")
+
+        with self._lock:
+            ax = self._require_axis_online_locked(axis_name)
+            if self._seeking_axis is not None:
+                raise StageConfigError(f"Already seeking stop on {self._seeking_axis}.")
+            if ax.name == "Z":
+                z_up_sign = int(self._calibration.get("z_up_sign", 1))
+                if direction == z_up_sign:
+                    raise StageLimitError(
+                        "Safety block: stall-seeking Z UP toward the objective/Willow Glass coverslip is disabled. "
+                        "Focus manually and click Z Ceil instead."
+                    )
+            self._hold_jogs.clear()
+            self._seeking_axis = ax.name
+            self._cancel_seek.clear()
+            orig_vel = max(1, ax.profile_velocity)
+            group = "Z" if ax.name == "Z" else "XY"
+            orig_pwm = self._z_pwm_cap if ax.name == "Z" else self._normal_pwm_cap
+            seek_pwm = SEEK_PWM_CAP[group]
+            seek_load = SEEK_STALL_LOAD_PCT[group]
+            rate_deg_s = SEEK_RATE_DEG_S[group]
+            backoff_deg = CRASH_BACKOFF_DEG[group]
+
+            # Configure gentle low-torque creep
+            self._read_axis_telemetry_locked(ax)
+            cur_raw = ax.raw_position
+            self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, cur_raw)
+            self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, seek_pwm)
+            self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, SEEK_PROFILE_VEL)
+            if not ax.torque_enabled:
+                self._write1_locked(ax.servo_id, ADDR_TORQUE_ENABLE, 1)
+                ax.torque_enabled = True
+            self._log(
+                "info",
+                f"Seeking {ax.name} {'MAX (+)' if direction > 0 else 'MIN (−)'} stop gently (PWM={seek_pwm}, load≥{seek_load:.0f}%)…",
+            )
+        self._notify()
+
+        hit_stop = False
+        cancelled = False
+        stall_hits = 0
+        deadline = time.monotonic() + max(3.0, min(60.0, float(timeout_s)))
+
+        try:
+            while time.monotonic() < deadline:
+                if self._cancel_seek.is_set():
+                    cancelled = True
+                    break
+                with self._lock:
+                    if not self._connected or not ax.online:
+                        raise StageConnectionError(f"{ax.name} went offline during limit seek.")
+                    self._read_axis_telemetry_locked(ax)
+                    if ax.hw_error != 0:
+                        raise StageConnectionError(f"{ax.name} hardware fault during seek.")
+
+                    # Detect gentle end-stop contact (load >= threshold while shaft velocity stalls)
+                    if abs(ax.load_pct) >= seek_load and abs(ax.present_velocity) <= 2:
+                        stall_hits += 1
+                    else:
+                        stall_hits = 0
+
+                    if stall_hits >= 3:
+                        hit_stop = True
+                        break
+
+                    # Creep lead target forward without enforcing the old limit being rediscovered
+                    lead_ticks = ax.logical_ticks + ax.deg_to_logical_ticks(direction * rate_deg_s * 0.25)
+                    raw_goal = max(EXTENDED_POS_MIN, min(EXTENDED_POS_MAX, ax.logical_to_raw_goal(lead_ticks)))
+                    self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, raw_goal)
+                    ax.goal_logical_ticks = lead_ticks
+                    ax.moving = True
+                time.sleep(0.05)
+
+            with self._lock:
+                # Immediately stop and back off cleanly if end-stop was touched
+                self._read_axis_telemetry_locked(ax)
+                if hit_stop:
+                    safe_logical = ax.logical_ticks - direction * ax.deg_to_logical_ticks(backoff_deg)
+                    safe_raw = max(EXTENDED_POS_MIN, min(EXTENDED_POS_MAX, ax.logical_to_raw_goal(safe_logical)))
+                    self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, safe_raw)
+                    ax.goal_logical_ticks = safe_logical
+                    time.sleep(0.25)
+                    self._read_axis_telemetry_locked(ax)
+                    if auto_set_limit:
+                        ax.homed = True
+                        ax.recovery_status = "homed"
+                        if direction < 0:
+                            ax.min_pos_ticks = safe_logical
+                            if ax.max_pos_ticks is not None and ax.max_pos_ticks < safe_logical:
+                                ax.max_pos_ticks = None
+                            lim_label = f"MIN={ax.logical_ticks_to_deg(safe_logical):+.1f}°"
+                        else:
+                            ax.max_pos_ticks = safe_logical
+                            if ax.min_pos_ticks is not None and ax.min_pos_ticks > safe_logical:
+                                ax.min_pos_ticks = None
+                            lim_label = f"MAX={ax.logical_ticks_to_deg(safe_logical):+.1f}°"
+                        self._log("ok", f"{ax.name} stop found & backed off {backoff_deg:.0f}° → {lim_label}")
+                    else:
+                        self._log("ok", f"{ax.name} stop found & backed off {backoff_deg:.0f}°")
+                elif cancelled:
+                    self._halt_axis_locked(ax)
+                    self._log("warn", f"{ax.name} limit seek cancelled")
+                else:
+                    self._halt_axis_locked(ax)
+                    self._log("warn", f"{ax.name} limit seek timed out ({timeout_s:.0f}s) without hitting stop")
+                self._dirty_memory = True
+                self._save_memory_locked(force=True)
+        finally:
+            with self._lock:
+                self._seeking_axis = None
+                if self._connected and ax.online:
+                    try:
+                        self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, orig_pwm)
+                        self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, orig_vel)
+                        ax.moving = False
+                    except Exception:
+                        pass
+            self._notify()
+
+        return self.get_status()
+
+    def auto_home_axis_range(self, axis_name: str) -> dict:
+        """For X or Y: gently find MIN stop, find MAX stop, move to exact midpoint, and Set Zero!"""
+        key = (axis_name or "").strip().upper()
+        if key not in ("X", "Y"):
+            raise StageLimitError("Auto-Range Homing is only permitted on X and Y stages (never Z Focus).")
+        self.seek_stop(key, -1, auto_set_limit=True)
+        if self._cancel_seek.is_set():
+            return self.get_status()
+        self.seek_stop(key, 1, auto_set_limit=True)
+        if self._cancel_seek.is_set():
+            return self.get_status()
+        with self._lock:
+            ax = self._require_axis_online_locked(key)
+            if ax.min_pos_ticks is not None and ax.max_pos_ticks is not None:
+                mid_ticks = (ax.min_pos_ticks + ax.max_pos_ticks) // 2
+                mid_deg = ax.logical_ticks_to_deg(mid_ticks)
+                self._command_logical_ticks_locked(ax, mid_ticks, clamp_limits=True)
+                self._log("ok", f"{key} auto-ranged [{ax.logical_ticks_to_deg(ax.min_pos_ticks):+.1f}°, {ax.logical_ticks_to_deg(ax.max_pos_ticks):+.1f}°] → centering at {mid_deg:+.1f}°")
+        self._notify()
+        return self.get_status()
+
+    def stop_all(self, release_torque: bool = False) -> dict:
+        """Immediately halt all axes at their present encoder position (and optionally cut torque)."""
+        with self._lock:
+            self._hold_jogs.clear()
+            self._cancel_seek.set()
+            if not self._connected:
+                return self.get_status()
+            stopped: list[str] = []
+            for ax in self._axes.values():
+                if not ax.online:
+                    continue
+                try:
+                    cur_raw = to_signed32(self._read4_locked(ax.servo_id, ADDR_PRESENT_POSITION))
+                    ax.raw_position = cur_raw
+                    if ax.torque_enabled:
+                        self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, cur_raw)
+                    if release_torque:
+                        self._write1_locked(ax.servo_id, ADDR_TORQUE_ENABLE, 0)
+                        ax.torque_enabled = False
+                    ax.moving = False
+                    ax.goal_logical_ticks = ax.logical_ticks
+                    stopped.append(ax.name)
+                except Exception as exc:
+                    ax.last_error = str(exc)
+            if stopped:
+                mode = "E-STOP (torque OFF)" if release_torque else "Motion halted"
+                self._log("warn", f"{mode} → {', '.join(stopped)}")
+            self._save_memory_locked(force=True)
+        self._notify()
+        return self.get_status()
+
+    def reboot_axis(self, axis_name: str) -> dict:
+        with self._lock:
+            ph, pkt = self._require_connected_locked()
+            ax = self._get_axis_locked(axis_name)
+            comm, _err = pkt.reboot(ph, ax.servo_id)
+            if comm != COMM_SUCCESS:
+                raise StageConnectionError(f"Reboot failed for {ax.name} (ID {ax.servo_id}): {pkt.getTxRxResult(comm)}")
+            time.sleep(0.35)
+            self._sync_all_axes_on_connect_locked()
+            self._log("ok", f"Rebooted {ax.name} (ID {ax.servo_id})")
+            self._save_memory_locked(force=True)
+        self._notify()
+        return self.get_status()
+
+    # ------------------------------------------------------------------
+    # Homing, Soft Limits & Axis Calibration
+    # ------------------------------------------------------------------
+    def set_zero(self, axis_name: str) -> dict:
+        with self._lock:
+            ax = self._require_axis_online_locked(axis_name)
+            self._read_axis_telemetry_locked(ax)
+            old_logical = ax.logical_ticks
+            ax.zero_raw = ax.unwrapped_raw
+            ax.homed = True
+            ax.recovery_status = "homed"
+            ax.recovery_residual_deg = 0.0
+            # Preserve physical stop positions & all objective profiles when shifting master zero
+            old_deg = old_logical / ax.ticks_per_deg
+            if ax.min_pos_ticks is not None:
+                ax.min_pos_ticks -= old_logical
+            if ax.max_pos_ticks is not None:
+                ax.max_pos_ticks -= old_logical
+            if ax.name == "Z":
+                if self._calibration.get("z_swap_retract_deg") is not None:
+                    self._calibration["z_swap_retract_deg"] = round(self._calibration["z_swap_retract_deg"] - old_deg, 3)
+                for obj in self._calibration["objectives"].values():
+                    for key in ("parfocal_z_deg", "z_floor_deg", "z_ceiling_deg"):
+                        if obj.get(key) is not None:
+                            obj[key] = round(float(obj[key]) - old_deg, 3)
+                    if isinstance(obj.get("focus_history_z_deg"), list):
+                        obj["focus_history_z_deg"] = [round(float(v) - old_deg, 2) for v in obj["focus_history_z_deg"]]
+                    if isinstance(obj.get("focus_band_deg"), list) and len(obj["focus_band_deg"]) == 2:
+                        obj["focus_band_deg"] = [
+                            round(float(obj["focus_band_deg"][0]) - old_deg, 2),
+                            round(float(obj["focus_band_deg"][1]) - old_deg, 2),
+                        ]
+            elif ax.name in ("X", "Y"):
+                k_min = "x_min" if ax.name == "X" else "y_min"
+                k_max = "x_max" if ax.name == "X" else "y_max"
+                for obj in self._calibration["objectives"].values():
+                    xyb = obj.get("xy_bounds_deg") or {}
+                    for k in (k_min, k_max):
+                        if xyb.get(k) is not None:
+                            xyb[k] = round(float(xyb[k]) - old_deg, 3)
+            ax.goal_logical_ticks = 0
+            ax.last_unwrapped_raw = ax.unwrapped_raw
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            self._log("ok", f"{ax.name} zeroed & memorized at raw {ax.unwrapped_raw}")
+        self._notify()
+        return self.get_status()
+
+    def set_limit(self, axis_name: str, bound: str) -> dict:
+        with self._lock:
+            ax = self._require_axis_online_locked(axis_name)
+            self._read_axis_telemetry_locked(ax)
+            cur = ax.logical_ticks
+            if bound == "min":
+                if ax.max_pos_ticks is not None and cur > ax.max_pos_ticks:
+                    raise StageLimitError(
+                        f"Cannot set {ax.name} Min ({ax.logical_ticks_to_deg(cur)}°) above Max ({ax.logical_ticks_to_deg(ax.max_pos_ticks)}°)."
+                    )
+                ax.min_pos_ticks = cur
+                ax.homed = True
+                ax.recovery_status = "homed"
+                self._log("ok", f"{ax.name} soft MIN set to {ax.logical_ticks_to_deg(cur):+.2f}°")
+            elif bound == "max":
+                if ax.min_pos_ticks is not None and cur < ax.min_pos_ticks:
+                    raise StageLimitError(
+                        f"Cannot set {ax.name} Max ({ax.logical_ticks_to_deg(cur)}°) below Min ({ax.logical_ticks_to_deg(ax.min_pos_ticks)}°)."
+                    )
+                ax.max_pos_ticks = cur
+                ax.homed = True
+                ax.recovery_status = "homed"
+                self._log("ok", f"{ax.name} soft MAX set to {ax.logical_ticks_to_deg(cur):+.2f}°")
+            elif bound == "clear":
+                ax.min_pos_ticks = None
+                ax.max_pos_ticks = None
+                self._log("info", f"{ax.name} soft limits cleared")
+            else:
+                raise StageConfigError(f"Unknown bound {bound!r}.")
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+        self._notify()
+        return self.get_status()
+
+    def update_axis_config(
+        self,
+        axis_name: str,
+        servo_id: Optional[int] = None,
+        gear_ratio: Optional[float] = None,
+        invert: Optional[bool] = None,
+        profile_velocity: Optional[int] = None,
+        profile_acceleration: Optional[int] = None,
+        backlash_ticks: Optional[int] = None,
+    ) -> dict:
+        with self._lock:
+            ax = self._get_axis_locked(axis_name)
+            if servo_id is not None:
+                if not (0 <= servo_id <= 252):
+                    raise StageConfigError("Servo ID must be 0..252.")
+                ax.servo_id = int(servo_id)
+            if gear_ratio is not None:
+                if gear_ratio <= 0 or gear_ratio > 100:
+                    raise StageConfigError("Gear ratio must be > 0 and <= 100.")
+                ax.gear_ratio = float(gear_ratio)
+            if invert is not None and invert != ax.invert:
+                ax.invert = bool(invert)
+                # Flip stored limits to stay consistent with physical travel
+                old_min, old_max = ax.min_pos_ticks, ax.max_pos_ticks
+                ax.min_pos_ticks = -old_max if old_max is not None else None
+                ax.max_pos_ticks = -old_min if old_min is not None else None
+            if profile_velocity is not None:
+                ax.profile_velocity = max(1, min(32767, int(profile_velocity)))
+                if self._connected and ax.online:
+                    self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, ax.profile_velocity)
+            if profile_acceleration is not None:
+                ax.profile_acceleration = max(1, min(32767, int(profile_acceleration)))
+                if self._connected and ax.online:
+                    self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, ax.profile_acceleration)
+            if backlash_ticks is not None:
+                ax.backlash_ticks = max(0, min(4096, int(backlash_ticks)))
+
+            if self._connected and servo_id is not None:
+                self._sync_all_axes_on_connect_locked()
+
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            self._log(
+                "info",
+                f"Updated {ax.name} config (ID={ax.servo_id}, ratio={ax.gear_ratio}, inv={ax.invert}, vel={ax.profile_velocity})",
+            )
+        self._notify()
+        return self.get_status()
+
+    # ------------------------------------------------------------------
+    # One-at-a-Time Factory ID Setup Helper
+    # ------------------------------------------------------------------
+    def scan_bus(self, max_id: int = 20, scan_all_bauds: bool = False) -> dict:
+        with self._lock:
+            ph, _pkt = self._require_connected_locked()
+            found: list[dict] = []
+            # Always check both 1 Mbps and factory 57600 so fresh factory servos are discovered automatically
+            if scan_all_bauds:
+                bauds_to_try = list(SUPPORTED_BAUDS)
+            else:
+                bauds_to_try = [self._baudrate]
+                for b in (DEFAULT_BAUD, FACTORY_BAUD):
+                    if b not in bauds_to_try:
+                        bauds_to_try.append(b)
+            orig_baud = self._baudrate
+
+            for baud in bauds_to_try:
+                if baud != self._baudrate:
+                    if not ph.setBaudRate(baud):
+                        continue
+                    self._baudrate = baud
+                for sid in range(1, max(1, min(252, int(max_id))) + 1):
+                    model = self._ping_locked(sid)
+                    if model is None:
+                        continue
+                    try:
+                        pos = to_signed32(self._read4_locked(sid, ADDR_PRESENT_POSITION))
+                        mode = self._read1_locked(sid, ADDR_OPERATING_MODE)
+                        volt = round(self._read2_locked(sid, ADDR_PRESENT_VOLTAGE) * 0.1, 1)
+                    except Exception:
+                        pos, mode, volt = 0, -1, 0.0
+                    found.append(
+                        {
+                            "id": sid,
+                            "model_number": model,
+                            "model_name": MODEL_NAMES.get(model, f"DXL-{model}"),
+                            "baudrate": baud,
+                            "present_position": pos,
+                            "operating_mode": mode,
+                            "voltage_v": volt,
+                        }
+                    )
+                if found and not scan_all_bauds:
+                    break
+
+            if not found and self._baudrate != orig_baud:
+                ph.setBaudRate(orig_baud)
+                self._baudrate = orig_baud
+
+            self._last_scan = found
+            self._sync_all_axes_on_connect_locked()
+            ids_str = ", ".join(f"{d['id']}@{d['baudrate']}" for d in found) if found else "none"
+            self._log("info", f"Bus scan (IDs 1..{max_id}): found [{ids_str}]")
+        self._notify()
+        return {"found": found, "baudrate": self._baudrate, "status": self.get_status()}
+
+    def blink_led(self, servo_id: int, flashes: int = 3) -> dict:
+        with self._lock:
+            self._require_connected_locked()
+            sid = int(servo_id)
+            if self._ping_locked(sid) is None:
+                raise StageConnectionError(f"Servo ID {sid} did not respond.")
+            for _ in range(max(1, min(5, int(flashes)))):
+                self._write1_locked(sid, ADDR_LED, 1)
+                time.sleep(0.10)
+                self._write1_locked(sid, ADDR_LED, 0)
+                time.sleep(0.10)
+            self._log("info", f"Blinked LED on servo ID {sid}")
+        self._notify()
+        return self.get_status()
+
+    def assign_servo_id(
+        self,
+        current_id: int,
+        new_id: int,
+        target_axis: Optional[str] = None,
+    ) -> dict:
+        """Safely reassign a single servo's EEPROM ID and set Extended Position Mode (4)."""
+        with self._lock:
+            self._require_connected_locked()
+            cur_id = int(current_id)
+            dst_id = int(new_id)
+            if not (1 <= dst_id <= 252):
+                raise StageConfigError("New servo ID must be between 1 and 252.")
+
+            model = self._ping_locked(cur_id)
+            if model is None:
+                raise StageConnectionError(
+                    f"No servo responded at ID {cur_id}. Ensure ONLY ONE servo is plugged in and powered with 12V."
+                )
+
+            if dst_id != cur_id:
+                existing = self._ping_locked(dst_id)
+                if existing is not None:
+                    raise StageConfigError(
+                        f"ID {dst_id} is already responding on the bus! Disconnect other servos before reassigning."
+                    )
+
+            # EEPROM writes require Torque OFF: also provision Return Delay = 0 & 1 Mbps default!
+            ph, _pkt = self._require_connected_locked()
+            self._write1_locked(cur_id, ADDR_TORQUE_ENABLE, 0)
+            self._write1_locked(cur_id, ADDR_RETURN_DELAY, 0)
+            self._write1_locked(cur_id, ADDR_OPERATING_MODE, MODE_EXTENDED_POSITION)
+            if dst_id != cur_id:
+                self._write1_locked(cur_id, ADDR_ID, dst_id)
+                time.sleep(0.12)
+            if self._baudrate != DEFAULT_BAUD:
+                self._write1_locked(dst_id, ADDR_BAUD_RATE, BAUD_CODE_MAP[DEFAULT_BAUD])
+                time.sleep(0.12)
+                ph.setBaudRate(DEFAULT_BAUD)
+                self._baudrate = DEFAULT_BAUD
+
+            verified = self._ping_locked(dst_id)
+            if verified is None:
+                raise StageConnectionError(f"Servo did not respond at new ID {dst_id} (1 Mbps) after reassignment.")
+
+            # Visual confirmation blink
+            try:
+                self._write1_locked(dst_id, ADDR_LED, 1)
+                time.sleep(0.15)
+                self._write1_locked(dst_id, ADDR_LED, 0)
+            except Exception:
+                pass
+
+            if target_axis:
+                ax = self._get_axis_locked(target_axis)
+                ax.servo_id = dst_id
+
+            self._sync_all_axes_on_connect_locked()
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            axis_note = f" → {target_axis.upper()}" if target_axis else ""
+            self._log(
+                "ok",
+                f"Configured {MODEL_NAMES.get(verified, f'DXL-{verified}')}: ID {cur_id} → {dst_id} (Extended Pos){axis_note}",
+            )
+        self._notify()
+        return self.get_status()
+
+    # ------------------------------------------------------------------
+    # High-Speed Visual Servoing, 1 Mbps Optimizer & Optical Calibration
+    # ------------------------------------------------------------------
+    def optimize_bus_speed(self, target_baud: int = 1000000) -> dict:
+        """Set Return Delay Time = 0 and Baud Rate = target_baud (default 1 Mbps) on all online servos."""
+        if target_baud not in BAUD_CODE_MAP:
+            raise StageConfigError(f"Unsupported baud rate {target_baud}. Choose from {list(BAUD_CODE_MAP)}.")
+        baud_code = BAUD_CODE_MAP[target_baud]
+
+        with self._lock:
+            ph, _pkt = self._require_connected_locked()
+            online_axes = [self._axes[n] for n in AXIS_ORDER if self._axes[n].online]
+            if not online_axes:
+                raise StageConnectionError("No online servos to optimize.")
+
+            # EEPROM writes require torque OFF; update Return Delay Time first, then Baud Rate
+            for ax in online_axes:
+                self._write1_locked(ax.servo_id, ADDR_TORQUE_ENABLE, 0)
+                ax.torque_enabled = False
+                self._write1_locked(ax.servo_id, ADDR_RETURN_DELAY, 0)
+            for ax in online_axes:
+                self._write1_locked(ax.servo_id, ADDR_BAUD_RATE, baud_code)
+
+            time.sleep(0.15)
+            if not ph.setBaudRate(target_baud):
+                raise StageConnectionError(f"Failed switching U2D2 port to {target_baud} baud.")
+            self._baudrate = target_baud
+            online_after = self._sync_all_axes_on_connect_locked()
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            self._log(
+                "ok",
+                f"Bus optimized → {target_baud} baud, Return Delay=0 ({len(online_after)}/{len(online_axes)} verified)",
+            )
+        self._notify()
+        return self.get_status()
+
+    def read_axis_live(self, axis_name: str) -> tuple[float, bool, bool]:
+        """Fast direct telemetry read for one axis -> (position_deg, moving, crash_guard_tripped)."""
+        with self._lock:
+            ax = self._require_axis_online_locked(axis_name)
+            self._read_axis_telemetry_locked(ax)
+            return float(ax.position_deg), bool(ax.moving), bool(ax.crash_guard_tripped)
+
+    def move_axis_and_wait(
+        self,
+        axis_name: str,
+        target_deg: float,
+        profile_velocity: Optional[int] = None,
+        timeout_s: float = 10.0,
+        tol_deg: float = 1.5,
+        profile_acceleration: Optional[int] = None,
+        goal_pwm: Optional[int] = None,
+    ) -> float:
+        """Move a single axis cleanly to target_deg with optional temporary vel/accel/PWM, waiting until arrival."""
+        with self._lock:
+            ax = self._require_axis_online_locked(axis_name)
+            orig_vel = max(1, ax.profile_velocity)
+            orig_acc = max(1, ax.profile_acceleration)
+            orig_pwm = self._z_pwm_cap if ax.name == "Z" else self._normal_pwm_cap
+            if goal_pwm is not None:
+                self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, max(120, min(885, int(goal_pwm))))
+            if profile_acceleration is not None:
+                self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, int(profile_acceleration)))
+            if profile_velocity is not None:
+                self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, int(profile_velocity)))
+            target_ticks = ax.deg_to_logical_ticks(target_deg)
+            applied = self._command_logical_ticks_locked(ax, target_ticks, clamp_limits=True)
+            applied_deg = applied / ax.ticks_per_deg
+
+        deadline = time.monotonic() + max(0.5, float(timeout_s))
+        try:
+            while time.monotonic() < deadline:
+                with self._lock:
+                    if not self._connected or not ax.online:
+                        break
+                    self._read_axis_telemetry_locked(ax)
+                    if abs(ax.position_deg - applied_deg) <= tol_deg and (not ax.moving or abs(ax.present_velocity) <= 1):
+                        break
+                    if ax.crash_guard_tripped:
+                        break
+                time.sleep(0.02)
+        finally:
+            with self._lock:
+                if self._connected and ax.online:
+                    try:
+                        if profile_velocity is not None:
+                            self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, orig_vel)
+                        if profile_acceleration is not None:
+                            self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, orig_acc)
+                        if goal_pwm is not None:
+                            self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, orig_pwm)
+                    except Exception:
+                        pass
+        with self._lock:
+            return round(ax.position_deg, 2)
+
+    def get_positions_snapshot(self) -> dict[str, Optional[float]]:
+        """Fast lock-protected snapshot of current X, Y, Z logical positions in degrees."""
+        with self._lock:
+            return {
+                name: (round(ax.position_deg, 3) if ax.online else None)
+                for name, ax in self._axes.items()
+            }
+
+    def get_motion_flags(self) -> dict[str, bool]:
+        """Fast lock-protected snapshot of whether X, Y, Z are currently moving (or hold-jogging)."""
+        with self._lock:
+            return {
+                name: bool(ax.online and (ax.moving or name in self._hold_jogs or abs(ax.present_velocity) > 1))
+                for name, ax in self._axes.items()
+            }
+
+    def get_calibration(self) -> dict:
+        with self._lock:
+            return json.loads(json.dumps(self._calibration))
+
+    def update_calibration(
+        self,
+        active_objective: Optional[str] = None,
+        um_per_px: Optional[float] = None,
+        deg_per_px_matrix: Optional[list[list[float]]] = None,
+        z_floor_deg: Optional[float] = None,
+        z_ceiling_deg: Optional[float] = None,
+        calibrated: Optional[bool] = None,
+    ) -> dict:
+        with self._lock:
+            if active_objective is not None:
+                if active_objective not in self._calibration["objectives"]:
+                    raise StageConfigError(f"Unknown objective {active_objective!r}.")
+                self._calibration["active_objective"] = active_objective
+            obj = self._calibration["objectives"][self._calibration["active_objective"]]
+            if um_per_px is not None:
+                obj["um_per_px"] = float(um_per_px)
+            if deg_per_px_matrix is not None:
+                obj["deg_per_px_matrix"] = deg_per_px_matrix
+            if z_floor_deg is not None:
+                obj["z_floor_deg"] = float(z_floor_deg)
+            if z_ceiling_deg is not None:
+                obj["z_ceiling_deg"] = float(z_ceiling_deg)
+            if calibrated is not None:
+                obj["calibrated"] = bool(calibrated)
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            self._log("ok", f"Updated optical calibration ({self._calibration['active_objective']})")
+        self._notify()
+        return self.get_calibration()
+
+    def set_z_channel_bound(self, bound: str) -> dict:
+        """Record current Z position as fluid channel floor (Quartz) or crash ceiling (Willow Glass)."""
+        with self._lock:
+            ax = self._require_axis_online_locked("Z")
+            self._read_axis_telemetry_locked(ax)
+            pos = round(ax.position_deg, 3)
+            obj_name = self._calibration["active_objective"]
+            obj = self._calibration["objectives"][obj_name]
+            if bound == "floor":
+                obj["z_floor_deg"] = pos
+            elif bound == "ceiling":
+                obj["z_ceiling_deg"] = pos
+            elif bound == "clear":
+                obj["z_floor_deg"] = None
+                obj["z_ceiling_deg"] = None
+                obj["focus_history_z_deg"] = []
+                obj["focus_band_deg"] = None
+            else:
+                raise StageConfigError(f"Unknown Z channel bound {bound!r}.")
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            self._log("ok", f"{obj_name} Z {bound} set to {pos:+.2f}°")
+        self._notify()
+        return self.get_status()
+
+    def set_z_up_sign(self, sign: int) -> dict:
+        if sign not in (-1, 1):
+            raise StageConfigError("z_up_sign must be +1 or -1.")
+        with self._lock:
+            self._calibration["z_up_sign"] = int(sign)
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            label = "+Z = Stage UP toward lens" if sign > 0 else "-Z = Stage UP toward lens"
+            self._log("info", f"Z safety direction: {label}")
+        self._notify()
+        return self.get_status()
+
+    def set_swap_retract_here(self) -> dict:
+        """Memorize current Z position as the guaranteed safe turret-swap clearance height."""
+        with self._lock:
+            ax = self._require_axis_online_locked("Z")
+            self._read_axis_telemetry_locked(ax)
+            pos = round(ax.position_deg, 3)
+            self._calibration["z_swap_retract_deg"] = pos
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            self._log("ok", f"Safe lens-swap Z height memorized at {pos:+.2f}°")
+        self._notify()
+        return self.get_status()
+
+    def retract_for_lens_swap(self) -> dict:
+        """Drop Z away from the objectives (safe direction) so the 22.5 deg turret clears the 2x2 funnel."""
+        with self._lock:
+            ax = self._require_axis_online_locked("Z")
+            self._read_axis_telemetry_locked(ax)
+            z_up_sign = int(self._calibration.get("z_up_sign", 1))
+            saved_retract = self._calibration.get("z_swap_retract_deg")
+            if saved_retract is not None:
+                target_deg = float(saved_retract)
+            else:
+                drop_deg = float(self._calibration.get("swap_drop_delta_deg", 4500.0))
+                target_deg = ax.position_deg - z_up_sign * drop_deg
+            target_ticks = ax.deg_to_logical_ticks(target_deg)
+            applied = self._command_logical_ticks_locked(
+                ax, target_ticks, clamp_limits=True, enforce_objective_limits=False
+            )
+            self._log(
+                "ok",
+                f"Retracting Z to safe lens-swap height ({ax.logical_ticks_to_deg(applied):+.1f}°)",
+            )
+        self._notify()
+        return self.get_status()
+
+    def record_focus_sample(self, z_deg: float, reset: bool = False) -> Optional[list[float]]:
+        """Learn & persist the active objective's valid Z focus band from successful focus locks."""
+        with self._lock:
+            obj_name = self._calibration["active_objective"]
+            obj = self._calibration["objectives"][obj_name]
+            hist = [] if reset else list(obj.get("focus_history_z_deg") or [])
+            z_val = round(float(z_deg), 2)
+            # Avoid cluttering history with identical duplicates; keep last 24 locks
+            if not hist or abs(hist[-1] - z_val) >= 1.5:
+                hist.append(z_val)
+            hist = hist[-24:]
+            obj["focus_history_z_deg"] = hist
+
+            pad = 18.0 if obj_name in ("40x", "100x") else 60.0
+            lo = min(hist) - pad
+            hi = max(hist) + pad
+            ax_z = self._axes["Z"]
+            if ax_z.min_pos_ticks is not None:
+                lo = max(lo, ax_z.logical_ticks_to_deg(ax_z.min_pos_ticks))
+            if ax_z.max_pos_ticks is not None:
+                hi = min(hi, ax_z.logical_ticks_to_deg(ax_z.max_pos_ticks))
+            z_ceil = obj.get("z_ceiling_deg")
+            if z_ceil is not None:
+                if int(self._calibration.get("z_up_sign", 1)) >= 0:
+                    hi = min(hi, float(z_ceil))
+                else:
+                    lo = max(lo, float(z_ceil))
+            band = [round(lo, 1), round(hi, 1)] if hi > lo + 2.0 else None
+            obj["focus_band_deg"] = band
+            self._dirty_memory = True
+            self._save_memory_locked(force=False)
+        self._notify()
+        return band
+
+    def memorize_objective_focus(self, include_parcentric_xy: bool = False) -> dict:
+        """Memorize current Z as the active objective's parfocal focus plane (and optionally XY parcentric offset)."""
+        with self._lock:
+            ax_z = self._require_axis_online_locked("Z")
+            self._read_axis_telemetry_locked(ax_z)
+            obj_name = self._calibration["active_objective"]
+            obj = self._calibration["objectives"][obj_name]
+            z_pos = round(ax_z.position_deg, 3)
+            obj["parfocal_z_deg"] = z_pos
+
+            xy_note = ""
+            if include_parcentric_xy:
+                ax_x = self._require_axis_online_locked("X")
+                ax_y = self._require_axis_online_locked("Y")
+                self._read_axis_telemetry_locked(ax_x)
+                self._read_axis_telemetry_locked(ax_y)
+                obj["parcentric_xy_deg"] = [round(ax_x.position_deg, 3), round(ax_y.position_deg, 3)]
+                xy_note = f", parcentric XY=({ax_x.position_deg:+.2f}°, {ax_y.position_deg:+.2f}°)"
+
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            self._log("ok", f"Memorized {obj_name} focus Z={z_pos:+.2f}°{xy_note}")
+        self.record_focus_sample(z_pos, reset=False)
+        return self.get_status()
+
+    def set_objective_xy_bound(self, bound: str) -> dict:
+        """Set per-objective XY funnel clearance bound (x_min, x_max, y_min, y_max, or clear)."""
+        with self._lock:
+            obj_name = self._calibration["active_objective"]
+            obj = self._calibration["objectives"][obj_name]
+            xyb = obj.setdefault("xy_bounds_deg", {"x_min": None, "x_max": None, "y_min": None, "y_max": None})
+            if bound == "clear":
+                obj["xy_bounds_deg"] = {"x_min": None, "x_max": None, "y_min": None, "y_max": None}
+                self._log("info", f"Cleared {obj_name} XY funnel bounds")
+            elif bound in ("x_min", "x_max", "y_min", "y_max"):
+                axis_name = "X" if bound.startswith("x") else "Y"
+                ax = self._require_axis_online_locked(axis_name)
+                self._read_axis_telemetry_locked(ax)
+                pos = round(ax.position_deg, 3)
+                xyb[bound] = pos
+                self._log("ok", f"{obj_name} funnel {bound} set to {pos:+.2f}°")
+            else:
+                raise StageConfigError(f"Unknown XY funnel bound {bound!r}.")
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+        self._notify()
+        return self.get_status()
+
+    def switch_objective(
+        self,
+        target_objective: str,
+        approach_focus: bool = False,
+        apply_parcentric: bool = False,
+    ) -> dict:
+        """Switch active objective profile, immediately tightening XY/Z safety limits,
+        and optionally approaching its memorized parfocal Z + parcentric XY center."""
+        with self._lock:
+            if target_objective not in self._calibration["objectives"]:
+                raise StageConfigError(f"Unknown objective {target_objective!r}. Expected one of {OBJECTIVE_ORDER}.")
+            prev_obj_name = self._calibration["active_objective"]
+            prev_obj = self._calibration["objectives"][prev_obj_name]
+            new_obj = self._calibration["objectives"][target_objective]
+            self._calibration["active_objective"] = target_objective
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+
+            note_parts = [f"Active objective → {target_objective} (L={new_obj['barrel_length_mm']}mm, WD={new_obj['working_distance_mm']}mm)"]
+
+            if apply_parcentric and self._connected:
+                prev_xy = prev_obj.get("parcentric_xy_deg") or [0.0, 0.0]
+                new_xy = new_obj.get("parcentric_xy_deg") or [0.0, 0.0]
+                dx = float(new_xy[0]) - float(prev_xy[0])
+                dy = float(new_xy[1]) - float(prev_xy[1])
+                if abs(dx) > 0.01 and self._axes["X"].online:
+                    ax_x = self._axes["X"]
+                    self._command_logical_ticks_locked(ax_x, ax_x.logical_ticks + ax_x.deg_to_logical_ticks(dx), clamp_limits=True)
+                if abs(dy) > 0.01 and self._axes["Y"].online:
+                    ax_y = self._axes["Y"]
+                    self._command_logical_ticks_locked(ax_y, ax_y.logical_ticks + ax_y.deg_to_logical_ticks(dy), clamp_limits=True)
+                if abs(dx) > 0.01 or abs(dy) > 0.01:
+                    note_parts.append(f"parcentric ΔXY=({dx:+.1f}°, {dy:+.1f}°)")
+
+            if approach_focus:
+                target_z = new_obj.get("parfocal_z_deg")
+                if target_z is None:
+                    raise StageConfigError(
+                        f"Cannot auto-approach {target_objective} focus — no parfocal Z memorized yet (focus manually and click Memorize Focus first)."
+                    )
+                ax_z = self._require_axis_online_locked("Z")
+                target_ticks = ax_z.deg_to_logical_ticks(float(target_z))
+                applied = self._command_logical_ticks_locked(ax_z, target_ticks, clamp_limits=False)
+                note_parts.append(f"approaching Z={ax_z.logical_ticks_to_deg(applied):+.2f}°")
+
+            self._log("ok", " · ".join(note_parts))
+        self._notify()
+        return self.get_status()
+
+    def stream_delta_deg(
+        self,
+        dx_deg: float = 0.0,
+        dy_deg: float = 0.0,
+        dz_deg: float = 0.0,
+        allow_z_channel_clamp: bool = True,
+    ) -> dict[str, bool]:
+        """High-rate synchronized XYZ relative step for 30-60 Hz visual servoing.
+
+        Uses GroupSyncWrite when available, strictly enforces global soft limits + active-objective
+        XY funnel bounds + Z coverslip crash ceiling + Z fluid-channel bounds.
+        """
+        deltas = {"X": float(dx_deg), "Y": float(dy_deg), "Z": float(dz_deg)}
+        sent: dict[str, bool] = {"X": False, "Y": False, "Z": False}
+
+        with self._lock:
+            if not self._connected:
+                return sent
+
+            raw_commands: list[tuple[AxisState, int, int]] = []
+            for name in AXIS_ORDER:
+                d_deg = deltas[name]
+                if abs(d_deg) < 1e-4:
+                    continue
+                ax = self._axes[name]
+                if not ax.online or ax.hw_error != 0:
+                    continue
+                target_logical = ax.logical_ticks + ax.deg_to_logical_ticks(d_deg)
+
+                # Enforce intersection of global limits + active objective funnel / coverslip ceiling / Z channel
+                eff_min, eff_max, _rmin, _rmax = self._effective_limits_locked(
+                    ax, enforce_z_channel=(name == "Z" and allow_z_channel_clamp)
+                )
+                if eff_min is not None:
+                    target_logical = max(eff_min, target_logical)
+                if eff_max is not None:
+                    target_logical = min(eff_max, target_logical)
+
+                raw_goal = ax.logical_to_raw_goal(target_logical)
+                raw_goal = max(EXTENDED_POS_MIN, min(EXTENDED_POS_MAX, raw_goal))
+
+                if not ax.torque_enabled:
+                    cur_raw = to_signed32(self._read4_locked(ax.servo_id, ADDR_PRESENT_POSITION))
+                    ax.raw_position = cur_raw
+                    self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, cur_raw)
+                    self._write1_locked(ax.servo_id, ADDR_TORQUE_ENABLE, 1)
+                    ax.torque_enabled = True
+
+                raw_commands.append((ax, target_logical, raw_goal))
+
+            if not raw_commands:
+                return sent
+
+            if self._use_group_sync and self._sync_write_goal is not None and len(raw_commands) >= 2:
+                sw = self._sync_write_goal
+                sw.clearParam()
+                for ax, target_logical, raw_goal in raw_commands:
+                    u32 = to_unsigned32(raw_goal)
+                    param = [u32 & 0xFF, (u32 >> 8) & 0xFF, (u32 >> 16) & 0xFF, (u32 >> 24) & 0xFF]
+                    sw.addParam(ax.servo_id, param)
+                comm = sw.txPacket()
+                if comm == COMM_SUCCESS:
+                    for ax, target_logical, _raw_goal in raw_commands:
+                        ax.goal_logical_ticks = target_logical
+                        ax.moving = True
+                        sent[ax.name] = True
+                    return sent
+
+            # Fallback / single-axis write
+            for ax, target_logical, raw_goal in raw_commands:
+                try:
+                    self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, raw_goal)
+                    ax.goal_logical_ticks = target_logical
+                    ax.moving = True
+                    sent[ax.name] = True
+                except StageConnectionError:
+                    pass
+        return sent
+
+    # ------------------------------------------------------------------
+    # Status snapshot
+    # ------------------------------------------------------------------
+    def get_status(self) -> dict:
+        with self._lock:
+            axes_list = [self._axes[name].to_status_dict() for name in AXIS_ORDER]
+            online_count = sum(1 for a in axes_list if a["online"])
+            any_moving = any(a["moving"] for a in axes_list)
+            any_torque = any(a["torque_enabled"] for a in axes_list)
+            voltages = [a["voltage_v"] for a in axes_list if a["online"] and a["voltage_v"] > 0]
+            temps = [a["temp_c"] for a in axes_list if a["online"] and a["temp_c"] > 0]
+
+            return {
+                "connected": self._connected,
+                "port": self._port,
+                "baudrate": self._baudrate,
+                "supported_bauds": list(SUPPORTED_BAUDS),
+                "online_count": online_count,
+                "total_axes": len(AXIS_ORDER),
+                "any_moving": any_moving,
+                "any_torque": any_torque,
+                "crash_guard": {
+                    "enabled": self._crash_guard_enabled,
+                    "load_threshold_pct": self._crash_load_pct,
+                    "z_load_threshold_pct": self._z_crash_load_pct,
+                    "pwm_cap": self._normal_pwm_cap,
+                    "z_pwm_cap": self._z_pwm_cap,
+                    "seeking_axis": self._seeking_axis,
+                },
+                "bus_voltage_v": round(sum(voltages) / len(voltages), 1) if voltages else None,
+                "max_temp_c": max(temps) if temps else None,
+                "axes": axes_list,
+                "calibration": json.loads(json.dumps(self._calibration)),
+                "last_scan": list(self._last_scan),
+                "last_error": self._last_error,
+                "events": [e.to_dict() for e in self._events],
+            }

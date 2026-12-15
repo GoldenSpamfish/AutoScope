@@ -25,6 +25,9 @@ __pycache__/
 exports/
 renders/
 
+# Observer runtime captures, SQLite encounter catalog, labeled crops, and local stage memory
+observer/data/
+
 # OS / editor noise
 .DS_Store
 Thumbs.db

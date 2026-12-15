@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "autoscope": {
+      "command": "C:\\Engineering\\AutoScope\\observer\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "app.mcp_server"
+      ],
+      "env": {
+        "PYTHONPATH": "C:\\Engineering\\AutoScope\\observer",
+        "AUTOSCOPE_URL": "http://127.0.0.1:8000"
+      }
+    }
+  }
+}

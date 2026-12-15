@@ -1,54 +1,77 @@
-"""USB Microscope Camera capture & MJPEG streaming module (OpenCV + Windows enumeration)."""
+"""USB Microscope Camera capture, shared BGR ring buffer & MJPEG streaming module."""
 
 from __future__ import annotations
 
 import threading
 import time
 from collections import deque
-from typing import Optional
+from typing import Callable, Optional
 
 import cv2
+import numpy as np
 
 try:
     from cv2_enumerate_cameras import enumerate_cameras
 except ImportError:  # pragma: no cover
     enumerate_cameras = None
 
+_dshow_lock = threading.Lock()
+_cached_cameras: list[dict] = []
+_cached_cameras_mono: float = 0.0
 
-INTEGRATED_KEYWORDS = ("integrated", "built-in", "facetime", "ir camera", "studio effects")
+
+DEPRIORITIZED_KEYWORDS = (
+    "integrated",
+    "built-in",
+    "facetime",
+    "ir camera",
+    "studio effects",
+    "virtual",
+    "obs ",
+    "obs-",
+    "snap camera",
+)
 
 
 def _is_external_camera(name: str) -> bool:
     low = (name or "").lower()
-    return not any(k in low for k in INTEGRATED_KEYWORDS)
+    return not any(k in low for k in DEPRIORITIZED_KEYWORDS)
 
 
 def list_cameras() -> list[dict]:
-    """Enumerate available cameras with friendly names, prioritizing external USB cameras."""
-    cameras: list[dict] = []
-    if enumerate_cameras is not None:
-        try:
-            seen_paths: set[str] = set()
-            for info in enumerate_cameras(cv2.CAP_DSHOW):
-                path = getattr(info, "path", "") or f"idx:{info.index}"
-                if path in seen_paths:
-                    continue
-                seen_paths.add(path)
-                name = info.name or f"Camera {info.index}"
-                cameras.append(
-                    {
-                        "index": int(info.index),
-                        "name": name,
-                        "vid": f"{info.vid:04X}" if getattr(info, "vid", None) else None,
-                        "pid": f"{info.pid:04X}" if getattr(info, "pid", None) else None,
-                        "is_external": _is_external_camera(name),
-                    }
-                )
-        except Exception:
-            pass
+    """Enumerate available cameras with friendly names, prioritizing physical external USB cameras."""
+    global _cached_cameras, _cached_cameras_mono
+    now = time.monotonic()
+    with _dshow_lock:
+        if _cached_cameras and (now - _cached_cameras_mono) < 3.0:
+            return list(_cached_cameras)
+        cameras: list[dict] = []
+        if enumerate_cameras is not None:
+            try:
+                seen_paths: set[str] = set()
+                for info in enumerate_cameras(cv2.CAP_DSHOW):
+                    path = getattr(info, "path", "") or f"idx:{info.index}"
+                    if path in seen_paths:
+                        continue
+                    seen_paths.add(path)
+                    name = info.name or f"Camera {info.index}"
+                    has_usb_vid = bool(getattr(info, "vid", None))
+                    cameras.append(
+                        {
+                            "index": int(info.index),
+                            "name": name,
+                            "vid": f"{info.vid:04X}" if has_usb_vid else None,
+                            "pid": f"{info.pid:04X}" if getattr(info, "pid", None) else None,
+                            "is_external": _is_external_camera(name) and (has_usb_vid or "virtual" not in name.lower()),
+                        }
+                    )
+            except Exception:
+                pass
+        if cameras:
+            _cached_cameras = list(cameras)
+            _cached_cameras_mono = time.monotonic()
 
     if not cameras:
-        # Fallback: report indices 0..2 if enumerator is unavailable
         for idx in range(3):
             cameras.append(
                 {
@@ -56,18 +79,18 @@ def list_cameras() -> list[dict]:
                     "name": f"Camera {idx}",
                     "vid": None,
                     "pid": None,
-                    "is_external": idx > 0,
+                    "is_external": idx == 0,
                 }
             )
 
-    cameras.sort(key=lambda c: (not c["is_external"], c["index"]))
+    cameras.sort(key=lambda c: (not c["is_external"], c["vid"] is None, c["index"]))
     return cameras
 
 
 class CameraController:
-    """Thread-safe OpenCV camera capture with shared MJPEG frame buffer."""
+    """Thread-safe OpenCV camera capture with shared BGR buffer, pre-roll ring, and overlay hook."""
 
-    def __init__(self, jpeg_quality: int = 85) -> None:
+    def __init__(self, jpeg_quality: int = 85, preroll_frames: int = 120) -> None:
         self.jpeg_quality = jpeg_quality
         self._lock = threading.RLock()
         self._frame_cond = threading.Condition(self._lock)
@@ -84,8 +107,18 @@ class CameraController:
         self._height: int = 0
         self._fps: float = 0.0
         self._frame_seq: int = 0
+        self._latest_ts: float = 0.0
+        self._latest_bgr: Optional[np.ndarray] = None
         self._latest_jpeg: Optional[bytes] = None
+        self._latest_overlay_jpeg: Optional[bytes] = None
+        self._preroll: deque[tuple[float, bytes]] = deque(maxlen=preroll_frames)
+        self._overlay_renderer: Optional[Callable[[np.ndarray], np.ndarray]] = None
         self._last_error: Optional[str] = None
+
+    def set_overlay_renderer(self, fn: Optional[Callable[[np.ndarray], np.ndarray]]) -> None:
+        """Attach an optional fast overlay renderer (e.g. tracking HUD) for /api/camera/stream?overlay=1."""
+        with self._lock:
+            self._overlay_renderer = fn
 
     def _pick_default_camera(self) -> tuple[int, str]:
         cams = list_cameras()
@@ -94,6 +127,12 @@ class CameraController:
         return cams[0]["index"], cams[0]["name"]
 
     def _open_capture(
+        self, index: int, width: Optional[int], height: Optional[int]
+    ) -> tuple[Optional[cv2.VideoCapture], Optional[str]]:
+        with _dshow_lock:
+            return self._open_capture_locked(index, width, height)
+
+    def _open_capture_locked(
         self, index: int, width: Optional[int], height: Optional[int]
     ) -> tuple[Optional[cv2.VideoCapture], Optional[str]]:
         for backend_name, backend in (
@@ -106,7 +145,8 @@ class CameraController:
                 cap.release()
                 continue
 
-            # Prefer MJPG for higher USB webcam frame rates & resolutions
+            # On Windows CAP_DSHOW, set MJPG + W/H without a trailing CAP_PROP_FPS call
+            # (setting FPS after FOURCC resets Sunplus/UVC pins back to monochrome YUY2 @ 10 fps).
             try:
                 cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             except Exception:
@@ -115,19 +155,43 @@ class CameraController:
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             if height:
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            try:
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            except Exception:
+                pass
 
-            # Verify we can actually read a frame
-            ok, frame = cap.read()
+            # Read a couple warm-up frames so UVC color/exposure settles
+            ok, frame = False, None
+            for _ in range(3):
+                ok, frame = cap.read()
+                if ok and frame is not None and frame.size > 0:
+                    break
             if ok and frame is not None and frame.size > 0:
+                # If DSHOW silently fell back to monochrome YUY2 (R==G==B), skip to MSMF for full color
+                if backend == cv2.CAP_DSHOW and frame.ndim == 3 and frame.shape[2] == 3:
+                    fc = int(cap.get(cv2.CAP_PROP_FOURCC))
+                    fc_s = "".join(chr((fc >> (8 * i)) & 0xFF) for i in range(4))
+                    b_ch, g_ch, r_ch = cv2.split(frame)
+                    is_mono = int(np.max(np.abs(r_ch.astype(np.int16) - g_ch.astype(np.int16)))) == 0
+                    if fc_s != "MJPG" and is_mono:
+                        cap.release()
+                        continue
+
                 h, w = frame.shape[:2]
                 enc_ok, buf = cv2.imencode(
                     ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality]
                 )
+                now = time.time()
                 with self._lock:
                     self._width = int(w)
                     self._height = int(h)
+                    self._latest_bgr = frame
+                    self._latest_ts = now
                     if enc_ok:
-                        self._latest_jpeg = buf.tobytes()
+                        jpeg_bytes = buf.tobytes()
+                        self._latest_jpeg = jpeg_bytes
+                        self._latest_overlay_jpeg = jpeg_bytes
+                        self._preroll.append((now, jpeg_bytes))
                         self._frame_seq += 1
                 return cap, backend_name
 
@@ -158,9 +222,7 @@ class CameraController:
                 self._name = cam_name
                 self._last_error = (
                     f"Could not open '{cam_name}' (index {cam_index}) from Python OpenCV. "
-                    "Windows may be blocking desktop-app camera access (E_ACCESSDENIED) or "
-                    "another app is using it. Try 'Browser (Direct)' mode or check Windows "
-                    "Settings → Privacy & security → Camera."
+                    "Another app/browser tab may be using it, or Windows camera privacy is blocking desktop apps."
                 )
             raise RuntimeError(self._last_error)
 
@@ -204,8 +266,9 @@ class CameraController:
                     continue
 
                 consecutive_failures = 0
-                now = time.monotonic()
-                frame_times.append(now)
+                now_mono = time.monotonic()
+                now_wall = time.time()
+                frame_times.append(now_mono)
                 fps = 0.0
                 if len(frame_times) >= 2:
                     dt = frame_times[-1] - frame_times[0]
@@ -216,15 +279,34 @@ class CameraController:
                 enc_ok, buf = cv2.imencode(
                     ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality]
                 )
-                if enc_ok:
-                    jpeg_bytes = buf.tobytes()
-                    with self._frame_cond:
-                        self._width = int(w)
-                        self._height = int(h)
-                        self._fps = fps
-                        self._latest_jpeg = jpeg_bytes
-                        self._frame_seq += 1
-                        self._frame_cond.notify_all()
+                raw_jpeg = buf.tobytes() if enc_ok else None
+
+                overlay_fn = self._overlay_renderer
+                overlay_jpeg = raw_jpeg
+                if overlay_fn is not None:
+                    try:
+                        annotated = overlay_fn(frame)
+                        if annotated is not None and annotated is not frame:
+                            ov_ok, ov_buf = cv2.imencode(
+                                ".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality]
+                            )
+                            if ov_ok:
+                                overlay_jpeg = ov_buf.tobytes()
+                    except Exception:
+                        overlay_jpeg = raw_jpeg
+
+                with self._frame_cond:
+                    self._width = int(w)
+                    self._height = int(h)
+                    self._fps = fps
+                    self._latest_bgr = frame
+                    self._latest_ts = now_wall
+                    if raw_jpeg is not None:
+                        self._latest_jpeg = raw_jpeg
+                        self._latest_overlay_jpeg = overlay_jpeg
+                        self._preroll.append((now_wall, raw_jpeg))
+                    self._frame_seq += 1
+                    self._frame_cond.notify_all()
         finally:
             with self._frame_cond:
                 self._streaming = False
@@ -266,15 +348,45 @@ class CameraController:
         except Exception:
             pass
 
-    def wait_for_frame(self, last_seq: int, timeout_s: float = 1.0) -> tuple[int, Optional[bytes]]:
+    def wait_for_frame(
+        self,
+        last_seq: int,
+        timeout_s: float = 1.0,
+        overlay: bool = False,
+    ) -> tuple[int, Optional[bytes]]:
         with self._frame_cond:
             if self._frame_seq == last_seq and self._streaming:
                 self._frame_cond.wait(timeout=timeout_s)
-            return self._frame_seq, self._latest_jpeg
+            jpeg = self._latest_overlay_jpeg if overlay else self._latest_jpeg
+            return self._frame_seq, jpeg
 
-    def get_latest_jpeg(self) -> Optional[bytes]:
+    def wait_for_bgr_frame(
+        self,
+        last_seq: int,
+        timeout_s: float = 0.5,
+    ) -> tuple[int, float, Optional[np.ndarray]]:
+        """Wait for the next raw BGR numpy frame (zero JPEG decode overhead for vision loop)."""
+        with self._frame_cond:
+            if self._frame_seq == last_seq and self._streaming:
+                self._frame_cond.wait(timeout=timeout_s)
+            frame = self._latest_bgr.copy() if self._latest_bgr is not None else None
+            return self._frame_seq, self._latest_ts, frame
+
+    def get_latest_bgr(self) -> tuple[int, float, Optional[np.ndarray]]:
         with self._lock:
-            return self._latest_jpeg
+            frame = self._latest_bgr.copy() if self._latest_bgr is not None else None
+            return self._frame_seq, self._latest_ts, frame
+
+    def get_preroll_jpegs(self, max_seconds: float = 5.0) -> list[tuple[float, bytes]]:
+        with self._lock:
+            if not self._preroll:
+                return []
+            cutoff = time.time() - max(0.0, float(max_seconds))
+            return [(ts, jpg) for ts, jpg in self._preroll if ts >= cutoff]
+
+    def get_latest_jpeg(self, overlay: bool = False) -> Optional[bytes]:
+        with self._lock:
+            return self._latest_overlay_jpeg if overlay else self._latest_jpeg
 
     def get_status(self) -> dict:
         with self._lock:

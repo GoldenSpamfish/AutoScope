@@ -1,0 +1,411 @@
+"""Unit tests for DynamixelStageController using an in-memory XL430 Protocol 2.0 bus."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+OBSERVER_DIR = Path(__file__).resolve().parent.parent
+if str(OBSERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(OBSERVER_DIR))
+
+from dynamixel_sdk import COMM_SUCCESS, COMM_TX_FAIL
+
+from app.hardware.dynamixel import (
+    ADDR_BAUD_RATE,
+    ADDR_GOAL_POSITION,
+    ADDR_HARDWARE_ERROR,
+    ADDR_ID,
+    ADDR_LED,
+    ADDR_MOVING,
+    ADDR_OPERATING_MODE,
+    ADDR_PRESENT_LOAD,
+    ADDR_PRESENT_POSITION,
+    ADDR_PRESENT_TEMP,
+    ADDR_PRESENT_VOLTAGE,
+    ADDR_PROFILE_ACCEL,
+    ADDR_PROFILE_VEL,
+    ADDR_RETURN_DELAY,
+    ADDR_TORQUE_ENABLE,
+    BAUD_CODE_MAP,
+    DEFAULT_BAUD,
+    MODE_EXTENDED_POSITION,
+    TICKS_PER_REV,
+    DynamixelStageController,
+    StageConfigError,
+    StageLimitError,
+    to_signed32,
+    to_unsigned32,
+)
+
+CODE_TO_BAUD = {v: k for k, v in BAUD_CODE_MAP.items()}
+
+
+class FakeXL430:
+    def __init__(self, servo_id: int, raw_pos: int = 1000, mode: int = 3, baud: int = 57600) -> None:
+        self.model = 1060
+        self.baud = baud
+        self.regs: dict[int, int] = {
+            ADDR_ID: servo_id,
+            ADDR_BAUD_RATE: BAUD_CODE_MAP.get(baud, 1),
+            ADDR_RETURN_DELAY: 250,
+            ADDR_OPERATING_MODE: mode,
+            ADDR_TORQUE_ENABLE: 0,
+            ADDR_LED: 0,
+            ADDR_HARDWARE_ERROR: 0,
+            ADDR_PROFILE_ACCEL: 0,
+            ADDR_PROFILE_VEL: 0,
+            ADDR_GOAL_POSITION: to_unsigned32(raw_pos),
+            ADDR_MOVING: 0,
+            ADDR_PRESENT_LOAD: 0,
+            ADDR_PRESENT_POSITION: to_unsigned32(raw_pos),
+            ADDR_PRESENT_VOLTAGE: 121,
+            ADDR_PRESENT_TEMP: 31,
+        }
+
+    def power_cycle(self, manual_shift_ticks: int = 0) -> None:
+        """Simulate 12V power loss: XL430 loses multi-turn count and boots in [0, 4095]."""
+        cur = to_signed32(self.regs[ADDR_PRESENT_POSITION]) + manual_shift_ticks
+        single_turn = cur % TICKS_PER_REV
+        self.regs[ADDR_PRESENT_POSITION] = to_unsigned32(single_turn)
+        self.regs[ADDR_GOAL_POSITION] = to_unsigned32(single_turn)
+        self.regs[ADDR_TORQUE_ENABLE] = 0
+        self.regs[ADDR_MOVING] = 0
+
+
+class FakeBus:
+    def __init__(self, servos: dict[int, FakeXL430]) -> None:
+        self.servos = servos
+        self.opened = False
+        self.baud = 57600
+
+
+class FakePortHandler:
+    bus: FakeBus = FakeBus({})
+
+    def __init__(self, _port: str) -> None:
+        self._port = _port
+
+    def openPort(self) -> bool:
+        self.bus.opened = True
+        return True
+
+    def closePort(self) -> None:
+        self.bus.opened = False
+
+    def setBaudRate(self, baud: int) -> bool:
+        self.bus.baud = baud
+        return True
+
+    def clearPort(self) -> None:
+        pass
+
+
+class FakePacketHandler:
+    def __init__(self, _proto: float) -> None:
+        pass
+
+    def getTxRxResult(self, comm: int) -> str:
+        return f"COMM({comm})"
+
+    def ping(self, ph: FakePortHandler, sid: int):
+        s = ph.bus.servos.get(sid)
+        if not s or s.baud != ph.bus.baud:
+            return 0, COMM_TX_FAIL, 0
+        return s.model, COMM_SUCCESS, 0
+
+    def read1ByteTxRx(self, ph: FakePortHandler, sid: int, addr: int):
+        s = ph.bus.servos.get(sid)
+        if not s or s.baud != ph.bus.baud:
+            return 0, COMM_TX_FAIL, 0
+        return s.regs.get(addr, 0) & 0xFF, COMM_SUCCESS, 0
+
+    def read2ByteTxRx(self, ph: FakePortHandler, sid: int, addr: int):
+        s = ph.bus.servos.get(sid)
+        if not s or s.baud != ph.bus.baud:
+            return 0, COMM_TX_FAIL, 0
+        return s.regs.get(addr, 0) & 0xFFFF, COMM_SUCCESS, 0
+
+    def read4ByteTxRx(self, ph: FakePortHandler, sid: int, addr: int):
+        s = ph.bus.servos.get(sid)
+        if not s or s.baud != ph.bus.baud:
+            return 0, COMM_TX_FAIL, 0
+        return s.regs.get(addr, 0) & 0xFFFFFFFF, COMM_SUCCESS, 0
+
+    def readTxRx(self, ph: FakePortHandler, sid: int, addr: int, length: int):
+        s = ph.bus.servos.get(sid)
+        if not s or s.baud != ph.bus.baud:
+            return [], COMM_TX_FAIL, 0
+        if getattr(s, "drop_reads", 0) > 0:
+            s.drop_reads -= 1
+            return [], COMM_TX_FAIL, 0
+        # Build byte-accurate RAM image matching XL430 control table
+        mem = bytearray(256)
+        mem[ADDR_TORQUE_ENABLE] = s.regs.get(ADDR_TORQUE_ENABLE, 0) & 0xFF
+        mem[ADDR_HARDWARE_ERROR] = s.regs.get(ADDR_HARDWARE_ERROR, 0) & 0xFF
+        mem[ADDR_MOVING] = s.regs.get(ADDR_MOVING, 0) & 0xFF
+        load = s.regs.get(ADDR_PRESENT_LOAD, 0) & 0xFFFF
+        mem[ADDR_PRESENT_LOAD : ADDR_PRESENT_LOAD + 2] = load.to_bytes(2, "little")
+        pos = s.regs.get(ADDR_PRESENT_POSITION, 0) & 0xFFFFFFFF
+        mem[ADDR_PRESENT_POSITION : ADDR_PRESENT_POSITION + 4] = pos.to_bytes(4, "little")
+        volt = s.regs.get(ADDR_PRESENT_VOLTAGE, 0) & 0xFFFF
+        mem[ADDR_PRESENT_VOLTAGE : ADDR_PRESENT_VOLTAGE + 2] = volt.to_bytes(2, "little")
+        mem[ADDR_PRESENT_TEMP] = s.regs.get(ADDR_PRESENT_TEMP, 0) & 0xFF
+        err_byte = 0x80 if s.regs.get(ADDR_HARDWARE_ERROR, 0) else 0
+        return list(mem[addr : addr + length]), COMM_SUCCESS, err_byte
+
+    def write1ByteTxRx(self, ph: FakePortHandler, sid: int, addr: int, val: int):
+        s = ph.bus.servos.get(sid)
+        if not s or s.baud != ph.bus.baud:
+            return COMM_TX_FAIL, 0
+        if addr == ADDR_ID:
+            del ph.bus.servos[sid]
+            s.regs[ADDR_ID] = val
+            ph.bus.servos[val] = s
+        elif addr == ADDR_BAUD_RATE:
+            s.regs[ADDR_BAUD_RATE] = val & 0xFF
+            s.baud = CODE_TO_BAUD.get(val & 0xFF, s.baud)
+        else:
+            s.regs[addr] = val & 0xFF
+        return COMM_SUCCESS, 0
+
+    def write2ByteTxRx(self, ph: FakePortHandler, sid: int, addr: int, val: int):
+        s = ph.bus.servos.get(sid)
+        if not s or s.baud != ph.bus.baud:
+            return COMM_TX_FAIL, 0
+        s.regs[addr] = val & 0xFFFF
+        return COMM_SUCCESS, 0
+
+    def write4ByteTxRx(self, ph: FakePortHandler, sid: int, addr: int, val: int):
+        s = ph.bus.servos.get(sid)
+        if not s or s.baud != ph.bus.baud:
+            return COMM_TX_FAIL, 0
+        s.regs[addr] = val & 0xFFFFFFFF
+        if addr == ADDR_GOAL_POSITION and s.regs.get(ADDR_TORQUE_ENABLE, 0) == 1:
+            # Instantaneous arrival for deterministic unit testing
+            s.regs[ADDR_PRESENT_POSITION] = val & 0xFFFFFFFF
+            s.regs[ADDR_MOVING] = 0
+        return COMM_SUCCESS, 0
+
+    def reboot(self, ph: FakePortHandler, sid: int):
+        s = ph.bus.servos.get(sid)
+        if not s:
+            return COMM_TX_FAIL, 0
+        s.regs[ADDR_HARDWARE_ERROR] = 0
+        return COMM_SUCCESS, 0
+
+
+class TestDynamixelStageController(unittest.TestCase):
+    def _make_controller(self, servos: dict[int, FakeXL430], mem_path: Path) -> DynamixelStageController:
+        FakePortHandler.bus = FakeBus(servos)
+        return DynamixelStageController(
+            memory_path=mem_path,
+            port_handler_cls=FakePortHandler,
+            packet_handler_cls=FakePacketHandler,
+        )
+
+    def test_extended_mode_homing_limits_and_power_cycle_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory.json"
+            s1 = FakeXL430(1, raw_pos=2048, mode=3)
+            s2 = FakeXL430(2, raw_pos=500, mode=4)
+            s3 = FakeXL430(3, raw_pos=1200, mode=3)
+            ctrl = self._make_controller({1: s1, 2: s2, 3: s3}, mem_path)
+            try:
+                st = ctrl.connect(port="COM9", baudrate=57600)
+                self.assertTrue(st["connected"])
+                self.assertEqual(st["online_count"], 3)
+                # Servos in mode 3 must auto-switch to Extended Position Mode (4)
+                self.assertEqual(s1.regs[ADDR_OPERATING_MODE], MODE_EXTENDED_POSITION)
+                self.assertEqual(s3.regs[ADDR_OPERATING_MODE], MODE_EXTENDED_POSITION)
+
+                # Zero X at current position (raw 2048) and set soft limits [0, +1080 deg]
+                ctrl.set_zero("X")
+                ctrl.set_limit("X", "min")
+                ctrl.move_abs("X", 1080.0)  # 3 full revolutions (+12288 ticks)
+                ctrl.set_limit("X", "max")
+
+                # Verify absolute move outside limits raises StageLimitError
+                with self.assertRaises(StageLimitError):
+                    ctrl.move_abs("X", 1100.0)
+                with self.assertRaises(StageLimitError):
+                    ctrl.move_abs("X", -10.0)
+
+                # Verify jog clamps cleanly at limit boundary
+                ctrl.jog("X", 50.0)
+                st = ctrl.get_status()
+                ax_x = next(a for a in st["axes"] if a["name"] == "X")
+                self.assertAlmostEqual(ax_x["position_deg"], 1080.0, places=1)
+
+                # Move to 950.0 deg (~2.64 revolutions) and verify Z gear ratio (1.5x)
+                ctrl.move_abs("X", 950.0)
+                ctrl.set_zero("Z")
+                ctrl.move_abs("Z", 360.0)  # 1 knob rev = 1.5 motor revs = 6144 ticks
+                self.assertEqual(to_signed32(s3.regs[ADDR_PRESENT_POSITION]), 1200 + 6144)
+
+                ctrl.disconnect()
+            finally:
+                ctrl.shutdown()
+
+            # Simulate 12V power cycle (loses multi-turn count, keeps single-turn angle!)
+            s1.power_cycle(manual_shift_ticks=0)
+            s3.power_cycle(manual_shift_ticks=1000)  # ~88 motor deg manual turn -> drift warning!
+
+            # Reopen fresh controller instance reading persisted stage_memory.json
+            ctrl2 = self._make_controller({1: s1, 2: s2, 3: s3}, mem_path)
+            try:
+                st2 = ctrl2.connect(port="COM9", baudrate=57600)
+                ax_x2 = next(a for a in st2["axes"] if a["name"] == "X")
+                ax_z2 = next(a for a in st2["axes"] if a["name"] == "Z")
+
+                self.assertEqual(ax_x2["recovery_status"], "restored")
+                self.assertAlmostEqual(ax_x2["position_deg"], 950.0, places=1)
+                self.assertEqual(ax_z2["recovery_status"], "drift_warning")
+
+                # Now command X back to 0.0 deg — must apply negative compensated raw goal!
+                ctrl2.go_home("X")
+                # Force an immediate telemetry read (poller runs async every 80-200ms)
+                with ctrl2._lock:
+                    ctrl2._read_axis_telemetry_locked(ctrl2._axes["X"])
+                st3 = ctrl2.get_status()
+                ax_x3 = next(a for a in st3["axes"] if a["name"] == "X")
+                self.assertAlmostEqual(ax_x3["position_deg"], 0.0, places=1)
+                self.assertEqual(ax_x3["goal_deg"], 0.0)
+            finally:
+                ctrl2.shutdown()
+
+    def test_one_at_a_time_id_setup_and_collision_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory.json"
+            s_factory = FakeXL430(1, raw_pos=300, mode=3)
+            ctrl = self._make_controller({1: s_factory}, mem_path)
+            try:
+                ctrl.connect(port="COM9", baudrate=57600)
+                scan = ctrl.scan_bus(max_id=5)
+                self.assertEqual([d["id"] for d in scan["found"]], [1])
+
+                # Assign factory ID 1 -> ID 2 for Y axis
+                ctrl.assign_servo_id(current_id=1, new_id=2, target_axis="Y")
+                self.assertIn(2, FakePortHandler.bus.servos)
+                self.assertEqual(FakePortHandler.bus.servos[2].regs[ADDR_OPERATING_MODE], MODE_EXTENDED_POSITION)
+
+                # Add another servo at ID 3 (at 1 Mbps) and verify collision guard refuses reassigning 2 -> 3
+                FakePortHandler.bus.servos[3] = FakeXL430(3, raw_pos=0, mode=4, baud=DEFAULT_BAUD)
+                with self.assertRaises(StageConfigError):
+                    ctrl.assign_servo_id(current_id=2, new_id=3, target_axis="Z")
+            finally:
+                ctrl.shutdown()
+
+    def test_auto_1mbps_upgrade_and_objective_safety_envelopes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory.json"
+            # All 3 servos start at factory 57600 baud
+            s1 = FakeXL430(1, raw_pos=2000, mode=3, baud=57600)
+            s2 = FakeXL430(2, raw_pos=2000, mode=3, baud=57600)
+            s3 = FakeXL430(3, raw_pos=2000, mode=3, baud=57600)
+            ctrl = self._make_controller({1: s1, 2: s2, 3: s3}, mem_path)
+            try:
+                # Connect with default (None) -> auto-discovers 57600 & upgrades all 3 to 1 Mbps + Return Delay 0!
+                st = ctrl.connect(port="COM9")
+                self.assertEqual(st["baudrate"], DEFAULT_BAUD)
+                self.assertEqual(st["online_count"], 3)
+                for s in (s1, s2, s3):
+                    self.assertEqual(s.baud, DEFAULT_BAUD)
+                    self.assertEqual(s.regs[ADDR_RETURN_DELAY], 0)
+                    self.assertEqual(s.regs[ADDR_OPERATING_MODE], MODE_EXTENDED_POSITION)
+
+                # Master zero all axes
+                for name in ("X", "Y", "Z"):
+                    ctrl.set_zero(name)
+
+                # Switch to 40x and set tight coverslip Z ceiling (+10 deg) & funnel X max (+20 deg)
+                ctrl.switch_objective("40x")
+                ctrl.move_abs("Z", 10.0)
+                ctrl.set_z_channel_bound("ceiling")
+                ctrl.memorize_objective_focus(include_parcentric_xy=False)
+                ctrl.move_abs("X", 20.0)
+                ctrl.set_objective_xy_bound("x_max")
+
+                # Under 40x, exceeding Z ceiling (+15 deg) or funnel X max (+30 deg) MUST be blocked!
+                with self.assertRaises(StageLimitError):
+                    ctrl.move_abs("Z", 15.0)
+                with self.assertRaises(StageLimitError):
+                    ctrl.move_abs("X", 30.0)
+
+                # Safe lens-swap retract drops Z cleanly in negative direction (away from lens)
+                ctrl.retract_for_lens_swap()
+                with ctrl._lock:
+                    ctrl._read_axis_telemetry_locked(ctrl._axes["Z"])
+                self.assertLess(ctrl._axes["Z"].position_deg, -1000.0)
+
+                # Switch to 10x: wider envelope allows X=+30 deg and Z=+15 deg
+                ctrl.switch_objective("10x")
+                ctrl.move_abs("X", 30.0)
+                ctrl.move_abs("Z", 15.0)
+
+                # Shift Master Zero on Z while at +15 deg -> 40x ceiling must shift from +10 to -5 deg!
+                ctrl.set_zero("Z")
+                cal = ctrl.get_calibration()
+                self.assertAlmostEqual(cal["objectives"]["40x"]["z_ceiling_deg"], -5.0, places=1)
+                self.assertAlmostEqual(cal["objectives"]["40x"]["parfocal_z_deg"], -5.0, places=1)
+            finally:
+                ctrl.shutdown()
+
+    def test_hold_jog_crash_guard_and_z_up_seek_interlock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory.json"
+            s1 = FakeXL430(1, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s2 = FakeXL430(2, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s3 = FakeXL430(3, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            ctrl = self._make_controller({1: s1, 2: s2, 3: s3}, mem_path)
+            try:
+                ctrl.connect(port="COM9")
+                # Start hold-jog on Y and stop cleanly
+                ctrl.hold_jog("Y", 1, speed="fast")
+                self.assertIn("Y", ctrl._hold_jogs)
+                ctrl.stop_hold_jog("Y")
+                self.assertNotIn("Y", ctrl._hold_jogs)
+
+                # Simulate Y hitting a hard stop during hold-jog (high load 46%, stalled vel=0)
+                ctrl.hold_jog("Y", 1, speed="normal")
+                with ctrl._lock:
+                    ax_y = ctrl._axes["Y"]
+                    ctrl._read_axis_telemetry_locked(ax_y)
+                    pos_at_stop = ax_y.logical_ticks
+                    ax_y.load_pct = 46.0
+                    ax_y.present_velocity = 0
+                    # 2 consecutive stall ticks trip Crash Guard, cancel hold-jog & back off cleanly
+                    ctrl._check_crash_guard_locked()
+                    tripped = ctrl._check_crash_guard_locked()
+                    self.assertTrue(tripped)
+                    self.assertTrue(ax_y.crash_guard_tripped)
+                    self.assertNotIn("Y", ctrl._hold_jogs)
+                    self.assertLess(ax_y.goal_logical_ticks, pos_at_stop)
+
+                # Safety interlock: stall-seeking Z UP toward Willow Glass coverslip MUST be refused!
+                with self.assertRaises(StageLimitError):
+                    ctrl.seek_stop("Z", 1, auto_set_limit=True)
+            finally:
+                ctrl.shutdown()
+
+    def test_transient_packet_drop_retry_keeps_axis_online(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory.json"
+            s1 = FakeXL430(1, raw_pos=1500, mode=4)
+            ctrl = self._make_controller({1: s1}, mem_path)
+            try:
+                ctrl.connect(port="COM9", baudrate=57600)
+                # Drop 1 packet — single retry must transparently recover!
+                s1.drop_reads = 1
+                with ctrl._lock:
+                    ctrl._read_axis_telemetry_locked(ctrl._axes["X"])
+                self.assertTrue(ctrl._axes["X"].online)
+                self.assertEqual(ctrl._axes["X"].comm_failures, 0)
+            finally:
+                ctrl.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

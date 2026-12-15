@@ -1,0 +1,4 @@
+{
+  "name": "autoscope",
+  "description": "AutoScope motorized microscope MCP server & observer skill (3-axis XL430 stage, live OpenCV camera feed, microbe tracker, encounter catalog, and peristaltic pump)."
+}

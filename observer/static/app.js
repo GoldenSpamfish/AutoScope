@@ -1,9 +1,16 @@
 (() => {
   const STORAGE_KEY_SECONDS = "observer.slideClearSeconds";
   const STORAGE_KEY_CAM_MODE = "observer.cameraMode";
-  const INTEGRATED_RE = /integrated|built-in|facetime|ir camera|studio effects/i;
+  const STORAGE_KEY_JOG_STEP = "observer.stageJogStepDeg";
+  const STORAGE_KEY_JOG_SPEED_XY = "observer.stageJogSpeedXY";
+  const STORAGE_KEY_JOG_SPEED_Z = "observer.stageJogSpeedZ";
+  const INTEGRATED_RE = /integrated|built-in|facetime|ir camera|studio effects|virtual|obs\b/i;
 
   const el = {
+    // Workspace view tabs
+    workspace: document.getElementById("desktop-workspace"),
+    ribbonTabs: Array.from(document.querySelectorAll(".ribbon-tab")),
+
     // Relay / Serial elements
     connPill: document.getElementById("conn-pill"),
     connLabel: document.getElementById("conn-label"),
@@ -30,6 +37,95 @@
     footerStatus: document.getElementById("footer-status"),
     footerHardware: document.getElementById("footer-hardware"),
 
+    // Stage / Dynamixel elements
+    stageConnPill: document.getElementById("stage-conn-pill"),
+    stageConnLabel: document.getElementById("stage-conn-label"),
+    stagePortSelect: document.getElementById("stage-port-select"),
+    stageRefreshPortsBtn: document.getElementById("stage-refresh-ports-btn"),
+    stageConnectBtn: document.getElementById("stage-connect-btn"),
+    stageEstopBtn: document.getElementById("stage-estop-btn"),
+    stageLamp: document.getElementById("stage-lamp"),
+    stageBusMeta: document.getElementById("stage-bus-meta"),
+    stageTabButtons: Array.from(document.querySelectorAll("[data-stage-tab]")),
+    stageTabControl: document.getElementById("stage-tab-control"),
+    stageTabTracker: document.getElementById("stage-tab-tracker"),
+    stageTabHoming: document.getElementById("stage-tab-homing"),
+    stageTabSetup: document.getElementById("stage-tab-setup"),
+    objChips: Array.from(document.querySelectorAll(".obj-chip")),
+    objRetractBtn: document.getElementById("obj-retract-btn"),
+    objApproachBtn: document.getElementById("obj-approach-btn"),
+    objSpecStrip: document.getElementById("obj-spec-strip"),
+    homingObjTitle: document.getElementById("homing-obj-title"),
+    homingZsignSelect: document.getElementById("homing-zsign-select"),
+    homingObjSummary: document.getElementById("homing-obj-summary"),
+    homingMemFocusBtn: document.getElementById("homing-mem-focus-btn"),
+    homingMemFocusXyBtn: document.getElementById("homing-mem-focus-xy-btn"),
+    homingZfloorBtn: document.getElementById("homing-zfloor-btn"),
+    homingZceilBtn: document.getElementById("homing-zceil-btn"),
+    homingSwapzBtn: document.getElementById("homing-swapz-btn"),
+    homingXyBoundBtns: Array.from(document.querySelectorAll("[data-xy-bound]")),
+    homingXySummary: document.getElementById("homing-xy-summary"),
+    homingSwapzReadout: document.getElementById("homing-swapz-readout"),
+    crashGuardToggle: document.getElementById("crash-guard-toggle"),
+    crashGuardMeta: document.getElementById("crash-guard-meta"),
+
+    // Vision / Autonomy elements
+    visionLamp: document.getElementById("vision-lamp"),
+    visionModeSelect: document.getElementById("vision-mode-select"),
+    visionObjSelect: document.getElementById("vision-obj-select"),
+    visionApplyBtn: document.getElementById("vision-apply-btn"),
+    visionAutorec: document.getElementById("vision-autorec"),
+    visionZchase: document.getElementById("vision-zchase"),
+    visionHud: document.getElementById("vision-hud"),
+    visionStateBadge: document.getElementById("vision-state-badge"),
+    visionFpsReadout: document.getElementById("vision-fps-readout"),
+    visionTargetTitle: document.getElementById("vision-target-title"),
+    visionUnlockBtn: document.getElementById("vision-unlock-btn"),
+    visionTargetMetrics: document.getElementById("vision-target-metrics"),
+    visionServoCmd: document.getElementById("vision-servo-cmd"),
+    calZfloorBtn: document.getElementById("cal-zfloor-btn"),
+    calZceilBtn: document.getElementById("cal-zceil-btn"),
+    calXyBtn: document.getElementById("cal-xy-btn"),
+    calStatusText: document.getElementById("cal-status-text"),
+    visionTracksTbody: document.getElementById("vision-tracks-tbody"),
+    encountersRefreshBtn: document.getElementById("encounters-refresh-btn"),
+    encountersTbody: document.getElementById("encounters-tbody"),
+    visionErrorBanner: document.getElementById("vision-error-banner"),
+    stepChips: Array.from(document.querySelectorAll(".step-chip")),
+    speedChips: Array.from(document.querySelectorAll(".speed-chip")),
+    stageTorqueOnBtn: document.getElementById("stage-torque-on-btn"),
+    stageTorqueOffBtn: document.getElementById("stage-torque-off-btn"),
+    stageHomeAllBtn: document.getElementById("stage-home-all-btn"),
+    stageStopBtn: document.getElementById("stage-stop-btn"),
+    quickFocusBtn: document.getElementById("quick-focus-btn"),
+    nextFocusBtn: document.getElementById("next-focus-btn"),
+    holdFocusBtn: document.getElementById("hold-focus-btn"),
+    spotLifeBtn: document.getElementById("spot-life-btn"),
+    focusPlaneReadout: document.getElementById("focus-plane-readout"),
+    aiControlPill: document.getElementById("ai-control-pill"),
+    aiControlLabel: document.getElementById("ai-control-label"),
+    aiStatusPanel: document.getElementById("ai-status-panel"),
+    aiPanelLamp: document.getElementById("ai-panel-lamp"),
+    aiPanelModeBadge: document.getElementById("ai-panel-mode-badge"),
+    aiTakeoverBtn: document.getElementById("ai-takeover-btn"),
+    aiBannerRow: document.getElementById("ai-banner-row"),
+    aiBannerText: document.getElementById("ai-banner-text"),
+    aiMetricSharp: document.getElementById("ai-metric-sharp"),
+    aiMetricBand: document.getElementById("ai-metric-band"),
+    aiMetricTracks: document.getElementById("ai-metric-tracks"),
+    aiMetricZpred: document.getElementById("ai-metric-zpred"),
+    sharpnessCanvas: document.getElementById("sharpness-sparkline"),
+    stageAxesList: document.getElementById("stage-axes-list"),
+    stageHomingList: document.getElementById("stage-homing-list"),
+    stageErrorBanner: document.getElementById("stage-error-banner"),
+    stageBaudSelect: document.getElementById("stage-baud-select"),
+    stageScanAllBauds: document.getElementById("stage-scan-all-bauds"),
+    stageScanBtn: document.getElementById("stage-scan-btn"),
+    stageScanTbody: document.getElementById("stage-scan-tbody"),
+    assignCurrentId: document.getElementById("assign-current-id"),
+    assignAxisSelect: document.getElementById("assign-axis-select"),
+    assignIdBtn: document.getElementById("assign-id-btn"),
+
     // Camera elements
     cameraModeSelect: document.getElementById("camera-mode-select"),
     cameraSelect: document.getElementById("camera-select"),
@@ -37,9 +133,18 @@
     cameraToggleBtn: document.getElementById("camera-toggle-btn"),
     snapshotBtn: document.getElementById("snapshot-btn"),
     cameraLamp: document.getElementById("camera-lamp"),
+    enhanceToggle: document.getElementById("enhance-toggle"),
     reticleToggle: document.getElementById("reticle-toggle"),
     reticleOverlay: document.getElementById("reticle-overlay"),
     viewportAxes: document.getElementById("viewport-axes"),
+    roiDragBox: document.getElementById("roi-drag-box"),
+    roiStatusText: document.getElementById("roi-status-text"),
+    roiActions: document.getElementById("roi-actions"),
+    roiLabelInput: document.getElementById("roi-label-input"),
+    roiSaveLabelBtn: document.getElementById("roi-save-label-btn"),
+    roiFocusBtn: document.getElementById("roi-focus-btn"),
+    roiClearBtn: document.getElementById("roi-clear-btn"),
+    roiQuickTags: Array.from(document.querySelectorAll(".roi-quick-tag")),
     cameraVideo: document.getElementById("camera-video"),
     cameraMjpeg: document.getElementById("camera-mjpeg"),
     cameraPlaceholder: document.getElementById("camera-placeholder"),
@@ -49,8 +154,18 @@
     camFpsVal: document.getElementById("cam-fps-val"),
   };
 
-  let latestState = null;
+  let latestPump = null;
+  let latestStage = null;
+  let latestVision = null;
   let eventSource = null;
+  let jogStepDeg = 10;
+  let jogSpeedXY = "normal"; // "fine" | "normal" | "fast"
+  let jogSpeedZ = "normal";  // "fine" | "normal" | "fast"
+  const activeHoldJogs = {}; // axis -> { timer, btn, dir }
+
+  // Track created DOM refs per axis so live 10Hz updates never clobber focused inputs
+  const axisControlDom = {};
+  const axisHomingDom = {};
 
   // Camera runtime state
   let cameraActive = false;
@@ -69,6 +184,181 @@
   const savedCamMode = localStorage.getItem(STORAGE_KEY_CAM_MODE);
   if (savedCamMode === "browser" || savedCamMode === "server") {
     el.cameraModeSelect.value = savedCamMode;
+  }
+  const savedStep = parseFloat(localStorage.getItem(STORAGE_KEY_JOG_STEP));
+  if (!Number.isNaN(savedStep) && savedStep > 0) {
+    jogStepDeg = savedStep;
+  }
+  const savedSpeedXY = localStorage.getItem(STORAGE_KEY_JOG_SPEED_XY);
+  if (savedSpeedXY === "fine" || savedSpeedXY === "normal" || savedSpeedXY === "fast") {
+    jogSpeedXY = savedSpeedXY;
+  }
+  const savedSpeedZ = localStorage.getItem(STORAGE_KEY_JOG_SPEED_Z);
+  if (savedSpeedZ === "fine" || savedSpeedZ === "normal" || savedSpeedZ === "fast") {
+    jogSpeedZ = savedSpeedZ;
+  }
+
+  // =========================================================================
+  // Shared API & Logging Helpers
+  // =========================================================================
+  async function apiPost(url, payload = {}) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || `Request failed (${res.status})`);
+    }
+    return data;
+  }
+
+  function showError(msg) {
+    if (!msg) {
+      el.errorBanner.classList.add("hidden");
+      el.errorBanner.textContent = "";
+      return;
+    }
+    el.errorBanner.textContent = msg;
+    el.errorBanner.classList.remove("hidden");
+  }
+
+  function showStageError(msg) {
+    if (!msg) {
+      el.stageErrorBanner.classList.add("hidden");
+      el.stageErrorBanner.textContent = "";
+      return;
+    }
+    el.stageErrorBanner.textContent = msg;
+    el.stageErrorBanner.classList.remove("hidden");
+  }
+
+  function showVisionError(msg) {
+    if (!msg) {
+      el.visionErrorBanner.classList.add("hidden");
+      el.visionErrorBanner.textContent = "";
+      return;
+    }
+    el.visionErrorBanner.textContent = msg;
+    el.visionErrorBanner.classList.remove("hidden");
+  }
+
+  function renderUnifiedEvents() {
+    const combined = [];
+    for (const item of latestPump?.events || []) {
+      combined.push({ ...item, src: "PUMP" });
+    }
+    for (const item of latestStage?.events || []) {
+      combined.push({ ...item, src: "STAGE" });
+    }
+    for (const item of latestVision?.events || []) {
+      combined.push({ ...item, src: "VISION" });
+    }
+    // Sort newest first by HH:MM:SS string (stable enough for live session logs)
+    combined.sort((a, b) => (b.timestamp || "").localeCompare(a.timestamp || ""));
+    const recent = combined.slice(0, 50);
+
+    if (recent.length === 0) {
+      el.eventLog.innerHTML = `<li class="log-empty">&gt;&gt;</li>`;
+      return;
+    }
+    el.eventLog.innerHTML = "";
+    for (const item of recent) {
+      const li = document.createElement("li");
+
+      const prompt = document.createElement("span");
+      prompt.className = "log-prompt";
+      prompt.textContent = ">>";
+
+      const ts = document.createElement("span");
+      ts.className = "log-ts";
+      ts.textContent = item.timestamp;
+
+      const src = document.createElement("span");
+      src.className = "log-src";
+      src.textContent = `[${item.src}]`;
+
+      const msg = document.createElement("span");
+      msg.className = `log-msg-${item.level || "info"}`;
+      msg.textContent = item.message;
+
+      li.appendChild(prompt);
+      li.appendChild(ts);
+      li.appendChild(src);
+      li.appendChild(msg);
+      el.eventLog.appendChild(li);
+    }
+  }
+
+  function updateFooter() {
+    const pumpOk = Boolean(latestPump?.connected);
+    const stageOk = Boolean(latestStage?.connected);
+    const pumpStr = pumpOk ? `SH-UR01A ${latestPump.port}` : "SH-UR01A Offline";
+    const stageStr = stageOk
+      ? `U2D2 ${latestStage.port} (${latestStage.online_count}/${latestStage.total_axes})`
+      : "U2D2 Offline";
+    el.footerHardware.textContent = `${pumpStr} · ${stageStr}`;
+
+    if (latestPump?.running) {
+      el.footerStatus.textContent = `Pumping (${latestPump.remaining_s.toFixed(1)} s)`;
+    } else if (latestStage?.any_moving) {
+      el.footerStatus.textContent = "Stage Moving…";
+    } else if (pumpOk || stageOk) {
+      el.footerStatus.textContent = "Ready";
+    } else {
+      el.footerStatus.textContent = "Offline";
+    }
+
+    const portParts = [];
+    if (pumpOk) portParts.push(`Relay ${latestPump.port}`);
+    if (stageOk) portParts.push(`U2D2 ${latestStage.port}`);
+    el.portMeta.textContent = portParts.length ? portParts.join(" · ") : "Offline";
+  }
+
+  // =========================================================================
+  // Serial Port Listing (Shared by Relay & U2D2)
+  // =========================================================================
+  async function loadPorts() {
+    try {
+      const res = await fetch("/api/ports");
+      const data = await res.json();
+      const ports = data.ports || [];
+
+      const prevRelay = el.portSelect.value;
+      el.portSelect.innerHTML = `<option value="">Auto</option>`;
+      for (const p of ports) {
+        const opt = document.createElement("option");
+        opt.value = p.device;
+        const badge = p.is_cp210x ? " (SH-UR01A)" : p.is_ftdi ? " (U2D2)" : "";
+        opt.textContent = `${p.device}${badge}`;
+        opt.title = `${p.device} — ${p.description}`;
+        el.portSelect.appendChild(opt);
+      }
+      if (prevRelay && Array.from(el.portSelect.options).some((o) => o.value === prevRelay)) {
+        el.portSelect.value = prevRelay;
+      } else if (latestPump?.port) {
+        el.portSelect.value = latestPump.port;
+      }
+
+      const prevStage = el.stagePortSelect.value;
+      el.stagePortSelect.innerHTML = `<option value="">Auto (U2D2)</option>`;
+      for (const p of ports) {
+        const opt = document.createElement("option");
+        opt.value = p.device;
+        const badge = p.is_ftdi ? " (U2D2)" : p.is_cp210x ? " (Relay)" : "";
+        opt.textContent = `${p.device}${badge}`;
+        opt.title = `${p.device} — ${p.description}`;
+        el.stagePortSelect.appendChild(opt);
+      }
+      if (prevStage && Array.from(el.stagePortSelect.options).some((o) => o.value === prevStage)) {
+        el.stagePortSelect.value = prevStage;
+      } else if (latestStage?.port) {
+        el.stagePortSelect.value = latestStage.port;
+      }
+    } catch (err) {
+      console.error("Failed to list ports:", err);
+    }
   }
 
   // =========================================================================
@@ -94,65 +384,23 @@
       chip.classList.toggle("active", Math.abs(chipSecs - secs) < 0.01);
     });
 
-    if (!latestState || !latestState.running) {
+    if (!latestPump || !latestPump.running) {
       el.clearBtnText.textContent = "Clear Slide";
       el.countdownReadout.textContent = `0.0 / ${secs.toFixed(1)} s`;
     }
   }
 
-  function showError(msg) {
-    if (!msg) {
-      el.errorBanner.classList.add("hidden");
-      el.errorBanner.textContent = "";
-      return;
-    }
-    el.errorBanner.textContent = msg;
-    el.errorBanner.classList.remove("hidden");
-  }
-
-  function renderEvents(events) {
-    if (!events || events.length === 0) {
-      el.eventLog.innerHTML = `<li class="log-empty">&gt;&gt;</li>`;
-      return;
-    }
-    el.eventLog.innerHTML = "";
-    for (const item of events) {
-      const li = document.createElement("li");
-
-      const prompt = document.createElement("span");
-      prompt.className = "log-prompt";
-      prompt.textContent = ">>";
-
-      const ts = document.createElement("span");
-      ts.className = "log-ts";
-      ts.textContent = item.timestamp;
-
-      const msg = document.createElement("span");
-      msg.className = `log-msg-${item.level || "info"}`;
-      msg.textContent = item.message;
-
-      li.appendChild(prompt);
-      li.appendChild(ts);
-      li.appendChild(msg);
-      el.eventLog.appendChild(li);
-    }
-  }
-
-  function renderState(state) {
-    latestState = state;
+  function renderPumpState(state) {
+    latestPump = state;
     const secs = getConfiguredSeconds();
 
     if (state.connected) {
       el.connPill.className = "status-pill status-connected";
       el.connLabel.textContent = state.port;
-      el.portMeta.textContent = `${state.port} · ${state.baudrate}`;
-      el.footerHardware.textContent = `SH-UR01A · ${state.port}`;
       el.connectBtn.textContent = "Reconnect";
     } else {
       el.connPill.className = "status-pill status-disconnected";
       el.connLabel.textContent = "Offline";
-      el.portMeta.textContent = "Offline";
-      el.footerHardware.textContent = "SH-UR01A · Offline";
       el.connectBtn.textContent = "Connect";
     }
 
@@ -179,9 +427,7 @@
       el.clearBtn.disabled = true;
       el.clearBtn.classList.add("running");
       el.clearBtnText.textContent = `${state.remaining_s.toFixed(1)} s`;
-
       el.stopBtn.classList.add("urgent");
-      el.footerStatus.textContent = `Busy (${state.remaining_s.toFixed(1)} s)`;
     } else {
       el.progressStatus.textContent = state.connected ? "Idle" : "Offline";
       el.countdownReadout.textContent = `0.0 / ${secs.toFixed(1)} s`;
@@ -190,54 +436,949 @@
       el.clearBtn.disabled = !state.connected;
       el.clearBtn.classList.remove("running");
       el.clearBtnText.textContent = "Clear Slide";
-
       el.stopBtn.classList.remove("urgent");
-      el.footerStatus.textContent = state.connected ? "Ready" : "Offline";
     }
 
     showError(state.last_error);
-    renderEvents(state.events);
+    renderUnifiedEvents();
+    updateFooter();
   }
 
-  async function apiPost(url, payload = {}) {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+  // =========================================================================
+  // Dynamixel XL430 Stage Controls, Homing & ID Setup
+  // =========================================================================
+  function syncStepChips() {
+    el.stepChips.forEach((chip) => {
+      const val = parseFloat(chip.dataset.step);
+      chip.classList.toggle("active", Math.abs(val - jogStepDeg) < 0.01);
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.detail || `Request failed (${res.status})`);
-    }
-    return data;
+    el.speedChips.forEach((chip) => {
+      const grp = chip.dataset.speedGroup;
+      const activeSpeed = grp === "z" ? jogSpeedZ : jogSpeedXY;
+      chip.classList.toggle("active", chip.dataset.speed === activeSpeed);
+    });
   }
 
-  async function loadPorts() {
-    try {
-      const res = await fetch("/api/ports");
-      const data = await res.json();
-      const currentValue = el.portSelect.value;
+  function effectiveHoldSpeed(axisName, evt) {
+    if (evt && evt.shiftKey) return "fast";
+    if (evt && (evt.altKey || evt.ctrlKey)) return "fine";
+    return axisName === "Z" ? jogSpeedZ : jogSpeedXY;
+  }
 
-      el.portSelect.innerHTML = `<option value="">Auto</option>`;
-      for (const p of data.ports || []) {
-        const opt = document.createElement("option");
-        opt.value = p.device;
-        const badge = p.is_cp210x ? " (SH-UR01A)" : "";
-        opt.textContent = `${p.device}${badge}`;
-        opt.title = `${p.device} — ${p.description}`;
-        el.portSelect.appendChild(opt);
+  function startHoldJog(axisName, direction, speed, btnEl = null) {
+    stopHoldJog(axisName, false);
+    showStageError(null);
+    if (btnEl) btnEl.classList.add("is-jogging");
+
+    const sendHeartbeat = () => {
+      apiPost("/api/stage/jog-hold", {
+        axis: axisName,
+        direction,
+        speed,
+        ttl_s: 0.45,
+      }).catch((err) => {
+        showStageError(err.message);
+        stopHoldJog(axisName, false);
+      });
+    };
+
+    sendHeartbeat();
+    const timer = setInterval(sendHeartbeat, 140);
+    activeHoldJogs[axisName] = { timer, btn: btnEl, dir: direction };
+  }
+
+  function stopHoldJog(axisName, sendStop = true) {
+    const entry = activeHoldJogs[axisName];
+    if (entry) {
+      clearInterval(entry.timer);
+      if (entry.btn) entry.btn.classList.remove("is-jogging");
+      delete activeHoldJogs[axisName];
+    }
+    if (sendStop && latestStage?.connected) {
+      apiPost("/api/stage/jog-stop", { axis: axisName })
+        .then(renderStageState)
+        .catch(() => {});
+    }
+  }
+
+  function stopAllHoldJogs() {
+    const axes = Object.keys(activeHoldJogs);
+    for (const ax of axes) {
+      stopHoldJog(ax, false);
+    }
+    if (axes.length > 0 && latestStage?.connected) {
+      apiPost("/api/stage/jog-stop", {})
+        .then(renderStageState)
+        .catch(() => {});
+    }
+  }
+
+  function bindJogButton(btn, axisName, direction) {
+    let holdDelayTimer = null;
+    let holding = false;
+    let activePointerId = null;
+
+    const release = async (wasCancelled = false) => {
+      if (holdDelayTimer !== null) {
+        clearTimeout(holdDelayTimer);
+        holdDelayTimer = null;
+      }
+      if (activePointerId !== null) {
+        try {
+          btn.releasePointerCapture(activePointerId);
+        } catch (_) {}
+        activePointerId = null;
+      }
+      if (holding) {
+        holding = false;
+        stopHoldJog(axisName, true);
+      } else if (!wasCancelled && !btn.disabled) {
+        // Short tap -> exact discrete step jog
+        showStageError(null);
+        try {
+          renderStageState(
+            await apiPost("/api/stage/jog", { axis: axisName, delta_deg: direction * jogStepDeg })
+          );
+        } catch (err) {
+          showStageError(err.message);
+        }
+      }
+    };
+
+    btn.addEventListener("pointerdown", (evt) => {
+      if (evt.button !== 0 || btn.disabled) return;
+      evt.preventDefault();
+      activePointerId = evt.pointerId;
+      try {
+        btn.setPointerCapture(evt.pointerId);
+      } catch (_) {}
+      holding = false;
+      const spd = effectiveHoldSpeed(axisName, evt);
+      holdDelayTimer = setTimeout(() => {
+        holdDelayTimer = null;
+        holding = true;
+        startHoldJog(axisName, direction, spd, btn);
+      }, 170);
+    });
+
+    btn.addEventListener("pointerup", () => release(false));
+    btn.addEventListener("pointercancel", () => release(true));
+    btn.addEventListener("lostpointercapture", () => {
+      if (holding || holdDelayTimer !== null) release(true);
+    });
+  }
+
+  function formatDeg(val) {
+    if (val === null || val === undefined || Number.isNaN(Number(val))) return "—";
+    const num = Number(val);
+    const sign = num >= 0 ? "+" : "";
+    return `${sign}${num.toFixed(2)}°`;
+  }
+
+  function badgeMeta(ax) {
+    if (!ax.online) return { text: "Offline", cls: "" };
+    if (ax.hw_error) return { text: ax.hw_errors[0] || "HW Fault", cls: "badge-error" };
+    if (ax.crash_guard_tripped) return { text: "Stop Hit", cls: "badge-warn" };
+    if (ax.recovery_status === "homed") return { text: "Homed", cls: "badge-homed" };
+    if (ax.recovery_status === "restored") return { text: "Restored", cls: "badge-restored" };
+    if (ax.recovery_status === "drift_warning") return { text: "Verify 0", cls: "badge-warn" };
+    return { text: "Unhomed", cls: "" };
+  }
+
+  function lampClass(ax) {
+    if (!ax.online) return "ui-lamp lamp-idle";
+    if (ax.hw_error) return "ui-lamp lamp-error";
+    if (ax.recovery_status === "homed") return "ui-lamp lamp-active";
+    if (ax.recovery_status === "restored" || ax.recovery_status === "drift_warning") {
+      return "ui-lamp lamp-warn";
+    }
+    return "ui-lamp lamp-info";
+  }
+
+  function ensureAxisDom(axisName) {
+    if (axisControlDom[axisName]) return;
+
+    // --- Control Card ---
+    const card = document.createElement("div");
+    card.className = "axis-card";
+    card.innerHTML = `
+      <div class="axis-card-top">
+        <div class="axis-ident">
+          <span class="ui-lamp lamp-idle" data-role="lamp"></span>
+          <span class="axis-name" data-role="name">${axisName}</span>
+          <span class="axis-id-tag" data-role="idtag">ID ?</span>
+          <span class="axis-badge" data-role="badge">Offline</span>
+        </div>
+        <span class="axis-pos-readout muted" data-role="pos">&mdash;</span>
+      </div>
+      <div class="axis-card-controls">
+        <button type="button" class="ml-btn axis-jog-btn" data-role="jog-neg" title="Jog negative">&minus;</button>
+        <button type="button" class="ml-btn axis-jog-btn" data-role="jog-pos" title="Jog positive">+</button>
+        <input type="number" step="0.5" class="ml-input axis-target-input" data-role="target" placeholder="deg" aria-label="${axisName} target degrees" />
+        <button type="button" class="ml-btn axis-ctrl-btn primary-btn-sm" data-role="go" title="Move to absolute target">Go</button>
+        <button type="button" class="ml-btn axis-ctrl-btn" data-role="home" title="Move to 0.0 deg">0&deg;</button>
+        <button type="button" class="ml-btn axis-ctrl-btn axis-torque-btn" data-role="torque" title="Toggle torque">OFF</button>
+      </div>
+      <div class="axis-range-track hidden" data-role="range-track" title="Position within soft travel limits">
+        <div class="axis-range-fill" data-role="range-fill"></div>
+        <div class="axis-range-band hidden" data-role="range-band" title="Learned valid focus band"></div>
+        <div class="axis-range-zero hidden" data-role="range-zero"></div>
+        <div class="axis-range-marker" data-role="range-marker"></div>
+      </div>
+      <div class="axis-subline">
+        <span data-role="limits">Limits: &mdash;</span>
+        <span data-role="tele">&mdash;</span>
+      </div>
+    `;
+    el.stageAxesList.appendChild(card);
+
+    const q = (role) => card.querySelector(`[data-role="${role}"]`);
+    const targetInput = q("target");
+    const doMove = async () => {
+      const val = parseFloat(targetInput.value);
+      if (Number.isNaN(val)) return;
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/move", { axis: axisName, target_deg: val }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    };
+
+    bindJogButton(q("jog-neg"), axisName, -1);
+    bindJogButton(q("jog-pos"), axisName, 1);
+    q("go").addEventListener("click", doMove);
+    targetInput.addEventListener("keydown", (evt) => {
+      if (evt.key === "Enter") {
+        evt.preventDefault();
+        doMove();
+      }
+    });
+    q("home").addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/home", { axis: axisName }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+    q("torque").addEventListener("click", async () => {
+      const ax = latestStage?.axes?.find((a) => a.name === axisName);
+      const nextEnable = !(ax && ax.torque_enabled);
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/torque", { axis: axisName, enable: nextEnable }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+
+    // Interactive click-or-drag scrubber on the travel-limit bar
+    const rangeTrackEl = q("range-track");
+    const rangeFillEl = q("range-fill");
+    const rangeMarkerEl = q("range-marker");
+    let draggingRange = false;
+    let lastScrubSentMs = 0;
+    let pendingScrubDeg = null;
+
+    function rangeDegFromEvent(evt) {
+      const ax = latestStage?.axes?.find((a) => a.name === axisName);
+      if (!ax || !ax.online || ax.min_deg == null || ax.max_deg == null || ax.max_deg <= ax.min_deg) return null;
+      const rect = rangeTrackEl.getBoundingClientRect();
+      if (rect.width <= 0) return null;
+      const frac = Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width));
+      return {
+        deg: ax.min_deg + frac * (ax.max_deg - ax.min_deg),
+        pct: frac * 100,
+      };
+    }
+
+    function sendScrubMove(deg, force = false) {
+      const now = Date.now();
+      if (!force && now - lastScrubSentMs < 110) {
+        pendingScrubDeg = deg;
+        return;
+      }
+      lastScrubSentMs = now;
+      pendingScrubDeg = null;
+      apiPost("/api/stage/move", { axis: axisName, target_deg: Number(deg.toFixed(2)) })
+        .then(renderStageState)
+        .catch((err) => showStageError(err.message));
+    }
+
+    rangeTrackEl.addEventListener("pointerdown", (evt) => {
+      if (evt.button !== 0) return;
+      const hit = rangeDegFromEvent(evt);
+      if (!hit) return;
+      evt.preventDefault();
+      draggingRange = true;
+      rangeTrackEl.classList.add("is-dragging");
+      try { rangeTrackEl.setPointerCapture(evt.pointerId); } catch (_) {}
+      rangeFillEl.style.width = `${hit.pct.toFixed(1)}%`;
+      rangeMarkerEl.style.left = `${hit.pct.toFixed(1)}%`;
+      sendScrubMove(hit.deg, true);
+    });
+
+    rangeTrackEl.addEventListener("pointermove", (evt) => {
+      if (!draggingRange) return;
+      const hit = rangeDegFromEvent(evt);
+      if (!hit) return;
+      rangeFillEl.style.width = `${hit.pct.toFixed(1)}%`;
+      rangeMarkerEl.style.left = `${hit.pct.toFixed(1)}%`;
+      sendScrubMove(hit.deg, false);
+    });
+
+    function endRangeDrag(evt) {
+      if (!draggingRange) return;
+      draggingRange = false;
+      rangeTrackEl.classList.remove("is-dragging");
+      const hit = rangeDegFromEvent(evt);
+      const finalDeg = hit ? hit.deg : pendingScrubDeg;
+      if (finalDeg !== null && finalDeg !== undefined) {
+        sendScrubMove(finalDeg, true);
+      }
+    }
+
+    rangeTrackEl.addEventListener("pointerup", endRangeDrag);
+    rangeTrackEl.addEventListener("pointercancel", endRangeDrag);
+
+    axisControlDom[axisName] = {
+      card,
+      lamp: q("lamp"),
+      name: q("name"),
+      idtag: q("idtag"),
+      badge: q("badge"),
+      pos: q("pos"),
+      jogNeg: q("jog-neg"),
+      jogPos: q("jog-pos"),
+      target: targetInput,
+      go: q("go"),
+      home: q("home"),
+      torque: q("torque"),
+      rangeTrack: q("range-track"),
+      rangeFill: q("range-fill"),
+      rangeBand: q("range-band"),
+      rangeZero: q("range-zero"),
+      rangeMarker: q("range-marker"),
+      limits: q("limits"),
+      tele: q("tele"),
+    };
+
+    // --- Homing & Limits Card ---
+    const hCard = document.createElement("div");
+    hCard.className = "axis-card";
+    hCard.innerHTML = `
+      <div class="axis-card-top">
+        <div class="axis-ident">
+          <span class="ui-lamp lamp-idle" data-role="hlamp"></span>
+          <span class="axis-name" data-role="hname">${axisName}</span>
+          <span class="axis-badge" data-role="hbadge">Offline</span>
+        </div>
+        <span class="axis-pos-readout muted" data-role="hpos">&mdash;</span>
+      </div>
+      <div class="homing-actions">
+        <button type="button" class="ml-btn btn-xs" data-role="hfree">Freewheel</button>
+        <button type="button" class="ml-btn btn-xs btn-run-sm" data-role="hzero">Set Zero</button>
+        <button type="button" class="ml-btn btn-xs" data-role="hmin">Set Min</button>
+        <button type="button" class="ml-btn btn-xs" data-role="hmax">Set Max</button>
+        <button type="button" class="ml-btn btn-xs" data-role="hclear">Clear Lim</button>
+        <button type="button" class="ml-btn btn-xs tool-btn-danger hidden" data-role="hreboot">Reboot</button>
+      </div>
+      <div class="homing-actions">
+        <button type="button" class="ml-btn btn-xs" data-role="hseek-min" title="Creep gently at low torque until touching MIN stop &amp; back off">Seek Min</button>
+        <button type="button" class="ml-btn btn-xs" data-role="hseek-max" title="Creep gently at low torque until touching MAX stop &amp; back off">Seek Max</button>
+        <button type="button" class="ml-btn btn-xs primary-btn-sm ${axisName === "Z" ? "hidden" : ""}" data-role="hauto-range" title="Find MIN and MAX stops gently and center X/Y">Auto-Range</button>
+      </div>
+      <div class="homing-config-row">
+        <label class="cfg-field">ID <input type="number" min="0" max="252" class="ml-input num-xs" data-role="cfg-id" /></label>
+        <label class="cfg-field">Gear <input type="number" step="0.1" min="0.1" max="50" class="ml-input num-sm" data-role="cfg-gear" /></label>
+        <label class="cfg-field">Vel <input type="number" min="1" max="500" class="ml-input num-sm" data-role="cfg-vel" /></label>
+        <label class="inline-check"><input type="checkbox" data-role="cfg-inv" /><span>Inv</span></label>
+        <button type="button" class="ml-btn btn-xs" data-role="cfg-save">Save</button>
+      </div>
+    `;
+    el.stageHomingList.appendChild(hCard);
+
+    const hq = (role) => hCard.querySelector(`[data-role="${role}"]`);
+    hq("hfree").addEventListener("click", async () => {
+      const ax = latestStage?.axes?.find((a) => a.name === axisName);
+      const nextEnable = !(ax && ax.torque_enabled);
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/torque", { axis: axisName, enable: nextEnable }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+    hq("hzero").addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/zero", { axis: axisName }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+    hq("hmin").addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/limit", { axis: axisName, bound: "min" }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+    hq("hmax").addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/limit", { axis: axisName, bound: "max" }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+    hq("hclear").addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/limit", { axis: axisName, bound: "clear" }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+    hq("hreboot").addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/reboot", { axis: axisName }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+    hq("hseek-min").addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/seek-stop", { axis: axisName, direction: -1, auto_set_limit: true }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+    hq("hseek-max").addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/seek-stop", { axis: axisName, direction: 1, auto_set_limit: true }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+    hq("hauto-range").addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/auto-range", { axis: axisName }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+    hq("cfg-save").addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        const payload = {
+          axis: axisName,
+          servo_id: parseInt(hq("cfg-id").value, 10),
+          gear_ratio: parseFloat(hq("cfg-gear").value),
+          profile_velocity: parseInt(hq("cfg-vel").value, 10),
+          invert: hq("cfg-inv").checked,
+        };
+        renderStageState(await apiPost("/api/stage/config", payload));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+
+    axisHomingDom[axisName] = {
+      card: hCard,
+      lamp: hq("hlamp"),
+      name: hq("hname"),
+      badge: hq("hbadge"),
+      pos: hq("hpos"),
+      free: hq("hfree"),
+      zero: hq("hzero"),
+      min: hq("hmin"),
+      max: hq("hmax"),
+      clear: hq("hclear"),
+      reboot: hq("hreboot"),
+      seekMin: hq("hseek-min"),
+      seekMax: hq("hseek-max"),
+      autoRange: hq("hauto-range"),
+      cfgId: hq("cfg-id"),
+      cfgGear: hq("cfg-gear"),
+      cfgVel: hq("cfg-vel"),
+      cfgInv: hq("cfg-inv"),
+      cfgSave: hq("cfg-save"),
+    };
+  }
+
+  function renderScanTable(found) {
+    if (!found || found.length === 0) {
+      el.stageScanTbody.innerHTML = `<tr><td colspan="5" class="muted-cell">No servos found on bus</td></tr>`;
+      return;
+    }
+    el.stageScanTbody.innerHTML = "";
+    for (const dev of found) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td class="mono">${dev.id}</td>
+        <td>${dev.model_name}</td>
+        <td class="mono">${dev.present_position}</td>
+        <td class="mono">${dev.voltage_v ? dev.voltage_v.toFixed(1) + "V" : "—"}</td>
+        <td><button type="button" class="ml-btn btn-xs" data-blink-id="${dev.id}">Blink</button></td>
+      `;
+      tr.querySelector("[data-blink-id]").addEventListener("click", async () => {
+        showStageError(null);
+        try {
+          await apiPost("/api/stage/blink", { servo_id: dev.id, flashes: 3 });
+        } catch (err) {
+          showStageError(err.message);
+        }
+      });
+      el.stageScanTbody.appendChild(tr);
+    }
+    // Convenience: if exactly 1 servo found, prefill "Found ID" for one-at-a-time assignment
+    if (found.length === 1 && document.activeElement !== el.assignCurrentId) {
+      el.assignCurrentId.value = String(found[0].id);
+    }
+  }
+
+  function renderStageState(state) {
+    latestStage = state;
+
+    const connected = Boolean(state.connected);
+    const allOnline = connected && state.online_count === state.total_axes;
+    const someOnline = connected && state.online_count > 0;
+
+    if (allOnline) {
+      el.stageConnPill.className = "status-pill status-connected";
+      el.stageConnLabel.textContent = `${state.port} · ${state.online_count}/${state.total_axes}`;
+      el.stageLamp.className = "ui-lamp lamp-active";
+      el.stageConnectBtn.textContent = "Reconnect";
+    } else if (connected) {
+      el.stageConnPill.className = "status-pill status-warn";
+      el.stageConnLabel.textContent = `${state.port} · ${state.online_count}/${state.total_axes}`;
+      el.stageLamp.className = "ui-lamp lamp-warn";
+      el.stageConnectBtn.textContent = "Reconnect";
+    } else {
+      el.stageConnPill.className = "status-pill status-disconnected";
+      el.stageConnLabel.textContent = "Offline";
+      el.stageLamp.className = "ui-lamp lamp-idle";
+      el.stageConnectBtn.textContent = "Connect";
+    }
+
+    const metaParts = [];
+    if (state.bus_voltage_v) metaParts.push(`${state.bus_voltage_v.toFixed(1)}V`);
+    if (state.max_temp_c) metaParts.push(`${state.max_temp_c}°C`);
+    el.stageBusMeta.textContent = metaParts.length ? metaParts.join(" · ") : `XL430 · ${state.baudrate}`;
+
+    el.stageTorqueOnBtn.disabled = !someOnline;
+    el.stageTorqueOffBtn.disabled = !someOnline;
+    el.stageHomeAllBtn.disabled = !someOnline;
+    el.stageStopBtn.disabled = !connected;
+    el.stageEstopBtn.disabled = !connected;
+    const fBusy = Boolean(latestVision?.focus?.busy);
+    el.quickFocusBtn.disabled = !someOnline || fBusy;
+    el.nextFocusBtn.disabled = !someOnline || fBusy;
+    el.holdFocusBtn.disabled = !someOnline;
+    el.stageScanBtn.disabled = !connected;
+    el.assignIdBtn.disabled = !connected;
+    el.objRetractBtn.disabled = !someOnline;
+
+    if (state.crash_guard) {
+      const cg = state.crash_guard;
+      el.crashGuardToggle.checked = Boolean(cg.enabled);
+      const seekTag = cg.seeking_axis ? ` · Seeking ${cg.seeking_axis}…` : "";
+      el.crashGuardMeta.textContent = `${cg.enabled ? "ON" : "OFF"} · XY≥${Math.round(cg.load_threshold_pct)}% · Z≥${Math.round(cg.z_load_threshold_pct || 22)}%${seekTag}`;
+    }
+
+    // Update 4-objective selector, safety strip, Homing profile & Tracker calibration readout
+    if (state.calibration) {
+      const cal = state.calibration;
+      const objKey = cal.active_objective || "10x";
+      const objCfg = cal.objectives?.[objKey] || {};
+      const label = objCfg.label || objKey;
+      const fmtOpt = (v) => (v !== null && v !== undefined ? `${Number(v).toFixed(1)}°` : "—");
+
+      el.objChips.forEach((chip) => {
+        chip.classList.toggle("active", chip.dataset.obj === objKey);
+      });
+      if (document.activeElement !== el.visionObjSelect) {
+        el.visionObjSelect.value = objKey;
+      }
+      if (document.activeElement !== el.homingZsignSelect && cal.z_up_sign) {
+        el.homingZsignSelect.value = String(cal.z_up_sign);
       }
 
-      if (currentValue && Array.from(el.portSelect.options).some((o) => o.value === currentValue)) {
-        el.portSelect.value = currentValue;
-      } else if (latestState?.port) {
-        el.portSelect.value = latestState.port;
+      const hasFocus = objCfg.parfocal_z_deg !== null && objCfg.parfocal_z_deg !== undefined;
+      el.objApproachBtn.disabled = !(someOnline && hasFocus);
+      el.objSpecStrip.textContent =
+        `${label} · L=${objCfg.barrel_length_mm ?? "?"}mm · WD=${objCfg.working_distance_mm ?? "?"}mm · Focus: ${fmtOpt(objCfg.parfocal_z_deg)} · Z Ceil: ${fmtOpt(objCfg.z_ceiling_deg)}`;
+
+      el.homingObjTitle.textContent = `Objective ${label} Safety Envelope`;
+      el.homingObjSummary.innerHTML =
+        `<span>Focus: ${fmtOpt(objCfg.parfocal_z_deg)} · Floor: ${fmtOpt(objCfg.z_floor_deg)} · Ceil: ${fmtOpt(objCfg.z_ceiling_deg)}</span>`;
+
+      const xyb = objCfg.xy_bounds_deg || {};
+      const hasXy = xyb.x_min != null || xyb.x_max != null || xyb.y_min != null || xyb.y_max != null;
+      el.homingXySummary.firstElementChild.textContent = hasXy
+        ? `Funnel X[${fmtOpt(xyb.x_min)}..${fmtOpt(xyb.x_max)}] Y[${fmtOpt(xyb.y_min)}..${fmtOpt(xyb.y_max)}]`
+        : "Funnel XY: unrestricted";
+      el.homingSwapzReadout.textContent =
+        cal.z_swap_retract_deg != null ? `Swap Z: ${fmtOpt(cal.z_swap_retract_deg)}` : "Swap Z: auto (−2.5mm)";
+
+      el.homingMemFocusBtn.disabled = !someOnline;
+      el.homingMemFocusXyBtn.disabled = !someOnline;
+      el.homingZfloorBtn.disabled = !someOnline;
+      el.homingZceilBtn.disabled = !someOnline;
+      el.homingSwapzBtn.disabled = !someOnline;
+      el.homingXyBoundBtns.forEach((b) => {
+        b.disabled = b.dataset.xyBound === "clear" ? !hasXy : !someOnline;
+      });
+
+      const zOk = objCfg.z_floor_deg != null && objCfg.z_ceiling_deg != null;
+      el.calStatusText.textContent = `${objCfg.calibrated ? "XY:OK" : "XY:—"} · ${zOk ? "Z:OK" : "Z:—"}`;
+      el.calZfloorBtn.disabled = !someOnline;
+      el.calZceilBtn.disabled = !someOnline;
+      el.calXyBtn.disabled = !someOnline;
+    }
+
+    if (state.baudrate && document.activeElement !== el.stageBaudSelect) {
+      const opt = Array.from(el.stageBaudSelect.options).find((o) => Number(o.value) === state.baudrate);
+      if (opt) el.stageBaudSelect.value = opt.value;
+    }
+
+    for (const ax of state.axes || []) {
+      ensureAxisDom(ax.name);
+      const dom = axisControlDom[ax.name];
+      const hdom = axisHomingDom[ax.name];
+      const badge = badgeMeta(ax);
+      const lamp = lampClass(ax);
+
+      // Update Control Card
+      dom.card.classList.toggle("is-moving", Boolean(ax.moving));
+      dom.card.classList.toggle("has-error", Boolean(ax.hw_error));
+      dom.lamp.className = lamp;
+      dom.name.textContent = ax.name;
+      dom.idtag.textContent = `ID ${ax.servo_id}`;
+      dom.badge.className = `axis-badge ${badge.cls}`;
+      dom.badge.textContent = badge.text;
+
+      dom.pos.textContent = formatDeg(ax.position_deg);
+      dom.pos.classList.toggle("muted", !ax.online);
+
+      const canMove = Boolean(ax.online && !ax.hw_error);
+      dom.jogNeg.disabled = !canMove;
+      dom.jogPos.disabled = !canMove;
+      dom.target.disabled = !canMove;
+      dom.go.disabled = !canMove;
+      dom.home.disabled = !canMove;
+      dom.torque.disabled = !ax.online;
+      dom.torque.textContent = ax.torque_enabled ? "ON" : "OFF";
+      dom.torque.classList.toggle("torque-on", Boolean(ax.torque_enabled));
+
+      const minStr = ax.min_deg !== null && ax.min_deg !== undefined ? `${ax.min_deg.toFixed(1)}°` : "−∞";
+      const maxStr = ax.max_deg !== null && ax.max_deg !== undefined ? `${ax.max_deg.toFixed(1)}°` : "+∞";
+      const hasBothLimits =
+        ax.min_deg !== null && ax.min_deg !== undefined &&
+        ax.max_deg !== null && ax.max_deg !== undefined &&
+        ax.max_deg > ax.min_deg;
+
+      if (hasBothLimits && ax.online && ax.position_deg !== null && ax.position_deg !== undefined) {
+        const span = ax.max_deg - ax.min_deg;
+        const frac = (ax.position_deg - ax.min_deg) / span;
+        const pct = Math.max(0, Math.min(100, frac * 100));
+        dom.rangeTrack.classList.remove("hidden");
+        if (!dom.rangeTrack.classList.contains("is-dragging")) {
+          dom.rangeFill.style.width = `${pct.toFixed(1)}%`;
+          dom.rangeMarker.style.left = `${pct.toFixed(1)}%`;
+        }
+        dom.rangeMarker.classList.toggle("at-limit", frac <= 0.015 || frac >= 0.985);
+        dom.rangeMarker.classList.toggle("near-limit", (frac > 0.015 && frac < 0.07) || (frac > 0.93 && frac < 0.985));
+        dom.rangeTrack.title = `${ax.name}: ${pct.toFixed(0)}% of [${minStr}, ${maxStr}]`;
+        if (ax.min_deg < 0 && ax.max_deg > 0) {
+          const zPct = ((0 - ax.min_deg) / span) * 100;
+          dom.rangeZero.classList.remove("hidden");
+          dom.rangeZero.style.left = `${zPct.toFixed(1)}%`;
+        } else {
+          dom.rangeZero.classList.add("hidden");
+        }
+        // Highlight learned valid focus band directly on Z's travel-limit bar!
+        const objBand = ax.name === "Z" && state.calibration?.objectives?.[state.calibration.active_objective]?.focus_band_deg;
+        if (Array.isArray(objBand) && objBand.length === 2 && objBand[1] > objBand[0]) {
+          const b0 = Math.max(0, Math.min(100, ((objBand[0] - ax.min_deg) / span) * 100));
+          const b1 = Math.max(b0 + 1, Math.min(100, ((objBand[1] - ax.min_deg) / span) * 100));
+          dom.rangeBand.classList.remove("hidden");
+          dom.rangeBand.style.left = `${b0.toFixed(1)}%`;
+          dom.rangeBand.style.width = `${(b1 - b0).toFixed(1)}%`;
+          dom.rangeTrack.title = `Z: ${pct.toFixed(0)}% · Valid focus band [${objBand[0].toFixed(0)}°, ${objBand[1].toFixed(0)}°]`;
+        } else {
+          dom.rangeBand.classList.add("hidden");
+        }
+        dom.limits.textContent = `Lim [${minStr}, ${maxStr}] · ${pct.toFixed(0)}%`;
+      } else {
+        dom.rangeTrack.classList.add("hidden");
+        dom.limits.textContent =
+          ax.min_deg !== null || ax.max_deg !== null ? `Lim [${minStr}, ${maxStr}]` : "Limits: none";
+      }
+
+      dom.tele.textContent = ax.online
+        ? `${ax.load_pct.toFixed(0)}% · ${ax.voltage_v.toFixed(1)}V · ${ax.temp_c}°C`
+        : ax.last_error
+        ? "Comm err"
+        : "—";
+
+      // Update Homing Card (never clobber focused config inputs)
+      hdom.lamp.className = lamp;
+      hdom.name.textContent = `${ax.name} (${ax.label})`;
+      hdom.badge.className = `axis-badge ${badge.cls}`;
+      hdom.badge.textContent = badge.text;
+      hdom.pos.textContent = formatDeg(ax.position_deg);
+      hdom.pos.classList.toggle("muted", !ax.online);
+
+      hdom.free.disabled = !ax.online;
+      hdom.free.textContent = ax.torque_enabled ? "Freewheel" : "Hold";
+      hdom.zero.disabled = !ax.online;
+      hdom.min.disabled = !ax.online;
+      hdom.max.disabled = !ax.online;
+      hdom.clear.disabled = ax.min_deg === null && ax.max_deg === null;
+      hdom.reboot.classList.toggle("hidden", !ax.hw_error);
+      const seeking = Boolean(state.crash_guard?.seeking_axis);
+      hdom.seekMin.disabled = !ax.online || seeking;
+      hdom.seekMax.disabled = !ax.online || seeking;
+      hdom.autoRange.disabled = !ax.online || seeking;
+
+      if (document.activeElement !== hdom.cfgId) hdom.cfgId.value = String(ax.servo_id);
+      if (document.activeElement !== hdom.cfgGear) hdom.cfgGear.value = String(ax.gear_ratio);
+      if (document.activeElement !== hdom.cfgVel) hdom.cfgVel.value = String(ax.profile_velocity);
+      if (document.activeElement !== hdom.cfgInv) hdom.cfgInv.checked = Boolean(ax.invert);
+    }
+
+    if (state.last_scan && state.last_scan.length > 0) {
+      renderScanTable(state.last_scan);
+    }
+    showStageError(state.last_error);
+    renderUnifiedEvents();
+    updateFooter();
+  }
+
+  // =========================================================================
+  // Autonomous Vision, Tracker & Encounters UI
+  // =========================================================================
+  async function loadEncounters() {
+    try {
+      const res = await fetch("/api/encounters?limit=12");
+      const data = await res.json();
+      const rows = data.encounters || [];
+      if (rows.length === 0) {
+        el.encountersTbody.innerHTML = `<tr><td colspan="4" class="muted-cell">No encounters recorded yet</td></tr>`;
+        return;
+      }
+      el.encountersTbody.innerHTML = "";
+      for (const enc of rows) {
+        const tr = document.createElement("tr");
+        const shortId = (enc.id || "").replace(/^enc_/, "");
+        tr.innerHTML = `
+          <td class="mono" title="${enc.video_path || ""}">${shortId}</td>
+          <td class="mono">${Number(enc.duration_s || 0).toFixed(1)}s</td>
+          <td class="mono">${Math.round(Number(enc.quality_score || 0))}</td>
+          <td>${enc.taxon_label || "Unclassified"}</td>
+        `;
+        el.encountersTbody.appendChild(tr);
       }
     } catch (err) {
-      console.error("Failed to list ports:", err);
+      console.error("Failed to load encounters:", err);
     }
   }
 
+  function renderVisionState(v) {
+    latestVision = v;
+    const active = v.mode && v.mode !== "off";
+    if (v.recording) {
+      el.visionLamp.className = "ui-lamp lamp-error";
+    } else if (v.locked_track_id !== null && v.locked_track_id !== undefined) {
+      el.visionLamp.className = "ui-lamp lamp-active";
+    } else if (active) {
+      el.visionLamp.className = "ui-lamp lamp-info";
+    } else {
+      el.visionLamp.className = "ui-lamp lamp-idle";
+    }
+
+    if (document.activeElement !== el.visionModeSelect) {
+      el.visionModeSelect.value = v.mode || "off";
+    }
+    el.visionAutorec.checked = Boolean(v.auto_record);
+    el.visionZchase.checked = Boolean(v.z_chase_enabled);
+    el.visionHud.checked = Boolean(v.overlay_enabled);
+    if (el.enhanceToggle) el.enhanceToggle.checked = Boolean(v.contrast_enhance);
+
+    el.visionStateBadge.textContent = v.recording ? `${v.auto_state} · REC` : (v.auto_state || "IDLE");
+    el.visionStateBadge.className = v.recording
+      ? "axis-badge badge-error"
+      : active
+      ? "axis-badge badge-homed"
+      : "axis-badge";
+    el.visionFpsReadout.textContent = active && v.vision_fps ? `${v.vision_fps.toFixed(1)} fps` : "—";
+
+    const locked = v.locked_track;
+    if (locked) {
+      el.visionTargetTitle.textContent = `LOCK #${locked.track_id} · ${locked.speed_um_s.toFixed(0)} µm/s · Z ${v.z_trend || "●"}`;
+      el.visionUnlockBtn.disabled = false;
+    } else {
+      el.visionTargetTitle.textContent = active ? "Searching for Microbes…" : "No Target Locked";
+      el.visionUnlockBtn.disabled = true;
+    }
+
+    const sharp = v.frame_metrics?.frame_sharpness;
+    el.visionTargetMetrics.textContent = `Tracks: ${v.track_count || 0} · Sharp: ${sharp !== undefined ? sharp : "—"}`;
+    const cmd = v.last_servo_cmd_deg || { X: 0, Y: 0, Z: 0 };
+    el.visionServoCmd.textContent = `Δ ${cmd.X.toFixed(2)}, ${cmd.Y.toFixed(2)}, ${cmd.Z.toFixed(2)}°`;
+
+    // Sync AI IN CONTROL header pill + dedicated left-column AI & Autonomy panel
+    const ai = v.ai_control || {};
+    const fObj = v.focus || {};
+    const autoDriving =
+      Boolean(ai.active) ||
+      Boolean(fObj.busy) ||
+      Boolean(fObj.hold_enabled) ||
+      v.mode === "track_live" ||
+      v.mode === "autonomous";
+
+    let controlTitle = "MANUAL";
+    let bannerMsg = "Manual control active — stage and focus await your commands";
+    if (ai.active) {
+      controlTitle = "AI IN CONTROL";
+      bannerMsg = ai.task ? `AI IN CONTROL — ${ai.task}` : "AI IN CONTROL — operating microscope";
+    } else if (fObj.busy) {
+      controlTitle = "AUTO FOCUS";
+      bannerMsg = "Quick Focus active — sweeping for sharpest specimen plane";
+    } else if (v.mode === "autonomous") {
+      controlTitle = "AUTONOMOUS";
+      bannerMsg = v.locked_track
+        ? `Autonomous chasing microbe #${v.locked_track.track_id} (${v.locked_track.speed_um_s.toFixed(0)} µm/s)`
+        : "Autonomous patrol active — scanning slide inside valid limits";
+    } else if (v.mode === "track_live") {
+      controlTitle = "LIVE TRACK";
+      bannerMsg = v.locked_track
+        ? `Live tracking microbe #${v.locked_track.track_id} in XYZ`
+        : "Live XYZ tracking armed — awaiting motile microbe";
+    } else if (fObj.hold_enabled) {
+      controlTitle = "HOLD FOCUS";
+      bannerMsg = `Closed-loop Hold Focus active (${fObj.state || "LOCKED"}) — tracking focus while you pan`;
+    }
+
+    if (el.aiControlPill) {
+      el.aiControlPill.classList.toggle("hidden", !autoDriving);
+      if (autoDriving) {
+        el.aiControlLabel.textContent = ai.active && ai.task ? `AI: ${ai.task}` : controlTitle;
+      }
+    }
+    if (el.aiStatusPanel) {
+      el.aiStatusPanel.classList.toggle("is-ai-active", autoDriving);
+      el.aiPanelLamp.className = autoDriving ? "ui-lamp lamp-warn" : "ui-lamp lamp-idle";
+      el.aiPanelModeBadge.textContent = controlTitle;
+      el.aiPanelModeBadge.className = autoDriving ? "axis-badge badge-warn" : "axis-badge";
+      el.aiTakeoverBtn.classList.toggle("hidden", !autoDriving);
+      el.aiBannerRow.classList.toggle("is-active", autoDriving);
+      el.aiBannerText.textContent = bannerMsg;
+
+      const curSharp = fObj.hold_enabled || fObj.sharpness > 0 ? Number(fObj.sharpness || 0) : Number(v.frame_metrics?.frame_sharpness || 0);
+      el.aiMetricSharp.textContent = curSharp > 0 ? `${Math.round(curSharp)} (${fObj.state || "OK"})` : "—";
+      const band = fObj.focus_band_deg;
+      el.aiMetricBand.textContent =
+        Array.isArray(band) && band.length === 2 ? `[${Math.round(band[0])}°, ${Math.round(band[1])}°]` : "Learning…";
+      el.aiMetricTracks.textContent = v.locked_track
+        ? `${v.track_count || 0} (Lock #${v.locked_track.track_id})`
+        : `${v.track_count || 0}`;
+      const zPred = fObj.signed_z_pred && fObj.signed_z_pred !== "?" ? fObj.signed_z_pred : "—";
+      const tiltVal = Math.abs(fObj.tilt_dz_dx || 0) > 0.05 ? ` · dZ/dX ${(fObj.tilt_dz_dx || 0).toFixed(1)}` : "";
+      el.aiMetricZpred.textContent = `${zPred}${tiltVal}`;
+
+      if (curSharp > 0 || sharpnessHistory.length > 0) {
+        sharpnessHistory.push(curSharp);
+        if (sharpnessHistory.length > 60) sharpnessHistory.shift();
+        drawSharpnessSparkline();
+      }
+    }
+
+    // Sync User ROI bar
+    if (el.roiStatusText && el.roiActions) {
+      const uroi = v.user_roi;
+      if (uroi && Array.isArray(uroi.bbox)) {
+        const [rx, ry, rw, rh] = uroi.bbox;
+        el.roiStatusText.textContent = uroi.label
+          ? `ROI [${uroi.label}] ${rw}×${rh}px · F:${Math.round(uroi.sharpness || 0)}`
+          : `ROI Ref ${rw}×${rh}px @ (${rx},${ry}) · F:${Math.round(uroi.sharpness || 0)}`;
+        el.roiActions.classList.remove("hidden");
+      } else {
+        el.roiStatusText.textContent = "Drag box on video to select / label an object (Right-click: clear)";
+        el.roiActions.classList.add("hidden");
+      }
+    }
+
+    // Sync Quick Focus / Next Focus / Hold Focus bar on Stage tab
+    if (v.focus) {
+      const f = v.focus;
+      const someOnline = Boolean(latestStage?.online_count > 0);
+      el.quickFocusBtn.disabled = !someOnline || Boolean(f.busy);
+      el.nextFocusBtn.disabled = !someOnline || Boolean(f.busy);
+      el.quickFocusBtn.textContent = f.busy ? "Focusing…" : "Quick Focus";
+      el.holdFocusBtn.classList.toggle("btn-hold-active", Boolean(f.hold_enabled));
+      el.holdFocusBtn.textContent = f.hold_enabled ? "Hold: ON" : "Hold Focus";
+      if (el.spotLifeBtn) {
+        const spotOn = active;
+        el.spotLifeBtn.classList.toggle("btn-hold-active", spotOn);
+        el.spotLifeBtn.textContent = spotOn ? `Spot: ${v.track_count || 0}` : "Spot Life";
+      }
+      if (f.hold_enabled) {
+        const tilt = Math.abs(f.tilt_dz_dx || 0) > 0.05 || Math.abs(f.tilt_dz_dy || 0) > 0.05
+          ? ` · T:${(f.tilt_dz_dx || 0).toFixed(1)}`
+          : "";
+        const pred = f.signed_z_pred && f.signed_z_pred !== "?" ? ` · ${f.signed_z_pred}` : "";
+        el.focusPlaneReadout.textContent = `${f.state || "HOLD"} · S:${Math.round(f.sharpness || 0)}${tilt}${pred}`;
+      } else if (f.total_planes > 0) {
+        el.focusPlaneReadout.textContent = `P${f.active_plane}/${f.total_planes} (${f.last_elapsed_s}s)`;
+      } else {
+        el.focusPlaneReadout.textContent = "—";
+      }
+    }
+
+    const tracks = v.tracks || [];
+    if (!active) {
+      el.visionTracksTbody.innerHTML = `<tr><td colspan="5" class="muted-cell">Start OpenCV feed &amp; enable Observe / Track</td></tr>`;
+    } else if (tracks.length === 0) {
+      el.visionTracksTbody.innerHTML = `<tr><td colspan="5" class="muted-cell">No motile microbes detected</td></tr>`;
+    } else {
+      el.visionTracksTbody.innerHTML = "";
+      for (const tr of tracks.slice(0, 6)) {
+        const isLocked = tr.track_id === v.locked_track_id;
+        const row = document.createElement("tr");
+        row.innerHTML = `
+          <td class="mono">#${tr.track_id}${isLocked ? " ★" : ""}</td>
+          <td class="mono">${tr.speed_um_s.toFixed(0)} µm/s</td>
+          <td class="mono">${tr.focus_score.toFixed(0)}</td>
+          <td class="mono">${tr.equiv_diam_um.toFixed(0)} µm</td>
+          <td><button type="button" class="ml-btn btn-xs ${isLocked ? "tool-btn-danger" : "btn-run-sm"}" data-lock-id="${tr.track_id}">${isLocked ? "Drop" : "Lock"}</button></td>
+        `;
+        row.querySelector("[data-lock-id]").addEventListener("click", async () => {
+          showVisionError(null);
+          try {
+            renderVisionState(await apiPost("/api/vision/lock", { track_id: isLocked ? null : tr.track_id }));
+          } catch (err) {
+            showVisionError(err.message);
+          }
+        });
+        el.visionTracksTbody.appendChild(row);
+      }
+    }
+
+    renderUnifiedEvents();
+  }
+
+  // =========================================================================
+  // Live Unified SSE Stream
+  // =========================================================================
   function connectEventStream() {
     if (eventSource) {
       eventSource.close();
@@ -245,9 +1386,18 @@
     eventSource = new EventSource("/api/events");
     eventSource.onmessage = (evt) => {
       try {
-        renderState(JSON.parse(evt.data));
+        const data = JSON.parse(evt.data);
+        if (data.pump) renderPumpState(data.pump);
+        if (data.stage) renderStageState(data.stage);
+        if (data.vision) renderVisionState(data.vision);
       } catch (err) {
         console.error("Invalid state payload:", err);
+      }
+    };
+    eventSource.onopen = () => {
+      // Auto-reattach live MJPEG feed cleanly after any server restart (unless user manually stopped it)
+      if (el.cameraModeSelect.value === "server" && !userStoppedCamera) {
+        syncServerCameraFeed();
       }
     };
     eventSource.onerror = () => {
@@ -460,17 +1610,10 @@
     });
   }
 
-  async function startServerCamera() {
-    const idxVal = el.cameraSelect.value;
-    const payload = {
-      index: idxVal === "" ? null : parseInt(idxVal, 10),
-      width: 1280,
-      height: 720,
-    };
+  let userStoppedCamera = false;
 
-    const status = await apiPost("/api/camera/start", payload);
+  function attachServerStream(status) {
     activeMode = "server";
-
     el.cameraVideo.classList.add("hidden");
     el.cameraVideo.srcObject = null;
 
@@ -480,18 +1623,23 @@
     syncViewportAspect(status.width, status.height);
     const resText = status.width && status.height ? `${status.width}×${status.height}` : "—";
     const fpsText = status.fps ? `${status.fps.toFixed(1)} fps` : "—";
-
     updateCameraChrome(true, resText, fpsText);
 
     if (serverStatusPoll) clearInterval(serverStatusPoll);
     serverStatusPoll = setInterval(async () => {
-      if (!cameraActive || activeMode !== "server") return;
+      if (activeMode !== "server") return;
       try {
         const res = await fetch("/api/camera/status");
         const st = await res.json();
         if (!st.streaming) {
-          stopCamera();
-          if (st.last_error) showCameraError(st.last_error);
+          if (cameraActive) {
+            updateCameraChrome(false);
+            if (st.last_error) showCameraError(st.last_error);
+          }
+          return;
+        }
+        if (!cameraActive && !userStoppedCamera) {
+          attachServerStream(st);
           return;
         }
         if (st.width && st.height) {
@@ -500,9 +1648,34 @@
         }
         if (st.fps) el.camFpsVal.textContent = `${st.fps.toFixed(1)} fps`;
       } catch (err) {
-        console.error("Camera status poll failed:", err);
+        // Server restarting — stay quiet and reattach on next successful poll/SSE open
       }
     }, 1000);
+  }
+
+  async function syncServerCameraFeed() {
+    try {
+      const res = await fetch("/api/camera/status");
+      const st = await res.json();
+      if (st.streaming) {
+        attachServerStream(st);
+      }
+    } catch (_err) {
+      // Ignore transient boot fetch
+    }
+  }
+
+  async function startServerCamera() {
+    userStoppedCamera = false;
+    const idxVal = el.cameraSelect.value;
+    const payload = {
+      index: idxVal === "" ? null : parseInt(idxVal, 10),
+      width: 1280,
+      height: 720,
+    };
+
+    const status = await apiPost("/api/camera/start", payload);
+    attachServerStream(status);
   }
 
   async function startCamera() {
@@ -589,6 +1762,468 @@
   // =========================================================================
   // Event Listeners
   // =========================================================================
+  // Top ribbon workspace tabs
+  el.ribbonTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const view = tab.dataset.view || "home";
+      el.ribbonTabs.forEach((t) => t.classList.toggle("active", t === tab));
+      el.workspace.className = `desktop-workspace view-${view}`;
+    });
+  });
+
+  // Stage internal dock tabs (Control | Tracker | Homing | ID Setup)
+  el.stageTabButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.stageTab;
+      el.stageTabButtons.forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", String(active));
+      });
+      el.stageTabControl.classList.toggle("hidden", target !== "control");
+      el.stageTabTracker.classList.toggle("hidden", target !== "tracker");
+      el.stageTabHoming.classList.toggle("hidden", target !== "homing");
+      el.stageTabSetup.classList.toggle("hidden", target !== "setup");
+      if (target === "tracker") loadEncounters();
+    });
+  });
+
+  // Vision / Autonomy listeners
+  el.visionApplyBtn.addEventListener("click", async () => {
+    showVisionError(null);
+    const mode = el.visionModeSelect.value;
+    try {
+      // Auto-start Server (OpenCV) camera if enabling vision while camera isn't streaming server-side
+      if (mode !== "off" && activeMode !== "server") {
+        el.cameraModeSelect.value = "server";
+        localStorage.setItem(STORAGE_KEY_CAM_MODE, "server");
+        if (cameraActive) await stopCamera();
+        await loadCameras();
+        await startCamera();
+      }
+      renderVisionState(
+        await apiPost("/api/vision/mode", {
+          mode,
+          auto_record: el.visionAutorec.checked,
+          z_chase_enabled: el.visionZchase.checked,
+          overlay_enabled: el.visionHud.checked,
+        })
+      );
+    } catch (err) {
+      showVisionError(err.message);
+    }
+  });
+
+  el.visionObjSelect.addEventListener("change", async () => {
+    showVisionError(null);
+    showStageError(null);
+    try {
+      renderStageState(
+        await apiPost("/api/stage/objective/switch", {
+          objective: el.visionObjSelect.value,
+          approach_focus: false,
+          apply_parcentric: false,
+        })
+      );
+    } catch (err) {
+      showVisionError(err.message);
+    }
+  });
+
+  // Objective selector chips, safe swap retract, focus approach & Homing envelope buttons
+  el.objChips.forEach((chip) => {
+    chip.addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(
+          await apiPost("/api/stage/objective/switch", {
+            objective: chip.dataset.obj,
+            approach_focus: false,
+            apply_parcentric: false,
+          })
+        );
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  });
+
+  el.objRetractBtn.addEventListener("click", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/objective/retract-swap", {}));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.objApproachBtn.addEventListener("click", async () => {
+    showStageError(null);
+    const objKey = latestStage?.calibration?.active_objective || "10x";
+    try {
+      renderStageState(
+        await apiPost("/api/stage/objective/switch", {
+          objective: objKey,
+          approach_focus: true,
+          apply_parcentric: false,
+        })
+      );
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.homingZsignSelect.addEventListener("change", async () => {
+    showStageError(null);
+    try {
+      renderStageState(
+        await apiPost("/api/stage/objective/z-sign", { sign: parseInt(el.homingZsignSelect.value, 10) })
+      );
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.homingMemFocusBtn.addEventListener("click", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/objective/memorize-focus", { include_parcentric_xy: false }));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.homingMemFocusXyBtn.addEventListener("click", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/objective/memorize-focus", { include_parcentric_xy: true }));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.homingZfloorBtn.addEventListener("click", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/z-bound", { bound: "floor" }));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.homingZceilBtn.addEventListener("click", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/z-bound", { bound: "ceiling" }));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.homingSwapzBtn.addEventListener("click", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/objective/set-swap-height", {}));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.crashGuardToggle.addEventListener("change", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/crash-guard", { enabled: el.crashGuardToggle.checked }));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.homingXyBoundBtns.forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/objective/xy-bound", { bound: btn.dataset.xyBound }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  });
+
+  el.visionUnlockBtn.addEventListener("click", async () => {
+    showVisionError(null);
+    try {
+      renderVisionState(await apiPost("/api/vision/lock", { track_id: null }));
+    } catch (err) {
+      showVisionError(err.message);
+    }
+  });
+
+  el.calZfloorBtn.addEventListener("click", async () => {
+    showVisionError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/z-bound", { bound: "floor" }));
+    } catch (err) {
+      showVisionError(err.message);
+    }
+  });
+
+  el.calZceilBtn.addEventListener("click", async () => {
+    showVisionError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/z-bound", { bound: "ceiling" }));
+    } catch (err) {
+      showVisionError(err.message);
+    }
+  });
+
+  el.calXyBtn.addEventListener("click", async () => {
+    showVisionError(null);
+    el.calXyBtn.disabled = true;
+    el.calXyBtn.textContent = "Calibrating…";
+    try {
+      await apiPost("/api/vision/calibrate-xy", { test_step_deg: 4.0 });
+    } catch (err) {
+      showVisionError(err.message);
+    } finally {
+      el.calXyBtn.textContent = "Auto-Cal XY";
+      el.calXyBtn.disabled = !(latestStage?.online_count > 0);
+    }
+  });
+
+  el.encountersRefreshBtn.addEventListener("click", () => loadEncounters());
+
+  // Jog step & speed chips
+  el.stepChips.forEach((chip) => {
+    chip.addEventListener("click", () => {
+      jogStepDeg = parseFloat(chip.dataset.step);
+      localStorage.setItem(STORAGE_KEY_JOG_STEP, String(jogStepDeg));
+      syncStepChips();
+    });
+  });
+
+  el.speedChips.forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const grp = chip.dataset.speedGroup;
+      const spd = chip.dataset.speed || "normal";
+      if (grp === "z") {
+        jogSpeedZ = spd;
+        localStorage.setItem(STORAGE_KEY_JOG_SPEED_Z, jogSpeedZ);
+      } else {
+        jogSpeedXY = spd;
+        localStorage.setItem(STORAGE_KEY_JOG_SPEED_XY, jogSpeedXY);
+      }
+      syncStepChips();
+    });
+  });
+
+  // Stage global controls (connect defaults to auto 1 Mbps + factory 57600 upgrade)
+  el.stageConnectBtn.addEventListener("click", async () => {
+    showStageError(null);
+    const port = el.stagePortSelect.value || null;
+    try {
+      renderStageState(await apiPost("/api/stage/connect", { port }));
+      loadPorts();
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.stageRefreshPortsBtn.addEventListener("click", () => loadPorts());
+
+  el.stageEstopBtn.addEventListener("click", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/stop", { release_torque: true }));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.stageStopBtn.addEventListener("click", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/stop", { release_torque: false }));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.stageTorqueOnBtn.addEventListener("click", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/torque", { enable: true }));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.stageTorqueOffBtn.addEventListener("click", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/torque", { enable: false }));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.stageHomeAllBtn.addEventListener("click", async () => {
+    showStageError(null);
+    try {
+      renderStageState(await apiPost("/api/stage/home", {}));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  el.quickFocusBtn.addEventListener("click", async (evt) => {
+    showStageError(null);
+    el.quickFocusBtn.disabled = true;
+    el.quickFocusBtn.textContent = evt.shiftKey ? "Full Scan…" : "Focusing…";
+    try {
+      const url = evt.shiftKey ? "/api/vision/quick-focus?full_range=true" : "/api/vision/quick-focus";
+      const res = await apiPost(url, {});
+      if (res.vision) renderVisionState(res.vision);
+    } catch (err) {
+      showStageError(err.message);
+    } finally {
+      el.quickFocusBtn.textContent = "Quick Focus";
+      el.quickFocusBtn.disabled = !(latestStage?.online_count > 0);
+    }
+  });
+
+  el.nextFocusBtn.addEventListener("click", async () => {
+    showStageError(null);
+    el.nextFocusBtn.disabled = true;
+    try {
+      const res = await apiPost("/api/vision/next-focus", {});
+      if (res.vision) renderVisionState(res.vision);
+    } catch (err) {
+      showStageError(err.message);
+    } finally {
+      el.nextFocusBtn.disabled = !(latestStage?.online_count > 0);
+    }
+  });
+
+  el.holdFocusBtn.addEventListener("click", async () => {
+    showStageError(null);
+    const nextEnabled = !Boolean(latestVision?.focus?.hold_enabled);
+    try {
+      renderVisionState(await apiPost("/api/vision/hold-focus", { enabled: nextEnabled }));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  });
+
+  const sharpnessHistory = [];
+
+  function drawSharpnessSparkline() {
+    const canvas = el.sharpnessCanvas;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    if (sharpnessHistory.length < 2) return;
+    const maxV = Math.max(50, ...sharpnessHistory);
+    ctx.strokeStyle = "#3ecf72";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    sharpnessHistory.forEach((val, idx) => {
+      const x = (idx / Math.max(1, sharpnessHistory.length - 1)) * (w - 8) + 4;
+      const y = h - 5 - (Math.max(0, val) / maxV) * (h - 14);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    // Subtle area fill
+    ctx.lineTo(w - 4, h - 4);
+    ctx.lineTo(4, h - 4);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(62, 207, 114, 0.14)";
+    ctx.fill();
+  }
+
+  async function takeManualControl() {
+    try {
+      await apiPost("/api/stage/stop", { release_torque: false });
+      await apiPost("/api/vision/hold-focus", { enabled: false });
+      await apiPost("/api/agent/control", { active: false });
+      renderVisionState(await apiPost("/api/vision/mode", { mode: "observe", auto_record: false, overlay_enabled: true }));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  }
+
+  if (el.aiControlPill) {
+    el.aiControlPill.addEventListener("click", takeManualControl);
+  }
+  if (el.aiTakeoverBtn) {
+    el.aiTakeoverBtn.addEventListener("click", takeManualControl);
+  }
+
+  if (el.spotLifeBtn) {
+    el.spotLifeBtn.addEventListener("click", async () => {
+      showStageError(null);
+      const isActive = Boolean(latestVision && latestVision.mode && latestVision.mode !== "off");
+      try {
+        renderVisionState(
+          await apiPost("/api/vision/mode", {
+            mode: isActive ? "off" : "observe",
+            auto_record: false,
+            overlay_enabled: true,
+          })
+        );
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
+
+  el.stageScanBtn.addEventListener("click", async () => {
+    showStageError(null);
+    el.stageScanBtn.disabled = true;
+    el.stageScanBtn.textContent = "Scanning…";
+    try {
+      const res = await apiPost("/api/stage/scan", {
+        max_id: 20,
+        scan_all_bauds: el.stageScanAllBauds.checked,
+      });
+      renderScanTable(res.found || []);
+      if (res.status) renderStageState(res.status);
+    } catch (err) {
+      showStageError(err.message);
+    } finally {
+      el.stageScanBtn.textContent = "Scan Bus";
+      el.stageScanBtn.disabled = !latestStage?.connected;
+    }
+  });
+
+  el.assignIdBtn.addEventListener("click", async () => {
+    showStageError(null);
+    const currentId = parseInt(el.assignCurrentId.value, 10);
+    const [axis, newIdStr] = (el.assignAxisSelect.value || "Y:2").split(":");
+    const newId = parseInt(newIdStr, 10);
+    if (Number.isNaN(currentId) || Number.isNaN(newId)) return;
+
+    el.assignIdBtn.disabled = true;
+    try {
+      const st = await apiPost("/api/stage/assign-id", {
+        current_id: currentId,
+        new_id: newId,
+        target_axis: axis,
+      });
+      renderStageState(st);
+      // Re-scan to refresh table cleanly
+      const scanRes = await apiPost("/api/stage/scan", { max_id: 20, scan_all_bauds: false });
+      renderScanTable(scanRes.found || []);
+    } catch (err) {
+      showStageError(err.message);
+    } finally {
+      el.assignIdBtn.disabled = !latestStage?.connected;
+    }
+  });
+
+  // Pump / Relay listeners
   el.secondsInput.addEventListener("input", () => {
     localStorage.setItem(STORAGE_KEY_SECONDS, el.secondsInput.value);
     syncDurationControls();
@@ -621,7 +2256,7 @@
     setConfiguredSeconds(seconds);
     showError(null);
     try {
-      renderState(await apiPost("/api/pump/clear", { seconds }));
+      renderPumpState(await apiPost("/api/pump/clear", { seconds }));
     } catch (err) {
       showError(err.message);
     }
@@ -630,7 +2265,7 @@
   el.stopBtn.addEventListener("click", async () => {
     showError(null);
     try {
-      renderState(await apiPost("/api/pump/stop"));
+      renderPumpState(await apiPost("/api/pump/stop"));
     } catch (err) {
       showError(err.message);
     }
@@ -640,7 +2275,7 @@
     showError(null);
     const chosenPort = el.portSelect.value || null;
     try {
-      renderState(await apiPost("/api/pump/connect", { port: chosenPort }));
+      renderPumpState(await apiPost("/api/pump/connect", { port: chosenPort }));
       loadPorts();
     } catch (err) {
       showError(err.message);
@@ -649,6 +2284,7 @@
 
   el.refreshPortsBtn.addEventListener("click", () => loadPorts());
 
+  // Camera listeners
   el.cameraModeSelect.addEventListener("change", async () => {
     localStorage.setItem(STORAGE_KEY_CAM_MODE, el.cameraModeSelect.value);
     const wasActive = cameraActive;
@@ -667,28 +2303,254 @@
   el.refreshCamerasBtn.addEventListener("click", () => loadCameras());
 
   el.cameraToggleBtn.addEventListener("click", () => {
-    if (cameraActive) stopCamera();
-    else startCamera();
+    if (cameraActive) {
+      userStoppedCamera = true;
+      stopCamera();
+    } else {
+      userStoppedCamera = false;
+      startCamera();
+    }
+  });
+
+  el.cameraMjpeg.addEventListener("error", () => {
+    if (activeMode === "server" && !userStoppedCamera) {
+      setTimeout(() => {
+        if (!userStoppedCamera && el.cameraModeSelect.value === "server") {
+          syncServerCameraFeed();
+        }
+      }, 1200);
+    }
   });
 
   el.placeholderStartBtn.addEventListener("click", () => startCamera());
   el.snapshotBtn.addEventListener("click", () => saveSnapshot());
 
+  if (el.enhanceToggle) {
+    el.enhanceToggle.addEventListener("change", async () => {
+      try {
+        renderVisionState(await apiPost("/api/vision/enhance", { enabled: el.enhanceToggle.checked }));
+      } catch (err) {
+        showVisionError(err.message);
+      }
+    });
+  }
+
   el.reticleToggle.addEventListener("change", () => {
     el.reticleOverlay.classList.toggle("hidden", !el.reticleToggle.checked);
   });
 
+  // Interactive Drag-to-Box User ROI on Optical Feed (pulls focus on object + lets user label it)
+  if (el.viewportAxes && el.roiDragBox) {
+    let roiDragging = false;
+    let dragStart = null;
+    let dragShift = false;
+
+    el.viewportAxes.addEventListener("pointerdown", (evt) => {
+      if (evt.button !== 0 || !cameraActive) return;
+      if (evt.target && evt.target.closest("button")) return;
+      const rect = el.viewportAxes.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      evt.preventDefault();
+      roiDragging = true;
+      dragShift = evt.shiftKey;
+      dragStart = {
+        x: Math.max(0, Math.min(rect.width, evt.clientX - rect.left)),
+        y: Math.max(0, Math.min(rect.height, evt.clientY - rect.top)),
+      };
+      try { el.viewportAxes.setPointerCapture(evt.pointerId); } catch (_) {}
+      el.roiDragBox.style.left = `${dragStart.x}px`;
+      el.roiDragBox.style.top = `${dragStart.y}px`;
+      el.roiDragBox.style.width = "0px";
+      el.roiDragBox.style.height = "0px";
+      el.roiDragBox.classList.remove("hidden");
+    });
+
+    el.viewportAxes.addEventListener("pointermove", (evt) => {
+      if (!roiDragging || !dragStart) return;
+      const rect = el.viewportAxes.getBoundingClientRect();
+      const cx = Math.max(0, Math.min(rect.width, evt.clientX - rect.left));
+      const cy = Math.max(0, Math.min(rect.height, evt.clientY - rect.top));
+      const x0 = Math.min(dragStart.x, cx);
+      const y0 = Math.min(dragStart.y, cy);
+      el.roiDragBox.style.left = `${x0}px`;
+      el.roiDragBox.style.top = `${y0}px`;
+      el.roiDragBox.style.width = `${Math.abs(cx - dragStart.x)}px`;
+      el.roiDragBox.style.height = `${Math.abs(cy - dragStart.y)}px`;
+    });
+
+    async function finishRoiDrag(evt) {
+      if (!roiDragging || !dragStart) return;
+      roiDragging = false;
+      el.roiDragBox.classList.add("hidden");
+      const rect = el.viewportAxes.getBoundingClientRect();
+      const cx = Math.max(0, Math.min(rect.width, evt.clientX - rect.left));
+      const cy = Math.max(0, Math.min(rect.height, evt.clientY - rect.top));
+      const x0 = Math.min(dragStart.x, cx);
+      const y0 = Math.min(dragStart.y, cy);
+      const bw = Math.abs(cx - dragStart.x);
+      const bh = Math.abs(cy - dragStart.y);
+      dragStart = null;
+      if (bw < 12 || bh < 12) return;
+
+      // Map CSS viewport box -> exact live OpenCV frame pixel coordinates
+      const natW = el.cameraMjpeg.naturalWidth || 1280;
+      const natH = el.cameraMjpeg.naturalHeight || 720;
+      const payload = {
+        x: Math.round((x0 / rect.width) * natW),
+        y: Math.round((y0 / rect.height) * natH),
+        w: Math.round((bw / rect.width) * natW),
+        h: Math.round((bh / rect.height) * natH),
+        label: (el.roiLabelInput?.value || "").trim(),
+        auto_focus: false,
+      };
+      showStageError(null);
+      try {
+        const res = await apiPost("/api/vision/roi", payload);
+        if (res.vision) renderVisionState(res.vision);
+        if (el.roiLabelInput) el.roiLabelInput.focus();
+      } catch (err) {
+        showStageError(err.message);
+      }
+    }
+
+    el.viewportAxes.addEventListener("pointerup", finishRoiDrag);
+    el.viewportAxes.addEventListener("contextmenu", async (evt) => {
+      if (!latestVision?.user_roi) return;
+      evt.preventDefault();
+      try {
+        const res = await fetch("/api/vision/roi", { method: "DELETE" });
+        const data = await res.json();
+        if (res.ok) renderVisionState(data);
+      } catch (_) {}
+    });
+    el.viewportAxes.addEventListener("pointercancel", () => {
+      roiDragging = false;
+      dragStart = null;
+      el.roiDragBox.classList.add("hidden");
+    });
+  }
+
+  async function saveUserRoiLabel(labelStr) {
+    const txt = (labelStr || "").trim();
+    if (!txt) return;
+    showStageError(null);
+    try {
+      const res = await apiPost("/api/vision/roi/label", { label: txt });
+      if (res.vision) renderVisionState(res.vision);
+      if (el.roiLabelInput) el.roiLabelInput.value = "";
+    } catch (err) {
+      showStageError(err.message);
+    }
+  }
+
+  if (el.roiSaveLabelBtn) {
+    el.roiSaveLabelBtn.addEventListener("click", () => saveUserRoiLabel(el.roiLabelInput.value));
+  }
+  if (el.roiLabelInput) {
+    el.roiLabelInput.addEventListener("keydown", (evt) => {
+      if (evt.key === "Enter") {
+        evt.preventDefault();
+        saveUserRoiLabel(el.roiLabelInput.value);
+      }
+    });
+  }
+  el.roiQuickTags.forEach((btn) => {
+    btn.addEventListener("click", () => saveUserRoiLabel(btn.dataset.tag));
+  });
+  if (el.roiFocusBtn) {
+    el.roiFocusBtn.addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        const res = await apiPost("/api/vision/roi/focus", {});
+        if (res.vision) renderVisionState(res.vision);
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
+  if (el.roiClearBtn) {
+    el.roiClearBtn.addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        const res = await fetch("/api/vision/roi", { method: "DELETE" });
+        const data = await res.json();
+        if (res.ok) renderVisionState(data);
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
+
+  // Global keyboard hold-to-jog & Escape E-Stop
+  const KEY_TO_JOG = {
+    ArrowLeft: ["X", -1],
+    ArrowRight: ["X", 1],
+    ArrowDown: ["Y", -1],
+    ArrowUp: ["Y", 1],
+    PageDown: ["Z", -1],
+    PageUp: ["Z", 1],
+    "[": ["Z", -1],
+    "]": ["Z", 1],
+  };
+
+  function isTypingTarget(target) {
+    if (!target) return false;
+    const tag = (target.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  }
+
   document.addEventListener("keydown", (evt) => {
-    if (evt.key === "Escape") el.stopBtn.click();
+    if (evt.key === "Escape") {
+      stopAllHoldJogs();
+      el.stopBtn.click();
+      if (latestStage?.connected) {
+        apiPost("/api/stage/stop", { release_torque: false })
+          .then(renderStageState)
+          .catch(() => {});
+      }
+      return;
+    }
+
+    const mapping = KEY_TO_JOG[evt.key];
+    if (!mapping || isTypingTarget(evt.target) || !latestStage?.connected) return;
+    evt.preventDefault();
+    if (evt.repeat) return;
+    const [axisName, dir] = mapping;
+    const dom = axisControlDom[axisName];
+    const btn = dom ? (dir < 0 ? dom.jogNeg : dom.jogPos) : null;
+    startHoldJog(axisName, dir, effectiveHoldSpeed(axisName, evt), btn);
+  });
+
+  document.addEventListener("keyup", (evt) => {
+    const mapping = KEY_TO_JOG[evt.key];
+    if (!mapping) return;
+    const [axisName] = mapping;
+    if (activeHoldJogs[axisName]) {
+      stopHoldJog(axisName, true);
+    }
+  });
+
+  window.addEventListener("blur", () => {
+    stopAllHoldJogs();
   });
 
   // Initialize
   syncDurationControls();
+  syncStepChips();
   loadPorts();
-  loadCameras().then(() => {
-    if (el.cameraModeSelect.value === "browser") {
-      startCamera();
+  loadEncounters();
+  loadCameras().then(async () => {
+    if (el.cameraModeSelect.value === "server") {
+      try {
+        const res = await fetch("/api/camera/status");
+        const st = await res.json();
+        if (st.streaming) {
+          attachServerStream(st);
+          return;
+        }
+      } catch (_) {}
     }
+    startCamera();
   });
   connectEventStream();
 })();

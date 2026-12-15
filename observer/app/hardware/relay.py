@@ -21,18 +21,20 @@ from serial.tools import list_ports
 
 SILABS_VID = 0x10C4
 CP210X_PID = 0xEA60
+FTDI_VID = 0x0403
 DEFAULT_BAUD = 9600
 MIN_DURATION_S = 0.1
 MAX_DURATION_S = 600.0
 
 
 def list_serial_ports() -> list[dict]:
-    """Return available serial ports, prioritizing Silicon Labs CP210x devices."""
+    """Return available serial ports, tagging CP210x (relay) and FTDI (U2D2) adapters."""
     results = []
     for p in list_ports.comports():
-        is_cp210x = (p.vid == SILABS_VID and p.pid == CP210X_PID) or (
-            "cp210" in (p.description or "").lower()
-        )
+        desc_low = (p.description or "").lower()
+        mfg_low = (getattr(p, "manufacturer", None) or "").lower()
+        is_cp210x = (p.vid == SILABS_VID and p.pid == CP210X_PID) or ("cp210" in desc_low)
+        is_ftdi = (p.vid == FTDI_VID) or ("ftdi" in mfg_low) or ("u2d2" in desc_low)
         results.append(
             {
                 "device": p.device,
@@ -41,9 +43,10 @@ def list_serial_ports() -> list[dict]:
                 "vid": f"{p.vid:04X}" if p.vid is not None else None,
                 "pid": f"{p.pid:04X}" if p.pid is not None else None,
                 "is_cp210x": is_cp210x,
+                "is_ftdi": is_ftdi,
             }
         )
-    results.sort(key=lambda item: (not item["is_cp210x"], item["device"]))
+    results.sort(key=lambda item: (not item["is_cp210x"], not item["is_ftdi"], item["device"]))
     return results
 
 

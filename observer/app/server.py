@@ -1,4 +1,4 @@
-"""FastAPI server for the Microscope Continuous Observer dashboard."""
+"""FastAPI server for the Microscope Continuous Observer dashboard & Autonomous Tracker."""
 
 from __future__ import annotations
 
@@ -7,14 +7,20 @@ import atexit
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.hardware.camera import CameraController, list_cameras
+from app.hardware.dynamixel import (
+    DynamixelStageController,
+    StageConfigError,
+    StageConnectionError,
+    StageLimitError,
+)
 from app.hardware.relay import (
     MAX_DURATION_S,
     MIN_DURATION_S,
@@ -23,21 +29,29 @@ from app.hardware.relay import (
     SHUR01AController,
     list_serial_ports,
 )
+from app.vision.autonomy import AutonomyController, VisionMode
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 relay = SHUR01AController()
+stage = DynamixelStageController()
 camera = CameraController()
+autonomy = AutonomyController(camera=camera, stage=stage, relay=relay)
 
 
 def _shutdown_all() -> None:
+    autonomy.shutdown()
     relay.shutdown()
+    stage.shutdown()
     camera.shutdown()
 
 
 atexit.register(_shutdown_all)
 
 
+# ------------------------------------------------------------------
+# Request Models
+# ------------------------------------------------------------------
 class ClearRequest(BaseModel):
     seconds: float = Field(
         ...,
@@ -50,8 +64,124 @@ class ClearRequest(BaseModel):
 class ConnectRequest(BaseModel):
     port: Optional[str] = Field(
         default=None,
-        description="COM port (e.g. COM6). Omit to auto-detect Silicon Labs CP210x.",
+        description="COM port (e.g. COM6). Omit to auto-detect.",
     )
+
+
+class StageConnectRequest(BaseModel):
+    port: Optional[str] = Field(default=None, description="U2D2 COM port. Omit to auto-detect FTDI.")
+    baudrate: Optional[int] = Field(default=None, description="Optional baud override. Omit for auto 1 Mbps + 57600 upgrade.")
+
+
+class StageMoveRequest(BaseModel):
+    axis: str = Field(..., description="Axis name: X, Y, or Z.")
+    target_deg: float = Field(..., description="Absolute target position in degrees.")
+
+
+class StageJogRequest(BaseModel):
+    axis: str = Field(..., description="Axis name: X, Y, or Z.")
+    delta_deg: float = Field(..., description="Relative jog delta in degrees.")
+
+
+class StageHoldJogRequest(BaseModel):
+    axis: str = Field(..., description="Axis name: X, Y, or Z.")
+    direction: Literal[-1, 1] = Field(..., description="-1 or +1.")
+    speed: Literal["fine", "normal", "fast"] = Field(default="normal")
+    ttl_s: float = Field(default=0.45, ge=0.2, le=1.5)
+
+
+class StageCrashGuardRequest(BaseModel):
+    enabled: Optional[bool] = None
+    load_threshold_pct: Optional[float] = Field(default=None, ge=15.0, le=85.0)
+    pwm_cap: Optional[int] = Field(default=None, ge=180, le=885)
+
+
+class StageSeekStopRequest(BaseModel):
+    axis: str = Field(..., description="Axis name: X, Y, or Z.")
+    direction: Literal[-1, 1] = Field(..., description="-1 for MIN stop, +1 for MAX stop.")
+    auto_set_limit: bool = True
+    timeout_s: float = Field(default=25.0, ge=3.0, le=60.0)
+
+
+class StageAxisOptionalRequest(BaseModel):
+    axis: Optional[str] = Field(default=None, description="Axis name (X, Y, Z) or omit for all axes.")
+
+
+class StageAxisRequest(BaseModel):
+    axis: str = Field(..., description="Axis name: X, Y, or Z.")
+
+
+class StageStopRequest(BaseModel):
+    release_torque: bool = Field(default=False, description="If true, also disable torque (E-Stop).")
+
+
+class StageTorqueRequest(BaseModel):
+    axis: Optional[str] = Field(default=None, description="Axis name (X, Y, Z) or omit for all axes.")
+    enable: bool = Field(..., description="True to enable torque, False to freewheel.")
+
+
+class StageLimitRequest(BaseModel):
+    axis: str = Field(..., description="Axis name: X, Y, or Z.")
+    bound: Literal["min", "max", "clear"] = Field(..., description="Soft limit action.")
+
+
+class StageConfigRequest(BaseModel):
+    axis: str = Field(..., description="Axis name: X, Y, or Z.")
+    servo_id: Optional[int] = Field(default=None, ge=0, le=252)
+    gear_ratio: Optional[float] = Field(default=None, gt=0, le=100)
+    invert: Optional[bool] = Field(default=None)
+    profile_velocity: Optional[int] = Field(default=None, ge=1, le=32767)
+    profile_acceleration: Optional[int] = Field(default=None, ge=1, le=32767)
+    backlash_ticks: Optional[int] = Field(default=None, ge=0, le=4096)
+
+
+class StageOptimizeBusRequest(BaseModel):
+    baudrate: int = Field(default=1000000, description="Target Dynamixel baud rate (e.g. 1000000).")
+
+
+class StageZBoundRequest(BaseModel):
+    bound: Literal["floor", "ceiling", "clear"] = Field(..., description="Z fluid-channel bound.")
+
+
+class StageCalibrationRequest(BaseModel):
+    active_objective: Optional[Literal["4x", "10x", "40x", "100x"]] = None
+    um_per_px: Optional[float] = Field(default=None, gt=0.01, le=50.0)
+    z_floor_deg: Optional[float] = None
+    z_ceiling_deg: Optional[float] = None
+
+
+class ObjectiveSwitchRequest(BaseModel):
+    objective: Literal["4x", "10x", "40x", "100x"]
+    approach_focus: bool = False
+    apply_parcentric: bool = False
+
+
+class ObjectiveMemorizeFocusRequest(BaseModel):
+    include_parcentric_xy: bool = False
+
+
+class ObjectiveXYBoundRequest(BaseModel):
+    bound: Literal["x_min", "x_max", "y_min", "y_max", "clear"]
+
+
+class ObjectiveZSignRequest(BaseModel):
+    sign: Literal[-1, 1]
+
+
+class StageScanRequest(BaseModel):
+    max_id: int = Field(default=20, ge=1, le=252)
+    scan_all_bauds: bool = Field(default=False)
+
+
+class StageBlinkRequest(BaseModel):
+    servo_id: int = Field(..., ge=0, le=252)
+    flashes: int = Field(default=3, ge=1, le=5)
+
+
+class StageAssignIdRequest(BaseModel):
+    current_id: int = Field(..., ge=0, le=252)
+    new_id: int = Field(..., ge=1, le=252)
+    target_axis: Optional[str] = Field(default=None, description="Optional axis (X, Y, Z) to bind new_id.")
 
 
 class CameraStartRequest(BaseModel):
@@ -63,12 +193,76 @@ class CameraStartRequest(BaseModel):
     height: Optional[int] = Field(default=720, ge=120, le=2160)
 
 
+class VisionModeRequest(BaseModel):
+    mode: VisionMode = Field(..., description="off | observe | track_dry_run | track_live | autonomous")
+    auto_record: Optional[bool] = None
+    z_chase_enabled: Optional[bool] = None
+    overlay_enabled: Optional[bool] = None
+
+
+class VisionLockRequest(BaseModel):
+    track_id: Optional[int] = Field(default=None, description="Track ID to lock, or null to unlock.")
+
+
+class VisionCalibrateXYRequest(BaseModel):
+    test_step_deg: float = Field(default=4.0, gt=0.2, le=45.0)
+
+
+class VisionHoldFocusRequest(BaseModel):
+    enabled: bool
+
+
+class VisionEnhanceRequest(BaseModel):
+    enabled: bool
+
+
+class VisionUserRoiRequest(BaseModel):
+    x: int = Field(..., ge=0)
+    y: int = Field(..., ge=0)
+    w: int = Field(..., ge=8)
+    h: int = Field(..., ge=8)
+    label: str = Field(default="", max_length=48)
+    auto_focus: bool = True
+
+
+class VisionUserRoiLabelRequest(BaseModel):
+    label: str = Field(..., min_length=1, max_length=48)
+
+
+class EncounterAnnotateRequest(BaseModel):
+    taxon_label: Optional[str] = None
+    taxon_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    behavior_tags: Optional[list[str]] = None
+    agent_notes: Optional[str] = None
+
+
+class AgentControlRequest(BaseModel):
+    active: bool
+    task: str = Field(default="", max_length=80)
+
+
+class AgentDirectiveRequest(BaseModel):
+    hold_current_target: Optional[bool] = None
+    skip_current: bool = False
+    note: Optional[str] = None
+    taxon_label: Optional[str] = None
+    behavior_tags: Optional[list[str]] = None
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Attempt automatic connection to the SH-UR01A on startup
     try:
         relay.connect()
     except RelayConnectionError:
+        pass
+    try:
+        relay_port = relay.get_status().get("port")
+        stage.connect(exclude_port=relay_port)
+    except StageConnectionError:
+        pass
+    try:
+        camera.start()
+    except Exception:
         pass
     try:
         yield
@@ -78,7 +272,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Microscope Continuous Observer",
-    version="0.2.0",
+    version="0.4.0",
     lifespan=lifespan,
 )
 
@@ -106,20 +300,20 @@ async def get_pump_status() -> dict:
 @app.post("/api/pump/connect")
 async def connect_pump(body: ConnectRequest) -> dict:
     try:
-        return relay.connect(body.port)
+        return await asyncio.to_thread(relay.connect, body.port)
     except RelayConnectionError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/api/pump/disconnect")
 async def disconnect_pump() -> dict:
-    return relay.disconnect()
+    return await asyncio.to_thread(relay.disconnect)
 
 
 @app.post("/api/pump/clear")
 async def start_slide_clear(body: ClearRequest) -> dict:
     try:
-        return relay.start_slide_clear(body.seconds)
+        return await asyncio.to_thread(relay.start_slide_clear, body.seconds)
     except RelayBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
@@ -130,7 +324,468 @@ async def start_slide_clear(body: ClearRequest) -> dict:
 
 @app.post("/api/pump/stop")
 async def stop_pump() -> dict:
-    return relay.stop()
+    return await asyncio.to_thread(relay.stop)
+
+
+# ------------------------------------------------------------------
+# Dynamixel XL430 Stage & Focus Endpoints
+# ------------------------------------------------------------------
+@app.get("/api/stage/status")
+async def get_stage_status() -> dict:
+    return stage.get_status()
+
+
+@app.post("/api/stage/connect")
+async def connect_stage(body: StageConnectRequest) -> dict:
+    try:
+        relay_port = relay.get_status().get("port") if relay.get_status().get("connected") else None
+        return await asyncio.to_thread(stage.connect, body.port, body.baudrate, relay_port)
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/disconnect")
+async def disconnect_stage() -> dict:
+    if autonomy.get_status()["mode"] in ("track_live", "autonomous"):
+        autonomy.set_mode("observe")
+    return await asyncio.to_thread(stage.disconnect)
+
+
+@app.post("/api/stage/move")
+async def move_stage(body: StageMoveRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.move_abs, body.axis, body.target_deg)
+    except (StageLimitError, StageConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/jog")
+async def jog_stage(body: StageJogRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.jog, body.axis, body.delta_deg)
+    except (StageLimitError, StageConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/jog-hold")
+async def hold_jog_stage(body: StageHoldJogRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.hold_jog, body.axis, body.direction, body.speed, body.ttl_s)
+    except (StageLimitError, StageConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/jog-stop")
+async def stop_hold_jog_stage(body: StageAxisOptionalRequest) -> dict:
+    return await asyncio.to_thread(stage.stop_hold_jog, body.axis)
+
+
+@app.post("/api/stage/crash-guard")
+async def update_stage_crash_guard(body: StageCrashGuardRequest) -> dict:
+    return await asyncio.to_thread(
+        stage.set_crash_guard,
+        body.enabled,
+        body.load_threshold_pct,
+        body.pwm_cap,
+    )
+
+
+@app.post("/api/stage/seek-stop")
+async def seek_stage_stop(body: StageSeekStopRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            stage.seek_stop,
+            body.axis,
+            body.direction,
+            body.auto_set_limit,
+            body.timeout_s,
+        )
+    except (StageLimitError, StageConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/auto-range")
+async def auto_range_stage_axis(body: StageAxisRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.auto_home_axis_range, body.axis)
+    except (StageLimitError, StageConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/home")
+async def home_stage(body: StageAxisOptionalRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.go_home, body.axis)
+    except (StageLimitError, StageConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/stop")
+async def stop_stage(body: StageStopRequest) -> dict:
+    # Safety interlock: E-Stop immediately disengages AI control, live servoing & hold-focus
+    autonomy.set_ai_control(False)
+    if autonomy.get_status()["mode"] in ("track_live", "autonomous"):
+        autonomy.set_mode("observe")
+    if autonomy.get_status().get("focus", {}).get("hold_enabled"):
+        autonomy.set_hold_focus(False)
+    return await asyncio.to_thread(stage.stop_all, body.release_torque)
+
+
+@app.post("/api/stage/torque")
+async def torque_stage(body: StageTorqueRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.set_torque, body.axis, body.enable)
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/zero")
+async def zero_stage(body: StageAxisRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.set_zero, body.axis)
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/limit")
+async def limit_stage(body: StageLimitRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.set_limit, body.axis, body.bound)
+    except (StageLimitError, StageConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/config")
+async def config_stage(body: StageConfigRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            stage.update_axis_config,
+            body.axis,
+            body.servo_id,
+            body.gear_ratio,
+            body.invert,
+            body.profile_velocity,
+            body.profile_acceleration,
+            body.backlash_ticks,
+        )
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/optimize-bus")
+async def optimize_stage_bus(body: StageOptimizeBusRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.optimize_bus_speed, body.baudrate)
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/z-bound")
+async def set_stage_z_bound(body: StageZBoundRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.set_z_channel_bound, body.bound)
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/calibration")
+async def update_stage_calibration(body: StageCalibrationRequest) -> dict:
+    try:
+        cal = await asyncio.to_thread(
+            stage.update_calibration,
+            body.active_objective,
+            body.um_per_px,
+            None,
+            body.z_floor_deg,
+            body.z_ceiling_deg,
+            None,
+        )
+        return {"calibration": cal, "status": stage.get_status()}
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/objective/switch")
+async def switch_stage_objective(body: ObjectiveSwitchRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            stage.switch_objective,
+            body.objective,
+            body.approach_focus,
+            body.apply_parcentric,
+        )
+    except (StageLimitError, StageConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/objective/memorize-focus")
+async def memorize_stage_objective_focus(body: ObjectiveMemorizeFocusRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.memorize_objective_focus, body.include_parcentric_xy)
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/objective/xy-bound")
+async def set_stage_objective_xy_bound(body: ObjectiveXYBoundRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.set_objective_xy_bound, body.bound)
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/objective/retract-swap")
+async def retract_stage_for_swap() -> dict:
+    try:
+        if autonomy.get_status()["mode"] in ("track_live", "autonomous"):
+            autonomy.set_mode("observe")
+        return await asyncio.to_thread(stage.retract_for_lens_swap)
+    except (StageLimitError, StageConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/objective/set-swap-height")
+async def set_stage_swap_height() -> dict:
+    try:
+        return await asyncio.to_thread(stage.set_swap_retract_here)
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/objective/z-sign")
+async def set_stage_z_sign(body: ObjectiveZSignRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.set_z_up_sign, body.sign)
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/reboot")
+async def reboot_stage_axis(body: StageAxisRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.reboot_axis, body.axis)
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/scan")
+async def scan_stage_bus(body: StageScanRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.scan_bus, body.max_id, body.scan_all_bauds)
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/blink")
+async def blink_stage_servo(body: StageBlinkRequest) -> dict:
+    try:
+        return await asyncio.to_thread(stage.blink_led, body.servo_id, body.flashes)
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/stage/assign-id")
+async def assign_stage_id(body: StageAssignIdRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            stage.assign_servo_id,
+            body.current_id,
+            body.new_id,
+            body.target_axis,
+        )
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+# ------------------------------------------------------------------
+# Autonomous Vision, Tracking, Calibration & Encounter Endpoints
+# ------------------------------------------------------------------
+@app.get("/api/vision/status")
+async def get_vision_status() -> dict:
+    return autonomy.get_status()
+
+
+@app.post("/api/vision/mode")
+async def set_vision_mode(body: VisionModeRequest) -> dict:
+    return await asyncio.to_thread(
+        autonomy.set_mode,
+        body.mode,
+        body.auto_record,
+        body.z_chase_enabled,
+        body.overlay_enabled,
+    )
+
+
+@app.post("/api/vision/lock")
+async def lock_vision_target(body: VisionLockRequest) -> dict:
+    return await asyncio.to_thread(autonomy.lock_target, body.track_id)
+
+
+@app.post("/api/vision/calibrate-xy")
+async def calibrate_vision_xy(body: VisionCalibrateXYRequest) -> dict:
+    try:
+        return await asyncio.to_thread(autonomy.run_xy_calibration, body.test_step_deg)
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/vision/quick-focus")
+async def run_quick_focus(
+    span_deg: Optional[float] = Query(default=None, ge=20.0, le=5000.0),
+    full_range: bool = Query(default=False),
+) -> dict:
+    try:
+        return await asyncio.to_thread(autonomy.quick_focus, 36, span_deg, full_range)
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/vision/next-focus")
+async def run_next_focus() -> dict:
+    try:
+        return await asyncio.to_thread(autonomy.next_focus_plane)
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/vision/hold-focus")
+async def toggle_hold_focus(body: VisionHoldFocusRequest) -> dict:
+    return await asyncio.to_thread(autonomy.set_hold_focus, body.enabled)
+
+
+@app.post("/api/vision/enhance")
+async def toggle_contrast_enhance(body: VisionEnhanceRequest) -> dict:
+    return await asyncio.to_thread(autonomy.set_contrast_enhance, body.enabled)
+
+
+@app.post("/api/vision/roi")
+async def set_user_roi(body: VisionUserRoiRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            autonomy.set_user_roi, body.x, body.y, body.w, body.h, body.label, body.auto_focus
+        )
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/vision/roi/focus")
+async def focus_user_roi() -> dict:
+    try:
+        return await asyncio.to_thread(autonomy.quick_focus_on_roi)
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/vision/roi/label")
+async def label_user_roi(body: VisionUserRoiLabelRequest) -> dict:
+    try:
+        return await asyncio.to_thread(autonomy.label_user_roi, body.label)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.delete("/api/vision/roi")
+async def delete_user_roi() -> dict:
+    return await asyncio.to_thread(autonomy.clear_user_roi)
+
+
+@app.get("/api/encounters")
+async def list_encounters(limit: int = Query(default=30, ge=1, le=200)) -> dict:
+    return {"encounters": autonomy.catalog.list_encounters(limit=limit)}
+
+
+@app.get("/api/encounters/{enc_id}/thumbnail")
+async def get_encounter_thumbnail(
+    enc_id: str,
+    kind: Literal["crop", "frame"] = Query(default="crop"),
+) -> FileResponse:
+    enc = autonomy.catalog.get_encounter(enc_id)
+    if not enc:
+        raise HTTPException(status_code=404, detail="Encounter not found.")
+    path_str = enc["best_crop_path"] if kind == "crop" else enc["best_frame_path"]
+    p = Path(path_str) if path_str else None
+    if p is None or not p.exists():
+        # Fall back to full frame if crop wasn't saved
+        fallback = Path(enc["best_frame_path"]) if enc.get("best_frame_path") else None
+        if fallback and fallback.exists():
+            return FileResponse(fallback, media_type="image/jpeg")
+        raise HTTPException(status_code=404, detail="Thumbnail not available.")
+    return FileResponse(p, media_type="image/jpeg")
+
+
+@app.post("/api/encounters/{enc_id}/annotate")
+async def annotate_encounter(enc_id: str, body: EncounterAnnotateRequest) -> dict:
+    updated = autonomy.catalog.annotate_encounter(
+        enc_id=enc_id,
+        taxon_label=body.taxon_label,
+        taxon_confidence=body.taxon_confidence,
+        behavior_tags=body.behavior_tags,
+        agent_notes=body.agent_notes,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Encounter not found.")
+    return updated
+
+
+# ------------------------------------------------------------------
+# AI Agent Live Observation & Directive Bridge
+# ------------------------------------------------------------------
+@app.get("/api/agent/observe")
+async def agent_observe(include_frame: bool = Query(default=False)) -> dict:
+    return await asyncio.to_thread(autonomy.get_agent_observation, include_frame)
+
+
+@app.post("/api/agent/control")
+async def agent_control(body: AgentControlRequest) -> dict:
+    return await asyncio.to_thread(autonomy.set_ai_control, body.active, body.task)
+
+
+@app.post("/api/agent/directive")
+async def agent_directive(body: AgentDirectiveRequest) -> dict:
+    return await asyncio.to_thread(
+        autonomy.set_agent_directive,
+        body.hold_current_target,
+        body.skip_current,
+        body.note,
+        body.taxon_label,
+        body.behavior_tags,
+    )
 
 
 # ------------------------------------------------------------------
@@ -163,23 +818,23 @@ async def stop_camera() -> dict:
 
 
 @app.get("/api/camera/snapshot")
-async def camera_snapshot() -> Response:
-    jpeg = camera.get_latest_jpeg()
+async def camera_snapshot(overlay: bool = Query(default=False)) -> Response:
+    jpeg = camera.get_latest_jpeg(overlay=overlay)
     if not jpeg:
         raise HTTPException(status_code=404, detail="No camera frame available.")
     return Response(content=jpeg, media_type="image/jpeg")
 
 
 @app.get("/api/camera/stream")
-async def camera_stream() -> StreamingResponse:
-    """Live MJPEG stream of the active OpenCV camera."""
+async def camera_stream(overlay: bool = Query(default=True)) -> StreamingResponse:
+    """Live MJPEG stream of the active OpenCV camera (with optional live tracking HUD)."""
     if not camera.get_status()["streaming"]:
         raise HTTPException(status_code=503, detail="Camera stream is not running.")
 
     async def mjpeg_generator():
         last_seq = -1
         while camera.get_status()["streaming"]:
-            seq, jpeg = await asyncio.to_thread(camera.wait_for_frame, last_seq, 0.5)
+            seq, jpeg = await asyncio.to_thread(camera.wait_for_frame, last_seq, 0.5, overlay)
             if jpeg is not None and seq != last_seq:
                 last_seq = seq
                 yield (
@@ -204,11 +859,19 @@ async def camera_stream() -> StreamingResponse:
 
 
 # ------------------------------------------------------------------
-# Live SSE State Stream
+# Live Unified SSE State Stream (Pump + Stage + Vision)
 # ------------------------------------------------------------------
+def _combined_state() -> dict:
+    return {
+        "pump": relay.get_status(),
+        "stage": stage.get_status(),
+        "vision": autonomy.get_status(),
+    }
+
+
 @app.get("/api/events")
 async def stream_events() -> StreamingResponse:
-    """Server-Sent Events stream pushing real-time pump/relay state updates."""
+    """Server-Sent Events stream pushing real-time pump, stage & vision telemetry."""
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[None] = asyncio.Queue(maxsize=4)
 
@@ -220,18 +883,30 @@ async def stream_events() -> StreamingResponse:
         loop.call_soon_threadsafe(_put)
 
     relay.subscribe(_on_change)
+    stage.subscribe(_on_change)
 
     async def event_generator():
         try:
-            yield f"data: {json.dumps(relay.get_status())}\n\n"
+            yield f"data: {json.dumps(_combined_state())}\n\n"
             while True:
                 try:
-                    await asyncio.wait_for(queue.get(), timeout=15.0)
-                    yield f"data: {json.dumps(relay.get_status())}\n\n"
+                    await asyncio.wait_for(queue.get(), timeout=1.0)
+                    yield f"data: {json.dumps(_combined_state())}\n\n"
                 except asyncio.TimeoutError:
-                    yield ": keepalive\n\n"
+                    # Push periodic lightweight update when vision tracking or Hold Focus is active
+                    v_st = autonomy.get_status()
+                    if (
+                        v_st["mode"] != "off"
+                        or v_st.get("focus", {}).get("hold_enabled")
+                        or v_st.get("focus", {}).get("busy")
+                        or v_st.get("ai_control", {}).get("active")
+                    ):
+                        yield f"data: {json.dumps(_combined_state())}\n\n"
+                    else:
+                        yield ": keepalive\n\n"
         finally:
             relay.unsubscribe(_on_change)
+            stage.unsubscribe(_on_change)
 
     return StreamingResponse(
         event_generator(),

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=21" />
 </head>
 <body>
   <div class="matlab-app">
@@ -16,9 +16,9 @@
 
       <div class="ribbon-bar">
         <nav class="ribbon-tabs" aria-label="Sections">
-          <span class="ribbon-tab active">HOME</span>
-          <span class="ribbon-tab">OPTICS</span>
-          <span class="ribbon-tab disabled">STAGE</span>
+          <button type="button" class="ribbon-tab active" data-view="home">HOME</button>
+          <button type="button" class="ribbon-tab" data-view="optics">OPTICS</button>
+          <button type="button" class="ribbon-tab" data-view="stage">STAGE</button>
         </nav>
       </div>
 
@@ -30,10 +30,10 @@
               <span class="ui-lamp" aria-hidden="true"></span>
               <span id="conn-label">Offline</span>
             </div>
-            <select id="port-select" class="ml-select port-select" aria-label="COM Port">
+            <select id="port-select" class="ml-select port-select" aria-label="Relay COM Port">
               <option value="">Auto</option>
             </select>
-            <button id="refresh-ports-btn" class="ml-btn icon-only" type="button" title="Refresh ports" aria-label="Refresh ports">
+            <button id="refresh-ports-btn" class="ml-btn icon-only" type="button" title="Refresh COM ports" aria-label="Refresh COM ports">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
                 <path d="M3 3v5h5" />
@@ -43,7 +43,33 @@
             </button>
             <button id="connect-btn" class="ml-btn" type="button">Connect</button>
           </div>
-          <div class="tool-group-label">RELAY</div>
+          <div class="tool-group-label">RELAY (SH-UR01A)</div>
+        </div>
+
+        <div class="tool-divider" aria-hidden="true"></div>
+
+        <!-- STAGE (U2D2) Group -->
+        <div class="tool-group">
+          <div class="tool-group-body">
+            <div id="stage-conn-pill" class="status-pill status-disconnected" role="status" aria-live="polite">
+              <span class="ui-lamp" aria-hidden="true"></span>
+              <span id="stage-conn-label">Offline</span>
+            </div>
+            <select id="stage-port-select" class="ml-select port-select" aria-label="U2D2 COM Port">
+              <option value="">Auto (U2D2)</option>
+            </select>
+            <button id="stage-refresh-ports-btn" class="ml-btn icon-only" type="button" title="Refresh U2D2 ports" aria-label="Refresh U2D2 ports">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+            </button>
+            <button id="stage-connect-btn" class="ml-btn" type="button">Connect</button>
+            <button id="stage-estop-btn" class="ml-btn tool-btn-danger" type="button" title="Halt all axes and cut torque (Esc)">E-Stop</button>
+          </div>
+          <div class="tool-group-label">STAGE (U2D2 &middot; XL430)</div>
         </div>
 
         <div class="tool-divider" aria-hidden="true"></div>
@@ -51,9 +77,13 @@
         <!-- CAMERA Group -->
         <div class="tool-group">
           <div class="tool-group-body">
+            <button id="ai-control-pill" class="ai-control-pill hidden" type="button" title="AI is currently operating the microscope — click to release control">
+              <span class="ai-dot"></span>
+              <span id="ai-control-label">AI IN CONTROL</span>
+            </button>
             <select id="camera-mode-select" class="ml-select mode-select" aria-label="Camera source">
-              <option value="browser" selected>Browser</option>
-              <option value="server">OpenCV</option>
+              <option value="server" selected>OpenCV</option>
+              <option value="browser">Browser</option>
             </select>
             <select id="camera-select" class="ml-select camera-select" aria-label="Camera device">
               <option value="">Auto USB</option>
@@ -75,8 +105,9 @@
     </header>
 
     <!-- Main Docked Dark Workspace -->
-    <main class="desktop-workspace">
-      <!-- Left Panel: Optical Feed Figure -->
+    <main id="desktop-workspace" class="desktop-workspace view-home">
+      <!-- Left Column: Optical Feed + AI & Autonomy Control Panel -->
+      <div class="left-column">
       <section class="dock-panel figure-panel" aria-label="Optical Feed">
         <div class="dock-header">
           <div class="dock-tabs">
@@ -88,6 +119,11 @@
           <div class="dock-header-right">
             <span id="cam-res-val" class="mono-readout">&mdash;</span>
             <span id="cam-fps-val" class="mono-readout">&mdash;</span>
+            <label class="ml-switch" title="Real-time CLAHE contrast boost for translucent microbes">
+              <span>Enhance</span>
+              <input id="enhance-toggle" type="checkbox" />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
             <label class="ml-switch" title="Toggle Reticle">
               <span>Reticle</span>
               <input id="reticle-toggle" type="checkbox" checked />
@@ -107,6 +143,8 @@
               <div class="crosshair-v"></div>
             </div>
 
+            <div id="roi-drag-box" class="roi-drag-box hidden" aria-hidden="true"></div>
+
             <div id="camera-placeholder" class="viewport-placeholder">
               <button id="placeholder-start-btn" class="ml-btn btn-run-sm" type="button">Start Camera</button>
             </div>
@@ -116,8 +154,358 @@
         </div>
       </section>
 
+      <!-- AI & Autonomy Control / Live Focus Telemetry Panel (under Optical Feed) -->
+      <section id="ai-status-panel" class="dock-panel ai-panel" aria-label="AI and Autonomy Status">
+        <div class="dock-header">
+          <div class="dock-tabs">
+            <span class="dock-tab active">
+              <span id="ai-panel-lamp" class="ui-lamp lamp-idle" aria-hidden="true"></span>
+              <span>AI &amp; Autonomy Control</span>
+            </span>
+          </div>
+          <div class="dock-header-right">
+            <span id="ai-panel-mode-badge" class="axis-badge">MANUAL</span>
+            <button id="ai-takeover-btn" class="ml-btn btn-xs tool-btn-danger hidden" type="button" title="Immediately stop AI/autonomy and return to manual control">Take Control</button>
+          </div>
+        </div>
+        <div class="ai-panel-body">
+          <div class="ai-banner-row" id="ai-banner-row">
+            <span id="ai-banner-dot" class="ai-banner-dot"></span>
+            <span id="ai-banner-text" class="ai-banner-text">Manual control active &mdash; stage and focus await your commands</span>
+          </div>
+          <div class="ai-telemetry-grid">
+            <div class="ai-metric-box">
+              <span class="ai-metric-label">SHARPNESS</span>
+              <span id="ai-metric-sharp" class="ai-metric-val mono-readout">&mdash;</span>
+            </div>
+            <div class="ai-metric-box">
+              <span class="ai-metric-label">VALID FOCUS BAND</span>
+              <span id="ai-metric-band" class="ai-metric-val mono-readout">&mdash;</span>
+            </div>
+            <div class="ai-metric-box">
+              <span class="ai-metric-label">LIVE MICROBES</span>
+              <span id="ai-metric-tracks" class="ai-metric-val mono-readout">0</span>
+            </div>
+            <div class="ai-metric-box">
+              <span class="ai-metric-label">SIGNED Z / TILT</span>
+              <span id="ai-metric-zpred" class="ai-metric-val mono-readout">&mdash;</span>
+            </div>
+          </div>
+          <div class="ai-spark-wrap">
+            <span class="ai-spark-label mono-readout">Live Focus Sharpness</span>
+            <canvas id="sharpness-sparkline" width="560" height="44"></canvas>
+          </div>
+          <div id="roi-control-bar" class="roi-control-bar">
+            <span id="roi-status-text" class="mono-readout roi-status-text">Drag box on video to select / label an object (Right-click: clear)</span>
+            <div id="roi-actions" class="roi-actions hidden">
+              <input id="roi-label-input" class="ml-input roi-label-input" type="text" placeholder="Label (e.g. ciliate)" maxlength="48" />
+              <button type="button" class="ml-btn btn-xs roi-quick-tag" data-tag="microbe">Microbe</button>
+              <button type="button" class="ml-btn btn-xs roi-quick-tag" data-tag="blurry microbe">Blurry</button>
+              <button type="button" class="ml-btn btn-xs roi-quick-tag" data-tag="debris">Debris</button>
+              <button id="roi-save-label-btn" class="ml-btn btn-xs primary-btn-sm" type="button">Save</button>
+              <button id="roi-focus-btn" class="ml-btn btn-xs btn-run-sm" type="button" title="Pull focus using this box as reference">Focus ROI</button>
+              <button id="roi-clear-btn" class="ml-btn btn-xs" type="button">Clear</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      </div>
+
       <!-- Right Docked Column -->
       <aside class="control-column">
+        <!-- Dynamixel XL430 Stage & Focus Panel -->
+        <section id="stage-panel" class="dock-panel stage-panel" aria-label="Stage Control">
+          <div class="dock-header">
+            <div class="dock-tabs" role="tablist" aria-label="Stage tabs">
+              <button type="button" class="dock-tab active" data-stage-tab="control" role="tab" aria-selected="true">
+                <span id="stage-lamp" class="ui-lamp lamp-idle" aria-hidden="true"></span>
+                <span>Stage</span>
+              </button>
+              <button type="button" class="dock-tab" data-stage-tab="tracker" role="tab" aria-selected="false">
+                <span id="vision-lamp" class="ui-lamp lamp-idle" aria-hidden="true"></span>
+                <span>Tracker</span>
+              </button>
+              <button type="button" class="dock-tab" data-stage-tab="homing" role="tab" aria-selected="false">
+                <span>Homing</span>
+              </button>
+              <button type="button" class="dock-tab" data-stage-tab="setup" role="tab" aria-selected="false">
+                <span>ID Setup</span>
+              </button>
+            </div>
+            <div class="dock-header-right">
+              <span id="stage-bus-meta" class="mono-readout">XL430</span>
+            </div>
+          </div>
+
+          <!-- TAB 1: Absolute Position & Jog Control -->
+          <div id="stage-tab-control" class="dock-content stage-tab-pane">
+            <div class="obj-bar">
+              <div class="obj-chips" role="group" aria-label="Active objective">
+                <button type="button" class="ml-btn obj-chip" data-obj="4x">4&times;</button>
+                <button type="button" class="ml-btn obj-chip active" data-obj="10x">10&times;</button>
+                <button type="button" class="ml-btn obj-chip" data-obj="40x">40&times;</button>
+                <button type="button" class="ml-btn obj-chip" data-obj="100x">100&times;</button>
+              </div>
+              <div class="stage-quick-actions">
+                <button id="obj-retract-btn" class="ml-btn btn-xs" type="button" title="Drop Z safely below funnel before rotating turret">Swap Retract</button>
+                <button id="obj-approach-btn" class="ml-btn btn-xs btn-run-sm" type="button" title="Move to active objective's memorized parfocal Z">Focus</button>
+              </div>
+            </div>
+            <div id="obj-spec-strip" class="obj-spec-strip mono-readout">
+              10&times; &middot; L=38.0mm &middot; WD=6.0mm &middot; Z Ceil: &mdash;
+            </div>
+
+            <div class="stage-toolbar">
+              <div class="step-chips" role="group" aria-label="Tap jog step">
+                <button type="button" class="ml-btn step-chip" data-step="0.1">0.1&deg;</button>
+                <button type="button" class="ml-btn step-chip" data-step="0.5">0.5&deg;</button>
+                <button type="button" class="ml-btn step-chip active" data-step="2">2&deg;</button>
+                <button type="button" class="ml-btn step-chip" data-step="10">10&deg;</button>
+                <button type="button" class="ml-btn step-chip" data-step="45">45&deg;</button>
+              </div>
+              <div class="stage-quick-actions">
+                <button id="stage-torque-on-btn" class="ml-btn btn-xs" type="button" title="Enable torque on all axes">Hold</button>
+                <button id="stage-torque-off-btn" class="ml-btn btn-xs" type="button" title="Disable torque on all axes to hand-turn">Free</button>
+                <button id="stage-home-all-btn" class="ml-btn btn-xs" type="button" title="Move all online axes to 0.0 deg">Go 0</button>
+                <button id="stage-stop-btn" class="ml-btn btn-xs tool-btn-danger" type="button" title="Halt stage motion">Stop</button>
+              </div>
+            </div>
+            <div class="speed-bar">
+              <div class="speed-group" role="group" aria-label="XY hold-jog speed">
+                <span class="speed-label">XY</span>
+                <button type="button" class="ml-btn speed-chip" data-speed-group="xy" data-speed="fine" title="1.4 deg/s (XL430 continuous floor)">Fine</button>
+                <button type="button" class="ml-btn speed-chip active" data-speed-group="xy" data-speed="normal" title="4.1 deg/s (smooth 10x pan)">Med</button>
+                <button type="button" class="ml-btn speed-chip" data-speed-group="xy" data-speed="fast" title="13.7 deg/s (full stage in ~5.5s)">Fast</button>
+              </div>
+              <div class="speed-group" role="group" aria-label="Z hold-jog speed">
+                <span class="speed-label">Z</span>
+                <button type="button" class="ml-btn speed-chip" data-speed-group="z" data-speed="fine" title="20 deg/s (~11 um/s)">Fine</button>
+                <button type="button" class="ml-btn speed-chip active" data-speed-group="z" data-speed="normal" title="110 deg/s (~61 um/s)">Med</button>
+                <button type="button" class="ml-btn speed-chip" data-speed-group="z" data-speed="fast" title="360 deg/s (~200 um/s)">Fast</button>
+              </div>
+            </div>
+
+            <div class="focus-bar">
+              <button id="quick-focus-btn" class="ml-btn btn-xs btn-run-sm" type="button" title="Progressive micro-to-local autofocus — Shift+Click for full range">Quick Focus</button>
+              <button id="next-focus-btn" class="ml-btn btn-xs" type="button" title="Hop to next discovered focal plane">Next Focus</button>
+              <button id="hold-focus-btn" class="ml-btn btn-xs" type="button" title="Continuously hold Z focus while panning X and Y manually">Hold Focus</button>
+              <button id="spot-life-btn" class="ml-btn btn-xs" type="button" title="Highlight independent microbe motion (ignores XY stage pan and Z focus/zoom)">Spot Life</button>
+              <span id="focus-plane-readout" class="mono-readout">&mdash;</span>
+            </div>
+
+            <div id="stage-axes-list" class="axis-cards">
+              <!-- Populated dynamically for X, Y, Z -->
+            </div>
+
+            <div class="jog-hint mono-readout">
+              Tap &minus;/+ for step &middot; Hold &minus;/+ or Arrows / PgUp&middot;PgDn to slew (Shift=Fast, Alt=Fine)
+            </div>
+
+            <div id="stage-error-banner" class="error-banner hidden" role="alert"></div>
+          </div>
+
+          <!-- TAB 2: Autonomous Microbe Tracker, Z-Chaser & Calibration -->
+          <div id="stage-tab-tracker" class="dock-content stage-tab-pane hidden">
+            <div class="tracker-row">
+              <select id="vision-mode-select" class="ml-select tracker-mode-select" aria-label="Tracker mode">
+                <option value="off" selected>Off</option>
+                <option value="observe">Observe (No Move)</option>
+                <option value="track_dry_run">Track (Dry-Run)</option>
+                <option value="track_live">Track Live (XYZ)</option>
+                <option value="autonomous">Autonomous Patrol</option>
+              </select>
+              <select id="vision-obj-select" class="ml-select obj-select" aria-label="Objective">
+                <option value="4x">4&times;</option>
+                <option value="10x" selected>10&times;</option>
+                <option value="40x">40&times;</option>
+                <option value="100x">100&times;</option>
+              </select>
+              <button id="vision-apply-btn" class="ml-btn primary-btn-sm" type="button">Apply</button>
+            </div>
+
+            <div class="tracker-flags">
+              <label class="inline-check"><input id="vision-autorec" type="checkbox" checked /><span>Auto-Rec</span></label>
+              <label class="inline-check"><input id="vision-zchase" type="checkbox" checked /><span>Z-Chase</span></label>
+              <label class="inline-check"><input id="vision-hud" type="checkbox" checked /><span>HUD</span></label>
+              <span id="vision-state-badge" class="axis-badge">IDLE</span>
+              <span id="vision-fps-readout" class="mono-readout">&mdash;</span>
+            </div>
+
+            <div class="axis-card tracker-readout-card">
+              <div class="axis-card-top">
+                <span class="axis-name" id="vision-target-title">No Target Locked</span>
+                <button id="vision-unlock-btn" class="ml-btn btn-xs" type="button" disabled>Unlock</button>
+              </div>
+              <div class="axis-subline">
+                <span id="vision-target-metrics">Tracks: 0 &middot; Sharpness: &mdash;</span>
+                <span id="vision-servo-cmd">&Delta; 0, 0, 0&deg;</span>
+              </div>
+            </div>
+
+            <div class="cal-strip">
+              <button id="cal-zfloor-btn" class="ml-btn btn-xs" type="button" title="Save current Z as Quartz floor">Set Z Floor</button>
+              <button id="cal-zceil-btn" class="ml-btn btn-xs" type="button" title="Save current Z as Willow Glass ceiling">Set Z Ceil</button>
+              <button id="cal-xy-btn" class="ml-btn btn-xs btn-run-sm" type="button" title="Auto-measure camera-to-stage matrix via phaseCorrelate">Auto-Cal XY</button>
+              <span id="cal-status-text" class="mono-readout">Uncal</span>
+            </div>
+
+            <div class="table-wrap setup-table-wrap tracks-table-wrap">
+              <table class="ml-table">
+                <thead>
+                  <tr>
+                    <th>Track</th>
+                    <th>Speed</th>
+                    <th>Focus</th>
+                    <th>Size</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="vision-tracks-tbody">
+                  <tr>
+                    <td colspan="5" class="muted-cell">Start OpenCV feed &amp; enable Observe / Track</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="encounters-header">
+              <span class="mono-readout">Recent Encounters</span>
+              <button id="encounters-refresh-btn" class="ml-btn btn-xs" type="button">Refresh</button>
+            </div>
+            <div class="table-wrap setup-table-wrap encounters-table-wrap">
+              <table class="ml-table">
+                <thead>
+                  <tr>
+                    <th>Clip</th>
+                    <th>Dur</th>
+                    <th>Q</th>
+                    <th>Taxon</th>
+                  </tr>
+                </thead>
+                <tbody id="encounters-tbody">
+                  <tr>
+                    <td colspan="4" class="muted-cell">No encounters recorded yet</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div id="vision-error-banner" class="error-banner hidden" role="alert"></div>
+          </div>
+
+          <!-- TAB 3: Homing, Soft Limits & Objective 3D Safety Envelopes -->
+          <div id="stage-tab-homing" class="dock-content stage-tab-pane hidden">
+            <div class="axis-card obj-homing-card">
+              <div class="axis-card-top">
+                <span class="axis-name" id="homing-obj-title">Objective 10&times; Envelope</span>
+                <select id="homing-zsign-select" class="ml-select zsign-select" title="Which Z direction moves the stage UP toward the lens">
+                  <option value="1">+Z = Stage Up</option>
+                  <option value="-1">&minus;Z = Stage Up</option>
+                </select>
+              </div>
+              <div id="homing-obj-summary" class="axis-subline">
+                <span>Focus: &mdash; &middot; Floor: &mdash; &middot; Ceil: &mdash;</span>
+              </div>
+              <div class="homing-actions" style="margin-top:6px;">
+                <button id="homing-mem-focus-btn" class="ml-btn btn-xs btn-run-sm" type="button" title="Save current Z as this objective's parfocal plane">Mem Focus</button>
+                <button id="homing-mem-focus-xy-btn" class="ml-btn btn-xs" type="button" title="Save current Z focus + XY parcentric center shift">Mem Z+XY</button>
+                <button id="homing-zfloor-btn" class="ml-btn btn-xs" type="button" title="Save current Z as Quartz fluid floor">Z Floor</button>
+                <button id="homing-zceil-btn" class="ml-btn btn-xs tool-btn-danger" type="button" title="Hard crash ceiling against Willow Glass coverslip">Z Ceil</button>
+                <button id="homing-swapz-btn" class="ml-btn btn-xs" type="button" title="Memorize current Z as safe turret-swap height">Set Swap Z</button>
+              </div>
+              <div class="homing-actions">
+                <button class="ml-btn btn-xs" type="button" data-xy-bound="x_min" title="Active objective funnel X min">Funnel X&minus;</button>
+                <button class="ml-btn btn-xs" type="button" data-xy-bound="x_max" title="Active objective funnel X max">Funnel X+</button>
+                <button class="ml-btn btn-xs" type="button" data-xy-bound="y_min" title="Active objective funnel Y min">Funnel Y&minus;</button>
+                <button class="ml-btn btn-xs" type="button" data-xy-bound="y_max" title="Active objective funnel Y max">Funnel Y+</button>
+                <button class="ml-btn btn-xs" type="button" data-xy-bound="clear" title="Clear active objective XY funnel bounds">Clear XY</button>
+              </div>
+              <div id="homing-xy-summary" class="axis-subline">
+                <span>Funnel XY: unrestricted</span>
+                <span id="homing-swapz-readout">Swap Z: auto (&minus;2.5mm)</span>
+              </div>
+            </div>
+
+            <div class="axis-card obj-homing-card">
+              <div class="axis-card-top">
+                <span class="axis-name">Crash Guard &amp; Stall-Assist</span>
+                <label class="inline-check">
+                  <input id="crash-guard-toggle" type="checkbox" checked />
+                  <span id="crash-guard-meta" class="mono-readout">ON · ≥38% · PWM 460</span>
+                </label>
+              </div>
+              <div class="axis-subline">
+                <span>Halts &amp; backs off automatically on hard stops. Use Seek Min/Max below to find X/Y stops gently (Z upward seek is safety-blocked).</span>
+              </div>
+            </div>
+
+            <div class="panel-hint">
+              <strong>Master Home:</strong> Use <strong>Seek Min/Max</strong> (or <strong>Auto-Range</strong> on X/Y) to feel out end-stops gently, or jog to slide center / 10&times; focus and click <strong>Set Zero</strong>.
+            </div>
+            <div id="stage-homing-list" class="homing-cards">
+              <!-- Populated dynamically for X, Y, Z -->
+            </div>
+          </div>
+
+          <!-- TAB 4: One-at-a-Time Factory ID Setup Helper -->
+          <div id="stage-tab-setup" class="dock-content stage-tab-pane hidden">
+            <div class="panel-hint">
+              Bus defaults to <strong>1 Mbps (Return Delay=0)</strong>. Factory XL430s (<code>ID 1 / 57600</code>) auto-upgrade on connect or when assigned one at a time (<code>X&rarr;1</code>, <code>Y&rarr;2</code>, <code>Z&rarr;3</code>).
+            </div>
+
+            <div class="setup-row">
+              <select id="stage-baud-select" class="ml-select baud-select" aria-label="Bus baud rate">
+                <option value="1000000" selected>1000000</option>
+                <option value="57600">57600</option>
+                <option value="115200">115200</option>
+                <option value="9600">9600</option>
+              </select>
+              <label class="inline-check">
+                <input id="stage-scan-all-bauds" type="checkbox" />
+                <span>All bauds</span>
+              </label>
+              <button id="stage-scan-btn" class="ml-btn btn-run-sm" type="button">Scan Bus</button>
+            </div>
+
+            <div class="table-wrap setup-table-wrap">
+              <table class="ml-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Model</th>
+                    <th>Raw Pos</th>
+                    <th>Volt</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="stage-scan-tbody">
+                  <tr>
+                    <td colspan="5" class="muted-cell">Connect U2D2 and click Scan Bus</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="assign-box">
+              <div class="assign-row">
+                <label class="assign-field">
+                  <span>Found ID</span>
+                  <input id="assign-current-id" class="ml-input num-sm" type="number" min="0" max="252" value="1" />
+                </label>
+                <label class="assign-field">
+                  <span>Assign Axis</span>
+                  <select id="assign-axis-select" class="ml-select assign-select">
+                    <option value="X:1">X Stage &rarr; ID 1</option>
+                    <option value="Y:2" selected>Y Stage &rarr; ID 2</option>
+                    <option value="Z:3">Z Focus &rarr; ID 3</option>
+                  </select>
+                </label>
+                <button id="assign-id-btn" class="ml-btn primary-btn-sm" type="button">Apply &amp; Blink</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- Slide Clear Control Panel -->
         <section id="pump-card" class="dock-panel pump-panel" aria-label="Slide Clear">
           <div class="dock-header">
@@ -185,56 +573,18 @@
           </div>
         </section>
 
-        <!-- Command Window / Log -->
+        <!-- Unified Command Window / Log -->
         <section class="dock-panel log-panel" aria-label="Command Log">
           <div class="dock-header">
             <div class="dock-tabs">
               <span class="dock-tab active">Command Log</span>
             </div>
-            <span id="port-meta" class="mono-readout">9600</span>
+            <span id="port-meta" class="mono-readout">Offline</span>
           </div>
           <div class="command-window">
             <ul id="event-log" class="event-log" aria-live="polite">
               <li class="log-empty">&gt;&gt;</li>
             </ul>
-          </div>
-        </section>
-
-        <!-- Stage Table (Dynamixel XL430) -->
-        <section class="dock-panel stage-panel" aria-label="Stage">
-          <div class="dock-header">
-            <div class="dock-tabs">
-              <span class="dock-tab active">Stage</span>
-            </div>
-            <span class="mono-readout">XL430</span>
-          </div>
-          <div class="table-wrap">
-            <table class="ml-table">
-              <thead>
-                <tr>
-                  <th>Axis</th>
-                  <th>Position</th>
-                  <th>State</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>X</td>
-                  <td class="mono">&mdash;</td>
-                  <td>&mdash;</td>
-                </tr>
-                <tr>
-                  <td>Y</td>
-                  <td class="mono">&mdash;</td>
-                  <td>&mdash;</td>
-                </tr>
-                <tr>
-                  <td>Z</td>
-                  <td class="mono">&mdash;</td>
-                  <td>&mdash;</td>
-                </tr>
-              </tbody>
-            </table>
           </div>
         </section>
       </aside>
@@ -243,10 +593,10 @@
     <!-- Bottom Status Strip -->
     <footer class="statusbar">
       <span id="footer-status">Ready</span>
-      <span id="footer-hardware" class="mono-readout">SH-UR01A</span>
+      <span id="footer-hardware" class="mono-readout">SH-UR01A &middot; XL430</span>
     </footer>
   </div>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=23"></script>
 </body>
 </html>

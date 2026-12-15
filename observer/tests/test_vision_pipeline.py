@@ -1,0 +1,221 @@
+"""Unit tests for stage-motion-invariant MicrobeTracker, ZFocusChaser, and EncounterRecorder."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+OBSERVER_DIR = Path(__file__).resolve().parent.parent
+if str(OBSERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(OBSERVER_DIR))
+
+from app.vision.autonomy import ZFocusChaser, compute_signed_defocus_cue, extract_focus_peaks
+from app.vision.recorder import EncounterCatalog, EncounterRecorder
+from app.vision.tracker import MicrobeTracker, draw_tracking_overlay
+
+
+class TestVisionPipeline(unittest.TestCase):
+    def test_stage_motion_compensated_microbe_tracking(self) -> None:
+        """Simulate a swimming ciliate over textured brightfield debris while stage pans."""
+        rng = np.random.default_rng(42)
+        h, w = 480, 640
+        # Build a textured static brightfield background (diatoms/debris)
+        bg = np.full((h, w, 3), 215, dtype=np.uint8)
+        for _ in range(90):
+            rx = int(rng.integers(20, w - 20))
+            ry = int(rng.integers(20, h - 20))
+            rr = int(rng.integers(2, 6))
+            cv2.circle(bg, (rx, ry), rr, (165, 170, 165), -1)
+
+        tracker = MicrobeTracker(proc_width=640, min_area_px_full=80.0, diff_threshold=14)
+        mx, my = 180.0, 220.0
+        tracks = []
+        t = 0.0
+
+        for step in range(12):
+            # Shift background by +3 px/frame after step 5 to simulate stage panning
+            shift_x = 3 * max(0, step - 5)
+            M = np.array([[1.0, 0.0, float(shift_x)], [0.0, 1.0, 0.0]], dtype=np.float32)
+            frame = cv2.warpAffine(bg, M, (w, h), borderMode=cv2.BORDER_REPLICATE)
+
+            # Swimming ciliate moving at (+14 px/step, +6 px/step)
+            mx += 14.0
+            my += 6.0
+            cv2.ellipse(frame, (int(mx), int(my)), (18, 9), 22, 0, 360, (55, 60, 50), -1)
+            cv2.ellipse(frame, (int(mx), int(my)), (18, 9), 22, 0, 360, (25, 25, 25), 1)
+
+            tracks, metrics = tracker.process(frame, t)
+            t += 0.05
+
+        self.assertGreaterEqual(len(tracks), 1, "Expected tracker to lock onto swimming microbe")
+        best = tracks[0]
+        self.assertLess(abs(best.cx - mx), 35.0)
+        self.assertLess(abs(best.cy - my), 35.0)
+        self.assertGreater(best.focus_score, 10.0)
+        self.assertGreater(best.speed_px_s, 40.0)
+
+        # Verify overlay renders cleanly without mutating original frame shape
+        ov = draw_tracking_overlay(frame, tracks, best.track_id, "track_dry_run", "CHASE", "▲", True, 0.65)
+        self.assertEqual(ov.shape, frame.shape)
+
+    def test_z_focus_chaser_flips_on_defocus_and_tracks(self) -> None:
+        chaser = ZFocusChaser(probe_deg_10x=2.0, drop_ratio=0.85, min_probe_interval_s=0.0)
+        # Establish sharp peak
+        self.assertEqual(chaser.step(400.0, "10x", 0.05), 0.0)
+        # Focus drops -> triggers probe in +direction
+        cmd1 = chaser.step(300.0, "10x", 0.05)
+        self.assertGreater(cmd1, 0.0)
+        # Suppose focus got WORSE after +probe -> must reverse to negative direction!
+        cmd2 = chaser.step(240.0, "10x", 0.05)
+        self.assertLess(cmd2, 0.0)
+
+    def test_encounter_recorder_and_sqlite_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cat = EncounterCatalog(data_dir=Path(tmp))
+            rec = EncounterRecorder(cat)
+            frame = np.full((240, 320, 3), 200, dtype=np.uint8)
+            cv2.circle(frame, (160, 120), 14, (40, 50, 40), -1)
+
+            ok, jpg = cv2.imencode(".jpg", frame)
+            self.assertTrue(ok)
+            enc_id = rec.start(
+                frame_shape=(240, 320),
+                fps=15.0,
+                objective="10x",
+                track_id=7,
+                preroll_jpegs=[(0.0, jpg.tobytes())],
+            )
+            for i in range(5):
+                rec.write_frame(
+                    frame,
+                    {"track_id": 7, "bbox": [140, 100, 40, 40], "focus_score": 150.0 + i * 20, "speed_um_s": 65.0, "equiv_diam_um": 42.0},
+                    {"X": 1.0, "Y": 2.0, "Z": 0.5},
+                )
+            done = rec.stop()
+            self.assertIsNotNone(done)
+            self.assertEqual(done["id"], enc_id)
+            self.assertGreaterEqual(done["frame_count"], 6)
+            self.assertTrue(Path(done["video_path"]).exists())
+            self.assertTrue(Path(done["best_frame_path"]).exists())
+            self.assertTrue(Path(done["best_crop_path"]).exists())
+            self.assertTrue(Path(done["telemetry_path"]).exists())
+
+            # Verify agent annotation persists in SQLite
+            updated = cat.annotate_encounter(
+                enc_id,
+                taxon_label="Paramecium caudatum",
+                taxon_confidence=0.91,
+                behavior_tags=["swimming", "ciliary_feeding"],
+                agent_notes="Fast helical swimmer at mid-channel depth.",
+            )
+            self.assertEqual(updated["taxon_label"], "Paramecium caudatum")
+            self.assertEqual(updated["behavior_tags"], ["swimming", "ciliary_feeding"])
+
+    def test_extract_focus_peaks_multi_plane(self) -> None:
+        """Verify Quick Focus peak extraction separates bottom glass, specimen, and top glass planes."""
+        zs = np.linspace(-700.0, 700.0, 180)
+        # Simulate 3 distinct focal planes: bottom glass (-520), specimen (-80), top glass (+410)
+        sharp = (
+            18.0
+            + 420.0 * np.exp(-0.5 * ((zs - (-520.0)) / 24.0) ** 2)
+            + 260.0 * np.exp(-0.5 * ((zs - (-80.0)) / 28.0) ** 2)
+            + 340.0 * np.exp(-0.5 * ((zs - 410.0) / 22.0) ** 2)
+        )
+        samples = [(float(z), float(s)) for z, s in zip(zs, sharp)]
+        peaks = extract_focus_peaks(samples, min_sep_deg=65.0, max_peaks=6)
+        self.assertEqual(len(peaks), 3)
+        # Ordered sharpest-first: bottom glass (-520) -> top glass (+410) -> specimen (-80)
+        self.assertAlmostEqual(peaks[0]["z_deg"], -520.0, delta=20.0)
+        self.assertAlmostEqual(peaks[1]["z_deg"], 410.0, delta=20.0)
+        self.assertAlmostEqual(peaks[2]["z_deg"], -80.0, delta=20.0)
+
+        # Subtle droplet peak (sharp=130) must still be detected alongside huge condenser diffuser peak (sharp=1200)
+        sharp_with_diffuser = (
+            95.0
+            + 1105.0 * np.exp(-0.5 * ((zs - (-215.0)) / 24.0) ** 2)
+            + 45.0 * np.exp(-0.5 * ((zs - 320.0) / 22.0) ** 2)
+        )
+        peaks2 = extract_focus_peaks([(float(z), float(s)) for z, s in zip(zs, sharp_with_diffuser)], min_sep_deg=65.0)
+        self.assertGreaterEqual(len(peaks2), 2)
+        self.assertTrue(any(abs(p["z_deg"] - 320.0) <= 25.0 for p in peaks2))
+
+    def test_z_focus_suppression_and_signed_defocus_cue(self) -> None:
+        """Verify Z-focus/zoom blur produces zero false microbe tracks, and chromatic R-B cue flips sign."""
+        h, w = 240, 320
+        sharp_bg = np.full((h, w, 3), 210, dtype=np.uint8)
+        cv2.circle(sharp_bg, (100, 110), 12, (60, 60, 60), -1)
+        cv2.circle(sharp_bg, (220, 140), 10, (50, 50, 50), -1)
+
+        tracker = MicrobeTracker()
+        tracker.process(sharp_bg, 0.0)
+        # Simulate Z focus blur burst -> must be suppressed with 0 tracks!
+        blurred = cv2.GaussianBlur(sharp_bg, (15, 15), 4.0)
+        tracks, metrics = tracker.process(blurred, 0.1, z_moving=True)
+        self.assertEqual(len(tracks), 0)
+        self.assertEqual(metrics["suppressed"], "FOCUS/ZOOM")
+
+        # Verify signed chromatic defocus cue flips sign when Red is sharper vs Blue is sharper
+        red_sharp = np.full((120, 120, 3), 180, dtype=np.uint8)
+        cv2.circle(red_sharp, (60, 60), 18, (180, 180, 40), -1)  # crisp R edge, flat B
+        blue_sharp = np.full((120, 120, 3), 180, dtype=np.uint8)
+        cv2.circle(blue_sharp, (60, 60), 18, (40, 180, 180), -1)  # crisp B edge, flat R
+        self.assertGreater(compute_signed_defocus_cue(red_sharp), 0.3)
+        self.assertLess(compute_signed_defocus_cue(blue_sharp), -0.3)
+
+    def test_subtle_blurry_swimmer_matched_filter(self) -> None:
+        """Verify signed 13x13 matched filter catches a faint -4 gray-level blurry swimmer on noisy brightfield."""
+        rng = np.random.default_rng(7)
+        h, w = 360, 640
+        tracker = MicrobeTracker()
+        tracks = []
+        for step in range(8):
+            noise = rng.normal(0.0, 1.4, size=(h, w)).astype(np.float32)
+            base = np.clip(160.0 + noise, 0, 255).astype(np.float32)
+            if step >= 2:
+                blob = np.zeros((h, w), dtype=np.float32)
+                cv2.circle(blob, (200 + step * 18, 180), 12, -4.5, -1)
+                base += cv2.GaussianBlur(blob, (15, 15), 0)
+            gray = np.clip(base, 0, 255).astype(np.uint8)
+            frame = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+            tracks, _m = tracker.process(frame, step * 0.05)
+        self.assertGreaterEqual(len(tracks), 1, "Expected matched filter to catch subtle blurry swimmer")
+
+    def test_roi_focus_scorer_dense_debris_vs_frosted_backpane(self) -> None:
+        """Verify ROI focus scorer peaks cleanly on dense debris (>50% of box) while rejecting uniform frosted back-pane."""
+        from app.vision.autonomy import AutonomyController
+
+        class _Dummy:
+            pass
+
+        rng = np.random.default_rng(123)
+        h, w = 720, 1280
+        # 1. Clean brightfield with a dense organic debris clump filling >70% of a 320x260 ROI box
+        sharp_frame = np.full((h, w, 3), 175, dtype=np.uint8)
+        roi_box = (820, 60, 320, 260)
+        rx, ry, rw, rh = roi_box
+        for _ in range(180):
+            cx = int(rng.integers(rx + 15, rx + rw - 15))
+            cy = int(rng.integers(ry + 15, ry + rh - 15))
+            rad = int(rng.integers(6, 22))
+            col = int(rng.integers(35, 110))
+            cv2.circle(sharp_frame, (cx, cy), rad, (col, col + 5, col + 12), -1)
+        blur_frame = cv2.GaussianBlur(sharp_frame, (31, 31), 8.0)
+
+        sc_sharp = AutonomyController._score_frame_or_subject(_Dummy(), sharp_frame, roi_box)
+        sc_blur = AutonomyController._score_frame_or_subject(_Dummy(), blur_frame, roi_box)
+        self.assertGreater(sc_sharp, 500.0, "Dense sharp debris inside ROI must NEVER be zeroed out")
+        self.assertGreater(sc_sharp, sc_blur * 3.0, "Sharp dense debris must score much higher than defocused debris")
+
+        # 2. Uniform frosted back-pane (high uniform texture across entire frame) must still score 0.0
+        frosted = np.clip(140.0 + rng.normal(0.0, 28.0, size=(h, w, 3)), 0, 255).astype(np.uint8)
+        sc_frosted = AutonomyController._score_frame_or_subject(_Dummy(), frosted, roi_box)
+        self.assertEqual(sc_frosted, 0.0, "Uniform frosted back-pane must be rejected even inside ROI mode")
+
+
+if __name__ == "__main__":
+    unittest.main()
