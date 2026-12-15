@@ -9,6 +9,7 @@
   --bg-control: #333333;
   --bg-control-hover: #404040;
   --bg-input: #171717;
+  --bg-field: #171717;
   --bg-row-alt: #232323;
 
   --border: #3a3a3a;
@@ -21,6 +22,7 @@
   --ml-accent-hover: #3191d8;
 
   --text: #e6e6e6;
+  --text-main: #e6e6e6;
   --text-muted: #a6a6a6;
   --text-dim: #7a7a7a;
 
@@ -54,6 +56,28 @@ body {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+}
+
+.matlab-app.app-view-watch {
+  height: 100vh;
+  max-height: 100vh;
+  overflow: hidden;
+}
+
+.matlab-app.app-view-watch .toolbar-band {
+  display: none;
+}
+
+body.is-resizing-col,
+body.is-resizing-col * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+body.is-resizing-row,
+body.is-resizing-row * {
+  cursor: ns-resize !important;
+  user-select: none !important;
 }
 
 /* ---------- R2025a Window Bar + Blue Ribbon + Dark Toolstrip ---------- */
@@ -321,8 +345,8 @@ body {
 .desktop-workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1.32fr) minmax(350px, 0.9fr);
-  gap: 6px;
+  grid-template-columns: minmax(0, 1fr) 10px var(--sidebar-width, 430px);
+  gap: 0;
   padding: 6px;
   align-items: start;
 }
@@ -334,20 +358,223 @@ body {
   min-width: 0;
 }
 
-.desktop-workspace.view-optics {
-  grid-template-columns: 1fr;
-}
-
-.desktop-workspace.view-optics .control-column {
+/* Mode-specific visibility helpers (.hidden still takes precedence via !important) */
+.watch-only {
   display: none;
 }
 
-.desktop-workspace.view-stage {
-  grid-template-columns: minmax(0, 0.95fr) minmax(420px, 1.15fr);
+.desktop-workspace.view-watch .watch-only {
+  display: inline-flex;
 }
 
-.desktop-workspace.view-stage .pump-panel {
+.desktop-workspace.view-watch .watch-status-strip.watch-only {
+  display: flex;
+}
+
+.desktop-workspace.view-watch .control-only {
   display: none;
+}
+
+/* Draggable Vertical Splitter (CONTROL mode) */
+.feed-splitter {
+  position: relative;
+  width: 10px;
+  align-self: stretch;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.feed-splitter::before {
+  content: "";
+  width: 2px;
+  height: 100%;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+.feed-splitter::after {
+  content: "";
+  position: absolute;
+  width: 2px;
+  height: 44px;
+  border-radius: 1px;
+  background: var(--border-control);
+  transition: background 0.14s ease, height 0.14s ease;
+}
+
+.feed-splitter:hover::before,
+.feed-splitter.is-dragging::before {
+  background: rgba(38, 128, 194, 0.35);
+}
+
+.feed-splitter:hover::after,
+.feed-splitter.is-dragging::after {
+  background: var(--ml-accent-hover);
+  height: 72px;
+}
+
+/* Draggable Horizontal Height Handle on Optical Feed (CONTROL mode) */
+.feed-height-splitter {
+  height: 7px;
+  background: var(--bg-header);
+  border-top: 1px solid #2b2b2b;
+  cursor: ns-resize;
+  user-select: none;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.feed-height-splitter::after {
+  content: "";
+  width: 44px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--border-control);
+  transition: background 0.14s ease, width 0.14s ease;
+}
+
+.feed-height-splitter:hover,
+.feed-height-splitter.is-dragging {
+  background: rgba(38, 128, 194, 0.22);
+}
+
+.feed-height-splitter:hover::after,
+.feed-height-splitter.is-dragging::after {
+  background: var(--ml-accent-hover);
+  width: 72px;
+}
+
+.ml-btn.btn-active-pill {
+  background: var(--ml-accent);
+  border-color: #4ea0dc;
+  color: #ffffff;
+}
+
+/* WATCH (Observer / Cinema) Mode — reuses live Optical Feed DOM without dropping MJPEG */
+.desktop-workspace.view-watch {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 6px;
+  padding: 6px;
+  min-height: 0;
+  height: 100%;
+  align-items: stretch;
+}
+
+.desktop-workspace.view-watch.watch-log-open {
+  grid-template-columns: minmax(0, 1fr) 310px;
+}
+
+.desktop-workspace.view-watch .left-column {
+  height: 100%;
+  min-height: 0;
+}
+
+.desktop-workspace.view-watch .figure-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.desktop-workspace.view-watch .figure-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: #111214;
+}
+
+.desktop-workspace.view-watch .viewport-axes {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100% !important;
+  max-height: none !important;
+  aspect-ratio: auto !important;
+  border-color: #2f333a;
+}
+
+.desktop-workspace.view-watch .ai-panel,
+.desktop-workspace.view-watch .feed-splitter,
+.desktop-workspace.view-watch .control-column,
+.desktop-workspace.view-watch .stage-panel,
+.desktop-workspace.view-watch .pump-panel {
+  display: none;
+}
+
+.desktop-workspace.view-watch.watch-log-open .control-column {
+  display: flex;
+  min-height: 0;
+  height: 100%;
+}
+
+.desktop-workspace.view-watch.watch-log-open .log-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.desktop-workspace.view-watch.watch-log-open .command-window {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.desktop-workspace.view-watch.watch-log-open .event-log {
+  max-height: none;
+  flex: 1;
+  min-height: 0;
+}
+
+.figure-dock-header {
+  min-height: 28px;
+  height: auto;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.figure-dock-header .dock-header-right {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.watch-status-strip {
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 4px;
+}
+
+.watch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.watch-chip strong {
+  color: var(--text);
+  font-weight: 600;
 }
 
 .dock-panel {
@@ -476,11 +703,17 @@ button.dock-tab:hover:not(.active) {
   position: relative;
   aspect-ratio: 16 / 9;
   width: 100%;
+  max-height: clamp(260px, calc(100vh - 250px), 860px);
   background: #121212;
   border: 1px solid #474747;
   display: grid;
   place-items: center;
   overflow: hidden;
+}
+
+.viewport-axes.has-custom-height {
+  aspect-ratio: auto !important;
+  max-height: none;
 }
 
 .camera-media {
@@ -1542,6 +1775,7 @@ button.dock-tab:hover:not(.active) {
 }
 
 .desktop-workspace.view-clips .left-column,
+.desktop-workspace.view-clips .feed-splitter,
 .desktop-workspace.view-clips .control-column {
   display: none;
 }
@@ -1890,11 +2124,23 @@ button.dock-tab:hover:not(.active) {
   color: var(--text-muted);
 }
 
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .desktop-workspace,
-  .desktop-workspace.view-stage,
+  .desktop-workspace.view-watch.watch-log-open,
   .desktop-workspace.view-clips .clips-workspace {
     grid-template-columns: 1fr;
+    gap: 6px;
+  }
+  .feed-splitter {
+    display: none;
+  }
+  .matlab-app.app-view-watch {
+    height: auto;
+    max-height: none;
+    overflow: auto;
+  }
+  .desktop-workspace.view-watch .viewport-axes {
+    min-height: 60vh;
   }
   .clip-metrics-row {
     grid-template-columns: repeat(3, minmax(0, 1fr));

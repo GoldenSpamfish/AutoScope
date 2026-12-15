@@ -380,11 +380,19 @@ class EncounterRecorder:
         self._best_crop_path: Optional[Path] = None
         self._enc_dir: Optional[Path] = None
         self._size: tuple[int, int] = (0, 0)
+        self._sharp_frame_thresh: float = 950.0
 
     @property
     def is_recording(self) -> bool:
         with self._lock:
             return self._active_id is not None
+
+    @property
+    def active_duration_s(self) -> float:
+        with self._lock:
+            if self._active_id is None:
+                return 0.0
+            return max(0.0, time.monotonic() - self._started_mono)
 
     @property
     def active_encounter_id(self) -> Optional[str]:
@@ -398,6 +406,7 @@ class EncounterRecorder:
         objective: str,
         track_id: int,
         preroll_jpegs: Optional[list[tuple[float, bytes]]] = None,
+        sharp_frame_thresh: float = 950.0,
     ) -> str:
         with self._lock:
             if self._active_id is not None:
@@ -461,6 +470,7 @@ class EncounterRecorder:
             self._best_crop_path = best_crop_path
             self._enc_dir = enc_dir
             self._size = (w, h)
+            self._sharp_frame_thresh = max(120.0, float(sharp_frame_thresh))
 
             self.catalog.create_encounter(
                 enc_id=enc_id,
@@ -510,9 +520,8 @@ class EncounterRecorder:
                     self._max_net_disp_um = net_disp
                 if tot_travel > self._max_travel_um:
                     self._max_travel_um = tot_travel
-                # Verifier-calibrated foreground-masked sharpness gate (Iter 3 blind audit):
-                # <1000 = visibly soft/blurry, 1300-1800 = borderline, >=1800-2700+ = crisp documentary focus!
-                if focus >= 950.0:
+                # Objective-calibrated foreground-masked sharpness gate:
+                if focus >= self._sharp_frame_thresh:
                     self._sharp_frames += 1
                 if speed >= 6.5:
                     self._active_frames += 1
@@ -521,7 +530,7 @@ class EncounterRecorder:
 
                 # Multi-microbe & complex interaction tracking (documentary gold!)
                 if scene_dict and not suppressed:
-                    n_sharp = int(scene_dict.get("sharp_microbe_count", 1 if focus >= 950.0 else 0))
+                    n_sharp = int(scene_dict.get("sharp_microbe_count", 1 if focus >= self._sharp_frame_thresh else 0))
                     if n_sharp > self._max_sharp_microbes:
                         self._max_sharp_microbes = n_sharp
                     if n_sharp >= 2:
@@ -537,7 +546,7 @@ class EncounterRecorder:
                     if bool(scene_dict.get("turning_event", False)):
                         self._turn_events += 1
                         self._interaction_events += 1
-                elif focus >= 950.0 and self._max_sharp_microbes < 1:
+                elif focus >= self._sharp_frame_thresh and self._max_sharp_microbes < 1:
                     self._max_sharp_microbes = 1
 
             # Save sharpest VALID (non-clipped, non-suppressed) frame & padded organism crop
@@ -570,11 +579,14 @@ class EncounterRecorder:
         discard_if_poor: bool = False,
         min_duration_s: float = 2.5,
         min_peak_focus: float = 1350.0,
+        min_med_focus: Optional[float] = None,
     ) -> Optional[dict]:
         with self._lock:
             if self._active_id is None:
                 return None
             enc_id = self._active_id
+            eff_med_min = float(min_med_focus) if min_med_focus is not None else min(900.0, min_peak_focus * 0.67)
+            sharp_ceil = max(1400.0, min_peak_focus * 1.92)
             duration_s = max(0.0, time.monotonic() - self._started_mono)
             frames = self._frame_count
             live_n = max(1, self._live_frames)
@@ -589,7 +601,7 @@ class EncounterRecorder:
             # Honest documentary-readiness quality score (0..100):
             # Solo sharp swimmer tops out around ~74; 2+ simultaneous sharp microbes + complex
             # interactions (close approaches, avoidance turns, grazing together) unlock 80-100!
-            sharp_pts = min(36.0, (min(med_focus, 2600.0) / 2600.0) * 18.0 + sharp_ratio * 18.0)
+            sharp_pts = min(36.0, (min(med_focus, sharp_ceil) / sharp_ceil) * 18.0 + sharp_ratio * 18.0)
             motil_pts = min(24.0, (min(avg_speed, 45.0) / 45.0) * 12.0 + active_ratio * 12.0)
             dur_pts = min(14.0, (min(duration_s, 18.0) / 18.0) * 14.0)
             multi_ratio = self._multi_frames / max(1, live_n)
@@ -601,9 +613,9 @@ class EncounterRecorder:
             )
             interact_pts = min(12.0, self._interaction_events * 3.5 + (4.0 if self._close_encounter_frames >= 8 else 0.0))
             quality = (sharp_pts + motil_pts + dur_pts + multi_pts + interact_pts) * min(1.0, valid_ratio / 0.55)
-            if self._peak_focus < min_peak_focus or med_focus < 900.0 or sharp_ratio < 0.35:
+            if self._peak_focus < min_peak_focus or med_focus < eff_med_min or sharp_ratio < 0.35:
                 quality = min(quality, 28.0)
-            if self._active_frames < 10 and self._max_net_disp_um < 12.0:
+            if self._active_frames < 10 and self._max_net_disp_um < 22.0:
                 quality = min(quality, 22.0)
 
             if self._writer is not None:
@@ -627,7 +639,7 @@ class EncounterRecorder:
                 too_empty = valid_ratio < 0.45
                 too_blurry = (
                     self._peak_focus < min_peak_focus
-                    or med_focus < 900.0
+                    or med_focus < eff_med_min
                     or self._sharp_frames < 14
                     or sharp_ratio < 0.35
                 )
@@ -638,7 +650,7 @@ class EncounterRecorder:
                     and (self._max_net_disp_um >= 12.0 or self._max_travel_um >= 25.0 or avg_speed >= 10.0)
                 )
                 has_amoeba_motion = (
-                    avg_diam >= 34.0 and med_focus >= 1100.0 and self._sharp_frames >= 30 and self._active_frames >= 6
+                    avg_diam >= 34.0 and med_focus >= (eff_med_min * 1.15) and self._sharp_frames >= 30 and self._active_frames >= 6
                 )
                 has_multi_scene = (
                     self._max_sharp_microbes >= 2

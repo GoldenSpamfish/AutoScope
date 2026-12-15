@@ -26,11 +26,13 @@ def compute_tenengrad_focus(
     pad: int = 8,
     bg_small: Optional[np.ndarray] = None,
 ) -> float:
-    """Compute Gaussian(5x5)-denoised foreground-masked Sobel gradient energy inside a padded ROI.
+    """Compute Gaussian(5x5)-denoised TRUE foreground-residual Sobel gradient energy inside a padded ROI.
 
-    When `bg_small` (the rolling static background model) is supplied, gradient energy is evaluated
-    STRICTLY on pixels that differ from the static background (|gray - bg| >= 6.5), so 2-px CMOS
-    sensor dust specks and empty water ALWAYS score 0.0 instead of spoofing sharp focus!
+    When `bg_small` (the rolling static background model) is supplied, Sobel gradients are computed
+    on the background-subtracted residual `roi - bg_patch` AND any pixels dominated by static
+    background edges (`bg_g2`) are excluded. This guarantees that BOTH 2-px static sensor dust AND
+    high-contrast stationary brown detritus clumps overlapping a track box ALWAYS score 0.0 instead
+    of hallucinating huge focus scores on dead debris!
     """
     h, w = gray.shape[:2]
     x, y, bw, bh = bbox
@@ -41,9 +43,6 @@ def compute_tenengrad_focus(
     if (x1 - x0) < 6 or (y1 - y0) < 6:
         return 0.0
     roi = cv2.GaussianBlur(gray[y0:y1, x0:x1], (5, 5), 0)
-    gx = cv2.Sobel(roi, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(roi, cv2.CV_32F, 0, 1, ksize=3)
-    g2_map = gx * gx + gy * gy
 
     if bg_small is not None and bg_small.size > 0:
         sh, sw = bg_small.shape[:2]
@@ -56,24 +55,36 @@ def compute_tenengrad_focus(
             (x1 - x0, y1 - y0),
             interpolation=cv2.INTER_LINEAR,
         )
-        if sw == w and sh == h:
-            bg_patch = cv2.GaussianBlur(bg_patch, (5, 5), 0)
-        fg_diff = np.abs(roi.astype(np.float32) - bg_patch)
-        fg_mask = (fg_diff >= 6.5).astype(np.uint8)
-        # Remove isolated 1-2px noise, then dilate slightly to include the organism's outer membrane edge
-        fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        if int(np.count_nonzero(fg_mask)) < 24:
-            return 0.0
-        fg_mask = cv2.dilate(fg_mask, np.ones((5, 5), np.uint8))
-        fg_vals = np.sort(g2_map[fg_mask > 0])
-        m = len(fg_vals)
-        if m < 12:
-            return 0.0
-        lo_i = max(0, int(m * 0.78))
-        hi_i = min(m, max(lo_i + 4, int(m * 0.985)))
-        part = fg_vals[lo_i:hi_i]
-        return max(0.0, float(np.mean(part)) - 15.0) if part.size else 0.0
+        bg_patch = cv2.GaussianBlur(bg_patch, (5, 5), 0)
+        fg_res = roi.astype(np.float32) - bg_patch
+        fg_diff = np.abs(fg_res)
 
+        # Compute Sobel on the PURE moving foreground residual + static background separately
+        gx_f = cv2.Sobel(fg_res, cv2.CV_32F, 1, 0, ksize=3)
+        gy_f = cv2.Sobel(fg_res, cv2.CV_32F, 0, 1, ksize=3)
+        fg_g2 = gx_f * gx_f + gy_f * gy_f
+
+        gx_b = cv2.Sobel(bg_patch, cv2.CV_32F, 1, 0, ksize=3)
+        gy_b = cv2.Sobel(bg_patch, cv2.CV_32F, 0, 1, ksize=3)
+        bg_g2 = gx_b * gx_b + gy_b * gy_b
+
+        # Require real foreground contrast AND reject upscale-mismatch halos on sharp static debris edges!
+        fg_mask = ((fg_diff >= 7.5) & (fg_g2 > (bg_g2 * 1.35 + 10.0))).astype(np.uint8)
+        fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        if int(np.count_nonzero(fg_mask)) < 28:
+            return 0.0
+        fg_vals = np.sort(fg_g2[fg_mask > 0])
+        m = len(fg_vals)
+        if m < 16:
+            return 0.0
+        lo_i = max(0, int(m * 0.75))
+        hi_i = min(m, max(lo_i + 4, int(m * 0.98)))
+        part = fg_vals[lo_i:hi_i]
+        return max(0.0, float(np.mean(part)) - 18.0) if part.size else 0.0
+
+    gx = cv2.Sobel(roi, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(roi, cv2.CV_32F, 0, 1, ksize=3)
+    g2_map = gx * gx + gy * gy
     g2 = np.sort(g2_map.ravel())
     n = len(g2)
     if n < 8:
@@ -279,6 +290,7 @@ class MicrobeTracker:
         timestamp: float,
         xy_moving: bool = False,
         z_moving: bool = False,
+        diffuser_blocked: bool = False,
     ) -> tuple[list[TrackedMicrobe], dict]:
         """Process one BGR frame and return (active_tracks, frame_metrics).
 
@@ -292,6 +304,7 @@ class MicrobeTracker:
 
         gray_full = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         prev_sharp = self._last_frame_sharpness
+        prev_luma = self._last_mean_luma
         self._last_mean_luma = float(np.mean(gray_full))
         self._last_frame_sharpness = compute_frame_sharpness(gray_full)
 
@@ -317,6 +330,35 @@ class MicrobeTracker:
                 "mean_luma": round(self._last_mean_luma, 1),
                 "detections": 0,
                 "suppressed": None,
+            }
+
+        if diffuser_blocked:
+            # Frosted condenser diffuser / back-pane glass in focus: clear tracks so static glass grain
+            # + sensor noise NEVER spoof fake microbes or fake documentary clips!
+            self._prev_small = small_blur.copy()
+            self._bg_small = small_blur.astype(np.float32)
+            self._tracks.clear()
+            return [], {
+                "stage_shift_px": [0.0, 0.0],
+                "frame_sharpness": round(self._last_frame_sharpness, 1),
+                "mean_luma": round(self._last_mean_luma, 1),
+                "detections": 0,
+                "suppressed": "DIFFUSER",
+            }
+
+        # Reject sudden auto-exposure / illumination jumps (>3.5 luma step) so exposure settling
+        # after stage moves never spawns giant shadow false positives!
+        if prev_luma > 0.0 and abs(self._last_mean_luma - prev_luma) > 3.5:
+            self._prev_small = small_blur.copy()
+            self._bg_small = small_blur.astype(np.float32)
+            active_list = [t for t in self._tracks.values() if t.hits >= 2]
+            active_list.sort(key=lambda t: t.interest_score, reverse=True)
+            return active_list, {
+                "stage_shift_px": [0.0, 0.0],
+                "frame_sharpness": round(self._last_frame_sharpness, 1),
+                "mean_luma": round(self._last_mean_luma, 1),
+                "detections": 0,
+                "suppressed": "EXPOSURE",
             }
 
         # 0. Focus / zoom breathing guard (both hardware Z motion AND manual hand-focus/turret detection)
@@ -510,6 +552,35 @@ class MicrobeTracker:
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel_open)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel_close)
 
+        # Air-water meniscus / bubble-wall / coverslip-edge exclusion mask:
+        # Any pitch-dark component spanning >32% of width/height, touching >=2 image borders, or
+        # covering >4% of the FOV is an optical boundary (never a microbe) -> mask it out with padding!
+        dark_thr = max(24, min(62, int(round(self._last_mean_luma * 0.48))))
+        dark_bin = (small_blur < dark_thr).astype(np.uint8) * 255
+        if int(np.count_nonzero(dark_bin)) > int(0.008 * dark_bin.size):
+            n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(dark_bin, connectivity=8)
+            excl = np.zeros_like(mask)
+            has_meniscus = False
+            for lbl in range(1, n_lbl):
+                lx = int(stats[lbl, cv2.CC_STAT_LEFT])
+                ly = int(stats[lbl, cv2.CC_STAT_TOP])
+                lw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+                lh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+                la = int(stats[lbl, cv2.CC_STAT_AREA])
+                borders = (
+                    (1 if lx <= 2 else 0)
+                    + (1 if ly <= 2 else 0)
+                    + (1 if (lx + lw) >= (sw - 2) else 0)
+                    + (1 if (ly + lh) >= (sh - 2) else 0)
+                )
+                if borders >= 2 or lw > int(sw * 0.32) or lh > int(sh * 0.32) or la > int(dark_bin.size * 0.04):
+                    excl[labels == lbl] = 255
+                    has_meniscus = True
+            if has_meniscus:
+                pad_k = max(11, int(round(26 * scale)) | 1)
+                excl = cv2.dilate(excl, np.ones((pad_k, pad_k), np.uint8))
+                mask[excl > 0] = 0
+
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         min_area_s = self.min_area_px_full * (scale * scale)
         max_area_s = self.max_area_px_full * (scale * scale)
@@ -524,6 +595,9 @@ class MicrobeTracker:
             y = int(round(y_s * inv_scale))
             w = max(8, int(round(w_s * inv_scale)))
             h = max(8, int(round(h_s * inv_scale)))
+            # Physical organism bounding sanity: reject frame-spanning boundary artifacts!
+            if w > int(fw * 0.32) or h > int(fh * 0.32):
+                continue
             cx = x + w * 0.5
             cy = y + h * 0.5
             focus = compute_tenengrad_focus(gray_full, (x, y, w, h), bg_small=self._bg_small)
@@ -552,6 +626,8 @@ class MicrobeTracker:
                     y0 = min(ex.bbox[1], det.bbox[1])
                     x1 = max(ex.bbox[0] + ex.bbox[2], det.bbox[0] + det.bbox[2])
                     y1 = max(ex.bbox[1] + ex.bbox[3], det.bbox[1] + det.bbox[3])
+                    if (x1 - x0) > int(fw * 0.32) or (y1 - y0) > int(fh * 0.32):
+                        continue
                     nb = (x0, y0, x1 - x0, y1 - y0)
                     merged_dets[i] = Detection(
                         bbox=nb,

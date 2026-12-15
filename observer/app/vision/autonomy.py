@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import json
 import math
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Literal, Optional
 
 import cv2
@@ -27,6 +29,7 @@ VisionMode = Literal["off", "observe", "track_dry_run", "track_live", "autonomou
 OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
     "4x": {
         "min_area_px": 14.0,
+        "max_area_px": 7500.0,
         "tiny_step_deg": 12.0,
         "med_step_deg": 42.0,
         "polish_step_deg": 10.0,
@@ -44,9 +47,20 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "band_margin_deg": 120.0,
         "kp_xy": 0.36,
         "max_step_deg": 1.6,
+        "bg_clean_ceil": 140.0,
+        "frosted_bg_med": 215.0,
+        "sharp_track_min": 480.0,
+        "clip_start_solo": 650.0,
+        "clip_start_multi": 480.0,
+        "clip_keep_peak": 750.0,
+        "clip_keep_med": 450.0,
+        "close_encounter_um": 280.0,
+        "group_frame_um": 520.0,
+        "min_diam_um": 18.0,
     },
     "10x": {
         "min_area_px": 36.0,
+        "max_area_px": 32000.0,
         "tiny_step_deg": 3.5,
         "med_step_deg": 14.0,
         "polish_step_deg": 3.5,
@@ -64,9 +78,20 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "band_margin_deg": 42.0,
         "kp_xy": 0.22,
         "max_step_deg": 0.8,
+        "bg_clean_ceil": 75.0,
+        "frosted_bg_med": 85.0,
+        "sharp_track_min": 950.0,
+        "clip_start_solo": 1100.0,
+        "clip_start_multi": 950.0,
+        "clip_keep_peak": 1350.0,
+        "clip_keep_med": 900.0,
+        "close_encounter_um": 125.0,
+        "group_frame_um": 220.0,
+        "min_diam_um": 14.5,
     },
     "40x": {
         "min_area_px": 110.0,
+        "max_area_px": 95000.0,
         "tiny_step_deg": 1.2,
         "med_step_deg": 4.5,
         "polish_step_deg": 1.4,
@@ -84,9 +109,20 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "band_margin_deg": 16.0,
         "kp_xy": 0.14,
         "max_step_deg": 0.35,
+        "bg_clean_ceil": 75.0,
+        "frosted_bg_med": 85.0,
+        "sharp_track_min": 950.0,
+        "clip_start_solo": 1100.0,
+        "clip_start_multi": 950.0,
+        "clip_keep_peak": 1350.0,
+        "clip_keep_med": 900.0,
+        "close_encounter_um": 65.0,
+        "group_frame_um": 120.0,
+        "min_diam_um": 8.0,
     },
     "100x": {
         "min_area_px": 180.0,
+        "max_area_px": 140000.0,
         "tiny_step_deg": 0.7,
         "med_step_deg": 2.5,
         "polish_step_deg": 0.8,
@@ -104,6 +140,16 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "band_margin_deg": 10.0,
         "kp_xy": 0.10,
         "max_step_deg": 0.20,
+        "bg_clean_ceil": 75.0,
+        "frosted_bg_med": 85.0,
+        "sharp_track_min": 950.0,
+        "clip_start_solo": 1100.0,
+        "clip_start_multi": 950.0,
+        "clip_keep_peak": 1350.0,
+        "clip_keep_med": 900.0,
+        "close_encounter_um": 35.0,
+        "group_frame_um": 65.0,
+        "min_diam_um": 4.0,
     },
 }
 
@@ -112,16 +158,17 @@ def get_objective_vision_profile(obj_name: str) -> dict[str, float | int]:
     return OBJECTIVE_VISION_PROFILES.get(obj_name, OBJECTIVE_VISION_PROFILES["10x"])
 
 
-def compute_focus_metrics(bgr: np.ndarray) -> tuple[float, float, float]:
+def compute_focus_metrics(bgr: np.ndarray, objective: str = "10x") -> tuple[float, float, float]:
     """Specimen-aware focus metric that nails sparse microbes/droplets and rejects uniform frosted back-panes.
 
-    Returns (specimen_score, raw_top_score, bg_uniformity_score):
-      - Divides center 80% ROI into an 8x6 grid (48 tiles), trimming top 0.8% pixels per tile
-        so tiny static camera sensor dust specks never dominate empty brightfield tiles.
-      - Measures localized feature sharpness `excess = top4_tiles - q25_tile`.
-      - Strongly down-weights uniform full-frame frosted condenser/back-pane texture (where even
-        the 25th-percentile tile is rough: `tile_q25 > 140`).
+    Objective-calibrated: 4x has ~6x deeper DOF than 10x so soft condenser luminance raises
+    tile_med to ~100-135 at true sharp biological focus, whereas the frosted back-pane itself
+    still sits far higher (tile_med > 215 with ratio < 4.5, or tile_med > 340 unconditionally).
     """
+    prof = get_objective_vision_profile(objective)
+    bg_clean_ceil = float(prof.get("bg_clean_ceil", 75.0))
+    frosted_bg_med = float(prof.get("frosted_bg_med", 82.0))
+
     h, w = bgr.shape[:2]
     x0, x1 = int(w * 0.10), int(w * 0.90)
     y0, y1 = int(h * 0.10), int(h * 0.90)
@@ -139,30 +186,29 @@ def compute_focus_metrics(bgr: np.ndarray) -> tuple[float, float, float]:
     tile_scores = np.mean(part, axis=1)
     tile_sorted = np.sort(tile_scores)
 
-    tile_q25 = float(tile_sorted[12])           # 25th percentile tile (open brightfield unless back-pane!)
-    tile_med = float(tile_sorted[24])           # 50th percentile tile (clean ~40-55 on slide, >100 on frosted back-pane)
+    tile_med = float(tile_sorted[24])           # 50th percentile tile
     tile_top4 = float(np.mean(tile_sorted[-4:])) # Top 4 sharpest feature tiles
     excess = max(0.0, tile_top4 - tile_med)
     ratio = tile_top4 / max(tile_med, 1.0)
 
     # Reject uniform frosted back-pane AND its motion-blurred/defocused shoulders
-    if tile_med > 82.0 and ratio < 4.5:
+    if tile_med > 340.0 or (tile_med > frosted_bg_med and ratio < 4.5):
         return 0.0, float(tile_top4), float(tile_med)
 
-    if tile_med <= 75.0:
-        # Clean brightfield guaranteed -> never zero out distributed fine debris/specks with a high ratio cutoff!
+    if tile_med <= bg_clean_ceil:
+        # Clean brightfield guaranteed -> never bias focus 30 deg soft on 4x or zero out fine specks!
         bg_penalty = 1.0
         sparsity_boost = min(1.0, max(0.0, (ratio - 1.15) / 0.55))
     else:
-        bg_penalty = (75.0 / tile_med) ** 2.5
+        bg_penalty = (bg_clean_ceil / tile_med) ** 2.5
         sparsity_boost = min(1.0, max(0.0, (ratio - 1.8) / 1.6))
     specimen_score = excess * bg_penalty * sparsity_boost
     return float(specimen_score), float(tile_top4), float(tile_med)
 
 
-def compute_center_focus_score(bgr: np.ndarray) -> float:
+def compute_center_focus_score(bgr: np.ndarray, objective: str = "10x") -> float:
     """Specimen-aware focus sharpness score (high on sharp microbes/specks, suppresses frosted back-pane)."""
-    specimen_score, _top4, _q25 = compute_focus_metrics(bgr)
+    specimen_score, _top4, _q25 = compute_focus_metrics(bgr, objective=objective)
     return specimen_score
 
 
@@ -398,7 +444,9 @@ class AutonomyController:
         self._auto_state: str = "IDLE"  # IDLE | PATROL | CHASE | REPLENISH | CALIBRATING
         self._auto_record: bool = True
         self._overlay_enabled: bool = True
-        self._contrast_enhance: bool = False
+        self._contrast_enhance: bool = True
+        self._prefs_path = Path(self.catalog.encounters_dir).parent / "vision_prefs.json"
+        self._load_vision_prefs()
         self._z_chase_enabled: bool = True
 
         # Smooth critically-damped PD visual servoing gains (cinema follow-focus feel, zero twitch)
@@ -509,11 +557,20 @@ class AutonomyController:
             self._log("ok", f"Vision mode → {mode} (auto_record={self._auto_record}, z_chase={self._z_chase_enabled})")
         return self.get_status()
 
+    def _active_vision_profile(self) -> dict[str, float | int]:
+        obj_name = self.stage.get_calibration().get("active_objective", "10x")
+        return get_objective_vision_profile(obj_name)
+
     def _finish_auto_recording(self) -> Optional[dict]:
         """Stop an active auto-recorded encounter clip and auto-discard short/blurry/static junk."""
         if not self.recorder.is_recording:
             return None
-        res = self.recorder.stop(discard_if_poor=True)
+        obj_prof = self._active_vision_profile()
+        res = self.recorder.stop(
+            discard_if_poor=True,
+            min_peak_focus=float(obj_prof.get("clip_keep_peak", 1350.0)),
+            min_med_focus=float(obj_prof.get("clip_keep_med", 900.0)),
+        )
         if not res:
             return None
         if res.get("discarded"):
@@ -566,10 +623,39 @@ class AutonomyController:
                 )
         return self.get_status()
 
+    def _load_vision_prefs(self) -> None:
+        try:
+            if self._prefs_path.exists():
+                data = json.loads(self._prefs_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    if "contrast_enhance" in data:
+                        self._contrast_enhance = bool(data["contrast_enhance"])
+                    if "overlay_enabled" in data:
+                        self._overlay_enabled = bool(data["overlay_enabled"])
+        except Exception:
+            pass
+
+    def _save_vision_prefs_locked(self) -> None:
+        try:
+            self._prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            self._prefs_path.write_text(
+                json.dumps(
+                    {
+                        "contrast_enhance": self._contrast_enhance,
+                        "overlay_enabled": self._overlay_enabled,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
     def set_contrast_enhance(self, enabled: bool) -> dict:
         """Toggle real-time CLAHE phase-contrast-style display enhancement on the live camera feed."""
         with self._lock:
             self._contrast_enhance = bool(enabled)
+            self._save_vision_prefs_locked()
             self._log("info", f"Live CLAHE Contrast Enhance {'ON' if enabled else 'OFF'}")
         return self.get_status()
 
@@ -577,6 +663,7 @@ class AutonomyController:
         """Toggle the live tracking & status HUD overlay on the camera feed."""
         with self._lock:
             self._overlay_enabled = bool(enabled)
+            self._save_vision_prefs_locked()
             self._log("info", f"Live Feed HUD {'ON' if enabled else 'OFF'}")
         return self.get_status()
 
@@ -644,7 +731,9 @@ class AutonomyController:
         _seq, _ts, bgr = self.camera.get_latest_bgr()
         if bgr is None:
             raise RuntimeError("No live camera frame available (start OpenCV camera first).")
-        return compute_center_focus_score(bgr)
+        stage_obj = getattr(self, "stage", None)
+        obj_name = stage_obj.get_calibration().get("active_objective", "10x") if stage_obj is not None else "10x"
+        return compute_center_focus_score(bgr, objective=obj_name)
 
     def _active_subject_info(self) -> tuple[Optional[int], Optional[tuple[int, int, int, int]]]:
         """Return (track_id, bbox) of the active target — prioritizes user-drawn ROI box first!"""
@@ -1093,10 +1182,14 @@ class AutonomyController:
     def _score_frame_or_subject(self, bgr: np.ndarray, bbox: Optional[tuple[int, int, int, int]]) -> float:
         """Score sharpness on a specific ROI using Gaussian(5x5)-denoised top-2% gradient energy
         while STILL rejecting uniform frosted back-pane texture, or fall back to full-frame specimen score."""
+        stage_obj = getattr(self, "stage", None)
+        obj_name = stage_obj.get_calibration().get("active_objective", "10x") if stage_obj is not None else "10x"
+        obj_prof = get_objective_vision_profile(obj_name)
+        frosted_bg = float(obj_prof.get("frosted_bg_med", 85.0))
         if bbox is not None:
             # Check full-frame background uniformity so Focus ROI NEVER latches onto the frosted back pane!
-            _spec, _top4, bg_med = compute_focus_metrics(bgr)
-            if bg_med > 85.0 and (_top4 / max(bg_med, 1.0)) < 4.2:
+            _spec, _top4, bg_med = compute_focus_metrics(bgr, objective=obj_name)
+            if bg_med > 340.0 or (bg_med > frosted_bg and (_top4 / max(bg_med, 1.0)) < 4.2):
                 return 0.0
             fh, fw = bgr.shape[:2]
             x, y, bw, bh = bbox
@@ -1121,7 +1214,7 @@ class AutonomyController:
                 part = s_g2[lo_i:hi_i]
                 top_val = float(np.mean(part)) if part.size else float(np.mean(g2))
                 return max(0.0, top_val - noise_floor)
-        return compute_center_focus_score(bgr)
+        return compute_center_focus_score(bgr, objective=obj_name)
 
     def _sample_fresh_sharpness(
         self,
@@ -1310,7 +1403,7 @@ class AutonomyController:
                         roi_box = fixed_roi_bbox if fixed_roi_bbox is not None else self._active_subject_bbox()
                         sc = self._score_frame_or_subject(bgr, roi_box)
                     else:
-                        sc = compute_center_focus_score(bgr)
+                        sc = compute_center_focus_score(bgr, objective=self.stage.get_calibration().get("active_objective", "10x"))
                     frame_scores.append((now_f, sc))
                     if early_stop_peak and frame_i >= 10:
                         if sc > run_peak:
@@ -2044,16 +2137,34 @@ class AutonomyController:
                 z_moving = bool(motion.get("Z") or self._focus_busy)
             if not z_moving:
                 self._update_user_roi_from_frame(bgr)
-            tracks, metrics = self.tracker.process(bgr, ts, xy_moving=xy_moving, z_moving=z_moving)
             cal = self.stage.get_calibration()
             obj_name = cal["active_objective"]
             obj_prof = get_objective_vision_profile(obj_name)
             self.tracker.min_area_px_full = float(obj_prof["min_area_px"])
+            self.tracker.max_area_px_full = float(obj_prof.get("max_area_px", 140000.0))
             self._kp_xy = float(obj_prof["kp_xy"])
             self._max_step_deg = float(obj_prof["max_step_deg"])
             obj_cfg = cal["objectives"][obj_name]
             um_per_px = float(obj_cfg.get("um_per_px", 0.65))
             mat = np.array(obj_cfg.get("deg_per_px_matrix", [[0.012, 0.0], [0.0, 0.012]]), dtype=np.float64)
+
+            # Fast frosted-diffuser guard (<1.2 ms): prevents condenser frosted-glass grain from spoofing
+            # fake microbe tracks or fake high-quality clips when Z drifts onto the diffuser plane!
+            _fm_spec, _fm_top4, _fm_bg_med = compute_focus_metrics(bgr, objective=obj_name)
+            frosted_bg_med = float(obj_prof.get("frosted_bg_med", 85.0))
+            on_frosted_diffuser = (_fm_bg_med > 340.0) or (
+                _fm_bg_med > frosted_bg_med and (_fm_top4 / max(1.0, _fm_bg_med)) < 3.6
+            )
+            tracks, metrics = self.tracker.process(
+                bgr, ts, xy_moving=xy_moving, z_moving=z_moving, diffuser_blocked=on_frosted_diffuser
+            )
+
+            sharp_track_min = float(obj_prof.get("sharp_track_min", 950.0))
+            clip_start_solo = float(obj_prof.get("clip_start_solo", 1100.0))
+            clip_start_multi = float(obj_prof.get("clip_start_multi", 950.0))
+            close_enc_um = float(obj_prof.get("close_encounter_um", 125.0))
+            group_frame_um = float(obj_prof.get("group_frame_um", 220.0))
+            min_diam_um = float(obj_prof.get("min_diam_um", 14.5))
 
             h, w = bgr.shape[:2]
             cx0, cy0 = w * 0.5, h * 0.5
@@ -2064,6 +2175,7 @@ class AutonomyController:
                 self._vision_fps = v_fps
                 should_learn_z = (
                     not z_moving
+                    and not on_frosted_diffuser
                     and tracks
                     and tracks[0].hits >= 5
                     and tracks[0].focus_score >= 220.0
@@ -2122,9 +2234,33 @@ class AutonomyController:
                                 self.z_chaser.reset()
                                 self._log("ok", f"Switched lock to active swimmer #{swimmer.track_id} ({swimmer.speed_px_s * um_per_px:.0f} um/s)")
 
-                if locked is None and tracks:
-                    best = next((t for t in tracks if t.hits >= 4 and t.misses == 0), None)
-                    if best is not None and mode in ("track_dry_run", "track_live", "autonomous"):
+                if locked is None and tracks and mode in ("track_dry_run", "track_live", "autonomous"):
+                    # Never auto-lock onto a border-clipped edge object while in-frame swimmers exist!
+                    cands = [
+                        t for t in tracks
+                        if t.hits >= 4
+                        and t.misses == 0
+                        and not (
+                            t.bbox[0] <= 10 or t.bbox[1] <= 10
+                            or (t.bbox[0] + t.bbox[2]) >= (w - 10)
+                            or (t.bbox[1] + t.bbox[3]) >= (h - 10)
+                        )
+                    ]
+                    if cands:
+                        # Cluster-aware selection: prefer sharp motile subjects surrounded by active peers
+                        # (captures vibrant multi-microbe group scenes, especially on wide-field 4x!)
+                        def _group_rank(cand: TrackedMicrobe) -> float:
+                            peers = sum(
+                                1 for p in cands
+                                if p.track_id != cand.track_id
+                                and p.focus_score >= sharp_track_min * 0.85
+                                and (math.hypot(p.cx - cand.cx, p.cy - cand.cy) * um_per_px) <= group_frame_um
+                                and ((p.speed_px_s * um_per_px) >= 5.0 or (p.net_disp_px * um_per_px) >= 10.0)
+                            )
+                            sharp_bonus = 25.0 if cand.focus_score >= sharp_track_min else 0.0
+                            return cand.interest_score + sharp_bonus + peers * 35.0
+
+                        best = max(cands, key=_group_rank)
                         self._locked_id = best.track_id
                         self._chase_started_mono = now_mono
                         locked = best
@@ -2139,7 +2275,7 @@ class AutonomyController:
                     # Extend max chase duration (+15s) automatically when multiple microbes are interacting in focus!
                     live_sharp_peers = sum(
                         1 for t in tracks
-                        if t.hits >= 4 and t.misses == 0 and t.focus_score >= 950.0
+                        if t.hits >= 4 and t.misses == 0 and t.focus_score >= sharp_track_min
                         and ((t.speed_px_s * um_per_px) >= 5.0 or (t.net_disp_px * um_per_px) >= 10.0)
                     )
                     eff_max_chase = self._max_chase_s + (15.0 if live_sharp_peers >= 2 else 0.0)
@@ -2154,54 +2290,57 @@ class AutonomyController:
                         locked = None
 
                 # Compute real-time multi-microbe & complex-interaction scene telemetry
+                # STRICT anti-hallucination gate (Iter 1 blind audit): require REAL net displacement
+                # (>= 24 um) + visible body area (>= 95 px^2) so static debris-edge jitter NEVER spoofs
+                # fake "6x in focus" or "34 interaction events"!
                 is_suppressed = bool(metrics.get("suppressed"))
-                sharp_live_tracks = [
+                min_vis_area = 95.0 if obj_name == "4x" else 110.0
+                motile_live = [
                     t for t in tracks
-                    if t.hits >= 4
+                    if t.hits >= 6
                     and t.misses == 0
-                    and t.focus_score >= 950.0
+                    and t.area_px >= min_vis_area
+                    and (t.net_disp_px * um_per_px) >= 24.0
+                    and ((t.speed_px_s * um_per_px) >= 7.0 or (t.total_travel_px * um_per_px) >= 35.0)
+                ]
+                sharp_live_tracks = [
+                    t for t in motile_live
+                    if t.focus_score >= sharp_track_min
                     and not (
                         t.bbox[0] <= 8 or t.bbox[1] <= 8
                         or (t.bbox[0] + t.bbox[2]) >= (w - 8)
                         or (t.bbox[1] + t.bbox[3]) >= (h - 8)
                     )
-                    and ((t.speed_px_s * um_per_px) >= 5.0 or (t.net_disp_px * um_per_px) >= 10.0)
-                ]
-                motile_live = [
-                    t for t in tracks
-                    if t.hits >= 4 and t.misses == 0
-                    and ((t.speed_px_s * um_per_px) >= 5.0 or (t.net_disp_px * um_per_px) >= 10.0)
                 ]
                 close_encounter = False
-                nearest_partner: Optional[TrackedMicrobe] = None
-                nearest_partner_um = 1e9
-                for ia in range(len(motile_live)):
-                    ta = motile_live[ia]
-                    for ib in range(ia + 1, len(motile_live)):
-                        tb = motile_live[ib]
+                group_peers: list[TrackedMicrobe] = []
+                peer_sharp_min = sharp_track_min * 0.90
+                for ia in range(len(sharp_live_tracks)):
+                    ta = sharp_live_tracks[ia]
+                    for ib in range(ia + 1, len(sharp_live_tracks)):
+                        tb = sharp_live_tracks[ib]
                         d_um = math.hypot(ta.cx - tb.cx, ta.cy - tb.cy) * um_per_px
-                        if d_um <= 125.0 and max(ta.focus_score, tb.focus_score) >= 900.0:
+                        if d_um <= close_enc_um:
                             close_encounter = True
                         if locked is not None and (ta.track_id == locked.track_id or tb.track_id == locked.track_id):
                             other = tb if ta.track_id == locked.track_id else ta
-                            if other.focus_score >= 900.0 and d_um < nearest_partner_um:
-                                nearest_partner_um = d_um
-                                nearest_partner = other
+                            if other.focus_score >= peer_sharp_min and d_um <= group_frame_um:
+                                group_peers.append(other)
 
                 turning_event = False
-                for tr in motile_live:
-                    if (tr.speed_px_s * um_per_px) >= 12.0:
+                for tr in sharp_live_tracks:
+                    if (tr.speed_px_s * um_per_px) >= 15.0 and (tr.total_travel_px * um_per_px) >= 45.0:
                         hdg = math.atan2(tr.vy_px_s, tr.vx_px_s)
                         prev_h = prev_headings.get(tr.track_id)
                         if prev_h is not None:
                             d_ang = abs((hdg - prev_h[0] + math.pi) % (2.0 * math.pi) - math.pi)
-                            if d_ang >= math.radians(48.0) and (now_mono - prev_h[1]) >= 1.2:
+                            if d_ang >= math.radians(52.0) and (now_mono - prev_h[1]) >= 1.5:
                                 turning_event = True
                                 prev_headings[tr.track_id] = (hdg, now_mono)
-                            elif (now_mono - prev_h[1]) >= 0.35:
+                            elif (now_mono - prev_h[1]) >= 0.40:
                                 prev_headings[tr.track_id] = (hdg, prev_h[1])
                         else:
-                            prev_headings[tr.track_id] = (hdg, now_mono - 1.2)
+                            prev_headings[tr.track_id] = (hdg, now_mono - 1.5)
 
                 scene_info = {
                     "sharp_microbe_count": len(sharp_live_tracks),
@@ -2210,7 +2349,7 @@ class AutonomyController:
                 }
 
                 # Strict Documentary Clip Gate: NEVER open a clip on static dust, tiny phantoms,
-                # border-clipped organisms, suppressed focus sweeps, or blurry ghosts!
+                # border-clipped organisms, suppressed focus sweeps, frosted diffuser, or blurry ghosts!
                 if auto_record and locked is not None and locked.hits >= 8:
                     t_dict = locked.to_dict(um_per_px=um_per_px)
                     bx, by, bw, bh = locked.bbox
@@ -2223,8 +2362,8 @@ class AutonomyController:
                             border_clip_streak += 1
                         else:
                             border_clip_streak = 0
-                        # If organism swims out/pins on the frame border for >0.55s, cleanly finish the clip!
-                        if border_clip_streak >= 16:
+                        # Clean documentary take cap (~20s) OR organism pinned on border (>0.55s)
+                        if border_clip_streak >= 16 or self.recorder.active_duration_s >= 20.0:
                             border_clip_streak = 0
                             rec_tid = locked.track_id
                             done = self._finish_auto_recording()
@@ -2233,14 +2372,25 @@ class AutonomyController:
                             self._locked_id = None
                             locked = None
                         else:
+                            rec_frame = self._enhance_frame_bgr(bgr) if self._contrast_enhance else bgr
                             self.recorder.write_frame(
-                                bgr,
+                                rec_frame,
                                 t_dict,
                                 self.stage.get_positions_snapshot(),
                                 scene_dict=scene_info,
                             )
                     else:
-                        border_clip_streak = 0
+                        if is_border_clipped:
+                            border_clip_streak += 1
+                            if border_clip_streak >= 25:
+                                # Release non-recording lock pinned on border so we pick an in-frame swimmer!
+                                border_clip_streak = 0
+                                self._locked_id = None
+                                locked = None
+                        else:
+                            border_clip_streak = 0
+                        if locked is None:
+                            continue
                         # Prevent duplicate fragmented clips of the exact same organism within 15s!
                         on_cooldown = (now_mono - recent_recorded_tracks.get(locked.track_id, -1e9)) < 15.0
                         spd_um = float(t_dict.get("speed_um_s", 0.0))
@@ -2248,14 +2398,18 @@ class AutonomyController:
                         trav_um = float(t_dict.get("total_travel_um", 0.0))
                         diam_um = float(t_dict.get("equiv_diam_um", 0.0))
                         foc_now = float(t_dict.get("focus_score", 0.0))
-                        not_tiny_phantom = (diam_um >= 14.5) or (spd_um >= 20.0)
-                        is_motile = (
-                            (spd_um >= 7.5 or disp_um >= 12.0)
-                            or (diam_um >= 34.0 and trav_um >= 14.0)
-                            or (len(sharp_live_tracks) >= 2 and spd_um >= 5.0)
+                        # Require real visible organism size AND real net displacement (not static debris jitter!)
+                        not_tiny_phantom = (
+                            (locked.area_px >= min_vis_area)
+                            and ((diam_um >= min_diam_um) or (spd_um >= 22.0))
                         )
-                        # Verifier-calibrated foreground sharpness start gate (>= 1100, or >= 950 when 2+ in focus!)
-                        is_sharp = foc_now >= (950.0 if len(sharp_live_tracks) >= 2 else 1100.0)
+                        is_motile = (
+                            (disp_um >= 24.0 and (spd_um >= 8.0 or trav_um >= 36.0))
+                            or (diam_um >= 40.0 and disp_um >= 18.0 and trav_um >= 28.0)
+                            or (len(sharp_live_tracks) >= 2 and disp_um >= 20.0 and spd_um >= 6.5)
+                        )
+                        # Objective-calibrated foreground sharpness start gate!
+                        is_sharp = foc_now >= (clip_start_multi if len(sharp_live_tracks) >= 2 else clip_start_solo)
                         if (
                             not on_cooldown
                             and locked.misses == 0
@@ -2273,11 +2427,13 @@ class AutonomyController:
                                     objective=obj_name,
                                     track_id=locked.track_id,
                                     preroll_jpegs=preroll,
+                                    sharp_frame_thresh=sharp_track_min,
                                 )
                                 multi_note = f" [{len(sharp_live_tracks)}x IN FOCUS!]" if len(sharp_live_tracks) >= 2 else ""
                                 self._log("ok", f"Recording sharp encounter {enc_id} (F:{foc_now:.0f}, V:{spd_um:.0f}um/s){multi_note}")
+                                rec_frame = self._enhance_frame_bgr(bgr) if self._contrast_enhance else bgr
                                 self.recorder.write_frame(
-                                    bgr,
+                                    rec_frame,
                                     t_dict,
                                     self.stage.get_positions_snapshot(),
                                     scene_dict=scene_info,
@@ -2289,14 +2445,20 @@ class AutonomyController:
                     self._finish_auto_recording()
 
                 # Smooth Critically-Damped PD Visual Servoing & Z-Focus Chasing
-                # When 2 sharp microbes interact closely (<= 220um), aim at their blended midpoint so BOTH stay framed!
+                # When sharp peers are swimming near the locked subject, smoothly frame the active group centroid!
                 dx_deg = dy_deg = dz_deg = 0.0
                 if locked is not None and mode in ("track_dry_run", "track_live", "autonomous"):
                     aim_x = locked.cx + locked.vx_px_s * self._ff_vel_s
                     aim_y = locked.cy + locked.vy_px_s * self._ff_vel_s
-                    if nearest_partner is not None and nearest_partner_um <= 220.0:
-                        aim_x = 0.60 * aim_x + 0.40 * nearest_partner.cx
-                        aim_y = 0.60 * aim_y + 0.40 * nearest_partner.cy
+                    if group_peers:
+                        grp_x = float(np.mean([p.cx for p in group_peers]))
+                        grp_y = float(np.mean([p.cy for p in group_peers]))
+                        w_grp = 0.45 if len(group_peers) >= 2 else 0.38
+                        aim_x = (1.0 - w_grp) * aim_x + w_grp * grp_x
+                        aim_y = (1.0 - w_grp) * aim_y + w_grp * grp_y
+                        # Never let group framing push the primary locked subject out of the central 70% frame
+                        aim_x = float(np.clip(aim_x, locked.cx - w * 0.25, locked.cx + w * 0.25))
+                        aim_y = float(np.clip(aim_y, locked.cy - h * 0.25, locked.cy + h * 0.25))
                     ex = aim_x - cx0
                     ey = aim_y - cy0
                     err_mag = math.hypot(ex, ey)
@@ -2400,6 +2562,14 @@ class AutonomyController:
     # ------------------------------------------------------------------
     # Overlay Hook & Agent Observation Bridge
     # ------------------------------------------------------------------
+    @staticmethod
+    def _enhance_frame_bgr(bgr: np.ndarray, clip_limit: float = 2.6) -> np.ndarray:
+        """Subtle LAB L-channel CLAHE so translucent brightfield microbes pop like phase contrast."""
+        lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(8, 8))
+        return cv2.cvtColor(cv2.merge((clahe.apply(l_ch), a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+
     def _render_overlay_hook(self, bgr: np.ndarray) -> np.ndarray:
         with self._lock:
             overlay_on = self._overlay_enabled
@@ -2421,11 +2591,7 @@ class AutonomyController:
 
         out = bgr
         if enhance_on:
-            # Subtle real-time LAB L-channel CLAHE so translucent brightfield microbes pop like phase contrast!
-            lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
-            l_ch, a_ch, b_ch = cv2.split(lab)
-            clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
-            out = cv2.cvtColor(cv2.merge((clahe.apply(l_ch), a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+            out = self._enhance_frame_bgr(bgr, clip_limit=3.0)
         if overlay_on and mode != "off":
             cal = self.stage.get_calibration()
             um_per_px = float(cal["objectives"][cal["active_objective"]].get("um_per_px", 0.65))

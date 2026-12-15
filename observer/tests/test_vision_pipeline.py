@@ -361,6 +361,72 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertIn("close_interaction", multi["behavior_tags"])
             self.assertIn("active_maneuvers", multi["behavior_tags"])
 
+    def test_4x_objective_focus_metric_and_diffuser_guard(self) -> None:
+        """Verify 4x focus metric scores sharp organisms over moderate background grain while rejecting frosted diffuser."""
+        from app.vision.autonomy import compute_focus_metrics
+        rng = np.random.default_rng(77)
+        h, w = 360, 640
+
+        # 1. Realistic 4x specimen frame: soft condenser texture (bg_med ~100-130) + crisp localized microbe cluster
+        bg_soft = cv2.GaussianBlur((175 + rng.normal(0, 7.5, (h, w))).clip(0, 255).astype(np.uint8), (3, 3), 0)
+        spec_frame = cv2.cvtColor(bg_soft, cv2.COLOR_GRAY2BGR)
+        cv2.circle(spec_frame, (320, 180), 16, (70, 60, 55), -1)
+        cv2.circle(spec_frame, (342, 192), 11, (85, 75, 70), -1)
+        cv2.circle(spec_frame, (300, 168), 9, (95, 90, 85), -1)
+
+        sc_4x, top4_4x, bg_4x = compute_focus_metrics(spec_frame, objective="4x")
+        self.assertGreater(sc_4x, 250.0, f"4x sharp specimen was under-scored: sc={sc_4x}, bg={bg_4x}, top4={top4_4x}")
+
+        # 2. Uniform frosted condenser diffuser frame (high tile_med, low ratio): MUST score 0.0 on BOTH 4x and 10x!
+        frosted_gray = (150 + rng.normal(0, 22.0, (h, w))).clip(0, 255).astype(np.uint8)
+        frosted_frame = cv2.cvtColor(frosted_gray, cv2.COLOR_GRAY2BGR)
+        sc_fr4, _t4, bg_fr4 = compute_focus_metrics(frosted_frame, objective="4x")
+        self.assertEqual(sc_fr4, 0.0, f"Frosted diffuser must score 0.0 on 4x (got sc={sc_fr4}, bg={bg_fr4})")
+
+        # 3. Tracker diffuser guard clears tracks and tags suppressed='DIFFUSER'
+        tracker = MicrobeTracker(proc_width=320)
+        tracker.process(spec_frame, 1.0)
+        tracks_blk, metrics_blk = tracker.process(frosted_frame, 1.05, diffuser_blocked=True)
+        self.assertEqual(tracks_blk, [])
+        self.assertEqual(metrics_blk.get("suppressed"), "DIFFUSER")
+
+    def test_residual_foreground_focus_rejects_static_debris_clump(self) -> None:
+        """Verify a sharp high-contrast static brown detritus clump scores 0.0 even with half-res bg_small."""
+        from app.vision.tracker import compute_tenengrad_focus
+        h, w = 360, 640
+        bg_full = np.full((h, w), 175, dtype=np.uint8)
+        # Sharp high-contrast static detritus clump in the background!
+        cv2.circle(bg_full, (300, 180), 26, 25, -1)
+        cv2.circle(bg_full, (322, 194), 16, 40, -1)
+        bg_small = cv2.GaussianBlur(
+            cv2.resize(bg_full, (w // 2, h // 2), interpolation=cv2.INTER_AREA), (5, 5), 0
+        ).astype(np.float32)
+
+        # Frame 1: ONLY static debris (zero moving microbe) -> MUST score 0.0 (never 6882!)
+        sc_debris = compute_tenengrad_focus(bg_full, (275, 155, 70, 65), bg_small=bg_small)
+        self.assertEqual(sc_debris, 0.0, f"Static debris clump hallucinated focus_score={sc_debris}")
+
+        # Frame 2: Real sharp moving microbe swimming in open water nearby -> MUST score high!
+        live_full = bg_full.copy()
+        cv2.ellipse(live_full, (150, 180), (18, 10), 20, 0, 360, 75, -1)
+        cv2.ellipse(live_full, (150, 180), (14, 7), 20, 0, 360, 125, -1)
+        sc_live = compute_tenengrad_focus(live_full, (128, 165, 44, 30), bg_small=bg_small)
+        self.assertGreater(sc_live, 800.0, f"Real sharp moving microbe under-scored: {sc_live}")
+
+    def test_meniscus_wall_exclusion_blocks_boundary_artifacts(self) -> None:
+        """Verify a drifting diagonal black air-water meniscus/coverslip edge spawns ZERO microbe tracks."""
+        tracker = MicrobeTracker(proc_width=320, min_area_px_full=14.0, max_area_px_full=7500.0)
+        h, w = 360, 640
+        tracks = []
+        for i in range(12):
+            frame = np.full((h, w, 3), 175, dtype=np.uint8)
+            # Thick diagonal black meniscus wall touching left & bottom borders and drifting +2px/frame!
+            shift = i * 2
+            pts = np.array([[0, 180], [0, h], [340 + shift, h], [0, 145]], dtype=np.int32)
+            cv2.fillPoly(frame, [pts], (12, 12, 12))
+            tracks, _m = tracker.process(frame, 1.0 + i * 0.05)
+        self.assertEqual(len(tracks), 0, f"Drifting black meniscus spoofed tracks: {tracks}")
+
 
 if __name__ == "__main__":
     unittest.main()

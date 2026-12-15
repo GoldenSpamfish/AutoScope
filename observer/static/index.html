@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=26" />
+  <link rel="stylesheet" href="/static/styles.css?v=27" />
 </head>
 <body>
-  <div class="matlab-app">
+  <div id="matlab-app" class="matlab-app app-view-home">
     <!-- MATLAB R2025a Dark Title Bar + Blue Ribbon + Dark Toolstrip -->
     <header class="toolstrip">
       <div class="window-bar">
@@ -16,9 +16,8 @@
 
       <div class="ribbon-bar">
         <nav class="ribbon-tabs" aria-label="Sections">
-          <button type="button" class="ribbon-tab active" data-view="home">HOME</button>
-          <button type="button" class="ribbon-tab" data-view="optics">OPTICS</button>
-          <button type="button" class="ribbon-tab" data-view="stage">STAGE</button>
+          <button type="button" class="ribbon-tab active" data-view="home">CONTROL</button>
+          <button type="button" class="ribbon-tab" data-view="watch">WATCH</button>
           <button type="button" class="ribbon-tab" data-view="clips">CLIPS <span id="clips-count-badge" class="ribbon-count-badge">0</span></button>
         </nav>
       </div>
@@ -110,12 +109,18 @@
       <!-- Left Column: Optical Feed + AI & Autonomy Control Panel -->
       <div class="left-column">
       <section class="dock-panel figure-panel" aria-label="Optical Feed">
-        <div class="dock-header">
+        <div class="dock-header figure-dock-header">
           <div class="dock-tabs">
             <span class="dock-tab active">
               <span id="camera-lamp" class="ui-lamp lamp-idle" aria-hidden="true"></span>
               <span>Optical Feed</span>
             </span>
+          </div>
+          <div class="watch-status-strip watch-only" aria-label="Live observer telemetry">
+            <span class="watch-chip">Obj <strong id="watch-obj-val">10&times;</strong></span>
+            <span class="watch-chip">Sharp <strong id="watch-sharp-val">&mdash;</strong></span>
+            <span class="watch-chip">Microbes <strong id="watch-microbes-val">0</strong></span>
+            <span id="watch-ai-badge" class="axis-badge">MANUAL</span>
           </div>
           <div class="dock-header-right">
             <span id="cam-res-val" class="mono-readout">&mdash;</span>
@@ -127,7 +132,7 @@
             </label>
             <label class="ml-switch" title="Real-time CLAHE contrast boost for translucent microbes">
               <span>Enhance</span>
-              <input id="enhance-toggle" type="checkbox" />
+              <input id="enhance-toggle" type="checkbox" checked />
               <span class="switch-track"><span class="switch-thumb"></span></span>
             </label>
             <label class="ml-switch" title="Toggle Reticle">
@@ -135,6 +140,10 @@
               <input id="reticle-toggle" type="checkbox" checked />
               <span class="switch-track"><span class="switch-thumb"></span></span>
             </label>
+            <button id="feed-expand-btn" class="ml-btn btn-xs control-only" type="button" title="Toggle wide Optical Feed (compact right sidebar)">Expand Feed</button>
+            <button id="watch-takeover-btn" class="ml-btn btn-xs tool-btn-danger watch-only hidden" type="button" title="Immediately stop AI/autonomy and return to manual control">Take Control</button>
+            <button id="watch-estop-btn" class="ml-btn btn-xs tool-btn-danger watch-only" type="button" title="Halt all axes and cut torque (Esc)">E-Stop</button>
+            <button id="watch-log-toggle-btn" class="ml-btn btn-xs watch-only" type="button" aria-pressed="false" title="Toggle live Command Log drawer">Log</button>
           </div>
         </div>
 
@@ -158,6 +167,7 @@
 
           <div id="camera-error-banner" class="error-banner hidden" role="alert"></div>
         </div>
+        <div id="feed-height-splitter" class="feed-height-splitter control-only" role="separator" aria-orientation="horizontal" aria-label="Resize Optical Feed height" title="Drag to resize feed height · Double-click to reset auto aspect"></div>
       </section>
 
       <!-- AI & Autonomy Control / Live Focus Telemetry Panel (under Optical Feed) -->
@@ -216,6 +226,9 @@
         </div>
       </section>
       </div>
+
+      <!-- Draggable Vertical Splitter (CONTROL mode) -->
+      <div id="feed-splitter" class="feed-splitter" role="separator" aria-orientation="vertical" aria-label="Resize Optical Feed and Control Sidebar" title="Drag to resize sidebar · Double-click to reset"></div>
 
       <!-- Right Docked Column -->
       <aside class="control-column">
@@ -588,7 +601,10 @@
             <div class="dock-tabs">
               <span class="dock-tab active">Command Log</span>
             </div>
-            <span id="port-meta" class="mono-readout">Offline</span>
+            <div class="dock-header-right">
+              <span id="port-meta" class="mono-readout">Offline</span>
+              <button id="watch-log-close-btn" class="ml-btn btn-xs watch-only" type="button" title="Collapse Command Log">&times;</button>
+            </div>
           </div>
           <div class="command-window">
             <ul id="event-log" class="event-log" aria-live="polite">
@@ -716,6 +732,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=26"></script>
+  <script src="/static/app.js?v=27"></script>
 </body>
 </html>

@@ -4,12 +4,30 @@
   const STORAGE_KEY_JOG_STEP = "observer.stageJogStepDeg";
   const STORAGE_KEY_JOG_SPEED_XY = "observer.stageJogSpeedXY";
   const STORAGE_KEY_JOG_SPEED_Z = "observer.stageJogSpeedZ";
+  const STORAGE_KEY_SIDEBAR_W = "observer.sidebarWidthPx";
+  const STORAGE_KEY_FEED_H = "observer.feedHeightPx";
+  const SIDEBAR_MIN_PX = 340;
+  const SIDEBAR_MAX_PX = 620;
+  const SIDEBAR_DEFAULT_PX = 430;
+  const FEED_H_MIN_PX = 220;
   const INTEGRATED_RE = /integrated|built-in|facetime|ir camera|studio effects|virtual|obs\b/i;
 
   const el = {
-    // Workspace view tabs
+    // Workspace view tabs & layout splitters
+    appRoot: document.getElementById("matlab-app"),
     workspace: document.getElementById("desktop-workspace"),
     ribbonTabs: Array.from(document.querySelectorAll(".ribbon-tab")),
+    feedSplitter: document.getElementById("feed-splitter"),
+    feedHeightSplitter: document.getElementById("feed-height-splitter"),
+    feedExpandBtn: document.getElementById("feed-expand-btn"),
+    watchObjVal: document.getElementById("watch-obj-val"),
+    watchSharpVal: document.getElementById("watch-sharp-val"),
+    watchMicrobesVal: document.getElementById("watch-microbes-val"),
+    watchAiBadge: document.getElementById("watch-ai-badge"),
+    watchTakeoverBtn: document.getElementById("watch-takeover-btn"),
+    watchEstopBtn: document.getElementById("watch-estop-btn"),
+    watchLogToggleBtn: document.getElementById("watch-log-toggle-btn"),
+    watchLogCloseBtn: document.getElementById("watch-log-close-btn"),
 
     // Relay / Serial elements
     connPill: document.getElementById("conn-pill"),
@@ -206,6 +224,14 @@
   let browserFpsHandle = null;
   let browserFrameTimes = [];
   let cameraOpToken = 0;
+
+  // Workspace view & resizable Optical Feed state
+  let currentView = "home";
+  let watchLogOpen = false;
+  let sidebarWidthPx = SIDEBAR_DEFAULT_PX;
+  let prevSidebarWidthPx = SIDEBAR_DEFAULT_PX;
+  let customFeedHeightPx = null;
+  let latestCameraAspect = "16 / 9";
 
   // Restore saved preferences
   const savedSeconds = localStorage.getItem(STORAGE_KEY_SECONDS);
@@ -1009,6 +1035,7 @@
     el.stageHomeAllBtn.disabled = !someOnline;
     el.stageStopBtn.disabled = !connected;
     el.stageEstopBtn.disabled = !connected;
+    if (el.watchEstopBtn) el.watchEstopBtn.disabled = !connected;
     const fBusy = Boolean(latestVision?.focus?.busy);
     el.quickFocusBtn.disabled = !someOnline || fBusy;
     el.nextFocusBtn.disabled = !someOnline || fBusy;
@@ -1046,6 +1073,7 @@
       el.objApproachBtn.disabled = !(someOnline && hasFocus);
       el.objSpecStrip.textContent =
         `${label} · L=${objCfg.barrel_length_mm ?? "?"}mm · WD=${objCfg.working_distance_mm ?? "?"}mm · Focus: ${fmtOpt(objCfg.parfocal_z_deg)} · Z Ceil: ${fmtOpt(objCfg.z_ceiling_deg)}`;
+      if (el.watchObjVal) el.watchObjVal.textContent = label;
 
       el.homingObjTitle.textContent = `Objective ${label} Safety Envelope`;
       el.homingObjSummary.innerHTML =
@@ -1203,10 +1231,72 @@
   let clipSort = "newest";
   let clipPlaybackRate = 1.0;
 
+  function clampSidebarWidth(px) {
+    const wsW = el.workspace?.clientWidth || window.innerWidth || 1280;
+    const dynamicMax = Math.max(SIDEBAR_MIN_PX, Math.min(SIDEBAR_MAX_PX, wsW - 420));
+    return Math.round(Math.max(SIDEBAR_MIN_PX, Math.min(dynamicMax, px)));
+  }
+
+  function syncFeedExpandButton() {
+    if (!el.feedExpandBtn) return;
+    const isExpanded = sidebarWidthPx <= SIDEBAR_MIN_PX + 12;
+    el.feedExpandBtn.classList.toggle("btn-active-pill", isExpanded);
+    el.feedExpandBtn.textContent = isExpanded ? "Default Split" : "Expand Feed";
+  }
+
+  function applySidebarWidth(px, persist = false) {
+    sidebarWidthPx = clampSidebarWidth(px);
+    if (el.workspace) {
+      el.workspace.style.setProperty("--sidebar-width", `${sidebarWidthPx}px`);
+    }
+    if (persist) {
+      localStorage.setItem(STORAGE_KEY_SIDEBAR_W, String(sidebarWidthPx));
+    }
+    syncFeedExpandButton();
+  }
+
+  function applyFeedHeight(px, persist = false) {
+    if (!el.viewportAxes) return;
+    if (px === null || px === undefined || Number.isNaN(Number(px))) {
+      customFeedHeightPx = null;
+      el.viewportAxes.classList.remove("has-custom-height");
+      el.viewportAxes.style.height = "";
+      el.viewportAxes.style.aspectRatio = latestCameraAspect;
+      if (persist) localStorage.removeItem(STORAGE_KEY_FEED_H);
+      return;
+    }
+    const maxH = Math.max(480, window.innerHeight - 130);
+    const clamped = Math.round(Math.max(FEED_H_MIN_PX, Math.min(maxH, Number(px))));
+    customFeedHeightPx = clamped;
+    el.viewportAxes.classList.add("has-custom-height");
+    el.viewportAxes.style.height = `${clamped}px`;
+    el.viewportAxes.style.aspectRatio = "auto";
+    if (persist) localStorage.setItem(STORAGE_KEY_FEED_H, String(clamped));
+  }
+
+  function setWatchLogOpen(open) {
+    watchLogOpen = Boolean(open);
+    if (el.workspace && currentView === "watch") {
+      el.workspace.classList.toggle("watch-log-open", watchLogOpen);
+    }
+    if (el.watchLogToggleBtn) {
+      el.watchLogToggleBtn.classList.toggle("btn-active-pill", watchLogOpen);
+      el.watchLogToggleBtn.setAttribute("aria-pressed", String(watchLogOpen));
+    }
+  }
+
   function switchWorkspaceView(view) {
-    const v = view || "home";
+    const v = view === "watch" || view === "clips" ? view : "home";
+    currentView = v;
     el.ribbonTabs.forEach((t) => t.classList.toggle("active", (t.dataset.view || "home") === v));
-    el.workspace.className = `desktop-workspace view-${v}`;
+    if (el.appRoot) {
+      el.appRoot.className = `matlab-app app-view-${v}`;
+    }
+    el.workspace.className = `desktop-workspace view-${v}${v === "watch" && watchLogOpen ? " watch-log-open" : ""}`;
+    if (el.watchLogToggleBtn) {
+      el.watchLogToggleBtn.classList.toggle("btn-active-pill", v === "watch" && watchLogOpen);
+      el.watchLogToggleBtn.setAttribute("aria-pressed", String(v === "watch" && watchLogOpen));
+    }
     if (v === "clips") {
       loadEncounters(selectedClipId);
     } else if (el.clipVideo && !el.clipVideo.paused) {
@@ -1487,7 +1577,9 @@
     el.visionZchase.checked = Boolean(v.z_chase_enabled);
     el.visionHud.checked = Boolean(v.overlay_enabled);
     if (el.hudToggle) el.hudToggle.checked = Boolean(v.overlay_enabled);
-    if (el.enhanceToggle) el.enhanceToggle.checked = Boolean(v.contrast_enhance);
+    if (el.enhanceToggle && v.contrast_enhance !== undefined) {
+      el.enhanceToggle.checked = Boolean(v.contrast_enhance);
+    }
 
     el.visionStateBadge.textContent = v.recording ? `${v.auto_state} · REC` : (v.auto_state || "IDLE");
     el.visionStateBadge.className = v.recording
@@ -1576,6 +1668,26 @@
         if (sharpnessHistory.length > 60) sharpnessHistory.shift();
         drawSharpnessSparkline();
       }
+    }
+
+    // Sync WATCH cinema-mode compact telemetry header & safety pill
+    const watchSharp = fObj.hold_enabled || fObj.sharpness > 0
+      ? Number(fObj.sharpness || 0)
+      : Number(v.frame_metrics?.frame_sharpness || 0);
+    if (el.watchSharpVal) {
+      el.watchSharpVal.textContent = watchSharp > 0 ? String(Math.round(watchSharp)) : "—";
+    }
+    if (el.watchMicrobesVal) {
+      el.watchMicrobesVal.textContent = v.locked_track
+        ? `${v.track_count || 0} (#${v.locked_track.track_id})`
+        : String(v.track_count || 0);
+    }
+    if (el.watchAiBadge) {
+      el.watchAiBadge.textContent = controlTitle;
+      el.watchAiBadge.className = autoDriving ? "axis-badge badge-warn" : "axis-badge";
+    }
+    if (el.watchTakeoverBtn) {
+      el.watchTakeoverBtn.classList.toggle("hidden", !autoDriving);
     }
 
     // Sync User ROI bar
@@ -1697,10 +1809,9 @@
   }
 
   function syncViewportAspect(width, height) {
-    if (width > 0 && height > 0) {
-      el.viewportAxes.style.aspectRatio = `${width} / ${height}`;
-    } else {
-      el.viewportAxes.style.aspectRatio = "16 / 9";
+    latestCameraAspect = width > 0 && height > 0 ? `${width} / ${height}` : "16 / 9";
+    if (customFeedHeightPx === null) {
+      el.viewportAxes.style.aspectRatio = latestCameraAspect;
     }
   }
 
@@ -2043,6 +2154,116 @@
     tab.addEventListener("click", () => {
       switchWorkspaceView(tab.dataset.view || "home");
     });
+  });
+
+  // WATCH mode compact controls (Take Control, E-Stop, collapsible Command Log drawer)
+  if (el.watchLogToggleBtn) {
+    el.watchLogToggleBtn.addEventListener("click", () => {
+      setWatchLogOpen(!watchLogOpen);
+    });
+  }
+  if (el.watchLogCloseBtn) {
+    el.watchLogCloseBtn.addEventListener("click", () => {
+      setWatchLogOpen(false);
+    });
+  }
+  if (el.watchTakeoverBtn) {
+    el.watchTakeoverBtn.addEventListener("click", () => takeManualControl());
+  }
+  if (el.watchEstopBtn) {
+    el.watchEstopBtn.addEventListener("click", async () => {
+      stopAllHoldJogs();
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/stop", { release_torque: true }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
+
+  // CONTROL mode resizable Optical Feed: draggable vertical splitter + Expand Feed preset
+  if (el.feedSplitter) {
+    let draggingCol = false;
+    el.feedSplitter.addEventListener("pointerdown", (evt) => {
+      if (evt.button !== 0 || currentView !== "home") return;
+      evt.preventDefault();
+      draggingCol = true;
+      el.feedSplitter.classList.add("is-dragging");
+      document.body.classList.add("is-resizing-col");
+      try { el.feedSplitter.setPointerCapture(evt.pointerId); } catch (_) {}
+    });
+    el.feedSplitter.addEventListener("pointermove", (evt) => {
+      if (!draggingCol) return;
+      const wsRect = el.workspace.getBoundingClientRect();
+      const targetSidebar = wsRect.right - evt.clientX - 6;
+      applySidebarWidth(targetSidebar, false);
+    });
+    const endColDrag = () => {
+      if (!draggingCol) return;
+      draggingCol = false;
+      el.feedSplitter.classList.remove("is-dragging");
+      document.body.classList.remove("is-resizing-col");
+      localStorage.setItem(STORAGE_KEY_SIDEBAR_W, String(sidebarWidthPx));
+    };
+    el.feedSplitter.addEventListener("pointerup", endColDrag);
+    el.feedSplitter.addEventListener("pointercancel", endColDrag);
+    el.feedSplitter.addEventListener("dblclick", () => {
+      applySidebarWidth(SIDEBAR_DEFAULT_PX, true);
+    });
+  }
+
+  if (el.feedExpandBtn) {
+    el.feedExpandBtn.addEventListener("click", () => {
+      if (sidebarWidthPx <= SIDEBAR_MIN_PX + 12) {
+        const restore = prevSidebarWidthPx > SIDEBAR_MIN_PX + 20 ? prevSidebarWidthPx : SIDEBAR_DEFAULT_PX;
+        applySidebarWidth(restore, true);
+      } else {
+        prevSidebarWidthPx = sidebarWidthPx;
+        applySidebarWidth(SIDEBAR_MIN_PX, true);
+      }
+    });
+  }
+
+  // CONTROL mode resizable Optical Feed height handle (drag height, dblclick resets auto aspect)
+  if (el.feedHeightSplitter && el.viewportAxes) {
+    let draggingRow = false;
+    let dragStartY = 0;
+    let dragStartH = 0;
+    el.feedHeightSplitter.addEventListener("pointerdown", (evt) => {
+      if (evt.button !== 0 || currentView !== "home") return;
+      evt.preventDefault();
+      draggingRow = true;
+      dragStartY = evt.clientY;
+      dragStartH = el.viewportAxes.getBoundingClientRect().height;
+      el.feedHeightSplitter.classList.add("is-dragging");
+      document.body.classList.add("is-resizing-row");
+      try { el.feedHeightSplitter.setPointerCapture(evt.pointerId); } catch (_) {}
+    });
+    el.feedHeightSplitter.addEventListener("pointermove", (evt) => {
+      if (!draggingRow) return;
+      applyFeedHeight(dragStartH + (evt.clientY - dragStartY), false);
+    });
+    const endRowDrag = () => {
+      if (!draggingRow) return;
+      draggingRow = false;
+      el.feedHeightSplitter.classList.remove("is-dragging");
+      document.body.classList.remove("is-resizing-row");
+      if (customFeedHeightPx !== null) {
+        localStorage.setItem(STORAGE_KEY_FEED_H, String(customFeedHeightPx));
+      }
+    };
+    el.feedHeightSplitter.addEventListener("pointerup", endRowDrag);
+    el.feedHeightSplitter.addEventListener("pointercancel", endRowDrag);
+    el.feedHeightSplitter.addEventListener("dblclick", () => {
+      applyFeedHeight(null, true);
+    });
+  }
+
+  window.addEventListener("resize", () => {
+    if (currentView === "home") {
+      applySidebarWidth(sidebarWidthPx, false);
+    }
   });
 
   // Stage internal dock tabs (Control | Tracker | Homing | ID Setup)
@@ -2842,14 +3063,31 @@
       dragStart = null;
       if (bw < 12 || bh < 12) return;
 
-      // Map CSS viewport box -> exact live OpenCV frame pixel coordinates
-      const natW = el.cameraMjpeg.naturalWidth || 1280;
-      const natH = el.cameraMjpeg.naturalHeight || 720;
+      // Map CSS viewport box -> exact live frame pixel coordinates (accounting for object-fit: contain letterboxing)
+      const natW = activeMode === "browser"
+        ? (el.cameraVideo.videoWidth || 1280)
+        : (el.cameraMjpeg.naturalWidth || 1280);
+      const natH = activeMode === "browser"
+        ? (el.cameraVideo.videoHeight || 720)
+        : (el.cameraMjpeg.naturalHeight || 720);
+      const scale = Math.min(rect.width / natW, rect.height / natH);
+      const dispW = natW * scale;
+      const dispH = natH * scale;
+      const offX = (rect.width - dispW) / 2;
+      const offY = (rect.height - dispH) / 2;
+      const rx0 = Math.max(0, Math.min(dispW, x0 - offX));
+      const ry0 = Math.max(0, Math.min(dispH, y0 - offY));
+      const rx1 = Math.max(0, Math.min(dispW, x0 + bw - offX));
+      const ry1 = Math.max(0, Math.min(dispH, y0 + bh - offY));
+      const rbw = rx1 - rx0;
+      const rbh = ry1 - ry0;
+      if (rbw < 8 || rbh < 8) return;
+
       const payload = {
-        x: Math.round((x0 / rect.width) * natW),
-        y: Math.round((y0 / rect.height) * natH),
-        w: Math.round((bw / rect.width) * natW),
-        h: Math.round((bh / rect.height) * natH),
+        x: Math.round((rx0 / dispW) * natW),
+        y: Math.round((ry0 / dispH) * natH),
+        w: Math.round((rbw / dispW) * natW),
+        h: Math.round((rbh / dispH) * natH),
         label: (el.roiLabelInput?.value || "").trim(),
         auto_focus: false,
       };
@@ -2962,7 +3200,7 @@
     }
 
     const mapping = KEY_TO_JOG[evt.key];
-    if (!mapping || isTypingTarget(evt.target) || !latestStage?.connected) return;
+    if (!mapping || currentView === "clips" || isTypingTarget(evt.target) || !latestStage?.connected) return;
     evt.preventDefault();
     if (evt.repeat) return;
     const [axisName, dir] = mapping;
@@ -2983,6 +3221,18 @@
   window.addEventListener("blur", () => {
     stopAllHoldJogs();
   });
+
+  // Restore saved resizable Optical Feed layout preferences
+  const savedSidebarW = parseInt(localStorage.getItem(STORAGE_KEY_SIDEBAR_W) || "", 10);
+  if (!Number.isNaN(savedSidebarW) && savedSidebarW >= SIDEBAR_MIN_PX) {
+    applySidebarWidth(savedSidebarW, false);
+  } else {
+    applySidebarWidth(SIDEBAR_DEFAULT_PX, false);
+  }
+  const savedFeedH = parseInt(localStorage.getItem(STORAGE_KEY_FEED_H) || "", 10);
+  if (!Number.isNaN(savedFeedH) && savedFeedH >= FEED_H_MIN_PX) {
+    applyFeedHeight(savedFeedH, false);
+  }
 
   // Initialize
   syncDurationControls();
