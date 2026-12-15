@@ -451,8 +451,22 @@ class MicrobeTracker:
 
         sh, sw = small_blur.shape[:2]
         if xy_moving or xy_settling:
-            # Refresh rolling background cleanly to new XY position so static specks never flash after stopping!
-            self._bg_small = small_blur.astype(np.float32)
+            # Refresh rolling background cleanly to new XY position, EXCEPT fill active track boxes
+            # with their surrounding water median so a tracked microbe is NEVER baked into _bg_small
+            # during a live chase recenter glide!
+            new_bg = small_blur.astype(np.float32)
+            for tr in self._tracks.values():
+                if tr.hits >= 3:
+                    tx, ty, tw, th = tr.bbox
+                    x0 = max(0, int(tx * scale) - 5)
+                    y0 = max(0, int(ty * scale) - 5)
+                    x1 = min(sw, int((tx + tw) * scale) + 5)
+                    y1 = min(sh, int((ty + th) * scale) + 5)
+                    if x1 > x0 and y1 > y0:
+                        ring = small_blur[max(0, y0 - 4):min(sh, y1 + 4), max(0, x0 - 4):min(sw, x1 + 4)]
+                        if ring.size > 0:
+                            new_bg[y0:y1, x0:x1] = float(np.median(ring))
+            self._bg_small = new_bg
             if shift_mag_s > 0.6:
                 M = np.array([[1.0, 0.0, dx_s], [0.0, 1.0, dy_s]], dtype=np.float32)
                 warped_prev = cv2.warpAffine(
@@ -469,9 +483,11 @@ class MicrobeTracker:
                 diff = cv2.absdiff(small_blur, self._prev_small)
             self._prev_small = small_blur.copy()
             # During active XY servo jog (when hardware reports XY moving), suppress spawning false debris tracks
+            # while preserving active track locks cleanly across the glide!
             if xy_moving:
                 for tr in self._tracks.values():
                     tr.predict(dt, shift_full)
+                    tr.misses = min(tr.misses, 2)
                 active_list = [t for t in self._tracks.values() if t.hits >= 2]
                 active_list.sort(key=lambda t: t.interest_score, reverse=True)
                 return active_list, {

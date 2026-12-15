@@ -453,9 +453,10 @@ class AutonomyController:
         self._kp_xy: float = 0.28
         self._kd_xy: float = 0.06
         self._ff_vel_s: float = 0.05
-        self._deadband_px: float = 34.0
+        self._deadband_px: float = 95.0
         self._max_step_deg: float = 2.2
-        self._servo_interval_s: float = 0.08
+        self._y_gear_scale: float = 2.3  # Y has ~2.27x higher mechanical reduction than X
+        self._servo_interval_s: float = 0.35
         self._smooth_cmd: dict[str, float] = {"X": 0.0, "Y": 0.0, "Z": 0.0}
         self._prev_err_xy: tuple[float, float] = (0.0, 0.0)
 
@@ -2473,7 +2474,8 @@ class AutonomyController:
                         uy = ramp * (ey * self._kp_xy + dey * self._kd_xy)
                         cmd_xy = mat @ np.array([ux, uy], dtype=np.float64)
                         raw_dx = float(np.clip(cmd_xy[0], -self._max_step_deg, self._max_step_deg))
-                        raw_dy = float(np.clip(cmd_xy[1], -self._max_step_deg, self._max_step_deg))
+                        max_y_step = self._max_step_deg * self._y_gear_scale
+                        raw_dy = float(np.clip(cmd_xy[1], -max_y_step, max_y_step))
                     else:
                         raw_dx = raw_dy = 0.0
 
