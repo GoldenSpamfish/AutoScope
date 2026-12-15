@@ -406,6 +406,59 @@ class TestDynamixelStageController(unittest.TestCase):
             finally:
                 ctrl.shutdown()
 
+    def test_per_objective_z_limits_and_scaled_jog_feeds(self) -> None:
+        """Verify Z soft limits & focus bands save/restore per objective while X stays shared, and feeds scale."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory.json"
+            s1 = FakeXL430(1, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s2 = FakeXL430(2, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s3 = FakeXL430(3, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            ctrl = self._make_controller({1: s1, 2: s2, 3: s3}, mem_path)
+            try:
+                ctrl.connect(port="COM9")
+                ctrl.set_zero("X")
+                ctrl.set_zero("Z")
+                # Set shared X min and 10x Z min/max
+                ctrl.move_abs("X", -50.0)
+                ctrl.set_limit("X", "min")
+                ctrl.move_abs("Z", -600.0)
+                ctrl.set_limit("Z", "min")
+                ctrl.move_abs("Z", 400.0)
+                ctrl.set_limit("Z", "max")
+                deg10_xy, vel10_xy, _ = ctrl._hold_jog_params("X", "normal")
+                deg10_z, vel10_z, _ = ctrl._hold_jog_params("Z", "normal")
+
+                # Switch to 4x: Z limits should start fresh (None) while X min stays -50 deg!
+                st_4x = ctrl.switch_objective("4x")
+                ax_map = {a["name"]: a for a in st_4x["axes"]}
+                self.assertAlmostEqual(ax_map["X"]["min_deg"], -50.0, delta=0.5)
+                self.assertIsNone(ax_map["Z"]["min_deg"])
+                self.assertIsNone(ax_map["Z"]["max_deg"])
+
+                # Set 4x Z limits around +3500..+7400
+                ctrl.move_abs("Z", 3500.0)
+                ctrl.set_limit("Z", "min")
+                ctrl.move_abs("Z", 7400.0)
+                ctrl.set_limit("Z", "max")
+                deg4_xy, vel4_xy, _ = ctrl._hold_jog_params("X", "normal")
+                deg4_z, vel4_z, _ = ctrl._hold_jog_params("Z", "normal")
+                self.assertGreater(deg4_xy, deg10_xy * 1.5)
+                self.assertGreater(deg4_z, deg10_z * 1.5)
+
+                # Switch back to 10x: 10x Z limits (-600..+400) auto-restore while X stays -50!
+                st_10x = ctrl.switch_objective("10x")
+                ax_map10 = {a["name"]: a for a in st_10x["axes"]}
+                self.assertAlmostEqual(ax_map10["X"]["min_deg"], -50.0, delta=0.5)
+                self.assertAlmostEqual(ax_map10["Z"]["min_deg"], -600.0, delta=1.0)
+                self.assertAlmostEqual(ax_map10["Z"]["max_deg"], 400.0, delta=1.0)
+
+                # Switch to 40x: jog feeds must be much finer than 10x
+                ctrl.switch_objective("40x")
+                deg40_z, _, _ = ctrl._hold_jog_params("Z", "normal")
+                self.assertLess(deg40_z, deg10_z * 0.5)
+            finally:
+                ctrl.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,95 @@ from app.vision.tracker import MicrobeTracker, TrackedMicrobe, draw_tracking_ove
 
 VisionMode = Literal["off", "observe", "track_dry_run", "track_live", "autonomous"]
 
+# Per-objective physical focus, sweep, tracker, and visual-servoing profiles:
+# DOF scales as 1/NA^2 (~6x deeper on 4x than 10x; ~4-6x shallower on 40x), while pixel area scales as 1/(um_per_px)^2.
+OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
+    "4x": {
+        "min_area_px": 14.0,
+        "tiny_step_deg": 12.0,
+        "med_step_deg": 42.0,
+        "polish_step_deg": 10.0,
+        "probe_fine_deg": 9.0,
+        "probe_soft_deg": 20.0,
+        "max_ramp_deg": 320.0,
+        "hold_excursion_deg": 140.0,
+        "ramp_vel": 58,
+        "micro_span_deg": 300.0,
+        "local_span_deg": 900.0,
+        "micro_vel": 72,
+        "band_vel": 95,
+        "full_vel": 150,
+        "min_peak_sep_deg": 75.0,
+        "band_margin_deg": 120.0,
+        "kp_xy": 0.36,
+        "max_step_deg": 1.6,
+    },
+    "10x": {
+        "min_area_px": 36.0,
+        "tiny_step_deg": 3.5,
+        "med_step_deg": 14.0,
+        "polish_step_deg": 3.5,
+        "probe_fine_deg": 3.5,
+        "probe_soft_deg": 6.0,
+        "max_ramp_deg": 110.0,
+        "hold_excursion_deg": 55.0,
+        "ramp_vel": 24,
+        "micro_span_deg": 90.0,
+        "local_span_deg": 300.0,
+        "micro_vel": 36,
+        "band_vel": 48,
+        "full_vel": 75,
+        "min_peak_sep_deg": 32.0,
+        "band_margin_deg": 42.0,
+        "kp_xy": 0.22,
+        "max_step_deg": 0.8,
+    },
+    "40x": {
+        "min_area_px": 110.0,
+        "tiny_step_deg": 1.2,
+        "med_step_deg": 4.5,
+        "polish_step_deg": 1.4,
+        "probe_fine_deg": 1.1,
+        "probe_soft_deg": 2.0,
+        "max_ramp_deg": 35.0,
+        "hold_excursion_deg": 20.0,
+        "ramp_vel": 15,
+        "micro_span_deg": 30.0,
+        "local_span_deg": 90.0,
+        "micro_vel": 18,
+        "band_vel": 24,
+        "full_vel": 40,
+        "min_peak_sep_deg": 12.0,
+        "band_margin_deg": 16.0,
+        "kp_xy": 0.14,
+        "max_step_deg": 0.35,
+    },
+    "100x": {
+        "min_area_px": 180.0,
+        "tiny_step_deg": 0.7,
+        "med_step_deg": 2.5,
+        "polish_step_deg": 0.8,
+        "probe_fine_deg": 0.6,
+        "probe_soft_deg": 1.2,
+        "max_ramp_deg": 18.0,
+        "hold_excursion_deg": 12.0,
+        "ramp_vel": 12,
+        "micro_span_deg": 18.0,
+        "local_span_deg": 55.0,
+        "micro_vel": 14,
+        "band_vel": 18,
+        "full_vel": 28,
+        "min_peak_sep_deg": 8.0,
+        "band_margin_deg": 10.0,
+        "kp_xy": 0.10,
+        "max_step_deg": 0.20,
+    },
+}
+
+
+def get_objective_vision_profile(obj_name: str) -> dict[str, float | int]:
+    return OBJECTIVE_VISION_PROFILES.get(obj_name, OBJECTIVE_VISION_PROFILES["10x"])
+
 
 def compute_focus_metrics(bgr: np.ndarray) -> tuple[float, float, float]:
     """Specimen-aware focus metric that nails sparse microbes/droplets and rejects uniform frosted back-panes.
@@ -812,11 +901,12 @@ class AutonomyController:
             b_lo = max(lo, float(learned_band[0])) if has_band else lo
             b_hi = min(hi, float(learned_band[1])) if has_band else hi
 
+            prof = get_objective_vision_profile(obj_name)
             is_high_mag = obj_name in ("40x", "100x")
-            tiny_step = 1.2 if is_high_mag else 3.5
-            med_step = 4.5 if is_high_mag else 14.0
-            ramp_vel = 15 if is_high_mag else 24
-            max_ramp = 35.0 if is_high_mag else 110.0
+            tiny_step = float(prof["tiny_step_deg"])
+            med_step = float(prof["med_step_deg"])
+            ramp_vel = int(prof["ramp_vel"])
+            max_ramp = float(prof["max_ramp_deg"])
 
             # Measure clean settled baseline right at cur_z without jumping away!
             _sq0, _ts0, bgr0 = self.camera.get_latest_bgr()
@@ -1061,7 +1151,8 @@ class AutonomyController:
         bbox: Optional[tuple[int, int, int, int]] = None,
     ) -> tuple[float, float]:
         """Unidirectional (+Z) anti-backlash 3-point micro-polish + parabolic vertex fit."""
-        step = 1.4 if obj_name in ("40x", "100x") else 3.5
+        prof = get_objective_vision_profile(obj_name)
+        step = float(prof["polish_step_deg"])
         pre_drop = (self._z_backlash_deg + 3.0) if self._z_backlash_deg > 0.0 else 0.0
         pts = [max(lo, min(hi, center_z + k * step)) for k in (-1, 0, 1)]
         measured: list[tuple[float, float, float]] = []  # (z, sharpness, signed_cue)
@@ -1278,8 +1369,9 @@ class AutonomyController:
         t0 = time.monotonic()
         try:
             lo, hi, obj_name = self._resolve_z_sweep_bounds()
+            prof = get_objective_vision_profile(obj_name)
             cur_z, _mov, _trip = self.stage.read_axis_live("Z")
-            min_sep = 12.0 if obj_name in ("40x", "100x") else 32.0
+            min_sep = float(prof["min_peak_sep_deg"])
             subject_bbox = None if full_range else self._active_subject_bbox()
 
             # Fast path: ONLY short-circuit on a live track if it is ALREADY genuinely sharp (>= 220,
@@ -1326,29 +1418,23 @@ class AutonomyController:
             # - If no band yet (first focus on slide): micro -> local -> full
             # - Shift+Click (full_range=True): explicit full Z sweep & resets learned band for a new slide
             if full_range:
-                stages = [("full", "full", max(sweep_vel, 75))]
+                stages = [("full", "full", max(int(sweep_vel), int(prof["full_vel"])))]
             elif span_deg is not None and span_deg > 10.0:
-                stages = [("custom", float(span_deg), sweep_vel)]
+                stages = [("custom", float(span_deg), int(prof["micro_vel"]))]
             elif band_bounds is not None:
-                micro_span = 30.0 if obj_name in ("40x", "100x") else 90.0
-                micro_vel = 18 if obj_name in ("40x", "100x") else 36
-                band_vel = 24 if obj_name in ("40x", "100x") else 48
-                # If currently inside/near the valid band, try fast micro first; else go straight into the band!
-                if (band_bounds[0] - 40.0) <= cur_z <= (band_bounds[1] + 40.0):
+                micro_span = float(prof["micro_span_deg"])
+                micro_vel = int(prof["micro_vel"])
+                band_vel = int(prof["band_vel"])
+                near_margin = float(prof["band_margin_deg"])
+                if (band_bounds[0] - near_margin) <= cur_z <= (band_bounds[1] + near_margin):
                     stages = [("micro", micro_span, micro_vel), ("band", "band", band_vel)]
                 else:
                     stages = [("band", "band", band_vel)]
-            elif obj_name in ("40x", "100x"):
-                stages = [
-                    ("micro", 30.0, 18),
-                    ("local", 90.0, 24),
-                    ("full", "full", 40),
-                ]
             else:
                 stages = [
-                    ("micro", 100.0, 36),   # ±50 deg (~28 um) at ~24 deg/s = ~0.8 deg/frame (~4s total!)
-                    ("local", 300.0, 52),   # ±150 deg (~83 um) at ~35 deg/s — only if micro found nothing
-                    ("full", "full", 75),   # Full Z limits — only if no valid band learned yet
+                    ("micro", float(prof["micro_span_deg"]), int(prof["micro_vel"])),
+                    ("local", float(prof["local_span_deg"]), int(prof["band_vel"])),
+                    ("full", "full", int(prof["full_vel"])),
                 ]
 
             samples: list[tuple[float, float]] = []
@@ -1613,13 +1699,14 @@ class AutonomyController:
 
             cal = self.stage.get_calibration()
             obj_name = cal["active_objective"]
+            prof = get_objective_vision_profile(obj_name)
             is_high_mag = obj_name in ("40x", "100x")
             is_soft = subj_bbox is not None and sharp_ema < 165.0
-            probe_step = (1.8 if is_high_mag else 6.0) if (is_soft and converged_backoff_s == 0.0) else (1.1 if is_high_mag else 3.5)
-            max_excursion = (20.0 if is_high_mag else 55.0) if is_soft else (12.0 if is_high_mag else 32.0)
-            climb_vel = 15 if is_high_mag else 24
+            probe_step = float(prof["probe_soft_deg"]) if (is_soft and converged_backoff_s == 0.0) else float(prof["probe_fine_deg"])
+            max_excursion = float(prof["hold_excursion_deg"]) if is_soft else float(prof["hold_excursion_deg"]) * 0.6
+            climb_vel = int(prof["ramp_vel"])
             band = cal["objectives"][obj_name].get("focus_band_deg")
-            band_margin = 16.0 if is_high_mag else 42.0
+            band_margin = float(prof["band_margin_deg"])
             lo_lim, hi_lim, _ = self._resolve_z_sweep_bounds()
             eff_lo = max(lo_lim, float(band[0]) - band_margin) if (isinstance(band, list) and len(band) == 2) else lo_lim
             eff_hi = min(hi_lim, float(band[1]) + band_margin) if (isinstance(band, list) and len(band) == 2) else hi_lim
@@ -1953,6 +2040,10 @@ class AutonomyController:
             tracks, metrics = self.tracker.process(bgr, ts, xy_moving=xy_moving, z_moving=z_moving)
             cal = self.stage.get_calibration()
             obj_name = cal["active_objective"]
+            obj_prof = get_objective_vision_profile(obj_name)
+            self.tracker.min_area_px_full = float(obj_prof["min_area_px"])
+            self._kp_xy = float(obj_prof["kp_xy"])
+            self._max_step_deg = float(obj_prof["max_step_deg"])
             obj_cfg = cal["objectives"][obj_name]
             um_per_px = float(obj_cfg.get("um_per_px", 0.65))
             mat = np.array(obj_cfg.get("deg_per_px_matrix", [[0.012, 0.0], [0.0, 0.012]]), dtype=np.float64)

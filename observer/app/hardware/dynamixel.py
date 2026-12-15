@@ -67,6 +67,8 @@ def _default_objective_entry(
         "parcentric_xy_deg": [0.0, 0.0],
         "z_floor_deg": None,
         "z_ceiling_deg": None,
+        "z_min_deg": None,
+        "z_max_deg": None,
         "focus_history_z_deg": [],
         "focus_band_deg": None,
         "xy_bounds_deg": {"x_min": None, "x_max": None, "y_min": None, "y_max": None},
@@ -153,10 +155,18 @@ HOLD_JOG_PRESETS = {
         "fast": (19.2, 14, 18),    # ~19.2 deg/s (~4s across full X travel)
     },
     "Z": {
-        "fine": (20.0, 20, 20),    # ~11 um/s (crisp 10x/40x fine focus)
+        "fine": (20.0, 20, 20),    # ~11 um/s (crisp 10x fine focus)
         "normal": (110.0, 70, 35), # ~61 um/s
         "fast": (320.0, 180, 60),  # ~180 um/s
     },
+}
+
+# Per-objective jog feed multipliers (4x has 2.5x wider FOV & ~6x deeper DOF; 40x/100x need sub-micron finesse)
+OBJECTIVE_JOG_SCALE = {
+    "4x": {"XY": 1.85, "Z": 2.0},
+    "10x": {"XY": 1.0, "Z": 1.0},
+    "40x": {"XY": 0.48, "Z": 0.35},
+    "100x": {"XY": 0.35, "Z": 0.20},
 }
 
 # XL430 kinematic unit conversions for zero-overshoot braking stop
@@ -1240,8 +1250,15 @@ class DynamixelStageController:
 
     def _hold_jog_params(self, axis_name: str, speed: str) -> tuple[float, int, int]:
         group = "Z" if axis_name == "Z" else "XY"
-        table = HOLD_JOG_PRESETS[group]
-        return table.get(speed, table["normal"])
+        deg_s, pvel, pacc = HOLD_JOG_PRESETS[group].get(speed, HOLD_JOG_PRESETS[group]["normal"])
+        obj_name = self._calibration.get("active_objective", "10x")
+        scale = float(OBJECTIVE_JOG_SCALE.get(obj_name, OBJECTIVE_JOG_SCALE["10x"]).get(group, 1.0))
+        scaled_deg_s = deg_s * scale
+        min_vel = 2 if group == "XY" else 4  # Keep XY >= 2 so rack-and-pinion breakaway stiction is always overcome
+        max_vel = 40 if group == "XY" else 240
+        scaled_pvel = max(min_vel, min(max_vel, int(round(pvel * scale))))
+        scaled_pacc = max(5, min(90, int(round(pacc * max(0.6, min(1.5, scale))))))
+        return scaled_deg_s, scaled_pvel, scaled_pacc
 
     def _halt_axis_locked(self, ax: AxisState) -> None:
         """Brake crisply in the direction of motion so the servo never overshoots and pulls back."""
@@ -1706,7 +1723,11 @@ class DynamixelStageController:
                 ax.min_pos_ticks = cur
                 ax.homed = True
                 ax.recovery_status = "homed"
-                self._log("ok", f"{ax.name} soft MIN set to {ax.logical_ticks_to_deg(cur):+.2f}°")
+                z_val = round(ax.logical_ticks_to_deg(cur), 2)
+                if ax.name == "Z":
+                    obj = self._calibration["objectives"][self._calibration["active_objective"]]
+                    obj["z_min_deg"] = z_val
+                self._log("ok", f"{ax.name} soft MIN set to {z_val:+.2f}° ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
             elif bound == "max":
                 if ax.min_pos_ticks is not None and cur < ax.min_pos_ticks:
                     raise StageLimitError(
@@ -1715,10 +1736,18 @@ class DynamixelStageController:
                 ax.max_pos_ticks = cur
                 ax.homed = True
                 ax.recovery_status = "homed"
-                self._log("ok", f"{ax.name} soft MAX set to {ax.logical_ticks_to_deg(cur):+.2f}°")
+                z_val = round(ax.logical_ticks_to_deg(cur), 2)
+                if ax.name == "Z":
+                    obj = self._calibration["objectives"][self._calibration["active_objective"]]
+                    obj["z_max_deg"] = z_val
+                self._log("ok", f"{ax.name} soft MAX set to {z_val:+.2f}° ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
             elif bound == "clear":
                 ax.min_pos_ticks = None
                 ax.max_pos_ticks = None
+                if ax.name == "Z":
+                    obj = self._calibration["objectives"][self._calibration["active_objective"]]
+                    obj["z_min_deg"] = None
+                    obj["z_max_deg"] = None
                 self._log("info", f"{ax.name} soft limits cleared")
             else:
                 raise StageConfigError(f"Unknown bound {bound!r}.")
@@ -2150,7 +2179,7 @@ class DynamixelStageController:
             hist = hist[-24:]
             obj["focus_history_z_deg"] = hist
 
-            pad = 18.0 if obj_name in ("40x", "100x") else 60.0
+            pad = 18.0 if obj_name in ("40x", "100x") else (180.0 if obj_name == "4x" else 60.0)
             lo = min(hist) - pad
             hi = max(hist) + pad
             ax_z = self._axes["Z"]
@@ -2233,6 +2262,20 @@ class DynamixelStageController:
             prev_obj_name = self._calibration["active_objective"]
             prev_obj = self._calibration["objectives"][prev_obj_name]
             new_obj = self._calibration["objectives"][target_objective]
+
+            # Persist outgoing objective's Z soft limits and restore incoming objective's Z soft limits!
+            # (X and Y soft limits stay shared across all objectives.)
+            ax_z = self._axes["Z"]
+            if prev_obj_name != target_objective:
+                if ax_z.min_pos_ticks is not None:
+                    prev_obj["z_min_deg"] = round(ax_z.logical_ticks_to_deg(ax_z.min_pos_ticks), 2)
+                if ax_z.max_pos_ticks is not None:
+                    prev_obj["z_max_deg"] = round(ax_z.logical_ticks_to_deg(ax_z.max_pos_ticks), 2)
+                new_zmin = new_obj.get("z_min_deg")
+                new_zmax = new_obj.get("z_max_deg")
+                ax_z.min_pos_ticks = ax_z.deg_to_logical_ticks(float(new_zmin)) if new_zmin is not None else None
+                ax_z.max_pos_ticks = ax_z.deg_to_logical_ticks(float(new_zmax)) if new_zmax is not None else None
+
             self._calibration["active_objective"] = target_objective
             self._dirty_memory = True
             self._save_memory_locked(force=True)
