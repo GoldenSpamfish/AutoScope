@@ -2355,6 +2355,11 @@ class DynamixelStageController:
                 if eff_max is not None:
                     target_logical = min(eff_max, target_logical)
 
+                # Skip 0-tick no-op commands (sub-tick deltas or clamped at soft limit) so we NEVER
+                # raise phantom `moving=True` / `XY-JOG` suppression on a stationary stage!
+                if abs(target_logical - ax.logical_ticks) < 1:
+                    continue
+
                 raw_goal = ax.logical_to_raw_goal(target_logical)
                 raw_goal = max(EXTENDED_POS_MIN, min(EXTENDED_POS_MAX, raw_goal))
 

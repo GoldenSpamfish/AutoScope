@@ -60,7 +60,7 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "min_diam_um": 18.0,
     },
     "10x": {
-        "min_area_px": 36.0,
+        "min_area_px": 65.0,
         "max_area_px": 32000.0,
         "tiny_step_deg": 3.5,
         "med_step_deg": 14.0,
@@ -81,14 +81,14 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "max_step_deg": 0.8,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
-        "sharp_track_min": 620.0,
-        "clip_start_solo": 780.0,
-        "clip_start_multi": 620.0,
-        "clip_keep_peak": 900.0,
-        "clip_keep_med": 520.0,
+        "sharp_track_min": 750.0,
+        "clip_start_solo": 950.0,
+        "clip_start_multi": 720.0,
+        "clip_keep_peak": 1050.0,
+        "clip_keep_med": 620.0,
         "close_encounter_um": 125.0,
         "group_frame_um": 220.0,
-        "min_diam_um": 13.0,
+        "min_diam_um": 24.0,
     },
     "40x": {
         "min_area_px": 110.0,
@@ -671,7 +671,7 @@ class AutonomyController:
             if tx_lbl:
                 try:
                     existing = self.catalog.get_encounter(res["id"])
-                    if existing and not existing.get("taxon_label"):
+                    if existing and existing.get("taxon_label") in (None, "", "Unclassified"):
                         self.catalog.annotate_encounter(res["id"], taxon_label=tx_lbl, taxon_confidence=tx_conf)
                     self.diversity.record_saved_clip(tx_lbl)
                 except Exception:
@@ -2203,6 +2203,7 @@ class AutonomyController:
         loop_times: deque[float] = deque(maxlen=20)
         last_frame_mono = time.monotonic()
         border_clip_streak = 0
+        rec_soft_streak = 0
         recent_recorded_tracks: dict[int, float] = {}  # track_id -> mono_ts cooldown (prevents duplicate fragments!)
         prev_headings: dict[int, tuple[float, float]] = {}  # track_id -> (heading_rad, last_turn_mono)
 
@@ -2335,7 +2336,8 @@ class AutonomyController:
                 locked: Optional[TrackedMicrobe] = None
                 if self._locked_id is not None:
                     locked = next((t for t in tracks if t.track_id == self._locked_id), None)
-                    if locked is None or locked.misses >= 10:
+                    max_lock_misses = 18 if self.recorder.is_recording else 10
+                    if locked is None or locked.misses >= max_lock_misses:
                         # Multi-microbe relay handoff: if we're actively recording and another sharp in-frame
                         # swimmer is visible, hand off lock seamlessly to keep the multi-organism scene rolling!
                         relay_peer = None
@@ -2344,14 +2346,15 @@ class AutonomyController:
                                 (
                                     t for t in tracks
                                     if t.track_id != self._locked_id
-                                    and t.hits >= 5
+                                    and t.hits >= 15
                                     and t.misses == 0
                                     and t.focus_score >= sharp_track_min
-                                    and ((t.speed_px_s * um_per_px) >= 6.0 or (t.net_disp_px * um_per_px) >= 14.0)
+                                    and (t.speed_px_s * um_per_px) >= 12.0
+                                    and (t.net_disp_px * um_per_px) >= 32.0
                                     and not (
-                                        t.bbox[0] <= 10 or t.bbox[1] <= 10
-                                        or (t.bbox[0] + t.bbox[2]) >= (w - 10)
-                                        or (t.bbox[1] + t.bbox[3]) >= (h - 10)
+                                        t.bbox[0] <= 60 or t.bbox[1] <= 48
+                                        or (t.bbox[0] + t.bbox[2]) >= (w - 60)
+                                        or (t.bbox[1] + t.bbox[3]) >= (h - 48)
                                     )
                                 ),
                                 None,
@@ -2506,26 +2509,26 @@ class AutonomyController:
                         locked = None
 
                 # Compute real-time multi-microbe & complex-interaction scene telemetry
-                # STRICT anti-hallucination gate (Iter 1 blind audit): require REAL net displacement
-                # (>= 24 um) + visible body area (>= 95 px^2) so static debris-edge jitter NEVER spoofs
-                # fake "6x in focus" or "34 interaction events"!
+                # STRICT per-track biological motility gate: every track counted toward multi-microbe
+                # or interaction telemetry MUST independently prove sustained locomotion (>= 12 hits,
+                # >= 28 um net displacement, >= 9 um/s speed) so static floc/cysts NEVER spoof 2x_in_focus!
                 is_suppressed = bool(metrics.get("suppressed"))
                 min_vis_area = 95.0 if obj_name == "4x" else 110.0
                 motile_live = [
                     t for t in tracks
-                    if t.hits >= 6
+                    if t.hits >= 12
                     and t.misses == 0
                     and t.area_px >= min_vis_area
-                    and (t.net_disp_px * um_per_px) >= 24.0
-                    and ((t.speed_px_s * um_per_px) >= 7.0 or (t.total_travel_px * um_per_px) >= 35.0)
+                    and (t.net_disp_px * um_per_px) >= 28.0
+                    and (t.speed_px_s * um_per_px) >= 9.0
                 ]
                 sharp_live_tracks = [
                     t for t in motile_live
                     if t.focus_score >= sharp_track_min
                     and not (
-                        t.bbox[0] <= 8 or t.bbox[1] <= 8
-                        or (t.bbox[0] + t.bbox[2]) >= (w - 8)
-                        or (t.bbox[1] + t.bbox[3]) >= (h - 8)
+                        t.bbox[0] <= 40 or t.bbox[1] <= 32
+                        or (t.bbox[0] + t.bbox[2]) >= (w - 40)
+                        or (t.bbox[1] + t.bbox[3]) >= (h - 32)
                     )
                 ]
                 close_encounter = False
@@ -2533,10 +2536,12 @@ class AutonomyController:
                 peer_sharp_min = sharp_track_min * 0.90
                 for ia in range(len(sharp_live_tracks)):
                     ta = sharp_live_tracks[ia]
+                    ta_inner = (35.0 <= ta.cx <= (w - 35.0)) and (35.0 <= ta.cy <= (h - 35.0))
                     for ib in range(ia + 1, len(sharp_live_tracks)):
                         tb = sharp_live_tracks[ib]
+                        tb_inner = (35.0 <= tb.cx <= (w - 35.0)) and (35.0 <= tb.cy <= (h - 35.0))
                         d_um = math.hypot(ta.cx - tb.cx, ta.cy - tb.cy) * um_per_px
-                        if d_um <= close_enc_um:
+                        if ta_inner and tb_inner and d_um <= close_enc_um:
                             close_encounter = True
                         if locked is not None and (ta.track_id == locked.track_id or tb.track_id == locked.track_id):
                             other = tb if ta.track_id == locked.track_id else ta
@@ -2569,7 +2574,8 @@ class AutonomyController:
                 if auto_record and locked is not None and locked.hits >= 8:
                     t_dict = locked.to_dict(um_per_px=um_per_px)
                     bx, by, bw, bh = locked.bbox
-                    is_border_clipped = (bx <= 8) or (by <= 8) or ((bx + bw) >= (w - 8)) or ((by + bh) >= (h - 8))
+                    is_border_clipped = (bx <= 40) or (by <= 32) or ((bx + bw) >= (w - 40)) or ((by + bh) >= (h - 32))
+                    is_well_framed = (bx >= 90) and (by >= 64) and ((bx + bw) <= (w - 90)) and ((by + bh) <= (h - 64))
                     t_dict["border_clipped"] = is_border_clipped
                     t_dict["suppressed"] = is_suppressed
 
@@ -2581,9 +2587,15 @@ class AutonomyController:
                         # Clean documentary take cap (~20s) OR organism pinned on border (>0.55s)
                         if border_clip_streak >= 16 or self.recorder.active_duration_s >= 20.0:
                             relay_peer = None
-                            if border_clip_streak >= 16 and self.recorder.active_duration_s < 18.0:
+                            if border_clip_streak >= 16 and self.recorder.active_duration_s < 16.0:
                                 relay_peer = next(
-                                    (t for t in sharp_live_tracks if t.track_id != locked.track_id),
+                                    (
+                                        t for t in sharp_live_tracks
+                                        if t.track_id != locked.track_id
+                                        and t.hits >= 15
+                                        and (t.speed_px_s * um_per_px) >= 12.0
+                                        and (t.net_disp_px * um_per_px) >= 32.0
+                                    ),
                                     None,
                                 )
                             if relay_peer is not None:
@@ -2642,6 +2654,7 @@ class AutonomyController:
                             and locked.misses == 0
                             and not is_suppressed
                             and not is_border_clipped
+                            and is_well_framed
                             and not_tiny_phantom
                             and is_motile
                             and is_sharp
@@ -2712,6 +2725,14 @@ class AutonomyController:
                         t_border = min(t_border, max(0.0, (locked.cy - margin_b) / (-locked.vy_px_s)))
                     edge_urgent = (spd_um_locked >= 30.0) and (t_border < 1.35)
 
+                    # During an active recording, keep the stage 100% tripod-steady while the organism swims
+                    # freely inside the central 75% safe zone (160..1120 x 110..610). Only fire a decisive
+                    # XY pursuit glide when a fast swimmer triggers `edge_urgent` OR leaves the safe zone!
+                    in_rec_safe_zone = (
+                        self.recorder.is_recording
+                        and (160.0 <= locked.cx <= (w - 160.0))
+                        and (110.0 <= locked.cy <= (h - 110.0))
+                    )
                     if edge_urgent:
                         # Lead +0.55s ahead of velocity so stage catches up and gives huge runway!
                         lead_x = locked.cx + locked.vx_px_s * 0.55 - cx0
@@ -2721,7 +2742,7 @@ class AutonomyController:
                         max_y_urg = self._max_step_deg * self._y_gear_scale * 1.9
                         raw_dx = float(np.clip(cmd_xy[0], -max_x_urg, max_x_urg))
                         raw_dy = float(np.clip(cmd_xy[1], -max_y_urg, max_y_urg))
-                    elif err_mag > self._deadband_px:
+                    elif (not in_rec_safe_zone) and err_mag > self._deadband_px:
                         ramp = min(1.0, (err_mag - self._deadband_px) / 60.0)
                         ux = ramp * (ex * self._kp_xy + dex * self._kd_xy)
                         uy = ramp * (ey * self._kp_xy + dey * self._kd_xy)
@@ -2734,14 +2755,27 @@ class AutonomyController:
 
                     raw_dz = 0.0
                     if z_chase:
-                        signed_hint = self._predict_z_direction(bgr, bbox=locked.bbox)
-                        raw_dz = self.z_chaser.step(
-                            locked.focus_score,
-                            obj_name,
-                            dt,
-                            signed_dir_hint=signed_hint,
-                            target_sharp=sharp_track_min,
-                        )
+                        # While actively recording, NEVER panic-yank Z on brief 1-3 frame motion-blur dips
+                        # of fast swimmers (>=45 um/s) or during an urgent XY lead chase! Require >=12
+                        # consecutive genuinely soft frames (~0.4s) before stepping Z mid-recording.
+                        if self.recorder.is_recording:
+                            if locked.focus_score < (sharp_track_min * 0.65):
+                                rec_soft_streak += 1
+                            else:
+                                rec_soft_streak = 0
+                            allow_z_now = (not edge_urgent) and (rec_soft_streak >= 12)
+                        else:
+                            rec_soft_streak = 0
+                            allow_z_now = not edge_urgent
+                        if allow_z_now:
+                            signed_hint = self._predict_z_direction(bgr, bbox=locked.bbox)
+                            raw_dz = self.z_chaser.step(
+                                locked.focus_score,
+                                obj_name,
+                                dt,
+                                signed_dir_hint=signed_hint,
+                                target_sharp=sharp_track_min,
+                            )
 
                     # Fast swimmers bypass slow smoothing on urgent edge-escape so they don't exit first!
                     if edge_urgent:
@@ -2769,11 +2803,18 @@ class AutonomyController:
                             dx_deg = 0.0
                         if not (st_ax["Y"]["homed"] or st_ax["Y"]["min_deg"] is not None):
                             dy_deg = 0.0
-                        if abs(dx_deg) > 0.04:
+                        # Suppress small XY stiction chatter (<0.38 deg) so servos only fire decisive glides
+                        # and NEVER trigger repeated phantom XY-JOG / xy_settling dropouts!
+                        min_xy_cmd = 0.32 if edge_urgent else 0.42
+                        if abs(dx_deg) < min_xy_cmd:
+                            dx_deg = 0.0
+                        else:
                             dx_deg = self._apply_xy_backlash("X", dx_deg)
-                        if abs(dy_deg) > 0.04:
+                        if abs(dy_deg) < min_xy_cmd:
+                            dy_deg = 0.0
+                        else:
                             dy_deg = self._apply_xy_backlash("Y", dy_deg)
-                        if abs(dx_deg) > 0.02 or abs(dy_deg) > 0.02 or abs(dz_deg) > 0.02:
+                        if abs(dx_deg) >= min_xy_cmd or abs(dy_deg) >= min_xy_cmd or abs(dz_deg) > 0.02:
                             self._last_servo_mono = now_mono
                             self.stage.stream_delta_deg(dx_deg, dy_deg, dz_deg, allow_z_channel_clamp=True)
                 else:
@@ -2851,12 +2892,60 @@ class AutonomyController:
     # Overlay Hook & Agent Observation Bridge
     # ------------------------------------------------------------------
     @staticmethod
-    def _enhance_frame_bgr(bgr: np.ndarray, clip_limit: float = 2.6) -> np.ndarray:
-        """Subtle LAB L-channel CLAHE so translucent brightfield microbes pop like phase contrast."""
+    def _enhance_frame_bgr(bgr: np.ndarray, clip_limit: float = 1.65) -> np.ndarray:
+        """Luminous flat-field brightfield with dead-pixel removal & organism-protected micro-detail.
+
+        1. Reflect-padded 1/8-scale flat-field normalizes illumination cleanly to bright cream (L=214)
+           right up to frame edges (zero left-margin shading band).
+        2. Removes isolated 1-2 px dark sensor dust/dead pixels via targeted 3x3 median substitution.
+        3. Applies bilateral denoising ONLY to smooth open-water background while preserving un-blurred
+           organism pixels + subtle unsharp detail so cilia, vacuoles, and granules stay razor sharp!
+        """
         lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
         l_ch, a_ch, b_ch = cv2.split(lab)
-        clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=(8, 8))
-        return cv2.cvtColor(cv2.merge((clahe.apply(l_ch), a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+        h, w = l_ch.shape[:2]
+        sw, sh = max(24, w // 8), max(16, h // 8)
+        small_l = cv2.resize(l_ch, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
+        illum_small = cv2.GaussianBlur(small_l, (21, 21), 0, borderType=cv2.BORDER_REFLECT_101)
+        illum = cv2.resize(illum_small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+        target_l = 214.0
+        l_flat = np.clip(l_ch.astype(np.float32) * (target_l / np.maximum(illum, 32.0)), 0.0, 255.0).astype(np.uint8)
+
+        # Targeted 1-5 px dead-pixel / pinhole camera-dust eraser (isolated dark pinholes surrounded
+        # by bright water; never touches real >=65 px^2 microbes!)
+        med5 = cv2.medianBlur(l_flat, 5)
+        pinhole = (l_flat.astype(np.int16) < (med5.astype(np.int16) - 20)) & (med5 > 190)
+        if np.any(pinhole):
+            # Dilate 1 px to clean bright diffraction halo around fixed sensor dust specks, keeping only tiny <=36 px^2 dots
+            n_lbl, lbls, stats, _ = cv2.connectedComponentsWithStats(pinhole.astype(np.uint8), connectivity=8)
+            dust_mask = np.zeros_like(l_flat)
+            for li in range(1, n_lbl):
+                if int(stats[li, cv2.CC_STAT_AREA]) <= 36:
+                    dust_mask[lbls == li] = 255
+            if np.any(dust_mask):
+                dust_mask = cv2.dilate(dust_mask, np.ones((3, 3), np.uint8))
+                l_flat = np.where(dust_mask > 0, med5, l_flat)
+
+        # Background-only bilateral denoise + organism-protected gentle unsharp detail (zero rim crush!)
+        l_bg_smooth = cv2.bilateralFilter(l_flat, d=5, sigmaColor=14, sigmaSpace=10).astype(np.float32)
+        l_f = l_flat.astype(np.float32)
+        l_blur3 = cv2.GaussianBlur(l_f, (3, 3), 0)
+        detail = np.clip(l_f - l_blur3, -18.0, 18.0)
+        l_sharp = np.clip(l_f + 0.30 * detail, 0.0, 255.0)
+        # Smooth foreground mask: 0 on flat water (uses silky bilateral), 1 inside organisms (uses crisp unsharp!)
+        fg_w = np.clip((target_l - l_f - 6.0) / 10.0, 0.0, 1.0)
+        l_clean = l_bg_smooth * (1.0 - fg_w) + l_sharp * fg_w
+
+        deficit = np.maximum(0.0, target_l - l_clean)
+        excess = np.maximum(0.0, l_clean - target_l)
+        gain = 1.78 if clip_limit >= 1.5 else 1.55
+        boosted_def = np.where(deficit > 5.0, 5.0 + (deficit - 5.0) * gain, deficit * 0.75)
+        l_out = np.clip(target_l - boosted_def + excess * 0.50, 0.0, 255.0).astype(np.uint8)
+
+        a_out = np.clip(128.0 + (a_ch.astype(np.float32) - 128.0) * 1.20, 0.0, 255.0).astype(np.uint8)
+        b_out = np.clip(128.0 + (b_ch.astype(np.float32) - 128.0) * 1.20, 0.0, 255.0).astype(np.uint8)
+        return cv2.cvtColor(cv2.merge((l_out, a_out, b_out)), cv2.COLOR_LAB2BGR)
 
     def _render_overlay_hook(self, bgr: np.ndarray) -> np.ndarray:
         with self._lock:
@@ -2879,7 +2968,7 @@ class AutonomyController:
 
         out = bgr
         if enhance_on:
-            out = self._enhance_frame_bgr(bgr, clip_limit=3.0)
+            out = self._enhance_frame_bgr(bgr, clip_limit=1.75)
         if overlay_on and mode != "off":
             cal = self.stage.get_calibration()
             um_per_px = float(cal["objectives"][cal["active_objective"]].get("um_per_px", 0.65))

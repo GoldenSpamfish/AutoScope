@@ -614,7 +614,8 @@ class EncounterRecorder:
                         self._in_close_encounter = False
                     if bool(scene_dict.get("turning_event", False)):
                         self._turn_events += 1
-                        self._interaction_events += 1
+                        if n_sharp >= 2:
+                            self._interaction_events += 1
                 elif focus >= self._sharp_frame_thresh and self._max_sharp_microbes < 1:
                     self._max_sharp_microbes = 1
 
@@ -652,7 +653,7 @@ class EncounterRecorder:
     def stop(
         self,
         discard_if_poor: bool = False,
-        min_duration_s: float = 1.8,
+        min_duration_s: float = 4.2,
         min_peak_focus: float = 1350.0,
         min_med_focus: Optional[float] = None,
     ) -> Optional[dict]:
@@ -720,26 +721,37 @@ class EncounterRecorder:
 
             if discard_if_poor:
                 too_short = duration_s < min_duration_s or self._valid_frames < 14
-                too_empty = valid_ratio < 0.45
+                # Fast-chased swimmers legitimately incur brief XY-JOG chase glides (~30-45% valid frames);
+                # keep them if they still have >=16 genuinely sharp valid frames!
+                min_valid_ratio = 0.28 if (self._peak_speed >= 32.0 and self._valid_frames >= 16) else 0.45
+                too_empty = valid_ratio < min_valid_ratio
                 too_blurry = (
                     self._peak_focus < min_peak_focus
                     or med_focus < eff_med_min
                     or self._sharp_frames < 14
                     or sharp_ratio < 0.35
                 )
-                tiny_phantom = avg_diam < 13.0 and self._peak_diam_um < 18.0 and avg_speed < 20.0
+                tiny_phantom = (
+                    (avg_diam < 22.0 and self._peak_diam_um < 26.0 and self._max_sharp_microbes < 2)
+                    or (avg_diam < 15.0 and self._peak_diam_um < 22.0 and avg_speed < 25.0)
+                )
                 has_swim_motion = (
-                    self._active_frames >= 12
-                    and avg_speed >= 6.5
-                    and (self._max_net_disp_um >= 12.0 or self._max_travel_um >= 25.0 or avg_speed >= 10.0)
+                    self._active_frames >= 16
+                    and avg_speed >= 9.5
+                    and (self._max_net_disp_um >= 30.0 or self._max_travel_um >= 55.0)
                 )
                 has_amoeba_motion = (
-                    avg_diam >= 34.0 and med_focus >= (eff_med_min * 1.15) and self._sharp_frames >= 30 and self._active_frames >= 6
+                    avg_diam >= 45.0
+                    and med_focus >= (eff_med_min * 1.25)
+                    and self._sharp_frames >= 35
+                    and self._active_frames >= 12
+                    and self._max_net_disp_um >= 26.0
                 )
                 has_multi_scene = (
                     self._max_sharp_microbes >= 2
-                    and self._multi_frames >= 18
-                    and (self._interaction_events >= 1 or self._peak_speed >= 8.0)
+                    and self._multi_frames >= 20
+                    and avg_speed >= 7.5
+                    and (self._max_net_disp_um >= 24.0 or self._interaction_events >= 1)
                 )
                 too_static = not (has_swim_motion or has_amoeba_motion or has_multi_scene)
                 if too_short or too_empty or too_blurry or tiny_phantom or too_static:

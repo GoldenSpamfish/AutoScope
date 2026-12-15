@@ -373,8 +373,8 @@ class MicrobeTracker:
             if prev_sharp > 0.0
             else 0.0
         )
-        if z_moving or rel_sharp_jump > 0.16:
-            self._z_suppress_until = max(self._z_suppress_until, timestamp + 0.35)
+        if z_moving or rel_sharp_jump > 0.26:
+            self._z_suppress_until = max(self._z_suppress_until, timestamp + (0.35 if z_moving else 0.22))
 
         if timestamp < self._z_suppress_until:
             self._prev_small = small_blur.copy()
@@ -449,10 +449,12 @@ class MicrobeTracker:
         shift_mag_s = math.hypot(dx_s, dy_s)
         shift_full = (dx_s * inv_scale, dy_s * inv_scale)
         self._last_shift_px = shift_full
-        # Only treat as global table pan when XY servo is moving OR phaseCorrelate has strong global lock (resp >= 0.22)
-        panning = xy_moving or (shift_mag_s > 0.8 and shift_resp >= 0.22)
+        # Only treat as global table pan when XY servo is moving OR phaseCorrelate sees a genuine large
+        # manual table pan (>3.0 px half-res = >6 px full-res & strong correlation >= 0.38).
+        # Prevents a single moving microbe in clean brightfield water from spoofing phantom XY-JOG!
+        panning = xy_moving or (shift_mag_s > 3.0 and shift_resp >= 0.38)
         if panning:
-            self._xy_settle_until = max(self._xy_settle_until, timestamp + 0.45)
+            self._xy_settle_until = max(self._xy_settle_until, timestamp + 0.25)
         xy_settling = timestamp < self._xy_settle_until
 
         sh, sw = small_blur.shape[:2]
@@ -486,7 +488,9 @@ class MicrobeTracker:
                 diff[:, :margin_x] = 0
                 diff[:, sw - margin_x :] = 0
             else:
-                diff = cv2.absdiff(small_blur, self._prev_small)
+                diff_bg = cv2.absdiff(small_blur, self._bg_small.astype(np.uint8))
+                diff_prev = cv2.absdiff(small_blur, self._prev_small)
+                diff = cv2.max(diff_bg, diff_prev)
             self._prev_small = small_blur.copy()
             # During active XY servo jog (when hardware reports XY moving), suppress spawning false debris tracks
             # while preserving active track locks cleanly across the glide!
@@ -531,7 +535,7 @@ class MicrobeTracker:
         diff_mad = float(np.median(np.abs(diff.astype(np.float32) - diff_med)))
         noise_sigma = max(0.5, diff_mad * 1.4826)
         adaptive_thr = max(float(self.diff_threshold), 4.6 * noise_sigma)
-        eff_thresh = int(round(adaptive_thr + (8.0 if (panning or xy_settling) else 0.0)))
+        eff_thresh = int(round(adaptive_thr + (8.0 if panning else (3.0 if xy_settling else 0.0))))
         _, mask = cv2.threshold(diff, eff_thresh, 255, cv2.THRESH_BINARY)
 
         if not panning and not xy_settling and self._bg_small is not None:
@@ -583,6 +587,7 @@ class MicrobeTracker:
             n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(dark_bin, connectivity=8)
             excl = np.zeros_like(mask)
             has_meniscus = False
+            meniscus_area_px = 0
             for lbl in range(1, n_lbl):
                 lx = int(stats[lbl, cv2.CC_STAT_LEFT])
                 ly = int(stats[lbl, cv2.CC_STAT_TOP])
@@ -598,7 +603,21 @@ class MicrobeTracker:
                 if borders >= 2 or lw > int(sw * 0.32) or lh > int(sh * 0.32) or la > int(dark_bin.size * 0.04):
                     excl[labels == lbl] = 255
                     has_meniscus = True
+                    meniscus_area_px += la
             if has_meniscus:
+                # Hard whole-frame meniscus / evaporating-edge guard: if a pitch-dark air-water
+                # meniscus wall covers >4.5% of the FOV, suppress the whole frame & clear tracks so
+                # drying puddle rims / static condensation droplets NEVER spoof fake "5x in focus" clips!
+                if (meniscus_area_px / float(dark_bin.size)) > 0.045:
+                    self._bg_small = small_blur.astype(np.float32)
+                    self._tracks.clear()
+                    return [], {
+                        "stage_shift_px": [round(shift_full[0], 2), round(shift_full[1], 2)],
+                        "frame_sharpness": round(self._last_frame_sharpness, 1),
+                        "mean_luma": round(self._last_mean_luma, 1),
+                        "detections": 0,
+                        "suppressed": "MENISCUS",
+                    }
                 pad_k = max(11, int(round(26 * scale)) | 1)
                 excl = cv2.dilate(excl, np.ones((pad_k, pad_k), np.uint8))
                 mask[excl > 0] = 0
@@ -848,12 +867,17 @@ def draw_tracking_overlay(
         else:
             diam_um = 2.0 * math.sqrt(max(1.0, tr.area_px) / math.pi) * um_per_px
             label = f"#{tr.track_id}{taxon_txt} | {diam_um:.0f} um | {tr.speed_px_s * um_per_px:.0f} um/s"
+        font_sc = 0.45 if is_locked else 0.41
+        (lw, lh), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_sc, 1)
+        lx = max(4, min(w - lw - 8, x))
+        ly = max(lh + 8, y - 6)
+        cv2.rectangle(out, (lx - 3, ly - lh - 3), (lx + lw + 4, ly + 4), (20, 22, 26), -1)
         cv2.putText(
             out,
             label,
-            (max(4, x), max(16, y - 6)),
+            (lx, ly),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.45 if is_locked else 0.41,
+            font_sc,
             color,
             1,
             cv2.LINE_AA,
@@ -898,10 +922,11 @@ def draw_tracking_overlay(
             cv2.LINE_AA,
         )
 
-    # Bottom-left calibrated scale bar (100 um)
+    # Bottom-left calibrated scale bar (100 um) with dark backing for crisp readability on luminous brightfield
     bar_um = 100.0 if um_per_px >= 0.35 else 25.0
     bar_px = max(20, min(w // 3, int(round(bar_um / max(0.01, um_per_px)))))
-    bx0, by0 = 16, h - 22
+    bx0, by0 = 16, h - 20
+    cv2.rectangle(out, (bx0 - 6, by0 - 22), (bx0 + bar_px + 8, by0 + 8), (22, 24, 28), -1)
     cv2.line(out, (bx0, by0), (bx0 + bar_px, by0), (240, 240, 240), 2)
     cv2.putText(
         out,

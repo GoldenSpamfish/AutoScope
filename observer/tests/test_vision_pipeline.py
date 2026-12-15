@@ -466,6 +466,40 @@ class TestVisionPipeline(unittest.TestCase):
         # Unfilmed Paramecium-like must outrank already-filmed Fast Ciliate!
         self.assertGreater(div.novelty_bonus(g_para), div.novelty_bonus(g_fast) + 50.0)
 
+    def test_meniscus_wall_hard_suppression_and_luminous_brightfield(self) -> None:
+        """Verify large >4.5% evaporating meniscus walls suppress as MENISCUS and flat-field cleans vignetting."""
+        from app.vision.autonomy import AutonomyController
+        h, w = 360, 640
+        tracker = MicrobeTracker(proc_width=320)
+        # Seed background cleanly
+        clean = np.full((h, w, 3), 165, dtype=np.uint8)
+        tracker.process(clean, 1.0)
+        # Diagonal black meniscus wall covering ~18% of FOV + evaporating droplets on left
+        men = clean.copy()
+        pts = np.array([[160, 0], [260, 0], [w, h], [w - 110, h]], dtype=np.int32)
+        cv2.fillPoly(men, [pts], (10, 10, 10))
+        cv2.circle(men, (90, 220), 14, (130, 130, 130), -1)
+        tracker.process(men, 1.05)  # First frame settles exposure jump
+        tracks, metrics = tracker.process(men, 1.10)
+        self.assertEqual(tracks, [])
+        self.assertEqual(metrics.get("suppressed"), "MENISCUS")
+
+        # Luminous brightfield enhancement must flatten dark vignette corners & keep organism high-contrast
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        r2 = ((xx - w * 0.5) / (w * 0.5)) ** 2 + ((yy - h * 0.5) / (h * 0.5)) ** 2
+        vig = np.clip(130.0 - 42.0 * r2, 60.0, 140.0).astype(np.uint8)
+        raw = cv2.cvtColor(vig, cv2.COLOR_GRAY2BGR)
+        cv2.ellipse(raw, (320, 180), (16, 8), 0, 0, 360, (70, 70, 70), -1)
+        enh = AutonomyController._enhance_frame_bgr(raw)
+        enh_g = cv2.cvtColor(enh, cv2.COLOR_BGR2GRAY)
+        corner_l = float(np.mean(enh_g[:20, :20]))
+        center_bg = float(np.mean(enh_g[20:60, 280:360]))
+        org_min = float(np.min(enh_g[172:188, 304:336]))
+        raw_delta = abs(float(np.mean(vig[:20, :20])) - float(np.mean(vig[20:60, 280:360])))
+        self.assertGreater(corner_l, 175.0, f"Corner remained dark: {corner_l}")
+        self.assertLess(abs(corner_l - center_bg), raw_delta * 0.70, f"Vignette not flattened: corner={corner_l}, center={center_bg}, raw_delta={raw_delta}")
+        self.assertLess(org_min, center_bg - 55.0, f"Organism lost contrast: org_min={org_min}, bg={center_bg}")
+
 
 if __name__ == "__main__":
     unittest.main()

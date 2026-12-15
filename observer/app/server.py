@@ -146,8 +146,10 @@ class StageZBoundRequest(BaseModel):
 class StageCalibrationRequest(BaseModel):
     active_objective: Optional[Literal["4x", "10x", "40x", "100x"]] = None
     um_per_px: Optional[float] = Field(default=None, gt=0.01, le=50.0)
+    deg_per_px_matrix: Optional[list[list[float]]] = None
     z_floor_deg: Optional[float] = None
     z_ceiling_deg: Optional[float] = None
+    calibrated: Optional[bool] = None
 
 
 class ObjectiveSwitchRequest(BaseModel):
@@ -528,10 +530,10 @@ async def update_stage_calibration(body: StageCalibrationRequest) -> dict:
             stage.update_calibration,
             body.active_objective,
             body.um_per_px,
-            None,
+            body.deg_per_px_matrix,
             body.z_floor_deg,
             body.z_ceiling_deg,
-            None,
+            body.calibrated,
         )
         return {"calibration": cal, "status": stage.get_status()}
     except StageConfigError as exc:
