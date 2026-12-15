@@ -69,18 +69,18 @@ def compute_tenengrad_focus(
         bg_g2 = gx_b * gx_b + gy_b * gy_b
 
         # Require real foreground contrast AND reject upscale-mismatch halos on sharp static debris edges!
-        fg_mask = ((fg_diff >= 7.5) & (fg_g2 > (bg_g2 * 1.35 + 10.0))).astype(np.uint8)
+        fg_mask = ((fg_diff >= 5.5) & (fg_g2 > (bg_g2 * 1.35 + 10.0))).astype(np.uint8)
         fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        if int(np.count_nonzero(fg_mask)) < 28:
+        if int(np.count_nonzero(fg_mask)) < 16:
             return 0.0
         fg_vals = np.sort(fg_g2[fg_mask > 0])
         m = len(fg_vals)
-        if m < 16:
+        if m < 12:
             return 0.0
-        lo_i = max(0, int(m * 0.75))
-        hi_i = min(m, max(lo_i + 4, int(m * 0.98)))
+        lo_i = max(0, int(m * 0.72))
+        hi_i = min(m, max(lo_i + 4, int(m * 0.985)))
         part = fg_vals[lo_i:hi_i]
-        return max(0.0, float(np.mean(part)) - 18.0) if part.size else 0.0
+        return max(0.0, float(np.mean(part)) - 14.0) if part.size else 0.0
 
     gx = cv2.Sobel(roi, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(roi, cv2.CV_32F, 0, 1, ksize=3)

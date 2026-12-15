@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import queue
 import shutil
 import sqlite3
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import cv2
 import numpy as np
@@ -366,6 +367,7 @@ class EncounterRecorder:
         self._peak_speed: float = 0.0
         self._speed_sum: float = 0.0
         self._diam_sum: float = 0.0
+        self._peak_diam_um: float = 0.0
         self._valid_frames: int = 0
         self._focus_samples: list[float] = []
         self._max_net_disp_um: float = 0.0
@@ -381,6 +383,9 @@ class EncounterRecorder:
         self._enc_dir: Optional[Path] = None
         self._size: tuple[int, int] = (0, 0)
         self._sharp_frame_thresh: float = 950.0
+        self._write_q: Optional[queue.Queue] = None
+        self._write_thread: Optional[threading.Thread] = None
+        self._enhance_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None
 
     @property
     def is_recording(self) -> bool:
@@ -407,6 +412,7 @@ class EncounterRecorder:
         track_id: int,
         preroll_jpegs: Optional[list[tuple[float, bytes]]] = None,
         sharp_frame_thresh: float = 950.0,
+        enhance_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None,
     ) -> str:
         with self._lock:
             if self._active_id is not None:
@@ -423,29 +429,85 @@ class EncounterRecorder:
             telemetry_path = enc_dir / "telemetry.jsonl"
 
             target_fps = max(5.0, min(60.0, float(fps) if fps and fps > 1.0 else 20.0))
-            # Prefer browser-native VP8 WebM so HTML5 <video> plays & scrubs immediately with zero transcode!
+            # Encode WebM at crisp 960x540 (2.5x faster VP8 encoding = <8ms/frame, instant stop & smooth scrubbing!)
+            # while keeping best_frame.jpg & best_crop.jpg at full native 1280x720 sensor resolution!
+            enc_w, enc_h = (960, int(round(h * 960 / w)) & ~1) if w > 960 else (w, h)
             video_path = enc_dir / "clip.webm"
-            writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"VP80"), target_fps, (w, h))
+            writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"VP80"), target_fps, (enc_w, enc_h))
             if not writer.isOpened():
                 video_path = enc_dir / "clip.mp4"
-                writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), target_fps, (w, h))
+                writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), target_fps, (enc_w, enc_h))
             if not writer.isOpened():
                 raise RuntimeError(f"Could not open VideoWriter at {video_path}")
 
-            # Write pre-roll frames first so the lead-in to the encounter is never lost
+            # Asynchronous background writer thread: decodes pre-roll JPEGs, applies optional CLAHE,
+            # and encodes VP8 WebM off the real-time vision thread so recording start NEVER stalls
+            # tracking on fast 100+ um/s swimmers!
+            write_q: queue.Queue = queue.Queue(maxsize=180)
             written = 0
             if preroll_jpegs:
                 for _ts, jpg_bytes in preroll_jpegs:
-                    arr = np.frombuffer(jpg_bytes, dtype=np.uint8)
-                    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-                    if img is not None:
-                        if img.shape[1] != w or img.shape[0] != h:
-                            img = cv2.resize(img, (w, h))
-                        writer.write(img)
+                    try:
+                        write_q.put_nowait(("jpeg", jpg_bytes))
                         written += 1
+                    except queue.Full:
+                        break
+
+            def _writer_loop(
+                vw: cv2.VideoWriter,
+                q: queue.Queue,
+                size: tuple[int, int],
+                efn: Optional[Callable[[np.ndarray], np.ndarray]],
+            ) -> None:
+                tw, th = size
+                try:
+                    while True:
+                        item = q.get()
+                        if item is None:
+                            break
+                        kind, payload = item
+                        if kind == "jpeg":
+                            arr = np.frombuffer(payload, dtype=np.uint8)
+                            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                            if img is None:
+                                continue
+                            if img.shape[1] != tw or img.shape[0] != th:
+                                img = cv2.resize(img, (tw, th))
+                            if efn is not None:
+                                try:
+                                    img = efn(img)
+                                except Exception:
+                                    pass
+                            vw.write(img)
+                        elif kind == "bgr":
+                            img = payload
+                            if img.shape[1] != tw or img.shape[0] != th:
+                                img = cv2.resize(img, (tw, th))
+                            if efn is not None:
+                                try:
+                                    img = efn(img)
+                                except Exception:
+                                    pass
+                            vw.write(img)
+                finally:
+                    try:
+                        vw.release()
+                    except Exception:
+                        pass
+
+            wt = threading.Thread(
+                target=_writer_loop,
+                args=(writer, write_q, (enc_w, enc_h), enhance_fn),
+                name=f"autoscope-rec-{track_id}",
+                daemon=True,
+            )
+            wt.start()
 
             self._active_id = enc_id
             self._writer = writer
+            self._write_q = write_q
+            self._write_thread = wt
+            self._enhance_fn = enhance_fn
             self._telemetry_fp = telemetry_path.open("w", encoding="utf-8")
             self._started_mono = time.monotonic()
             self._frame_count = written
@@ -456,6 +518,7 @@ class EncounterRecorder:
             self._peak_speed = 0.0
             self._speed_sum = 0.0
             self._diam_sum = 0.0
+            self._peak_diam_um = 0.0
             self._valid_frames = 0
             self._focus_samples = []
             self._max_net_disp_um = 0.0
@@ -492,11 +555,13 @@ class EncounterRecorder:
         scene_dict: Optional[dict] = None,
     ) -> None:
         with self._lock:
-            if self._active_id is None or self._writer is None:
+            if self._active_id is None or self._write_q is None:
                 return
             w, h = self._size
-            frame = bgr if (bgr.shape[1] == w and bgr.shape[0] == h) else cv2.resize(bgr, (w, h))
-            self._writer.write(frame)
+            try:
+                self._write_q.put_nowait(("bgr", bgr.copy()))
+            except queue.Full:
+                pass
             self._frame_count += 1
             self._live_frames += 1
 
@@ -515,6 +580,8 @@ class EncounterRecorder:
                 self._valid_frames += 1
                 self._speed_sum += speed
                 self._diam_sum += diam
+                if diam > self._peak_diam_um:
+                    self._peak_diam_um = diam
                 self._focus_samples.append(focus)
                 if net_disp > self._max_net_disp_um:
                     self._max_net_disp_um = net_disp
@@ -553,8 +620,14 @@ class EncounterRecorder:
             if (is_valid_frame and focus >= self._peak_focus) or (self._best_frame_path and not self._best_frame_path.exists()):
                 if is_valid_frame:
                     self._peak_focus = max(self._peak_focus, focus)
+                save_img = bgr if (bgr.shape[1] == w and bgr.shape[0] == h) else cv2.resize(bgr, (w, h))
+                if self._enhance_fn is not None:
+                    try:
+                        save_img = self._enhance_fn(save_img)
+                    except Exception:
+                        pass
                 if self._best_frame_path:
-                    cv2.imwrite(str(self._best_frame_path), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+                    cv2.imwrite(str(self._best_frame_path), save_img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
                 if self._best_crop_path and track_dict and "bbox" in track_dict:
                     x, y, bw, bh = track_dict["bbox"]
                     pad = max(32, int(max(bw, bh) * 0.65))
@@ -562,7 +635,7 @@ class EncounterRecorder:
                     y0 = max(0, int(y) - pad)
                     x1 = min(w, int(x + bw) + pad)
                     y1 = min(h, int(y + bh) + pad)
-                    crop = frame[y0:y1, x0:x1]
+                    crop = save_img[y0:y1, x0:x1]
                     if crop.size > 0:
                         cv2.imwrite(str(self._best_crop_path), crop, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
 
@@ -577,7 +650,7 @@ class EncounterRecorder:
     def stop(
         self,
         discard_if_poor: bool = False,
-        min_duration_s: float = 2.5,
+        min_duration_s: float = 1.5,
         min_peak_focus: float = 1350.0,
         min_med_focus: Optional[float] = None,
     ) -> Optional[dict]:
@@ -618,12 +691,20 @@ class EncounterRecorder:
             if self._active_frames < 10 and self._max_net_disp_um < 22.0:
                 quality = min(quality, 22.0)
 
-            if self._writer is not None:
+            if self._write_q is not None:
                 try:
-                    self._writer.release()
+                    self._write_q.put(None, timeout=2.0)
                 except Exception:
                     pass
-                self._writer = None
+                self._write_q = None
+            if self._write_thread is not None:
+                try:
+                    self._write_thread.join(timeout=8.0)
+                except Exception:
+                    pass
+                self._write_thread = None
+            self._writer = None
+            self._enhance_fn = None
             if self._telemetry_fp is not None:
                 try:
                     self._telemetry_fp.flush()
@@ -643,7 +724,7 @@ class EncounterRecorder:
                     or self._sharp_frames < 14
                     or sharp_ratio < 0.35
                 )
-                tiny_phantom = avg_diam < 14.5 and avg_speed < 20.0
+                tiny_phantom = avg_diam < 13.0 and self._peak_diam_um < 18.0 and avg_speed < 20.0
                 has_swim_motion = (
                     self._active_frames >= 12
                     and avg_speed >= 6.5

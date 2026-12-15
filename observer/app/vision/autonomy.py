@@ -80,14 +80,14 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "max_step_deg": 0.8,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
-        "sharp_track_min": 950.0,
-        "clip_start_solo": 1100.0,
-        "clip_start_multi": 950.0,
-        "clip_keep_peak": 1350.0,
-        "clip_keep_med": 900.0,
+        "sharp_track_min": 620.0,
+        "clip_start_solo": 780.0,
+        "clip_start_multi": 620.0,
+        "clip_keep_peak": 900.0,
+        "clip_keep_med": 520.0,
         "close_encounter_um": 125.0,
         "group_frame_um": 220.0,
-        "min_diam_um": 14.5,
+        "min_diam_um": 13.0,
     },
     "40x": {
         "min_area_px": 110.0,
@@ -453,10 +453,10 @@ class AutonomyController:
         self._kp_xy: float = 0.28
         self._kd_xy: float = 0.06
         self._ff_vel_s: float = 0.05
-        self._deadband_px: float = 95.0
+        self._deadband_px: float = 180.0
         self._max_step_deg: float = 2.2
         self._y_gear_scale: float = 2.3  # Y has ~2.27x higher mechanical reduction than X
-        self._servo_interval_s: float = 0.35
+        self._servo_interval_s: float = 0.85
         self._smooth_cmd: dict[str, float] = {"X": 0.0, "Y": 0.0, "Z": 0.0}
         self._prev_err_xy: tuple[float, float] = (0.0, 0.0)
 
@@ -2177,9 +2177,13 @@ class AutonomyController:
                 should_learn_z = (
                     not z_moving
                     and not on_frosted_diffuser
-                    and tracks
-                    and tracks[0].hits >= 5
-                    and tracks[0].focus_score >= 220.0
+                    and any(
+                        t.hits >= 6
+                        and t.misses == 0
+                        and (t.net_disp_px * um_per_px) >= 18.0
+                        and t.focus_score >= (sharp_track_min * 0.65)
+                        for t in tracks
+                    )
                     and (now_mono - self._last_band_learn_mono) >= 3.0
                 )
                 if should_learn_z:
@@ -2251,6 +2255,10 @@ class AutonomyController:
                         # Cluster-aware selection: prefer sharp motile subjects surrounded by active peers
                         # (captures vibrant multi-microbe group scenes, especially on wide-field 4x!)
                         def _group_rank(cand: TrackedMicrobe) -> float:
+                            c_spd = cand.speed_px_s * um_per_px
+                            c_disp = cand.net_disp_px * um_per_px
+                            # Strongly prefer genuinely moving swimmers over stationary 0-2 um/s specks!
+                            motile_bonus = 140.0 if (c_spd >= 7.0 or c_disp >= 16.0) else (-80.0 if (c_spd < 3.0 and c_disp < 10.0) else 0.0)
                             peers = sum(
                                 1 for p in cands
                                 if p.track_id != cand.track_id
@@ -2259,7 +2267,7 @@ class AutonomyController:
                                 and ((p.speed_px_s * um_per_px) >= 5.0 or (p.net_disp_px * um_per_px) >= 10.0)
                             )
                             sharp_bonus = 25.0 if cand.focus_score >= sharp_track_min else 0.0
-                            return cand.interest_score + sharp_bonus + peers * 35.0
+                            return cand.interest_score + motile_bonus + sharp_bonus + peers * 35.0
 
                         best = max(cands, key=_group_rank)
                         self._locked_id = best.track_id
@@ -2373,9 +2381,8 @@ class AutonomyController:
                             self._locked_id = None
                             locked = None
                         else:
-                            rec_frame = self._enhance_frame_bgr(bgr) if self._contrast_enhance else bgr
                             self.recorder.write_frame(
-                                rec_frame,
+                                bgr,
                                 t_dict,
                                 self.stage.get_positions_snapshot(),
                                 scene_dict=scene_info,
@@ -2429,12 +2436,12 @@ class AutonomyController:
                                     track_id=locked.track_id,
                                     preroll_jpegs=preroll,
                                     sharp_frame_thresh=sharp_track_min,
+                                    enhance_fn=(self._enhance_frame_bgr if self._contrast_enhance else None),
                                 )
                                 multi_note = f" [{len(sharp_live_tracks)}x IN FOCUS!]" if len(sharp_live_tracks) >= 2 else ""
                                 self._log("ok", f"Recording sharp encounter {enc_id} (F:{foc_now:.0f}, V:{spd_um:.0f}um/s){multi_note}")
-                                rec_frame = self._enhance_frame_bgr(bgr) if self._contrast_enhance else bgr
                                 self.recorder.write_frame(
-                                    rec_frame,
+                                    bgr,
                                     t_dict,
                                     self.stage.get_positions_snapshot(),
                                     scene_dict=scene_info,

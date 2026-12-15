@@ -2179,9 +2179,15 @@ class DynamixelStageController:
             hist = hist[-24:]
             obj["focus_history_z_deg"] = hist
 
-            pad = 18.0 if obj_name in ("40x", "100x") else (180.0 if obj_name == "4x" else 60.0)
-            lo = min(hist) - pad
-            hi = max(hist) + pad
+            pad = 15.0 if obj_name in ("40x", "100x") else (120.0 if obj_name == "4x" else 36.0)
+            max_half = 35.0 if obj_name in ("40x", "100x") else (220.0 if obj_name == "4x" else 95.0)
+            # Robust median-centered window: prevents a stray top-coverslip mineral deposit or bottom-glass
+            # lock from ever stretching the green focus band across hundreds of degrees!
+            s_hist = sorted(hist)
+            med = s_hist[len(s_hist) // 2]
+            inliers = [z for z in s_hist if abs(z - med) <= max_half] or [med]
+            lo = max(med - max_half, min(inliers) - pad)
+            hi = min(med + max_half, max(inliers) + pad)
             ax_z = self._axes["Z"]
             if ax_z.min_pos_ticks is not None:
                 lo = max(lo, ax_z.logical_ticks_to_deg(ax_z.min_pos_ticks))
@@ -2196,7 +2202,7 @@ class DynamixelStageController:
             band = [round(lo, 1), round(hi, 1)] if hi > lo + 2.0 else None
             obj["focus_band_deg"] = band
             self._dirty_memory = True
-            self._save_memory_locked(force=False)
+            self._save_memory_locked(force=bool(reset))
         self._notify()
         return band
 
