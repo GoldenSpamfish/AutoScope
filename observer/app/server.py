@@ -703,6 +703,11 @@ async def toggle_contrast_enhance(body: VisionEnhanceRequest) -> dict:
     return await asyncio.to_thread(autonomy.set_contrast_enhance, body.enabled)
 
 
+@app.post("/api/vision/overlay")
+async def toggle_overlay_hud(body: VisionEnhanceRequest) -> dict:
+    return await asyncio.to_thread(autonomy.set_overlay_enabled, body.enabled)
+
+
 @app.post("/api/vision/roi")
 async def set_user_roi(body: VisionUserRoiRequest) -> dict:
     try:

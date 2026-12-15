@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=25" />
+  <link rel="stylesheet" href="/static/styles.css?v=26" />
 </head>
 <body>
   <div class="matlab-app">
@@ -120,6 +120,11 @@
           <div class="dock-header-right">
             <span id="cam-res-val" class="mono-readout">&mdash;</span>
             <span id="cam-fps-val" class="mono-readout">&mdash;</span>
+            <label class="ml-switch" title="Toggle live tracking &amp; status HUD overlay">
+              <span>HUD</span>
+              <input id="hud-toggle" type="checkbox" checked />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
             <label class="ml-switch" title="Real-time CLAHE contrast boost for translucent microbes">
               <span>Enhance</span>
               <input id="enhance-toggle" type="checkbox" />
@@ -711,6 +716,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=25"></script>
+  <script src="/static/app.js?v=26"></script>
 </body>
 </html>

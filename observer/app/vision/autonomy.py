@@ -573,6 +573,13 @@ class AutonomyController:
             self._log("info", f"Live CLAHE Contrast Enhance {'ON' if enabled else 'OFF'}")
         return self.get_status()
 
+    def set_overlay_enabled(self, enabled: bool) -> dict:
+        """Toggle the live tracking & status HUD overlay on the camera feed."""
+        with self._lock:
+            self._overlay_enabled = bool(enabled)
+            self._log("info", f"Live Feed HUD {'ON' if enabled else 'OFF'}")
+        return self.get_status()
+
     def set_ai_control(self, active: bool, task: str = "") -> dict:
         """Toggle the visible 'AI IN CONTROL' indicator banner during agent self-tests or operation."""
         clean_task = (task or "").replace("—", "-").replace("–", "-").strip()[:64]
@@ -733,7 +740,7 @@ class AutonomyController:
         self._log("ok", f"User ROI pinned ({w}x{h} at {x},{y})" + (f" [{clean_label}]" if clean_label else ""))
 
         if self._mode == "off":
-            self.set_mode("observe", auto_record=False, overlay_enabled=True)
+            self.set_mode("observe", auto_record=False)
 
         focus_res = None
         if auto_focus and self.stage.get_status().get("connected"):
@@ -2424,7 +2431,7 @@ class AutonomyController:
             um_per_px = float(cal["objectives"][cal["active_objective"]].get("um_per_px", 0.65))
             out = draw_tracking_overlay(out, tracks, locked_id, mode, state_label, z_trend, recording, um_per_px, suppressed=suppressed)
 
-        if user_roi is not None:
+        if overlay_on and user_roi is not None:
             if out is bgr:
                 out = bgr.copy()
             ux, uy, uw, uh = [int(v) for v in user_roi["bbox"]]
@@ -2444,7 +2451,7 @@ class AutonomyController:
             cv2.rectangle(out, (x0, 8), (x0 + tw + 20, 18 + th + 6), (29, 108, 242), 2)
             cv2.putText(out, ai_label, (x0 + 10, 16 + th), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (90, 185, 255), 1, cv2.LINE_AA)
 
-        if hold_on:
+        if overlay_on and hold_on:
             if out is bgr:
                 out = bgr.copy()
             h, w = out.shape[:2]

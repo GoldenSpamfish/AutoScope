@@ -163,6 +163,7 @@
     cameraToggleBtn: document.getElementById("camera-toggle-btn"),
     snapshotBtn: document.getElementById("snapshot-btn"),
     cameraLamp: document.getElementById("camera-lamp"),
+    hudToggle: document.getElementById("hud-toggle"),
     enhanceToggle: document.getElementById("enhance-toggle"),
     reticleToggle: document.getElementById("reticle-toggle"),
     reticleOverlay: document.getElementById("reticle-overlay"),
@@ -1485,6 +1486,7 @@
     el.visionAutorec.checked = Boolean(v.auto_record);
     el.visionZchase.checked = Boolean(v.z_chase_enabled);
     el.visionHud.checked = Boolean(v.overlay_enabled);
+    if (el.hudToggle) el.hudToggle.checked = Boolean(v.overlay_enabled);
     if (el.enhanceToggle) el.enhanceToggle.checked = Boolean(v.contrast_enhance);
 
     el.visionStateBadge.textContent = v.recording ? `${v.auto_state} · REC` : (v.auto_state || "IDLE");
@@ -2562,7 +2564,7 @@
       await apiPost("/api/stage/stop", { release_torque: false });
       await apiPost("/api/vision/hold-focus", { enabled: false });
       await apiPost("/api/agent/control", { active: false });
-      renderVisionState(await apiPost("/api/vision/mode", { mode: "observe", auto_record: false, overlay_enabled: true }));
+      renderVisionState(await apiPost("/api/vision/mode", { mode: "observe", auto_record: false }));
     } catch (err) {
       showStageError(err.message);
     }
@@ -2584,7 +2586,6 @@
           await apiPost("/api/vision/mode", {
             mode: isActive ? "off" : "observe",
             auto_record: false,
-            overlay_enabled: true,
           })
         );
       } catch (err) {
@@ -2738,6 +2739,41 @@
 
   el.placeholderStartBtn.addEventListener("click", () => startCamera());
   el.snapshotBtn.addEventListener("click", () => saveSnapshot());
+
+  async function setHudOverlay(enabled) {
+    try {
+      renderVisionState(await apiPost("/api/vision/overlay", { enabled: Boolean(enabled) }));
+    } catch (err) {
+      showVisionError(err.message);
+    }
+  }
+
+  if (el.hudToggle) {
+    el.hudToggle.addEventListener("change", () => setHudOverlay(el.hudToggle.checked));
+  }
+  if (el.visionHud) {
+    el.visionHud.addEventListener("change", () => setHudOverlay(el.visionHud.checked));
+  }
+  if (el.visionAutorec) {
+    el.visionAutorec.addEventListener("change", async () => {
+      try {
+        const mode = (latestVision && latestVision.mode) || el.visionModeSelect.value || "off";
+        renderVisionState(await apiPost("/api/vision/mode", { mode, auto_record: el.visionAutorec.checked }));
+      } catch (err) {
+        showVisionError(err.message);
+      }
+    });
+  }
+  if (el.visionZchase) {
+    el.visionZchase.addEventListener("change", async () => {
+      try {
+        const mode = (latestVision && latestVision.mode) || el.visionModeSelect.value || "off";
+        renderVisionState(await apiPost("/api/vision/mode", { mode, z_chase_enabled: el.visionZchase.checked }));
+      } catch (err) {
+        showVisionError(err.message);
+      }
+    });
+  }
 
   if (el.enhanceToggle) {
     el.enhanceToggle.addEventListener("change", async () => {
