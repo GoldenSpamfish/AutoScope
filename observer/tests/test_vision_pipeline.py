@@ -226,29 +226,62 @@ class TestVisionPipeline(unittest.TestCase):
 
             # 1. Blurry clip must be auto-discarded (both DB row & folder cleaned up!)
             blur_id = rec.start(frame_shape=(240, 320), fps=20.0, objective="10x", track_id=1)
-            for _ in range(10):
+            for _ in range(15):
                 rec.write_frame(
                     frame,
-                    {"track_id": 1, "bbox": [140, 100, 40, 40], "focus_score": 68.0, "speed_um_s": 12.0, "equiv_diam_um": 24.0},
+                    {"track_id": 1, "bbox": [140, 100, 40, 40], "focus_score": 95.0, "speed_um_s": 18.0, "net_disp_um": 20.0, "equiv_diam_um": 24.0},
                     {"X": -90.0, "Y": 0.0, "Z": -520.0},
                 )
-            res_blur = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=150.0)
+            res_blur = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=240.0)
             self.assertTrue(res_blur["discarded"])
             self.assertIsNone(cat.get_encounter(blur_id))
             self.assertFalse((cat.encounters_dir / blur_id).exists())
 
-            # 2. Sharp, motile clip is kept, produces a browser-playable video, and supports star + prune protection
-            sharp_id = rec.start(frame_shape=(240, 320), fps=20.0, objective="10x", track_id=2)
-            for _ in range(15):
+            # 1b. Motionless tiny diffraction dust speck (high focus 760, avgV=0, D=7um) must ALSO be discarded!
+            dust_id = rec.start(frame_shape=(240, 320), fps=20.0, objective="10x", track_id=9)
+            for _ in range(25):
                 rec.write_frame(
                     frame,
-                    {"track_id": 2, "bbox": [140, 100, 40, 40], "focus_score": 520.0, "speed_um_s": 34.0, "equiv_diam_um": 30.0},
+                    {"track_id": 9, "bbox": [140, 100, 12, 12], "focus_score": 760.0, "speed_um_s": 0.0, "net_disp_um": 0.5, "equiv_diam_um": 7.0},
+                    {"X": -90.0, "Y": 0.0, "Z": -520.0},
+                )
+            res_dust = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=240.0)
+            self.assertTrue(res_dust["discarded"])
+            self.assertIsNone(cat.get_encounter(dust_id))
+
+            # 2. Sharp, motile clip is kept, produces a browser-playable video, and supports star + prune protection
+            sharp_id = rec.start(frame_shape=(240, 320), fps=20.0, objective="10x", track_id=2)
+            for _ in range(18):
+                rec.write_frame(
+                    frame,
+                    {
+                        "track_id": 2, "bbox": [140, 100, 40, 40], "focus_score": 1850.0,
+                        "speed_um_s": 34.0, "net_disp_um": 35.0, "equiv_diam_um": 30.0,
+                        "misses": 0, "suppressed": False, "border_clipped": False,
+                    },
                     {"X": -72.0, "Y": 0.0, "Z": -495.0},
                 )
-            done = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=150.0)
+            done = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=1350.0)
             self.assertFalse(done.get("discarded", False))
             self.assertGreater(done["quality_score"], 50.0)
-            self.assertEqual(done["sharp_frames"], 15)
+            self.assertEqual(done["sharp_frames"], 18)
+
+            # 3. Clip with mostly suppressed/border-clipped frames must be auto-discarded even with fake high peakF!
+            clip_id = rec.start(frame_shape=(240, 320), fps=20.0, objective="10x", track_id=3)
+            for i in range(20):
+                rec.write_frame(
+                    frame,
+                    {
+                        "track_id": 3, "bbox": [140, 0, 40, 40], "focus_score": 3000.0,
+                        "speed_um_s": 40.0, "net_disp_um": 30.0, "equiv_diam_um": 30.0,
+                        "misses": 0, "suppressed": (i < 16), "border_clipped": (i >= 16),
+                    },
+                    {"X": -72.0, "Y": 0.0, "Z": -495.0},
+                )
+            res_clip = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=280.0)
+            self.assertTrue(res_clip["discarded"])
+            self.assertIsNone(cat.get_encounter(clip_id))
+
             v_info = cat.ensure_browser_video(sharp_id)
             self.assertIsNotNone(v_info)
             self.assertTrue(v_info[0].exists())
@@ -260,6 +293,22 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertEqual(pruned["deleted_count"], 0)
             self.assertTrue(cat.delete_encounter(sharp_id))
             self.assertIsNone(cat.get_encounter(sharp_id))
+
+    def test_foreground_masked_focus_rejects_static_sensor_dust(self) -> None:
+        """Verify 2px static sensor dust in empty water scores 0.0 when background-masked, while a live organism scores high."""
+        from app.vision.tracker import compute_tenengrad_focus
+
+        bg = np.full((360, 640), 170, dtype=np.uint8)
+        cv2.circle(bg, (300, 180), 2, 20, -1)  # Permanent 2-px black sensor dust dot in background!
+        # Frame 1: ONLY static sensor dust present (no moving microbe) -> MUST score 0.0!
+        sc_dust = compute_tenengrad_focus(bg, (260, 140, 80, 80), bg_small=bg.astype(np.float32))
+        self.assertEqual(sc_dust, 0.0)
+        # Frame 2: Crisp living oval ciliate enters the ROI -> MUST score high (> 300)!
+        live = bg.copy()
+        cv2.ellipse(live, (310, 175), (22, 11), 20, 0, 360, 95, -1)
+        cv2.ellipse(live, (310, 175), (22, 11), 20, 0, 360, 35, 2)
+        sc_live = compute_tenengrad_focus(live, (260, 140, 80, 80), bg_small=bg.astype(np.float32))
+        self.assertGreater(sc_live, 300.0)
 
 
 if __name__ == "__main__":

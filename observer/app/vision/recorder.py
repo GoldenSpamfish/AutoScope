@@ -317,6 +317,10 @@ class EncounterRecorder:
         self._peak_speed: float = 0.0
         self._speed_sum: float = 0.0
         self._diam_sum: float = 0.0
+        self._valid_frames: int = 0
+        self._focus_samples: list[float] = []
+        self._max_net_disp_um: float = 0.0
+        self._max_travel_um: float = 0.0
         self._best_frame_path: Optional[Path] = None
         self._best_crop_path: Optional[Path] = None
         self._enc_dir: Optional[Path] = None
@@ -388,6 +392,10 @@ class EncounterRecorder:
             self._peak_speed = 0.0
             self._speed_sum = 0.0
             self._diam_sum = 0.0
+            self._valid_frames = 0
+            self._focus_samples = []
+            self._max_net_disp_um = 0.0
+            self._max_travel_um = 0.0
             self._best_frame_path = best_frame_path
             self._best_crop_path = best_crop_path
             self._enc_dir = enc_dir
@@ -423,18 +431,36 @@ class EncounterRecorder:
             focus = float(track_dict.get("focus_score", 0.0)) if track_dict else 0.0
             speed = float(track_dict.get("speed_um_s", 0.0)) if track_dict else 0.0
             diam = float(track_dict.get("equiv_diam_um", 0.0)) if track_dict else 0.0
-            self._speed_sum += speed
-            self._diam_sum += diam
-            if focus >= 150.0:
-                self._sharp_frames += 1
-            if speed >= 5.0:
-                self._active_frames += 1
-            if speed > self._peak_speed:
-                self._peak_speed = speed
+            net_disp = float(track_dict.get("net_disp_um", 0.0)) if track_dict else 0.0
+            tot_travel = float(track_dict.get("total_travel_um", 0.0)) if track_dict else 0.0
+            misses = int(track_dict.get("misses", 0)) if track_dict else 99
+            suppressed = bool(track_dict.get("suppressed", False)) if track_dict else False
+            border_clipped = bool(track_dict.get("border_clipped", False)) if track_dict else False
 
-            # Save sharpest frame & padded organism crop for classification & clip viewer thumbnails
-            if focus >= self._peak_focus or (self._best_frame_path and not self._best_frame_path.exists()):
-                self._peak_focus = max(self._peak_focus, focus)
+            # NEVER credit frozen/suppressed, border-clipped, or missed-target frames as sharp or active!
+            is_valid_frame = (track_dict is not None) and (not suppressed) and (not border_clipped) and (misses == 0)
+            if is_valid_frame:
+                self._valid_frames += 1
+                self._speed_sum += speed
+                self._diam_sum += diam
+                self._focus_samples.append(focus)
+                if net_disp > self._max_net_disp_um:
+                    self._max_net_disp_um = net_disp
+                if tot_travel > self._max_travel_um:
+                    self._max_travel_um = tot_travel
+                # Verifier-calibrated foreground-masked sharpness gate (Iter 3 blind audit):
+                # <1000 = visibly soft/blurry, 1300-1800 = borderline, >=1800-2700+ = crisp documentary focus!
+                if focus >= 950.0:
+                    self._sharp_frames += 1
+                if speed >= 6.5:
+                    self._active_frames += 1
+                if speed > self._peak_speed:
+                    self._peak_speed = speed
+
+            # Save sharpest VALID (non-clipped, non-suppressed) frame & padded organism crop
+            if (is_valid_frame and focus >= self._peak_focus) or (self._best_frame_path and not self._best_frame_path.exists()):
+                if is_valid_frame:
+                    self._peak_focus = max(self._peak_focus, focus)
                 if self._best_frame_path:
                     cv2.imwrite(str(self._best_frame_path), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
                 if self._best_crop_path and track_dict and "bbox" in track_dict:
@@ -460,7 +486,7 @@ class EncounterRecorder:
         self,
         discard_if_poor: bool = False,
         min_duration_s: float = 2.5,
-        min_peak_focus: float = 150.0,
+        min_peak_focus: float = 1350.0,
     ) -> Optional[dict]:
         with self._lock:
             if self._active_id is None:
@@ -469,19 +495,23 @@ class EncounterRecorder:
             duration_s = max(0.0, time.monotonic() - self._started_mono)
             frames = self._frame_count
             live_n = max(1, self._live_frames)
-            avg_speed = self._speed_sum / live_n
-            avg_diam = self._diam_sum / live_n
+            valid_n = max(1, self._valid_frames)
+            avg_speed = self._speed_sum / valid_n
+            avg_diam = self._diam_sum / valid_n
+            med_focus = float(np.median(self._focus_samples)) if self._focus_samples else 0.0
+            valid_ratio = self._valid_frames / live_n
             sharp_ratio = self._sharp_frames / live_n
             active_ratio = self._active_frames / live_n
 
-            # Composite documentary-readiness quality score (0..100): heavily rewards sustained sharpness + real motility
-            sharp_pts = min(48.0, (min(self._peak_focus, 700.0) / 700.0) * 24.0 + sharp_ratio * 26.0)
-            motil_pts = min(30.0, (min(avg_speed, 50.0) / 50.0) * 18.0 + active_ratio * 14.0)
-            dur_pts = min(22.0, (min(duration_s, 20.0) / 20.0) * 22.0)
-            quality = sharp_pts + motil_pts + dur_pts
-            # Never let a completely blurry clip score high just for being long!
-            if self._peak_focus < min_peak_focus:
-                quality = min(quality, 26.0)
+            # Honest documentary-readiness quality score (0..100), calibrated against blind visual verifier:
+            sharp_pts = min(46.0, (min(med_focus, 2600.0) / 2600.0) * 24.0 + sharp_ratio * 24.0)
+            motil_pts = min(34.0, (min(avg_speed, 45.0) / 45.0) * 18.0 + active_ratio * 18.0)
+            dur_pts = min(20.0, (min(duration_s, 18.0) / 18.0) * 20.0)
+            quality = (sharp_pts + motil_pts + dur_pts) * min(1.0, valid_ratio / 0.55)
+            if self._peak_focus < min_peak_focus or med_focus < 900.0 or sharp_ratio < 0.35:
+                quality = min(quality, 28.0)
+            if self._active_frames < 10 and self._max_net_disp_um < 12.0:
+                quality = min(quality, 22.0)
 
             if self._writer is not None:
                 try:
@@ -500,15 +530,35 @@ class EncounterRecorder:
             self._active_id = None
 
             if discard_if_poor:
-                too_short = duration_s < min_duration_s
-                too_blurry = self._peak_focus < min_peak_focus and self._sharp_frames < 8
-                too_static = self._peak_speed < 6.0 and self._active_frames < 10 and duration_s < 8.0
-                if too_short or too_blurry or too_static:
-                    reason = (
-                        f"too short ({duration_s:.1f}s)"
-                        if too_short
-                        else (f"out of focus (peakF={self._peak_focus:.0f})" if too_blurry else f"static (avgV={avg_speed:.1f} um/s)")
-                    )
+                too_short = duration_s < min_duration_s or self._valid_frames < 14
+                too_empty = valid_ratio < 0.45
+                too_blurry = (
+                    self._peak_focus < min_peak_focus
+                    or med_focus < 900.0
+                    or self._sharp_frames < 14
+                    or sharp_ratio < 0.35
+                )
+                tiny_phantom = avg_diam < 14.5 and avg_speed < 20.0
+                has_swim_motion = (
+                    self._active_frames >= 12
+                    and avg_speed >= 6.5
+                    and (self._max_net_disp_um >= 12.0 or self._max_travel_um >= 25.0 or avg_speed >= 10.0)
+                )
+                has_amoeba_motion = (
+                    avg_diam >= 34.0 and med_focus >= 1100.0 and self._sharp_frames >= 30 and self._active_frames >= 6
+                )
+                too_static = not (has_swim_motion or has_amoeba_motion)
+                if too_short or too_empty or too_blurry or tiny_phantom or too_static:
+                    if too_short:
+                        reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
+                    elif too_empty:
+                        reason = f"empty/clipped tail (valid={self._valid_frames}/{live_n})"
+                    elif tiny_phantom:
+                        reason = f"tiny speck/phantom (D={avg_diam:.1f}um, avgV={avg_speed:.1f})"
+                    elif too_blurry:
+                        reason = f"soft/blurry (medF={med_focus:.0f}, peakF={self._peak_focus:.0f}, sharpF={self._sharp_frames}/{live_n})"
+                    else:
+                        reason = f"static (activeF={self._active_frames}, avgV={avg_speed:.1f}, disp={self._max_net_disp_um:.1f}um)"
                     self.catalog.delete_encounter(enc_id)
                     return {
                         "id": enc_id,

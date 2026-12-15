@@ -1914,6 +1914,8 @@ class AutonomyController:
         last_seq = -1
         loop_times: deque[float] = deque(maxlen=20)
         last_frame_mono = time.monotonic()
+        border_clip_streak = 0
+        recent_recorded_tracks: dict[int, float] = {}  # track_id -> mono_ts cooldown (prevents duplicate fragments!)
 
         while not self._stop_event.is_set():
             if not self.camera.get_status()["streaming"]:
@@ -1965,7 +1967,7 @@ class AutonomyController:
                     not z_moving
                     and tracks
                     and tracks[0].hits >= 5
-                    and tracks[0].focus_score >= 120.0
+                    and tracks[0].focus_score >= 220.0
                     and (now_mono - self._last_band_learn_mono) >= 3.0
                 )
                 if should_learn_z:
@@ -1983,14 +1985,46 @@ class AutonomyController:
                     locked = next((t for t in tracks if t.track_id == self._locked_id), None)
                     if locked is None:
                         self._locked_id = None
+                        border_clip_streak = 0
                         self.z_chaser.reset()
-                        if self.recorder.is_recording:
-                            done = self.recorder.stop()
-                            if done:
-                                self._log("info", f"Saved encounter {done['id']} ({done['duration_s']}s, Q={done['quality_score']:.0f})")
+                        self._finish_auto_recording()
+                    elif locked.misses >= 10:
+                        # Stop recording promptly when organism exits frame (~0.35s) — zero blank trailing water!
+                        self._locked_id = None
+                        border_clip_streak = 0
+                        self.z_chaser.reset()
+                        self._finish_auto_recording()
+                        locked = None
+                    else:
+                        # Preempt sluggish/static locks if a real fast-swimming microbe enters the FOV!
+                        ld = locked.to_dict(um_per_px=um_per_px)
+                        is_sluggish = (
+                            float(ld.get("speed_um_s", 0.0)) < 4.0
+                            and float(ld.get("net_disp_um", 0.0)) < 12.0
+                            and float(ld.get("equiv_diam_um", 0.0)) < 32.0
+                        )
+                        if is_sluggish and not self._agent_directive.get("hold_current_target"):
+                            swimmer = next(
+                                (
+                                    t for t in tracks
+                                    if t.track_id != locked.track_id
+                                    and t.hits >= 5
+                                    and t.misses == 0
+                                    and (t.speed_px_s * um_per_px) >= 14.0
+                                    and t.focus_score >= 165.0
+                                ),
+                                None,
+                            )
+                            if swimmer is not None:
+                                self._finish_auto_recording()
+                                self._locked_id = swimmer.track_id
+                                self._chase_started_mono = now_mono
+                                locked = swimmer
+                                self.z_chaser.reset()
+                                self._log("ok", f"Switched lock to active swimmer #{swimmer.track_id} ({swimmer.speed_px_s * um_per_px:.0f} um/s)")
 
                 if locked is None and tracks:
-                    best = next((t for t in tracks if t.hits >= 4), None)
+                    best = next((t for t in tracks if t.hits >= 4 and t.misses == 0), None)
                     if best is not None and mode in ("track_dry_run", "track_live", "autonomous"):
                         self._locked_id = best.track_id
                         self._chase_started_mono = now_mono
@@ -2013,17 +2047,63 @@ class AutonomyController:
                         self._log("info", f"Max chase duration ({self._max_chase_s:.0f}s) reached — resuming patrol")
                         locked = None
 
-                # Smart Quality-Gated Recording: only open a clip when a confirmed, motile organism
-                # reaches genuine optical sharpness (4s pre-roll still captures the focus pull-in!).
-                if auto_record and locked is not None and locked.hits >= 10:
+                # Strict Documentary Clip Gate: NEVER open a clip on static dust, tiny phantoms,
+                # border-clipped organisms, suppressed focus sweeps, or blurry ghosts!
+                is_suppressed = bool(metrics.get("suppressed"))
+                if auto_record and locked is not None and locked.hits >= 8:
                     t_dict = locked.to_dict(um_per_px=um_per_px)
-                    if not self.recorder.is_recording:
-                        is_motile = float(t_dict.get("speed_um_s", 0.0)) >= 6.0 or len(locked.trail) >= 8
-                        roi_sharp = self._score_frame_or_subject(bgr, locked.bbox)
-                        is_sharp = float(t_dict.get("focus_score", 0.0)) >= 145.0 or roi_sharp >= 195.0
-                        if is_motile and is_sharp:
+                    bx, by, bw, bh = locked.bbox
+                    is_border_clipped = (bx <= 8) or (by <= 8) or ((bx + bw) >= (w - 8)) or ((by + bh) >= (h - 8))
+                    t_dict["border_clipped"] = is_border_clipped
+                    t_dict["suppressed"] = is_suppressed
+
+                    if self.recorder.is_recording:
+                        if is_border_clipped:
+                            border_clip_streak += 1
+                        else:
+                            border_clip_streak = 0
+                        # If organism swims out/pins on the frame border for >0.55s, cleanly finish the clip!
+                        if border_clip_streak >= 16:
+                            border_clip_streak = 0
+                            rec_tid = locked.track_id
+                            done = self._finish_auto_recording()
+                            if done and not done.get("discarded"):
+                                recent_recorded_tracks[rec_tid] = now_mono
+                            self._locked_id = None
+                            locked = None
+                        else:
+                            self.recorder.write_frame(
+                                bgr,
+                                t_dict,
+                                self.stage.get_positions_snapshot(),
+                            )
+                    else:
+                        border_clip_streak = 0
+                        # Prevent duplicate fragmented clips of the exact same organism within 15s!
+                        on_cooldown = (now_mono - recent_recorded_tracks.get(locked.track_id, -1e9)) < 15.0
+                        spd_um = float(t_dict.get("speed_um_s", 0.0))
+                        disp_um = float(t_dict.get("net_disp_um", 0.0))
+                        trav_um = float(t_dict.get("total_travel_um", 0.0))
+                        diam_um = float(t_dict.get("equiv_diam_um", 0.0))
+                        foc_now = float(t_dict.get("focus_score", 0.0))
+                        not_tiny_phantom = (diam_um >= 14.5) or (spd_um >= 20.0)
+                        is_motile = (
+                            (spd_um >= 7.5 or disp_um >= 12.0)
+                            or (diam_um >= 34.0 and trav_um >= 14.0)
+                        )
+                        # Verifier-calibrated foreground sharpness start gate (>= 1100!)
+                        is_sharp = foc_now >= 1100.0
+                        if (
+                            not on_cooldown
+                            and locked.misses == 0
+                            and not is_suppressed
+                            and not is_border_clipped
+                            and not_tiny_phantom
+                            and is_motile
+                            and is_sharp
+                        ):
                             try:
-                                preroll = self.camera.get_preroll_jpegs(max_seconds=4.0)
+                                preroll = self.camera.get_preroll_jpegs(max_seconds=0.65)
                                 enc_id = self.recorder.start(
                                     frame_shape=(h, w),
                                     fps=self.camera.get_status().get("fps", 20.0),
@@ -2031,16 +2111,16 @@ class AutonomyController:
                                     track_id=locked.track_id,
                                     preroll_jpegs=preroll,
                                 )
-                                self._log("ok", f"Recording sharp encounter {enc_id} (F:{t_dict.get('focus_score', 0):.0f})")
+                                self._log("ok", f"Recording sharp encounter {enc_id} (F:{foc_now:.0f}, V:{spd_um:.0f}um/s)")
+                                self.recorder.write_frame(
+                                    bgr,
+                                    t_dict,
+                                    self.stage.get_positions_snapshot(),
+                                )
                             except Exception as exc:
                                 self._log("error", f"Recorder start failed: {exc}")
-                    if self.recorder.is_recording:
-                        self.recorder.write_frame(
-                            bgr,
-                            t_dict,
-                            self.stage.get_positions_snapshot(),
-                        )
                 elif self.recorder.is_recording and (locked is None or not auto_record):
+                    border_clip_streak = 0
                     self._finish_auto_recording()
 
                 # Smooth Critically-Damped PD Visual Servoing & Z-Focus Chasing

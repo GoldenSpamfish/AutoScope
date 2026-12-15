@@ -20,8 +20,18 @@ import cv2
 import numpy as np
 
 
-def compute_tenengrad_focus(gray: np.ndarray, bbox: tuple[int, int, int, int], pad: int = 8) -> float:
-    """Compute local Tenengrad gradient energy (mean Sobel magnitude^2) inside a padded ROI."""
+def compute_tenengrad_focus(
+    gray: np.ndarray,
+    bbox: tuple[int, int, int, int],
+    pad: int = 8,
+    bg_small: Optional[np.ndarray] = None,
+) -> float:
+    """Compute Gaussian(5x5)-denoised foreground-masked Sobel gradient energy inside a padded ROI.
+
+    When `bg_small` (the rolling static background model) is supplied, gradient energy is evaluated
+    STRICTLY on pixels that differ from the static background (|gray - bg| >= 6.5), so 2-px CMOS
+    sensor dust specks and empty water ALWAYS score 0.0 instead of spoofing sharp focus!
+    """
     h, w = gray.shape[:2]
     x, y, bw, bh = bbox
     x0 = max(0, x - pad)
@@ -30,10 +40,50 @@ def compute_tenengrad_focus(gray: np.ndarray, bbox: tuple[int, int, int, int], p
     y1 = min(h, y + bh + pad)
     if (x1 - x0) < 6 or (y1 - y0) < 6:
         return 0.0
-    roi = gray[y0:y1, x0:x1]
+    roi = cv2.GaussianBlur(gray[y0:y1, x0:x1], (5, 5), 0)
     gx = cv2.Sobel(roi, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(roi, cv2.CV_32F, 0, 1, ksize=3)
-    return float(np.mean(gx * gx + gy * gy))
+    g2_map = gx * gx + gy * gy
+
+    if bg_small is not None and bg_small.size > 0:
+        sh, sw = bg_small.shape[:2]
+        sx0 = max(0, min(sw - 1, int(round(x0 * sw / float(w)))))
+        sy0 = max(0, min(sh - 1, int(round(y0 * sh / float(h)))))
+        sx1 = max(sx0 + 1, min(sw, int(round(x1 * sw / float(w)))))
+        sy1 = max(sy0 + 1, min(sh, int(round(y1 * sh / float(h)))))
+        bg_patch = cv2.resize(
+            bg_small[sy0:sy1, sx0:sx1].astype(np.float32),
+            (x1 - x0, y1 - y0),
+            interpolation=cv2.INTER_LINEAR,
+        )
+        if sw == w and sh == h:
+            bg_patch = cv2.GaussianBlur(bg_patch, (5, 5), 0)
+        fg_diff = np.abs(roi.astype(np.float32) - bg_patch)
+        fg_mask = (fg_diff >= 6.5).astype(np.uint8)
+        # Remove isolated 1-2px noise, then dilate slightly to include the organism's outer membrane edge
+        fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        if int(np.count_nonzero(fg_mask)) < 24:
+            return 0.0
+        fg_mask = cv2.dilate(fg_mask, np.ones((5, 5), np.uint8))
+        fg_vals = np.sort(g2_map[fg_mask > 0])
+        m = len(fg_vals)
+        if m < 12:
+            return 0.0
+        lo_i = max(0, int(m * 0.78))
+        hi_i = min(m, max(lo_i + 4, int(m * 0.985)))
+        part = fg_vals[lo_i:hi_i]
+        return max(0.0, float(np.mean(part)) - 15.0) if part.size else 0.0
+
+    g2 = np.sort(g2_map.ravel())
+    n = len(g2)
+    if n < 8:
+        return float(np.mean(g2)) if n else 0.0
+    noise_floor = min(25.0, float(g2[max(0, int(n * 0.10))]))
+    lo_i = max(0, int(n * 0.98))
+    hi_i = min(n, max(lo_i + 4, int(n * 0.998)))
+    part = g2[lo_i:hi_i]
+    top_val = float(np.mean(part)) if part.size else float(np.mean(g2))
+    return max(0.0, top_val - noise_floor)
 
 
 def compute_frame_sharpness(gray: np.ndarray) -> float:
@@ -70,11 +120,15 @@ class TrackedMicrobe:
     hits: int = 1
     misses: int = 0
     total_travel_px: float = 0.0
+    start_cx: float = 0.0
+    start_cy: float = 0.0
     interest_score: float = 0.0
     trail: deque = field(default_factory=lambda: deque(maxlen=22))
     _kf: cv2.KalmanFilter = field(repr=False, default=None)
 
     def __post_init__(self) -> None:
+        self.start_cx = float(self.cx)
+        self.start_cy = float(self.cy)
         kf = cv2.KalmanFilter(4, 2)
         kf.transitionMatrix = np.array(
             [[1, 0, 1, 0], [0, 1, 0, 1], [0, 0, 1, 0], [0, 0, 0, 1]],
@@ -139,6 +193,10 @@ class TrackedMicrobe:
     def speed_px_s(self) -> float:
         return math.hypot(self.vx_px_s, self.vy_px_s)
 
+    @property
+    def net_disp_px(self) -> float:
+        return math.hypot(self.cx - self.start_cx, self.cy - self.start_cy)
+
     def to_dict(self, um_per_px: float = 0.65) -> dict:
         x, y, w, h = self.bbox
         return {
@@ -150,12 +208,15 @@ class TrackedMicrobe:
             "vy_px_s": round(self.vy_px_s, 1),
             "speed_px_s": round(self.speed_px_s, 1),
             "speed_um_s": round(self.speed_px_s * um_per_px, 1),
+            "net_disp_um": round(self.net_disp_px * um_per_px, 1),
+            "total_travel_um": round(self.total_travel_px * um_per_px, 1),
             "area_px": round(self.area_px, 1),
             "equiv_diam_um": round(2.0 * math.sqrt(max(1.0, self.area_px) / math.pi) * um_per_px, 1),
             "focus_score": round(self.focus_score, 1),
             "peak_focus_score": round(self.peak_focus_score, 1),
             "hits": self.hits,
             "misses": self.misses,
+            "age_frames": self.age_frames,
             "interest_score": round(self.interest_score, 2),
         }
 
@@ -269,8 +330,62 @@ class MicrobeTracker:
 
         if timestamp < self._z_suppress_until:
             self._prev_small = small_blur.copy()
-            self._bg_small = small_blur.astype(np.float32)
-            # Keep existing tracks alive briefly through focus tweak without spawning defocus rings
+            # Keep background model masked around existing confirmed tracks so a swimmer never gets baked
+            # into _bg_small during a focus tweak, AND keep existing tracks actively predicted & body-tracked
+            # (never frozen in place!) while suppressing spawning of new defocus-ring false detections!
+            if self._bg_small is None or self._bg_small.shape != small_blur.shape:
+                self._bg_small = small_blur.astype(np.float32)
+            else:
+                sh_z, sw_z = small_blur.shape[:2]
+                z_bg_mask = np.full((sh_z, sw_z), 255, dtype=np.uint8)
+                for tr in self._tracks.values():
+                    if tr.hits >= 2:
+                        tx, ty, tw, th = tr.bbox
+                        z_bg_mask[
+                            max(0, int(ty * scale) - 10) : min(sh_z, int((ty + th) * scale) + 10),
+                            max(0, int(tx * scale) - 10) : min(sw_z, int((tx + tw) * scale) + 10),
+                        ] = 0
+                cv2.accumulateWeighted(small_blur.astype(np.float32), self._bg_small, 0.08, mask=z_bg_mask)
+
+            stale_z: list[int] = []
+            for tid, tr in self._tracks.items():
+                if tr.hits < 2:
+                    continue
+                tr.predict(dt, (0.0, 0.0))
+                bx, by, bw, bh = tr.bbox
+                pad = 36
+                x0, y0 = max(0, bx - pad), max(0, by - pad)
+                x1, y1 = min(fw, bx + bw + pad), min(fh, by + bh + pad)
+                found_body = False
+                if (x1 - x0) >= 14 and (y1 - y0) >= 14:
+                    # 5x5 blur kills 2-px static sensor dust specks before local body re-centering!
+                    patch = cv2.GaussianBlur(gray_full[y0:y1, x0:x1], (5, 5), 0).astype(np.float32)
+                    border = np.concatenate([patch[0, :], patch[-1, :], patch[:, 0], patch[:, -1]])
+                    bg_med = float(np.median(border))
+                    contrast = np.maximum(0.0, np.abs(patch - bg_med) - 9.0)
+                    fg_px = int(np.count_nonzero(contrast > 0.0))
+                    w_sum = float(np.sum(contrast))
+                    if fg_px >= 28 and w_sum > 350.0:
+                        yy, xx = np.mgrid[y0:y1, x0:x1]
+                        body_cx = float(np.sum(xx * contrast) / w_sum)
+                        body_cy = float(np.sum(yy * contrast) / w_sum)
+                        tr.cx = 0.55 * tr.cx + 0.45 * body_cx
+                        tr.cy = 0.55 * tr.cy + 0.45 * body_cy
+                        tr._kf.statePost[0, 0] = tr.cx
+                        tr._kf.statePost[1, 0] = tr.cy
+                        tr.bbox = (int(round(tr.cx - bw * 0.5)), int(round(tr.cy - bh * 0.5)), bw, bh)
+                        tr.trail.append((tr.cx, tr.cy))
+                        found_body = True
+                if not found_body:
+                    tr.misses += 1
+                    tr.vx_px_s *= 0.85
+                    tr.vy_px_s *= 0.85
+                tr.focus_score = compute_tenengrad_focus(gray_full, tr.bbox, bg_small=self._bg_small)
+                if tr.misses > 18:
+                    stale_z.append(tid)
+            for tid in stale_z:
+                del self._tracks[tid]
+
             active_list = [t for t in self._tracks.values() if t.hits >= 2]
             active_list.sort(key=lambda t: t.interest_score, reverse=True)
             return active_list, {
@@ -411,7 +526,7 @@ class MicrobeTracker:
             h = max(8, int(round(h_s * inv_scale)))
             cx = x + w * 0.5
             cy = y + h * 0.5
-            focus = compute_tenengrad_focus(gray_full, (x, y, w, h))
+            focus = compute_tenengrad_focus(gray_full, (x, y, w, h), bg_small=self._bg_small)
             roi_diff = diff[y_s : y_s + h_s, x_s : x_s + w_s]
             motion_cue = float(np.mean(roi_diff)) if roi_diff.size else 0.0
             detections.append(
@@ -507,8 +622,10 @@ class MicrobeTracker:
                             tr._kf.statePost[0, 0] = tr.cx
                             tr._kf.statePost[1, 0] = tr.cy
                             tr.bbox = (int(round(tr.cx - bw * 0.5)), int(round(tr.cy - bh * 0.5)), bw, bh)
-                # Refresh ROI focus score even while paused so ZFocusChaser / Hold Focus keep live sharpness!
-                tr.focus_score = 0.7 * tr.focus_score + 0.3 * compute_tenengrad_focus(gray_full, tr.bbox)
+                # Refresh foreground-masked ROI focus score (0.0 on empty water / static dust!)
+                tr.focus_score = 0.65 * tr.focus_score + 0.35 * compute_tenengrad_focus(
+                    gray_full, tr.bbox, bg_small=self._bg_small
+                )
                 limit = int(self.max_misses * 1.8) if tr.hits >= 10 else self.max_misses
                 if tr.misses > limit:
                     stale_ids.append(tid)
@@ -547,16 +664,22 @@ class MicrobeTracker:
         for tid in dup_ids:
             del self._tracks[tid]
 
-        # 5. Score interest for autonomous target selection
+        # 5. Score interest for autonomous target selection — strongly favor real swimming/moving
+        #    organisms over motionless dust specks so active ciliates NEVER lose to static debris!
         active_list: list[TrackedMicrobe] = []
         for tr in self._tracks.values():
             if tr.hits < 2:
                 continue
-            speed_term = min(3.0, tr.speed_px_s / 35.0)
-            size_term = min(2.0, math.log10(max(10.0, tr.area_px)) - 1.5)
-            stability_term = min(2.0, tr.hits / 15.0)
-            sharp_term = min(2.0, math.log10(max(1.0, tr.focus_score)) / 2.5)
-            tr.interest_score = max(0.0, speed_term + size_term + stability_term + sharp_term)
+            speed_term = min(5.5, tr.speed_px_s / 14.0)
+            travel_term = min(2.8, tr.net_disp_px / 20.0)
+            size_term = min(2.0, max(0.0, math.log10(max(10.0, tr.area_px)) - 1.7))
+            stability_term = min(1.5, tr.hits / 18.0)
+            sharp_term = min(2.2, max(0.0, (tr.focus_score - 110.0) / 180.0))
+            raw_interest = speed_term + travel_term + size_term + stability_term + sharp_term
+            # Heavily penalize motionless small specks (<1200 px^2 ~ 25um) so they never outrank swimmers!
+            if tr.speed_px_s < 6.0 and tr.net_disp_px < 12.0 and tr.area_px < 1200.0:
+                raw_interest *= 0.22
+            tr.interest_score = max(0.0, raw_interest)
             active_list.append(tr)
 
         active_list.sort(key=lambda t: t.interest_score, reverse=True)
