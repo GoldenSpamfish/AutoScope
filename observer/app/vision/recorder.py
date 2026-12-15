@@ -386,6 +386,7 @@ class EncounterRecorder:
         self._write_q: Optional[queue.Queue] = None
         self._write_thread: Optional[threading.Thread] = None
         self._enhance_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None
+        self._preroll_s: float = 0.0
 
     @property
     def is_recording(self) -> bool:
@@ -510,6 +511,7 @@ class EncounterRecorder:
             self._enhance_fn = enhance_fn
             self._telemetry_fp = telemetry_path.open("w", encoding="utf-8")
             self._started_mono = time.monotonic()
+            self._preroll_s = written / max(5.0, target_fps)
             self._frame_count = written
             self._live_frames = 0
             self._sharp_frames = 0
@@ -650,7 +652,7 @@ class EncounterRecorder:
     def stop(
         self,
         discard_if_poor: bool = False,
-        min_duration_s: float = 1.5,
+        min_duration_s: float = 1.8,
         min_peak_focus: float = 1350.0,
         min_med_focus: Optional[float] = None,
     ) -> Optional[dict]:
@@ -660,7 +662,8 @@ class EncounterRecorder:
             enc_id = self._active_id
             eff_med_min = float(min_med_focus) if min_med_focus is not None else min(900.0, min_peak_focus * 0.67)
             sharp_ceil = max(1400.0, min_peak_focus * 1.92)
-            duration_s = max(0.0, time.monotonic() - self._started_mono)
+            live_dur_s = max(0.0, time.monotonic() - self._started_mono)
+            duration_s = live_dur_s + self._preroll_s
             frames = self._frame_count
             live_n = max(1, self._live_frames)
             valid_n = max(1, self._valid_frames)

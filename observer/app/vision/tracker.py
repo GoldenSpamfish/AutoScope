@@ -134,6 +134,9 @@ class TrackedMicrobe:
     start_cx: float = 0.0
     start_cy: float = 0.0
     interest_score: float = 0.0
+    taxon_label: str = ""
+    taxon_confidence: float = 0.0
+    taxon_group: str = "microbe"
     trail: deque = field(default_factory=lambda: deque(maxlen=22))
     _kf: cv2.KalmanFilter = field(repr=False, default=None)
 
@@ -228,6 +231,9 @@ class TrackedMicrobe:
             "hits": self.hits,
             "misses": self.misses,
             "age_frames": self.age_frames,
+            "taxon_label": self.taxon_label or None,
+            "taxon_confidence": round(self.taxon_confidence, 2),
+            "taxon_group": self.taxon_group,
             "interest_score": round(self.interest_score, 2),
         }
 
@@ -663,14 +669,20 @@ class MicrobeTracker:
         for tr in self._tracks.values():
             tr.predict(dt, shift_full)
 
-        # 4. Greedy nearest-centroid association
+        # 4. Velocity-scaled nearest-centroid association (holds lock on fast 100-250 um/s swimmers across turns/glides!)
         matched_tracks: set[int] = set()
         matched_dets: set[int] = set()
         pairs: list[tuple[float, int, int]] = []
         for tid, tr in self._tracks.items():
+            eff_gate = min(
+                240.0,
+                self.match_dist_px
+                + tr.speed_px_s * dt * (1.2 + 0.65 * tr.misses)
+                + (48.0 if panning else 0.0),
+            )
             for di, det in enumerate(detections):
                 dist = math.hypot(tr.cx - det.cx, tr.cy - det.cy)
-                if dist <= self.match_dist_px:
+                if dist <= eff_gate:
                     pairs.append((dist, tid, di))
         pairs.sort(key=lambda item: item[0])
 
@@ -686,11 +698,13 @@ class MicrobeTracker:
         for tid, tr in self._tracks.items():
             if tid not in matched_tracks:
                 tr.misses += 1
-                # Damp velocity smoothly when paused so box doesn't drift off a resting microbe!
-                tr._kf.statePost[2, 0] *= 0.82
-                tr._kf.statePost[3, 0] *= 0.82
-                tr.vx_px_s *= 0.82
-                tr.vy_px_s *= 0.82
+                # Retain velocity on fast swimmers (>55 px/s) so Kalman coasts cleanly across 1-3 missed frames;
+                # damp gently on slow/paused microbes so box doesn't drift off a resting organism!
+                damp = 0.93 if tr.speed_px_s > 55.0 else 0.80
+                tr._kf.statePost[2, 0] *= damp
+                tr._kf.statePost[3, 0] *= damp
+                tr.vx_px_s *= damp
+                tr.vy_px_s *= damp
                 # Gently re-center paused confirmed track onto the local dark/high-contrast organism body
                 if tr.hits >= 3 and not panning:
                     bx, by, bw, bh = tr.bbox
@@ -796,6 +810,7 @@ def draw_tracking_overlay(
     recording: bool,
     um_per_px: float,
     suppressed: Optional[str] = None,
+    species_summary: Optional[list[tuple[str, int, int]]] = None,
 ) -> np.ndarray:
     """Render clean MATLAB-dark-compatible HUD overlay onto a copy of the frame."""
     out = bgr.copy()
@@ -823,33 +838,36 @@ def draw_tracking_overlay(
             )
             cv2.arrowedLine(out, p0, p1, color, 1, tipLength=0.25)
 
+        taxon_txt = f" {tr.taxon_label}" if tr.taxon_label else ""
         if is_locked:
             # Target error line to optical center
             cv2.line(out, (w // 2, h // 2), (int(round(tr.cx)), int(round(tr.cy))), color, 1)
             z_ascii = {"▲": "^", "▼": "v", "●": "="}.get(z_trend, z_trend)
-            label = f"LOCK #{tr.track_id} | {tr.speed_px_s * um_per_px:.0f} um/s | F:{tr.focus_score:.0f} Z:{z_ascii}"
+            conf_txt = f" ({int(round(tr.taxon_confidence * 100))}%)" if tr.taxon_label and tr.taxon_confidence > 0 else ""
+            label = f"LOCK #{tr.track_id}{taxon_txt}{conf_txt} | {tr.speed_px_s * um_per_px:.0f} um/s | F:{tr.focus_score:.0f} Z:{z_ascii}"
         else:
             diam_um = 2.0 * math.sqrt(max(1.0, tr.area_px) / math.pi) * um_per_px
-            label = f"LIVE #{tr.track_id} | {diam_um:.0f} um | {tr.speed_px_s * um_per_px:.0f} um/s"
+            label = f"#{tr.track_id}{taxon_txt} | {diam_um:.0f} um | {tr.speed_px_s * um_per_px:.0f} um/s"
         cv2.putText(
             out,
             label,
             (max(4, x), max(16, y - 6)),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.46 if is_locked else 0.42,
+            0.45 if is_locked else 0.41,
             color,
             1,
             cv2.LINE_AA,
         )
 
     # Top-left compact HUD banner (strictly ASCII for cv2.putText)
-    hud = f"AUTOSCOPE [{mode.upper()} | LIVE:{len(tracks)}]"
+    hud = f"AUTOSCOPE [{state_label or mode.upper()} | LIVE:{len(tracks)}]"
     if suppressed:
         hud += f" | GATE:{suppressed}"
     if recording:
         hud += " | REC"
-    cv2.rectangle(out, (8, 8), (8 + len(hud) * 8 + 16, 30), (24, 24, 24), -1)
-    cv2.rectangle(out, (8, 8), (8 + len(hud) * 8 + 16, 30), (80, 80, 80), 1)
+    (hw, hh), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.46, 1)
+    cv2.rectangle(out, (8, 8), (22 + hw, 30), (24, 24, 24), -1)
+    cv2.rectangle(out, (8, 8), (22 + hw, 30), (80, 80, 80), 1)
     cv2.putText(
         out,
         hud,
@@ -860,6 +878,25 @@ def draw_tracking_overlay(
         1,
         cv2.LINE_AA,
     )
+
+    # Bottom-right Species Diversity HUD strip (shows live classified morphotypes seen & filmed!)
+    if species_summary:
+        parts = [f"{lbl} x{seen}" + (f"[{rec}rec]" if rec > 0 else "") for lbl, seen, rec in species_summary[:3]]
+        taxa_hud = "TAXA: " + " | ".join(parts)
+        (tw, th), _ = cv2.getTextSize(taxa_hud, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
+        tx0 = max(160, w - tw - 22)
+        cv2.rectangle(out, (tx0, h - 32), (w - 10, h - 10), (22, 24, 28), -1)
+        cv2.rectangle(out, (tx0, h - 32), (w - 10, h - 10), (72, 92, 110), 1)
+        cv2.putText(
+            out,
+            taxa_hud,
+            (tx0 + 6, h - 16),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.42,
+            (215, 235, 245),
+            1,
+            cv2.LINE_AA,
+        )
 
     # Bottom-left calibrated scale bar (100 um)
     bar_um = 100.0 if um_per_px >= 0.35 else 25.0

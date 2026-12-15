@@ -64,14 +64,16 @@ class TestVisionPipeline(unittest.TestCase):
         self.assertEqual(ov.shape, frame.shape)
 
     def test_z_focus_chaser_flips_on_defocus_and_tracks(self) -> None:
+        # Focus drops for 3 debounced frames -> triggers probe in +direction
         chaser = ZFocusChaser(probe_deg_10x=2.0, drop_ratio=0.85, min_probe_interval_s=0.0)
-        # Establish sharp peak
-        self.assertEqual(chaser.step(400.0, "10x", 0.05), 0.0)
-        # Focus drops -> triggers probe in +direction
-        cmd1 = chaser.step(300.0, "10x", 0.05)
+        # Establish sharp peak (above target_sharp=350)
+        self.assertEqual(chaser.step(400.0, "10x", 0.05, target_sharp=350.0), 0.0)
+        chaser.step(300.0, "10x", 0.05, target_sharp=350.0)
+        chaser.step(300.0, "10x", 0.05, target_sharp=350.0)
+        cmd1 = chaser.step(300.0, "10x", 0.05, target_sharp=350.0)
         self.assertGreater(cmd1, 0.0)
         # Suppose focus got WORSE after +probe -> must reverse to negative direction!
-        cmd2 = chaser.step(240.0, "10x", 0.05)
+        cmd2 = chaser.step(240.0, "10x", 0.05, target_sharp=350.0)
         self.assertLess(cmd2, 0.0)
 
     def test_encounter_recorder_and_sqlite_catalog(self) -> None:
@@ -426,6 +428,43 @@ class TestVisionPipeline(unittest.TestCase):
             cv2.fillPoly(frame, [pts], (12, 12, 12))
             tracks, _m = tracker.process(frame, 1.0 + i * 0.05)
         self.assertEqual(len(tracks), 0, f"Drifting black meniscus spoofed tracks: {tracks}")
+
+    def test_backlash_compensated_z_chaser_and_settle_hold(self) -> None:
+        """Verify ZFocusChaser applies backlash take-up on reversal and holds 0.0 deg settled after peaking."""
+        from app.vision.autonomy import ZFocusChaser
+        ch = ZFocusChaser(probe_deg_10x=3.0, min_probe_interval_s=0.0, z_backlash_deg=11.0, settle_hold_s=1.0)
+        # Seed crisp peak
+        self.assertEqual(ch.step(2000.0, "10x", 0.05), 0.0)
+        # 2 noisy drops (<3 streak) must NOT trigger jitter!
+        self.assertEqual(ch.step(1500.0, "10x", 0.05), 0.0)
+        self.assertEqual(ch.step(1500.0, "10x", 0.05), 0.0)
+        # 3rd consecutive drop triggers first +Z probe (+3.0 deg)
+        dz1 = ch.step(1500.0, "10x", 0.05, signed_dir_hint=1)
+        self.assertAlmostEqual(dz1, 3.0, places=2)
+        # If focus WORSENS (1200 < 1500), chaser reverses across 11 deg backlash (-3.45 - 9.35 = -12.8 deg)
+        dz2 = ch.step(1200.0, "10x", 0.05)
+        self.assertLess(dz2, -10.0, f"Expected backlash-compensated reversal < -10 deg, got {dz2}")
+        # During settle hold (sharpness recovered to 1900), Z MUST hold 0.0 deg (zero oscillation!)
+        self.assertEqual(ch.step(1900.0, "10x", 0.05), 0.0)
+
+    def test_morphotype_classifier_and_diversity_novelty(self) -> None:
+        """Verify real-time morphotype classification, VLM override, and unseen-species novelty priority."""
+        from app.vision.classifier import SpeciesDiversityTracker, classify_track_morphology
+        g_fast = classify_track_morphology(32.0, 50, 32, 85.0, 90.0, 110.0, 0.65)
+        self.assertEqual(g_fast.label, "Fast Ciliate")
+        g_para = classify_track_morphology(72.0, 140, 62, 48.0, 80.0, 95.0, 0.65)
+        self.assertEqual(g_para.label, "Paramecium-like")
+        g_flag = classify_track_morphology(14.0, 22, 18, 42.0, 60.0, 85.0, 0.65)
+        self.assertEqual(g_flag.label, "Agile Flagellate")
+        g_ov = classify_track_morphology(32.0, 50, 32, 20.0, 30.0, 40.0, 0.65, override_label="Vorticella sp.")
+        self.assertEqual(g_ov.label, "Vorticella sp.")
+
+        div = SpeciesDiversityTracker()
+        div.record_observation(1, g_fast)
+        div.record_saved_clip(g_fast.label)
+        div.record_saved_clip(g_fast.label)
+        # Unfilmed Paramecium-like must outrank already-filmed Fast Ciliate!
+        self.assertGreater(div.novelty_bonus(g_para), div.novelty_bonus(g_fast) + 50.0)
 
 
 if __name__ == "__main__":
