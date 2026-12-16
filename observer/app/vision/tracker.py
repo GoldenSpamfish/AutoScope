@@ -223,8 +223,11 @@ class TrackedMicrobe:
     taxon_group: str = "microbe"
     confidence: float = 0.0
     trail: deque = field(default_factory=lambda: deque(maxlen=22))
+    world_hist: deque = field(default_factory=lambda: deque(maxlen=60))  # (ts, wx, wy) shifted by ego-motion!
     _kf: cv2.KalmanFilter = field(repr=False, default=None)
     _template: Optional[np.ndarray] = field(repr=False, default=None)
+    _lock_template: Optional[np.ndarray] = field(repr=False, default=None)
+    _lock_area_px: float = 0.0
 
     def __post_init__(self) -> None:
         self.start_cx = float(self.cx)
@@ -262,6 +265,7 @@ class TrackedMicrobe:
         self.start_cy += sy
         if abs(sx) > 0.1 or abs(sy) > 0.1:
             self.trail = deque(((px + sx, py + sy) for px, py in self.trail), maxlen=22)
+            self.world_hist = deque(((t_w, wx + sx, wy + sy) for t_w, wx, wy in self.world_hist), maxlen=60)
         # Dampen velocity hard on missed frames & cap biological speed so ghosts NEVER coast off-screen!
         if self.misses >= 1:
             damp = 0.62 ** min(self.misses, 4)
@@ -298,16 +302,20 @@ class TrackedMicrobe:
         dt: float,
         freeze_vel: bool = False,
         world_vel_px_s: Optional[tuple[float, float]] = None,
+        timestamp: Optional[float] = None,
     ) -> None:
         prev_cx, prev_cy = self.cx, self.cy
         dt_eff = max(0.015, min(0.5, float(dt)))
-        if freeze_vel:
-            # During XY stage panning, update position cleanly from visual match.
-            # If high-NCC global shift gave us a clean background-subtracted world velocity, EMA-fuse it
-            # so 300+ um/s rocket swimmers NEVER decay to 19 um/s while stationary specks stay 0 um/s!
+        # Gate velocity updates when bbox area jumps > 25% (split/merge blob jitter on static debris!)
+        area_jump = (
+            self.area_px > 20.0
+            and abs(det.area_px - self.area_px) / max(1.0, self.area_px) > 0.28
+        )
+        if freeze_vel or area_jump:
+            # During XY stage panning or split/merge blob jumps, update position without injecting fake speed!
             self._kf.statePost[0, 0] = det.cx
             self._kf.statePost[1, 0] = det.cy
-            if world_vel_px_s is not None:
+            if world_vel_px_s is not None and not area_jump:
                 wvx = float(np.clip(world_vel_px_s[0], -820.0, 820.0))
                 wvy = float(np.clip(world_vel_px_s[1], -820.0, 820.0))
                 nvx = 0.78 * float(self._kf.statePost[2, 0]) + 0.22 * wvx
@@ -320,9 +328,9 @@ class TrackedMicrobe:
                 self._kf.statePost[2, 0] = nvx
                 self._kf.statePost[3, 0] = nvy
             else:
-                # Hold velocity with gentle decay when shift NCC is low (never wipe out 350->19 um/s!)
-                self._kf.statePost[2, 0] *= 0.985
-                self._kf.statePost[3, 0] *= 0.985
+                decay_v = 0.85 if area_jump else 0.985
+                self._kf.statePost[2, 0] *= decay_v
+                self._kf.statePost[3, 0] *= decay_v
             self.cx = float(det.cx)
             self.cy = float(det.cy)
             self.vx_px_s = float(self._kf.statePost[2, 0])
@@ -365,9 +373,33 @@ class TrackedMicrobe:
         self.hits += 1
         self.misses = 0
         self.trail.append((self.cx, self.cy))
+        if timestamp is not None:
+            self.world_hist.append((float(timestamp), self.cx, self.cy))
         step = math.hypot(self.cx - prev_cx, self.cy - prev_cy)
         if step < 250.0:
             self.total_travel_px += step
+
+    def world_net_disp_window_px(self, now_ts: float, window_s: float = 1.8) -> float:
+        """Net displacement (px) relative to stationary background landmarks over the last `window_s` seconds.
+
+        Immune to split/merge centroid jitter on static boulders (which oscillates in place -> <15 px net!).
+        """
+        if len(self.world_hist) < 2:
+            return 0.0
+        cutoff = now_ts - window_s
+        ref = self.world_hist[0]
+        for pt in self.world_hist:
+            if pt[0] >= cutoff:
+                ref = pt
+                break
+        return float(math.hypot(self.cx - ref[1], self.cy - ref[2]))
+
+    def pin_lock_appearance(self) -> None:
+        """Freeze initial template & area when user/autonomy locks onto this organism to block boulder hijacks."""
+        if self._template is not None:
+            self._lock_template = self._template.copy()
+        if self.area_px > 10.0:
+            self._lock_area_px = float(self.area_px)
 
     @property
     def speed_px_s(self) -> float:
@@ -809,8 +841,8 @@ class MicrobeTracker:
                     max_innov = max(105.0 * (fw / 1280.0), 1.65 * math.hypot(bw, bh))
                     measured_xy: Optional[tuple[float, float]] = None
                     matched_ncc = 0.0
-                    # Cue A: Fast downsampled appearance template match with spatial prior + warped-motion tiebreaker
-                    tmpl = tr._template
+                    # Cue A: Match against frozen click-time _lock_template (immune to morphing into giant boulders!)
+                    tmpl = tr._lock_template if (is_target and tr._lock_template is not None) else tr._template
                     if tmpl is not None and tmpl.shape[0] >= 8 and tmpl.shape[1] >= 8:
                         sx0, sy0 = max(0, int(gx0 * scale)), max(0, int(gy0 * scale))
                         sx1, sy1 = min(sw, int(gx1 * scale)), min(sh, int(gy1 * scale))
@@ -841,18 +873,20 @@ class MicrobeTracker:
                                 if math.hypot(mcx - tr.cx, mcy - tr.cy) <= max_innov:
                                     measured_xy = (mcx, mcy)
                                     matched_ncc = raw_ncc
-                    # Cue B: Ego-motion-warped residual fused with local contrast (skip on border exit!)
+                    # Cue B: Ego-motion-warped residual with STATIC BOULDER EXCLUSION (never hijacks onto giant white debris!)
                     if measured_xy is None and not near_edge_exit:
                         sx0, sy0 = max(0, int(gx0 * scale)), max(0, int(gy0 * scale))
                         sx1, sy1 = min(sw, int(gx1 * scale)), min(sh, int(gy1 * scale))
                         if (sx1 - sx0) >= 12 and (sy1 - sy0) >= 12:
                             d_roi = diff[sy0:sy1, sx0:sx1].astype(np.float32)
-                            s_roi = small_blur[sy0:sy1, sx0:sx1].astype(np.float32)
-                            b_med = float(np.median(s_roi))
-                            c_roi = np.maximum(0.0, np.abs(s_roi - b_med) - 12.0)
-                            fused = np.maximum(0.0, d_roi - 6.0) * (1.0 + c_roi * 0.06)
-                            if float(np.max(fused)) >= 9.0 and int(np.count_nonzero(fused >= 5.5)) >= 6:
-                                f_thr = max(5.5, float(np.max(fused)) * 0.38)
+                            bg_roi = self._bg_small[sy0:sy1, sx0:sx1]
+                            b_med = float(np.median(bg_roi))
+                            # Exclude pixels sitting on giant stationary high-brightness detritus boulders in _bg_small!
+                            static_boulder = np.abs(bg_roi - b_med) > 42.0
+                            fused = np.maximum(0.0, d_roi - 9.0)
+                            fused[static_boulder] = 0.0
+                            if float(np.max(fused)) >= 9.0 and int(np.count_nonzero(fused >= 5.0)) >= 5:
+                                f_thr = max(5.0, float(np.max(fused)) * 0.40)
                                 f_mask = np.where(fused >= f_thr, fused, 0.0)
                                 w_sum = float(np.sum(f_mask))
                                 if w_sum > 24.0:
@@ -865,9 +899,8 @@ class MicrobeTracker:
                         mcx, mcy = measured_xy
                         nb = (int(round(mcx - bw * 0.5)), int(round(mcy - bh * 0.5)), bw, bh)
                         f_now = compute_tenengrad_focus(gray_full, nb, bg_small=self._bg_small)
-                        # Compute background-subtracted TRUE world velocity when shift measurement is trustworthy!
                         w_vel: Optional[tuple[float, float]] = None
-                        if shift_resp >= 0.55 and not used_encoder_shift:
+                        if shift_resp >= 0.65 and not used_encoder_shift:
                             w_vel = ((mcx - bg_shifted_cx) / max(0.02, dt), (mcy - bg_shifted_cy) / max(0.02, dt))
                         tr.update(
                             Detection(
@@ -881,8 +914,9 @@ class MicrobeTracker:
                             dt,
                             freeze_vel=True,
                             world_vel_px_s=w_vel,
+                            timestamp=timestamp,
                         )
-                        if matched_ncc >= 0.64 and tr._template is not None:
+                        if matched_ncc >= 0.68 and tr._template is not None and not is_target:
                             th_t, tw_t = tr._template.shape[:2]
                             tx0 = max(0, min(sw - tw_t, int(round(mcx * scale)) - tw_t // 2))
                             ty0 = max(0, min(sh - th_t, int(round(mcy * scale)) - th_t // 2))
@@ -1198,10 +1232,14 @@ class MicrobeTracker:
             for di, det in enumerate(detections):
                 dist = math.hypot(tr.cx - det.cx, tr.cy - det.cy)
                 if dist <= eff_gate:
-                    if is_locked_tr and tr.area_px > 20.0:
-                        a_ratio = det.area_px / tr.area_px
-                        if a_ratio < 0.25 or a_ratio > 4.0:
-                            continue
+                    if is_locked_tr:
+                        # Anchor area-ratio against FROZEN click-time _lock_area_px so a small ciliate can NEVER
+                        # gradually morph into a 180px white detritus boulder!
+                        ref_area = tr._lock_area_px if tr._lock_area_px > 20.0 else tr.area_px
+                        if ref_area > 20.0:
+                            a_ratio = det.area_px / ref_area
+                            if a_ratio < 0.30 or a_ratio > 2.8:
+                                continue
                     pairs.append((dist, tid, di))
         pairs.sort(key=lambda item: item[0])
 
@@ -1209,7 +1247,7 @@ class MicrobeTracker:
             if tid in matched_tracks or di in matched_dets:
                 continue
             tr = self._tracks[tid]
-            tr.update(detections[di], dt, freeze_vel=bool(panning or xy_settling or self._settled_frames_streak <= 3))
+            tr.update(detections[di], dt, freeze_vel=bool(panning or xy_settling or self._settled_frames_streak <= 3), timestamp=timestamp)
             # Refresh compact downsampled appearance template on clean stationary detections!
             if self._settled_frames_streak >= 3:
                 tx, ty, tw, th = tr.bbox
@@ -1228,7 +1266,7 @@ class MicrobeTracker:
         # Seamless post-pan & brief-pause Template NCC fallback for locked_id whenever normal diff misses it!
         if locked_id is not None and locked_id in self._tracks and locked_id not in matched_tracks:
             tr_l = self._tracks[locked_id]
-            tmpl_l = tr_l._template
+            tmpl_l = tr_l._lock_template if tr_l._lock_template is not None else tr_l._template
             if tmpl_l is not None and tmpl_l.shape[0] >= 8 and tmpl_l.shape[1] >= 8:
                 bx_l, by_l, bw_l, bh_l = tr_l.bbox
                 pad_l = max(44, int(round(78 * (fw / 1280.0))))
@@ -1264,6 +1302,7 @@ class MicrobeTracker:
                                 ),
                                 dt,
                                 freeze_vel=bool(self._settled_frames_streak <= 3),
+                                timestamp=timestamp,
                             )
                             matched_tracks.add(locked_id)
 
