@@ -633,44 +633,56 @@ class DynamixelStageController:
 
     def _write1_locked(self, servo_id: int, addr: int, val: int) -> None:
         ph, pkt = self._require_connected_locked()
-        comm, _err = pkt.write1ByteTxRx(ph, int(servo_id), addr, int(val) & 0xFF)
-        if comm != COMM_SUCCESS:
+        last_comm = -1
+        for attempt, delay_s in enumerate((0.02, 0.05, 0.12)):
+            comm, _err = pkt.write1ByteTxRx(ph, int(servo_id), addr, int(val) & 0xFF)
+            if comm == COMM_SUCCESS:
+                return
+            last_comm = comm
             try:
                 ph.clearPort()
             except Exception:
                 pass
-            time.sleep(0.015)
-            comm, _err = pkt.write1ByteTxRx(ph, int(servo_id), addr, int(val) & 0xFF)
+            time.sleep(delay_s)
+        comm, _err = pkt.write1ByteTxRx(ph, int(servo_id), addr, int(val) & 0xFF)
         if comm != COMM_SUCCESS:
-            raise StageConnectionError(f"ID {servo_id} write1@{addr}: {pkt.getTxRxResult(comm)}")
+            raise StageConnectionError(f"ID {servo_id} write1@{addr}: {pkt.getTxRxResult(comm or last_comm)}")
 
     def _write2_locked(self, servo_id: int, addr: int, val: int) -> None:
         ph, pkt = self._require_connected_locked()
         u16 = int(val) & 0xFFFF
-        comm, _err = pkt.write2ByteTxRx(ph, int(servo_id), addr, u16)
-        if comm != COMM_SUCCESS:
+        last_comm = -1
+        for attempt, delay_s in enumerate((0.02, 0.05, 0.12)):
+            comm, _err = pkt.write2ByteTxRx(ph, int(servo_id), addr, u16)
+            if comm == COMM_SUCCESS:
+                return
+            last_comm = comm
             try:
                 ph.clearPort()
             except Exception:
                 pass
-            time.sleep(0.015)
-            comm, _err = pkt.write2ByteTxRx(ph, int(servo_id), addr, u16)
+            time.sleep(delay_s)
+        comm, _err = pkt.write2ByteTxRx(ph, int(servo_id), addr, u16)
         if comm != COMM_SUCCESS:
-            raise StageConnectionError(f"ID {servo_id} write2@{addr}: {pkt.getTxRxResult(comm)}")
+            raise StageConnectionError(f"ID {servo_id} write2@{addr}: {pkt.getTxRxResult(comm or last_comm)}")
 
     def _write4_locked(self, servo_id: int, addr: int, val: int) -> None:
         ph, pkt = self._require_connected_locked()
         u32 = to_unsigned32(val)
-        comm, _err = pkt.write4ByteTxRx(ph, int(servo_id), addr, u32)
-        if comm != COMM_SUCCESS:
+        last_comm = -1
+        for attempt, delay_s in enumerate((0.02, 0.05, 0.12)):
+            comm, _err = pkt.write4ByteTxRx(ph, int(servo_id), addr, u32)
+            if comm == COMM_SUCCESS:
+                return
+            last_comm = comm
             try:
                 ph.clearPort()
             except Exception:
                 pass
-            time.sleep(0.015)
-            comm, _err = pkt.write4ByteTxRx(ph, int(servo_id), addr, u32)
+            time.sleep(delay_s)
+        comm, _err = pkt.write4ByteTxRx(ph, int(servo_id), addr, u32)
         if comm != COMM_SUCCESS:
-            raise StageConnectionError(f"ID {servo_id} write4@{addr}: {pkt.getTxRxResult(comm)}")
+            raise StageConnectionError(f"ID {servo_id} write4@{addr}: {pkt.getTxRxResult(comm or last_comm)}")
 
     # ------------------------------------------------------------------
     # Port auto-detection & connection lifecycle

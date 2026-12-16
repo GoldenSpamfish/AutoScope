@@ -965,6 +965,21 @@ class SlideMosaicScanner:
                     z_lin += sum(w * r_v for w, r_v in zip(ws, resids)) / max(wsum, 1e-9)
                 return float(np.clip(z_lin, z_lo, z_hi))
 
+            def _safe_move(axis: str, target_deg: float) -> None:
+                last_exc: Optional[Exception] = None
+                for attempt in range(4):
+                    try:
+                        self.stage.move_abs(axis, target_deg)
+                        return
+                    except Exception as exc:
+                        last_exc = exc
+                        if "Blocked:" in str(exc) or "violates" in str(exc):
+                            raise
+                        time.sleep(0.15 * (attempt + 1))
+                if last_exc is not None:
+                    raise last_exc
+
+            scan_loop_error: Optional[str] = None
             for idx, (r, c, tx, ty) in enumerate(grid_plan, 1):
                 if self._stop_event.is_set():
                     break
@@ -975,32 +990,40 @@ class SlideMosaicScanner:
                     self._eta_s = max(0.0, rate * (len(grid_plan) - (idx - 1)))
                     self._message = f"Tile {idx}/{len(grid_plan)} (R{r + 1}·C{c + 1}) -> ({tx:+.1f}°, {ty:+.1f}°)"
 
-                # Unidirectional +X/+Y anti-backlash approach whenever an axis reverses!
-                p_cur = self.stage.get_positions_snapshot()
-                pre_x = float(p_cur.get("X") if p_cur.get("X") is not None else tx)
-                pre_y = float(p_cur.get("Y") if p_cur.get("Y") is not None else ty)
-                pre_z = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
-                need_pre = False
-                if tx < pre_x - 0.15 and (tx - xy_bl_pad) >= x_lo:
-                    self.stage.move_abs("X", tx - xy_bl_pad)
-                    need_pre = True
-                if ty < pre_y - 0.15 and (ty - xy_bl_pad) >= y_lo:
-                    self.stage.move_abs("Y", ty - xy_bl_pad)
-                    need_pre = True
-                z_plane_target: Optional[float] = None
-                if af_mode == "tilt3":
-                    z_plane_target = _eval_focus_surface(tx, ty)
-                    if z_plane_target < pre_z - 1.0:
-                        self.stage.move_abs("Z", z_plane_target - 7.0)
+                try:
+                    # Unidirectional +X/+Y anti-backlash approach whenever an axis reverses!
+                    p_cur = self.stage.get_positions_snapshot()
+                    pre_x = float(p_cur.get("X") if p_cur.get("X") is not None else tx)
+                    pre_y = float(p_cur.get("Y") if p_cur.get("Y") is not None else ty)
+                    pre_z = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
+                    need_pre = False
+                    if tx < pre_x - 0.15 and (tx - xy_bl_pad) >= x_lo:
+                        _safe_move("X", tx - xy_bl_pad)
                         need_pre = True
-                if need_pre:
-                    self._wait_stage_idle(4.5)
+                    if ty < pre_y - 0.15 and (ty - xy_bl_pad) >= y_lo:
+                        _safe_move("Y", ty - xy_bl_pad)
+                        need_pre = True
+                    z_plane_target: Optional[float] = None
+                    if af_mode == "tilt3":
+                        z_plane_target = _eval_focus_surface(tx, ty)
+                        if z_plane_target < pre_z - 1.0:
+                            _safe_move("Z", z_plane_target - 7.0)
+                            need_pre = True
+                    if need_pre:
+                        self._wait_stage_idle(4.5)
 
-                self.stage.move_abs("X", tx)
-                self.stage.move_abs("Y", ty)
-                if z_plane_target is not None:
-                    self.stage.move_abs("Z", z_plane_target)
-                self._wait_stage_idle(6.0)
+                    _safe_move("X", tx)
+                    _safe_move("Y", ty)
+                    if z_plane_target is not None:
+                        _safe_move("Z", z_plane_target)
+                    self._wait_stage_idle(6.0)
+                except Exception as tile_exc:
+                    scan_loop_error = str(tile_exc)
+                    if len(tiles) >= 4:
+                        with self._lock:
+                            self._message = f"Bus error at tile {idx}/{len(grid_plan)} ({tile_exc}) — salvaging {len(tiles)} tiles!"
+                        break
+                    raise
 
                 if af_mode == "tilt3":
                     styled_full, best_z, sharp = self._micro_focus_tile(
