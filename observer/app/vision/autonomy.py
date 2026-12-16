@@ -651,9 +651,9 @@ class AutonomyController:
         self._deadband_px: float = 34.0
         self._max_step_deg: float = 0.95
         self._y_gear_scale: float = 1.0  # Empirically 1:1 matched with X (~214 vs 185 px/deg @1280)
-        # Empirically verified sweet-spot dynamic backlash at vel=13 (Iter 9 86/100 PASS vs Iter 12 Y overshoot):
-        # X=0.92 deg, Y=0.68 deg clears deadband cleanly with ZERO ping-pong limit cycles!
-        self._xy_backlash_deg: dict[str, float] = {"X": 0.92, "Y": 0.68}
+        # Empirically verified sweet-spot dynamic backlash at vel=13 (Iter 18 proved X had ~0.85 deg remaining
+        # lash at 0.92 while Y=0.68 had zero oscillation -> X=1.18 deg, Y=0.68 deg!)
+        self._xy_backlash_deg: dict[str, float] = {"X": 1.18, "Y": 0.68}
         self._xy_slide_pos: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._committed_slide_target: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._axis_settle_mono: dict[str, float] = {"X": 0.0, "Y": 0.0}
@@ -3773,10 +3773,10 @@ class AutonomyController:
                             ((not is_user_pin) and (xy_settled_now or xy_idle_s >= 1.3) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
                             or zombie_fast
                         )
-                        if is_static_dirt and (not z_moving) and not self._agent_directive.get("hold_current_target"):
+                        if is_static_dirt and not self._agent_directive.get("hold_current_target"):
                             if self._sluggish_since_mono <= 0.0:
                                 self._sluggish_since_mono = now_mono
-                            elif (now_mono - self._sluggish_since_mono) >= (0.35 if zombie_fast else 1.2) and mode in ("track_live", "autonomous"):
+                            elif (not z_moving or (now_mono - self._sluggish_since_mono) >= 1.2) and (now_mono - self._sluggish_since_mono) >= (0.45 if zombie_fast else 1.2) and mode in ("track_live", "autonomous"):
                                 self._finish_auto_recording()
                                 self._log("info", f"Dropped static/zombie target #{locked.track_id} (world_disp={w_disp_um:.1f}um)")
                                 self._locked_id = None
@@ -4202,7 +4202,12 @@ class AutonomyController:
                     # NEVER waste Z-dives on missed tracks or stalled/static dirt specks!
                     raw_dz = 0.0
                     z_init_ref = self._user_locked_init_spd_um if is_user_pin else self._locked_init_spd_um
-                    target_stalled_for_z = (z_init_ref >= 30.0 and spd_um_locked < 12.0)
+                    z_acq_age = now_mono - (self._user_locked_mono if is_user_pin else self._locked_acq_mono)
+                    z_wdisp_um = locked.world_net_disp_window_px(ts, window_s=1.6) * um_per_px
+                    target_stalled_for_z = (
+                        (z_init_ref >= 30.0 and spd_um_locked < 14.0)
+                        or (z_init_ref >= 30.0 and z_acq_age >= 1.6 and len(locked.world_hist) >= 6 and z_wdisp_um < 14.0)
+                    )
                     if z_chase and (not target_stalled_for_z) and locked.misses == 0:
                         xy_settled_for_z = (not xy_moving) and ((now_mono - self._last_xy_moving_mono) >= 0.28)
                         sh_mag_now = float(metrics.get("shift_mag_px") or 0.0)
@@ -4304,7 +4309,7 @@ class AutonomyController:
                         ):
                             if not (ax_info["homed"] or ax_info["min_deg"] is not None):
                                 continue
-                            if abs(d_sl_want) < 0.08:
+                            if abs(d_sl_want) < 0.06:
                                 continue
                             desired_slide_abs = b_s + d_sl_want
                             committed = self._committed_slide_target.get(ax_name)
@@ -4332,7 +4337,7 @@ class AutonomyController:
                             if ax_settled:
                                 self._committed_slide_target[ax_name] = None
                                 rem_slide = desired_slide_abs - s_now
-                                if abs(rem_slide) < 0.08:
+                                if abs(rem_slide) < 0.06:
                                     continue
                                 half_b = 0.5 * float(self._xy_backlash_deg.get(ax_name, 0.0))
                                 want_dir = 1 if rem_slide > 0 else -1

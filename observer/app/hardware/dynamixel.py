@@ -423,6 +423,7 @@ class DynamixelStageController:
             name: AxisState(name=name, **spec) for name, spec in DEFAULT_AXIS_SPECS.items()
         }
         self._calibration: dict = json.loads(json.dumps(DEFAULT_OPTICAL_CALIBRATION))
+        self._snap_calibration: dict = json.loads(json.dumps(self._calibration))
         self._sync_read: Optional[GroupSyncRead] = None
         self._sync_write_goal: Optional[GroupSyncWrite] = None
         self._use_group_sync: bool = (port_handler_cls is PortHandler and packet_handler_cls is PacketHandler)
@@ -2222,6 +2223,19 @@ class DynamixelStageController:
             self._snap_motion = mot
             self._snap_axis_ready = rdy
 
+    def get_calibration(self) -> dict:
+        """Non-blocking snapshot of optical calibration (never stalls 30 FPS vision on serial I/O!)."""
+        if self._lock.acquire(blocking=False):
+            try:
+                cal_copy = json.loads(json.dumps(self._calibration))
+            finally:
+                self._lock.release()
+            with self._snap_lock:
+                self._snap_calibration = cal_copy
+            return cal_copy
+        with self._snap_lock:
+            return self._snap_calibration
+
     def get_positions_snapshot(self) -> dict[str, Optional[float]]:
         """Non-blocking snapshot of current X, Y, Z logical positions (never stalls on serial I/O!)."""
         if self._lock.acquire(blocking=False):
@@ -2251,10 +2265,6 @@ class DynamixelStageController:
                 self._lock.release()
         with self._snap_lock:
             return {k: dict(v) for k, v in self._snap_axis_ready.items()}
-
-    def get_calibration(self) -> dict:
-        with self._lock:
-            return json.loads(json.dumps(self._calibration))
 
     def update_calibration(
         self,

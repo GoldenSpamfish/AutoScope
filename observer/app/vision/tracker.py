@@ -944,14 +944,17 @@ class MicrobeTracker:
                         mcx, mcy = measured_xy
                         nb = (int(round(mcx - bw * 0.5)), int(round(mcy - bh * 0.5)), bw, bh)
                         f_now = compute_tenengrad_focus(gray_full, nb, bg_small=self._bg_small)
-                        # Focus-continuity anti-hijack guard: reject sudden >3.2x sharpness jump onto crisp
-                        # static debris when neither stage nor Z moved appreciably!
+                        # Symmetric focus-continuity anti-hijack guard: reject sudden >3.2x sharpness jumps OR
+                        # >60% sharpness crashes (<0.40x) on >35px stationary jumps (kills FOCUS/ZOOM-exit debris hops!)
                         focus_hijack = (
                             is_target
                             and tr.focus_score >= 80.0
-                            and f_now > (tr.focus_score * 3.2)
                             and math.hypot(mcx - tr.cx, mcy - tr.cy) > (35.0 * scale_1280)
                             and shift_mag_full < 12.0
+                            and (
+                                f_now > (tr.focus_score * 3.2)
+                                or (not z_moving and tr.focus_score >= 400.0 and f_now < (tr.focus_score * 0.40))
+                            )
                         )
                         if focus_hijack:
                             measured_xy = None
@@ -1296,9 +1299,10 @@ class MicrobeTracker:
         for tid, tr in self._tracks.items():
             bx_t, by_t, bw_t, bh_t = tr.bbox
             is_locked_tr = (locked_id is not None and tid == locked_id)
-            # NEVER let a bloated defocused bbox inflate locked-target gate to 180px (fixes Tile 11 stationary debris hop!)
+            # NEVER let a bloated defocused bbox inflate locked-target gate (54px @1080p stationary, 96px panning ->
+            # easily tracks 350 um/s swimmers while making 3-frame 173px FOCUS/ZOOM-exit debris slides impossible!)
             if is_locked_tr:
-                max_cap = (64.0 if (just_settled or shift_mag_full >= 12.0) else 48.0) * gate_scale
+                max_cap = (64.0 if (just_settled or shift_mag_full >= 12.0) else 36.0) * gate_scale
             else:
                 max_cap = max(135.0 * gate_scale, 1.6 * math.hypot(bw_t, bh_t))
             eff_gate = min(
@@ -1320,9 +1324,12 @@ class MicrobeTracker:
                                 continue
                         if (
                             tr.focus_score >= 80.0
-                            and det.focus_score > (tr.focus_score * 3.2)
                             and dist > (35.0 * gate_scale)
                             and shift_mag_full < 12.0
+                            and (
+                                det.focus_score > (tr.focus_score * 3.2)
+                                or (not z_moving and tr.focus_score >= 400.0 and det.focus_score < (tr.focus_score * 0.40))
+                            )
                         ):
                             continue
                         # Reject post-miss re-bind onto a dim/static debris speck for a fast swimmer!
