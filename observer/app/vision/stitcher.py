@@ -871,18 +871,46 @@ class SlideMosaicScanner:
             grid_plan: list[tuple[int, int, float, float]] = []
             c_mid = (cols - 1) * 0.5
             r_mid = (rows - 1) * 0.5
+            pad_tol_x = max(0.8, 0.30 * max(abs(float(d_col[0])), abs(float(d_row[0]))))
+            pad_tol_y = max(0.8, 0.30 * max(abs(float(d_col[1])), abs(float(d_row[1]))))
             for r in range(rows):
                 for c in range(cols):
                     dc = c - c_mid
                     dr = r - r_mid
-                    tx = float(np.clip(center_x + dc * d_col[0] + dr * d_row[0], x_lo, x_hi))
-                    ty = float(np.clip(center_y + dc * d_col[1] + dr * d_row[1], y_lo, y_hi))
+                    raw_x = center_x + dc * d_col[0] + dr * d_row[0]
+                    raw_y = center_y + dc * d_col[1] + dr * d_row[1]
+                    # In full_slide mode with rotated camera, skip far out-of-bounds clipped corner tiles
+                    # instead of stacking redundant copies onto the exact same soft-limit border!
+                    if scope_mode == "full_slide":
+                        if (raw_x < x_lo - pad_tol_x) or (raw_x > x_hi + pad_tol_x) or (raw_y < y_lo - pad_tol_y) or (raw_y > y_hi + pad_tol_y):
+                            continue
+                    tx = float(np.clip(raw_x, x_lo, x_hi))
+                    ty = float(np.clip(raw_y, y_lo, y_hi))
                     grid_plan.append((r, c, tx, ty))
+            if not grid_plan:
+                grid_plan.append((0, 0, float(np.clip(center_x, x_lo, x_hi)), float(np.clip(center_y, y_lo, y_hi))))
+            with self._lock:
+                self._total_tiles = len(grid_plan)
 
             use_disk_tiles = len(grid_plan) > 80
             tiles_dir = scan_dir / "tiles"
+            manifest_path = scan_dir / "tiles_manifest.jsonl"
             if use_disk_tiles:
                 tiles_dir.mkdir(parents=True, exist_ok=True)
+
+            def _safe_move(axis: str, target_deg: float) -> None:
+                last_exc: Optional[Exception] = None
+                for attempt in range(4):
+                    try:
+                        self.stage.move_abs(axis, target_deg)
+                        return
+                    except Exception as exc:
+                        last_exc = exc
+                        if "Blocked:" in str(exc) or "violates" in str(exc):
+                            raise
+                        time.sleep(0.18 * (attempt + 1))
+                if last_exc is not None:
+                    raise last_exc
 
             tiles: list[dict] = []
             z_running = float(np.clip(cur_z, z_lo, z_hi))
@@ -894,22 +922,30 @@ class SlideMosaicScanner:
             focus_anchors: list[tuple[float, float, float]] = []
             if af_mode == "tilt3" and len(grid_plan) >= 4:
                 if len(grid_plan) >= 120:
-                    r_idxs = [0, rows // 2, rows - 1]
-                    c_idxs = [0, cols // 2, cols - 1]
-                    corner_rcs = [(rr, cc) for rr in r_idxs for cc in c_idxs]
+                    xs_p = [p[2] for p in grid_plan]
+                    ys_p = [p[3] for p in grid_plan]
+                    gx_t = [min(xs_p), 0.5 * (min(xs_p) + max(xs_p)), max(xs_p)]
+                    gy_t = [min(ys_p), 0.5 * (min(ys_p) + max(ys_p)), max(ys_p)]
+                    anchor_targets = []
+                    for qx in gx_t:
+                        for qy in gy_t:
+                            best_pt = min(grid_plan, key=lambda p: math.hypot(p[2] - qx, p[3] - qy))
+                            if (best_pt[2], best_pt[3]) not in anchor_targets:
+                                anchor_targets.append((best_pt[2], best_pt[3]))
                     cal_label = "9-Pt Focus Surface"
                 else:
-                    corner_rcs = [(0, 0), (0, cols - 1), (rows - 1, cols // 2)]
+                    plan_by_rc = {(r, c): (tx, ty) for (r, c, tx, ty) in grid_plan}
+                    anchor_targets = [
+                        plan_by_rc[crc] for crc in ((0, 0), (0, cols - 1), (rows - 1, cols // 2)) if crc in plan_by_rc
+                    ]
                     cal_label = "3-Pt Tilt Cal"
-                plan_by_rc = {(r, c): (tx, ty) for (r, c, tx, ty) in grid_plan}
-                for ci, crc in enumerate(corner_rcs, 1):
-                    if self._stop_event.is_set() or crc not in plan_by_rc:
+                for ci, (ctx, cty) in enumerate(anchor_targets, 1):
+                    if self._stop_event.is_set():
                         break
-                    ctx, cty = plan_by_rc[crc]
                     with self._lock:
-                        self._message = f"{cal_label} {ci}/{len(corner_rcs)} -> ({ctx:+.1f}°, {cty:+.1f}°)"
-                    self.stage.move_abs("X", ctx)
-                    self.stage.move_abs("Y", cty)
+                        self._message = f"{cal_label} {ci}/{len(anchor_targets)} -> ({ctx:+.1f}°, {cty:+.1f}°)"
+                    _safe_move("X", ctx)
+                    _safe_move("Y", cty)
                     self._wait_stage_idle(6.0)
                     # Seed from nearest already-locked anchor & follow focus edge up to 3 brackets for tilted slides!
                     if focus_anchors:
@@ -964,20 +1000,6 @@ class SlideMosaicScanner:
                     wsum = sum(ws)
                     z_lin += sum(w * r_v for w, r_v in zip(ws, resids)) / max(wsum, 1e-9)
                 return float(np.clip(z_lin, z_lo, z_hi))
-
-            def _safe_move(axis: str, target_deg: float) -> None:
-                last_exc: Optional[Exception] = None
-                for attempt in range(4):
-                    try:
-                        self.stage.move_abs(axis, target_deg)
-                        return
-                    except Exception as exc:
-                        last_exc = exc
-                        if "Blocked:" in str(exc) or "violates" in str(exc):
-                            raise
-                        time.sleep(0.15 * (attempt + 1))
-                if last_exc is not None:
-                    raise last_exc
 
             scan_loop_error: Optional[str] = None
             for idx, (r, c, tx, ty) in enumerate(grid_plan, 1):
@@ -1073,6 +1095,11 @@ class SlideMosaicScanner:
                         "z_deg": ax_z,
                         "sharpness": sharp,
                     }
+                    try:
+                        with manifest_path.open("a", encoding="utf-8") as mf:
+                            mf.write(json.dumps(tile_entry) + "\n")
+                    except Exception:
+                        pass
                 else:
                     tile_entry = {
                         "image": tile_img,
