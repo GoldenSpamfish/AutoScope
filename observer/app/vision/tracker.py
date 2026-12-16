@@ -835,10 +835,17 @@ class MicrobeTracker:
                     )
                     ncc_floor = 0.72 if near_edge_exit else 0.56
                     bx, by, bw, bh = tr.bbox
-                    pad_g = max(48, int(round((88 if is_target else 52) * (fw / 1280.0))))
+                    pad_g = max(40, int(round((68 if is_target else 48) * (fw / 1280.0))))
                     gx0, gy0 = max(0, int(round(tr.cx - bw * 0.5)) - pad_g), max(0, int(round(tr.cy - bh * 0.5)) - pad_g)
                     gx1, gy1 = min(fw, int(round(tr.cx + bw * 0.5)) + pad_g), min(fh, int(round(tr.cy + bh * 0.5)) + pad_g)
-                    max_innov = max(105.0 * (fw / 1280.0), 1.65 * math.hypot(bw, bh))
+                    # Tight per-frame innovation cap (<= 75px @1080p for locked target -> easily tracks 1200 px/s
+                    # rocket swimmers while blocking 150-245px hops onto nearby bright static specks!)
+                    scale_1280 = fw / 1280.0
+                    max_innov = (
+                        min(78.0 * scale_1280, max(44.0 * scale_1280, tr.speed_px_s * dt * 2.2 + 32.0 * scale_1280))
+                        if is_target
+                        else max(75.0 * scale_1280, 1.35 * math.hypot(bw, bh))
+                    )
                     measured_xy: Optional[tuple[float, float]] = None
                     matched_ncc = 0.0
                     # Cue A: Match against frozen click-time _lock_template (immune to morphing into giant boulders!)
@@ -899,6 +906,20 @@ class MicrobeTracker:
                         mcx, mcy = measured_xy
                         nb = (int(round(mcx - bw * 0.5)), int(round(mcy - bh * 0.5)), bw, bh)
                         f_now = compute_tenengrad_focus(gray_full, nb, bg_small=self._bg_small)
+                        # Focus-continuity anti-hijack guard: reject sudden >3.2x sharpness jump onto crisp
+                        # static debris when neither stage nor Z moved appreciably!
+                        focus_hijack = (
+                            is_target
+                            and tr.focus_score >= 80.0
+                            and f_now > (tr.focus_score * 3.2)
+                            and math.hypot(mcx - tr.cx, mcy - tr.cy) > (35.0 * scale_1280)
+                            and shift_mag_full < 12.0
+                        )
+                        if focus_hijack:
+                            measured_xy = None
+                    if measured_xy is not None:
+                        mcx, mcy = measured_xy
+                        nb = (int(round(mcx - bw * 0.5)), int(round(mcy - bh * 0.5)), bw, bh)
                         w_vel: Optional[tuple[float, float]] = None
                         if shift_resp >= 0.65 and not used_encoder_shift:
                             w_vel = ((mcx - bg_shifted_cx) / max(0.02, dt), (mcy - bg_shifted_cy) / max(0.02, dt))
@@ -1233,13 +1254,20 @@ class MicrobeTracker:
                 dist = math.hypot(tr.cx - det.cx, tr.cy - det.cy)
                 if dist <= eff_gate:
                     if is_locked_tr:
-                        # Anchor area-ratio against FROZEN click-time _lock_area_px so a small ciliate can NEVER
-                        # gradually morph into a 180px white detritus boulder!
+                        # Anchor area-ratio against FROZEN click-time _lock_area_px & reject >3.2x focus-jump
+                        # onto nearby static bright specks when stage is stationary!
                         ref_area = tr._lock_area_px if tr._lock_area_px > 20.0 else tr.area_px
                         if ref_area > 20.0:
                             a_ratio = det.area_px / ref_area
                             if a_ratio < 0.30 or a_ratio > 2.8:
                                 continue
+                        if (
+                            tr.focus_score >= 80.0
+                            and det.focus_score > (tr.focus_score * 3.2)
+                            and dist > (35.0 * gate_scale)
+                            and shift_mag_full < 12.0
+                        ):
+                            continue
                     pairs.append((dist, tid, di))
         pairs.sort(key=lambda item: item[0])
 
