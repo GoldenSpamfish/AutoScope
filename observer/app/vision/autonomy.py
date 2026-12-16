@@ -2952,8 +2952,15 @@ class AutonomyController:
         boosted_def = np.where(deficit > 5.0, 5.0 + (deficit - 5.0) * gain, deficit * 0.75)
         l_out = np.clip(target_l - boosted_def + excess * 0.50, 0.0, 255.0).astype(np.uint8)
 
-        a_out = np.clip(128.0 + (a_ch.astype(np.float32) - 128.0) * 1.20, 0.0, 255.0).astype(np.uint8)
-        b_out = np.clip(128.0 + (b_ch.astype(np.float32) - 128.0) * 1.20, 0.0, 255.0).astype(np.uint8)
+        # Auto-neutralize brightfield camera AWB color cast (e.g. magenta/pink drift in low light)
+        # using background median a/b before subtle chroma boost, so water stays neutral cream
+        # while true green algae / brown microbes keep natural biological color!
+        med_a = float(np.median(a_ch[::8, ::8]))
+        med_b = float(np.median(b_ch[::8, ::8]))
+        a_neut = a_ch.astype(np.float32) - (med_a - 128.0) * 0.90
+        b_neut = b_ch.astype(np.float32) - (med_b - 128.0) * 0.90
+        a_out = np.clip(128.0 + (a_neut - 128.0) * 1.15, 0.0, 255.0).astype(np.uint8)
+        b_out = np.clip(128.0 + (b_neut - 128.0) * 1.15, 0.0, 255.0).astype(np.uint8)
         return cv2.cvtColor(cv2.merge((l_out, a_out, b_out)), cv2.COLOR_LAB2BGR)
 
     def _render_overlay_hook(self, bgr: np.ndarray) -> np.ndarray:

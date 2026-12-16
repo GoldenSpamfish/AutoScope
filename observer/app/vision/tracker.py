@@ -538,15 +538,17 @@ class MicrobeTracker:
         eff_thresh = int(round(adaptive_thr + (8.0 if panning else (3.0 if xy_settling else 0.0))))
         _, mask = cv2.threshold(diff, eff_thresh, 255, cv2.THRESH_BINARY)
 
-        if not panning and not xy_settling and self._bg_small is not None:
+        if not panning and not xy_settling and self._bg_small is not None and noise_sigma <= 2.0:
             signed_bg = small_blur.astype(np.float32) - self._bg_small
             coarse_diff = np.abs(cv2.GaussianBlur(signed_bg, (13, 13), 0))
             coarse_mad = float(np.median(coarse_diff))
-            coarse_sigma = max(0.18, coarse_mad * 1.4826)
-            coarse_thr = max(2.4, 6.5 * coarse_sigma)
+            coarse_sigma = max(0.22, coarse_mad * 1.4826)
+            # Noise-adaptive matched filter: catches real subtle blurry swimmers on clean brightfield
+            # while suppressing high-gain UVC CMOS / MJPEG blotches when camera gain climbs!
+            coarse_thr = max(2.6, 8.2 * coarse_sigma)
             coarse_mask = (coarse_diff >= coarse_thr).astype(np.uint8) * 255
-            # Guard against whole-frame LED flicker (only accept localized blurry swimmers < 10% of FOV)
-            if (float(np.count_nonzero(coarse_mask)) / float(coarse_mask.size)) < 0.10:
+            # Guard against whole-frame LED/AGC flicker (only accept localized swimmers < 8% of FOV)
+            if (float(np.count_nonzero(coarse_mask)) / float(coarse_mask.size)) < 0.08:
                 mask = cv2.bitwise_or(mask, coarse_mask)
 
         # Spatial DoG presence check: detects blurry/slow translucent objects even before they sharpen!
@@ -644,6 +646,10 @@ class MicrobeTracker:
             focus = compute_tenengrad_focus(gray_full, (x, y, w, h), bg_small=self._bg_small)
             roi_diff = diff[y_s : y_s + h_s, x_s : x_s + w_s]
             motion_cue = float(np.mean(roi_diff)) if roi_diff.size else 0.0
+            peak_diff = float(np.max(roi_diff)) if roi_diff.size else 0.0
+            # Reject ultra-weak AGC / compression blotches while keeping real subtle blurry swimmers
+            if peak_diff < max(4.5, 4.2 * noise_sigma) and focus < 60.0:
+                continue
             detections.append(
                 Detection(
                     bbox=(x, y, w, h),
