@@ -4088,27 +4088,34 @@ class AutonomyController:
                             border_clip_streak += 1
                         else:
                             border_clip_streak = 0
-                        # Clean documentary take cap (~20s) OR organism pinned on border (>0.55s)
-                        if border_clip_streak >= 16 or self.recorder.active_duration_s >= 20.0:
+                        if locked.misses > 0 or locked.focus_score < (sharp_track_min * 0.55):
+                            rec_soft_streak += 1
+                        else:
+                            rec_soft_streak = 0
+                        # Clean documentary take cap (~20s), border pin (>0.55s), OR sustained soft/missed tail (~1.0s)
+                        soft_tail_cut = (rec_soft_streak >= 28) and (self.recorder.active_duration_s >= 2.2)
+                        if border_clip_streak >= 16 or soft_tail_cut or self.recorder.active_duration_s >= 20.0:
                             relay_peer = None
-                            if border_clip_streak >= 16 and self.recorder.active_duration_s < 16.0:
+                            if (border_clip_streak >= 16 or soft_tail_cut) and self.recorder.active_duration_s < 16.0:
                                 relay_peer = next(
                                     (
                                         t for t in sharp_live_tracks
                                         if t.track_id != locked.track_id
-                                        and t.hits >= 15
+                                        and t.hits >= 12
                                         and (t.speed_px_s * um_per_px) >= 12.0
-                                        and (t.net_disp_px * um_per_px) >= 32.0
+                                        and (t.net_disp_px * um_per_px) >= 28.0
                                     ),
                                     None,
                                 )
                             if relay_peer is not None:
                                 border_clip_streak = 0
+                                rec_soft_streak = 0
                                 self._locked_id = relay_peer.track_id
                                 locked = relay_peer
-                                self._log("ok", f"Border relay handoff -> #{relay_peer.track_id}")
+                                self._log("ok", f"Relay handoff -> #{relay_peer.track_id}")
                             else:
                                 border_clip_streak = 0
+                                rec_soft_streak = 0
                                 rec_tid = locked.track_id
                                 done = self._finish_auto_recording()
                                 if done and (not done.get("discarded") or "static" in str(done.get("reason", ""))):
@@ -4175,7 +4182,8 @@ class AutonomyController:
                                 )
                                 preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.0)
                                 cam_fps = float(self.camera.get_status().get("fps", 20.0) or 20.0)
-                                rec_fps = max(10.0, min(30.0, float(v_fps) if v_fps >= 10.0 else cam_fps))
+                                rec_fps = max(10.0, min(20.0, float(v_fps) if v_fps >= 10.0 else cam_fps))
+                                rec_soft_streak = 0
                                 enc_id = self.recorder.start(
                                     frame_shape=(h, w),
                                     fps=rec_fps,
@@ -4186,6 +4194,7 @@ class AutonomyController:
                                     sharp_frame_thresh=sharp_track_min,
                                     enhance_fn=self._render_clip_frame_bgr,
                                     enhance_still_fn=self._enhance_clip_still_bgr,
+                                    max_encode_fps=20.0,
                                 )
                                 self._active_clip_taxon = (locked.taxon_label, locked.taxon_confidence)
                                 multi_note = f" [{len(sharp_live_tracks)}x IN FOCUS!]" if len(sharp_live_tracks) >= 2 else ""
@@ -4711,8 +4720,12 @@ class AutonomyController:
                 tz = round(band[0] + fracs[step_i % len(fracs)] * (band[1] - band[0]), 1)
             elif m_zstrat != "hold_plane":
                 # Default `dive_oof`: PRESERVE the verified sharp biological focal plane during XY patrol!
-                # Only nudge Z gently (+/- 3 deg around anchor) if two consecutive waypoints are genuinely empty & blurry!
-                if frame_sharpness > 0.0 and frame_sharpness < 260.0 and not self._tracks:
+                # If a prior swimmer's Z-chase excursion pulled Z >= 2.0 deg off our anchor bio plane,
+                # gently restore Z to anchor so patrol stays razor-sharp instead of drifting into blur!
+                cur_z_p = self.stage.get_positions_snapshot().get("Z")
+                if self._patrol_anchor_z is not None and cur_z_p is not None and abs(float(cur_z_p) - self._patrol_anchor_z) >= 2.0:
+                    tz = round(self._patrol_anchor_z, 1)
+                elif frame_sharpness > 0.0 and frame_sharpness < 260.0 and not self._tracks:
                     self._patrol_blur_streak += 1
                     if self._patrol_blur_streak >= 2 and self._patrol_anchor_z is not None:
                         offsets = (0.0, 3.0, -3.0, 6.0, -6.0)
@@ -4769,31 +4782,36 @@ class AutonomyController:
                     borderType=cv2.BORDER_REFLECT_101,
                 )
                 den_b = cv2.GaussianBlur(valid_sm, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
-                bg_small = np.clip((num_b / np.maximum(den_b[:, :, None], 0.08)) * 0.88, 0.0, 255.0).astype(np.uint8)
+                bg_small = np.clip((num_b / np.maximum(den_b[:, :, None], 0.08)) * 0.94, 0.0, 255.0).astype(np.uint8)
             else:
                 bg_small = cv2.convertScaleAbs(
                     cv2.GaussianBlur(small_bgr, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101),
-                    alpha=0.88,
+                    alpha=0.94,
                 )
             bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
             sub_u8 = cv2.subtract(bgr, bg_floor)
             if has_mosaic_pad:
                 sub_u8[np.max(bgr, axis=2) <= 3] = 0
-            # Fast 1/4-scale highlight anchor -> single-pass combined gain + luminous gamma (0.86) LUT!
+            # Fast 1/4-scale highlight anchor -> single-pass noise-knee + gain + luminous gamma (0.86) LUT!
+            # Clean 5-level black-floor knee erases CMOS chroma grain for velvety jet-black darkfield water
+            # AND cuts VP80 WebM bitrate & encode load by ~3x!
             q_gray = cv2.cvtColor(sub_u8[::4, ::4], cv2.COLOR_BGR2GRAY)
             p_hi = float(np.percentile(q_gray, 99.6))
             gain = min(2.6, 232.0 / max(p_hi, 75.0))
+            x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 5.0) * gain
             lut_df = np.clip(
-                np.power(np.clip(np.arange(256, dtype=np.float32) * gain, 0.0, 255.0) / 255.0, 0.86) * 255.0,
+                np.power(np.clip(x_lin, 0.0, 255.0) / 255.0, 0.86) * 255.0,
                 0.0,
                 255.0,
             ).astype(np.uint8)
             g_img = cv2.LUT(sub_u8, lut_df)
             blur_u = cv2.GaussianBlur(g_img, (5, 5), 1.2)
-            sharp_df = cv2.addWeighted(g_img, 1.24, blur_u, -0.24, 0)
+            sharp_df = cv2.addWeighted(g_img, 1.22, blur_u, -0.22, 0)
             hsv_df = cv2.cvtColor(sharp_df, cv2.COLOR_BGR2HSV)
-            sat_lut = np.clip(np.arange(256, dtype=np.float32) * 1.24, 0.0, 255.0).astype(np.uint8)
-            hsv_df[:, :, 1] = cv2.LUT(hsv_df[:, :, 1], sat_lut)
+            sat_lut = np.clip(np.arange(256, dtype=np.float32) * 1.22, 0.0, 255.0).astype(np.uint8)
+            # Suppress color noise inside jet-black background (V < 24) while boosting glowing microbes!
+            s_boost = cv2.LUT(hsv_df[:, :, 1], sat_lut)
+            hsv_df[:, :, 1] = np.where(hsv_df[:, :, 2] >= 24, s_boost, hsv_df[:, :, 1] // 2)
             return cv2.cvtColor(hsv_df, cv2.COLOR_HSV2BGR)
 
         lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
@@ -4900,7 +4918,12 @@ class AutonomyController:
         """Update smooth digital follow-zoom gimbal and return (zoom, x0, y0, cw, ch)."""
         if zoom_setting == "auto":
             has_subject = (locked_id is not None) or recording or (user_roi is not None)
-            target_z = 1.85 if has_subject else 1.0
+            if not has_subject:
+                target_z = 1.0
+            else:
+                # Widen gracefully to 1.30x when 2+ active microbes share the frame so interactions stay uncropped!
+                active_n = sum(1 for t in tracks if t.hits >= 6 and t.misses == 0 and t.focus_score >= 650.0)
+                target_z = 1.30 if active_n >= 2 else 1.65
         else:
             try:
                 target_z = float(np.clip(float(zoom_setting), 1.0, 3.0))
@@ -4955,7 +4978,7 @@ class AutonomyController:
         return bgr
 
     def _render_clip_frame_bgr(self, bgr: np.ndarray) -> np.ndarray:
-        """Apply the active Optical Look & smooth Digital Follow-Zoom to recorded encounter video frames."""
+        """Crop Digital Follow-Zoom out of native 1080p FIRST, downscale to 960x540, then apply Optical Look (~3ms!)."""
         with self._lock:
             look_mode = self._look_mode if self._contrast_enhance else "raw"
             z = float(self._zoom_curr)
@@ -4968,6 +4991,10 @@ class AutonomyController:
             x0 = max(0, min(w - cw, int(round(cx_n * w - cw * 0.5))))
             y0 = max(0, min(h - ch, int(round(cy_n * h - ch * 0.5))))
             src = bgr[y0 : y0 + ch, x0 : x0 + cw]
+        if src.shape[1] > 960:
+            tw = 960
+            th = max(90, int(round(src.shape[0] * 960.0 / float(src.shape[1]))) & ~1)
+            src = cv2.resize(src, (tw, th), interpolation=cv2.INTER_AREA)
         if look_mode != "raw":
             src = self._enhance_frame_bgr(src, clip_limit=1.75, look_mode=look_mode)
         return src

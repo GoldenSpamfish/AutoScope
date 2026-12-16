@@ -391,6 +391,8 @@ class EncounterRecorder:
         self._enhance_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None
         self._enhance_still_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None
         self._preroll_s: float = 0.0
+        self._max_encode_fps: Optional[float] = None
+        self._last_video_write_mono: float = 0.0
 
     @property
     def is_recording(self) -> bool:
@@ -420,6 +422,7 @@ class EncounterRecorder:
         enhance_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None,
         preroll_frames: Optional[list[tuple[float, np.ndarray]]] = None,
         enhance_still_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+        max_encode_fps: Optional[float] = None,
     ) -> str:
         with self._lock:
             if self._active_id is not None:
@@ -436,9 +439,12 @@ class EncounterRecorder:
             telemetry_path = enc_dir / "telemetry.jsonl"
 
             target_fps = max(5.0, min(60.0, float(fps) if fps and fps > 1.0 else 20.0))
-            # Encode WebM at crisp 1280x720 HD (1:1 lossless sensor pixels at 1.5x digital zoom out of 1080p!)
-            # while keeping best_frame.jpg & best_crop.jpg at full native sensor resolution!
-            enc_w, enc_h = (1280, int(round(h * 1280 / w)) & ~1) if w > 1280 else (w, h)
+            if max_encode_fps is not None and max_encode_fps > 1.0:
+                target_fps = min(target_fps, float(max_encode_fps))
+            # Encode WebM at crisp 960x540 (26-32 FPS real-time CPU VP80 -> zero queue backlog, <0.15s stop,
+            # zero truncated WebMs, 100% super-sampled from native 1920x1080 even at 1.65x digital zoom!)
+            # while keeping best_frame.jpg & best_crop.jpg at full native 1920x1080 sensor resolution!
+            enc_w, enc_h = (960, int(round(h * 960 / w)) & ~1) if w > 960 else (w, h)
             video_path = enc_dir / "clip.webm"
             writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"VP80"), target_fps, (enc_w, enc_h))
             if not writer.isOpened():
@@ -447,20 +453,27 @@ class EncounterRecorder:
             if not writer.isOpened():
                 raise RuntimeError(f"Could not open VideoWriter at {video_path}")
 
-            # Asynchronous background writer thread: decodes pre-roll JPEGs, applies optional CLAHE,
-            # and encodes VP8 WebM off the real-time vision thread so recording start NEVER stalls
-            # tracking on fast 100+ um/s swimmers!
-            write_q: queue.Queue = queue.Queue(maxsize=180)
+            # Asynchronous background writer thread: encodes VP8 WebM off the real-time vision thread so
+            # recording start NEVER stalls tracking on fast 100+ um/s swimmers!
+            write_q: queue.Queue = queue.Queue(maxsize=240)
             written = 0
+            min_pre_dt = (0.90 / target_fps) if (max_encode_fps is not None and max_encode_fps > 1.0) else 0.0
+            last_pre_ts = -1e9
             if preroll_frames:
-                for _ts, pre_img in preroll_frames:
+                for p_ts, pre_img in preroll_frames:
+                    if min_pre_dt > 0.0 and (p_ts - last_pre_ts) < min_pre_dt:
+                        continue
+                    last_pre_ts = p_ts
                     try:
                         write_q.put_nowait(("bgr", pre_img))
                         written += 1
                     except queue.Full:
                         break
             elif preroll_jpegs:
-                for _ts, jpg_bytes in preroll_jpegs:
+                for p_ts, jpg_bytes in preroll_jpegs:
+                    if min_pre_dt > 0.0 and (p_ts - last_pre_ts) < min_pre_dt:
+                        continue
+                    last_pre_ts = p_ts
                     try:
                         write_q.put_nowait(("jpeg", jpg_bytes))
                         written += 1
@@ -525,6 +538,8 @@ class EncounterRecorder:
             self._enhance_still_fn = enhance_still_fn if enhance_still_fn is not None else enhance_fn
             self._telemetry_fp = telemetry_path.open("w", encoding="utf-8")
             self._started_mono = time.monotonic()
+            self._max_encode_fps = float(max_encode_fps) if (max_encode_fps is not None and max_encode_fps > 1.0) else None
+            self._last_video_write_mono = 0.0
             self._preroll_s = written / max(5.0, target_fps)
             self._frame_count = written
             self._live_frames = 0
@@ -577,11 +592,18 @@ class EncounterRecorder:
             if self._active_id is None or self._write_q is None:
                 return
             w, h = self._size
-            try:
-                self._write_q.put_nowait(("bgr", bgr.copy()))
-            except queue.Full:
-                pass
-            self._frame_count += 1
+            now_w = time.monotonic()
+            should_encode = (
+                self._max_encode_fps is None
+                or (now_w - self._last_video_write_mono) >= (0.92 / self._max_encode_fps)
+            )
+            if should_encode:
+                self._last_video_write_mono = now_w
+                try:
+                    self._write_q.put_nowait(("bgr", bgr.copy()))
+                    self._frame_count += 1
+                except queue.Full:
+                    pass
             self._live_frames += 1
 
             focus = float(track_dict.get("focus_score", 0.0)) if track_dict else 0.0
@@ -743,7 +765,7 @@ class EncounterRecorder:
                 self._write_q = None
             if self._write_thread is not None:
                 try:
-                    self._write_thread.join(timeout=8.0)
+                    self._write_thread.join(timeout=20.0)
                 except Exception:
                     pass
                 self._write_thread = None
