@@ -580,74 +580,92 @@ class MicrobeTracker:
         if (not self._hp_ring) or (timestamp - self._hp_ring[-1][0]) >= 0.14:
             self._hp_ring.append((float(timestamp), cur_hp.copy()))
 
-        # Pick reference frame closest to 1.0s ago inside [0.65s, 1.55s]
-        ref_pair: Optional[tuple[float, np.ndarray]] = None
-        best_err = 999.0
-        for r_ts, r_hp in self._hp_ring:
-            age = timestamp - r_ts
-            if 0.65 <= age <= 1.55 and r_hp.shape == cur_hp.shape:
-                e = abs(age - 1.0)
-                if e < best_err:
-                    best_err = e
-                    ref_pair = (r_ts, r_hp)
-        if ref_pair is None:
-            return
-
-        ref_ts, ref_hp = ref_pair
         th, tw = cur_hp.shape[:2]
-        if float(np.std(ref_hp)) < 0.8 or float(np.std(cur_hp)) < 0.8:
+        if float(np.std(cur_hp)) < 0.8:
             return
         mx = max(20, int(round(tw * 0.22)))
         my = max(14, int(round(th * 0.22)))
-        tpl = ref_hp[my : th - my, mx : tw - mx]
-        if tpl.shape[0] < 16 or tpl.shape[1] < 16:
-            return
-        res = cv2.matchTemplate(cur_hp, tpl, cv2.TM_CCOEFF_NORMED)
-        _mn, maxv, _mnl, maxl = cv2.minMaxLoc(res)
-        if float(maxv) < 0.36:
-            # Stage panned > 22% FOV in 1.0s — cannot do 1-hop overlap match; leave rel_disp_valid False
+        res_scale = max(0.25, float(fw) / 1280.0)
+
+        def _match_ref(target_age: float, lo_age: float, hi_age: float) -> Optional[tuple[float, float, float, float]]:
+            ref_pair: Optional[tuple[float, np.ndarray]] = None
+            best_err = 999.0
+            for r_ts, r_hp in self._hp_ring:
+                age = timestamp - r_ts
+                if lo_age <= age <= hi_age and r_hp.shape == cur_hp.shape:
+                    e = abs(age - target_age)
+                    if e < best_err:
+                        best_err = e
+                        ref_pair = (r_ts, r_hp)
+            if ref_pair is None:
+                return None
+            r_ts, r_hp = ref_pair
+            if float(np.std(r_hp)) < 0.8:
+                return None
+            tpl = r_hp[my : th - my, mx : tw - mx]
+            if tpl.shape[0] < 16 or tpl.shape[1] < 16:
+                return None
+            res = cv2.matchTemplate(cur_hp, tpl, cv2.TM_CCOEFF_NORMED)
+            _mn, maxv, _mnl, maxl = cv2.minMaxLoc(res)
+            if float(maxv) < 0.36:
+                return None
+            px, py = float(maxl[0]), float(maxl[1])
+            if 0 < maxl[0] < res.shape[1] - 1:
+                a, b, c = float(res[maxl[1], maxl[0] - 1]), float(res[maxl[1], maxl[0]]), float(res[maxl[1], maxl[0] + 1])
+                d = a - 2.0 * b + c
+                if abs(d) > 1e-6:
+                    px += float(np.clip(0.5 * (a - c) / d, -0.5, 0.5))
+            if 0 < maxl[1] < res.shape[0] - 1:
+                a, b, c = float(res[maxl[1] - 1, maxl[0]]), float(res[maxl[1], maxl[0]]), float(res[maxl[1] + 1, maxl[0]])
+                d = a - 2.0 * b + c
+                if abs(d) > 1e-6:
+                    py += float(np.clip(0.5 * (a - c) / d, -0.5, 0.5))
+            bg_dx = (px - mx) * (float(fw) / float(tw))
+            bg_dy = (py - my) * (float(fh) / float(th))
+            return r_ts, float(timestamp - r_ts), bg_dx, bg_dy
+
+        # Dual-window check: primary ~1.0s span (highest SNR) + short ~0.42s fallback so newly acquired
+        # 0.4s tracks (like t55 chaining off an exit pan!) are verified BEFORE they can open a clip!
+        long_m = _match_ref(1.0, 0.65, 1.55)
+        short_m = _match_ref(0.42, 0.30, 0.64)
+        if long_m is None and short_m is None:
             for tr in self._tracks.values():
                 tr.rel_disp_valid = False
             return
-
-        px, py = float(maxl[0]), float(maxl[1])
-        if 0 < maxl[0] < res.shape[1] - 1:
-            a, b, c = float(res[maxl[1], maxl[0] - 1]), float(res[maxl[1], maxl[0]]), float(res[maxl[1], maxl[0] + 1])
-            d = a - 2.0 * b + c
-            if abs(d) > 1e-6:
-                px += float(np.clip(0.5 * (a - c) / d, -0.5, 0.5))
-        if 0 < maxl[1] < res.shape[0] - 1:
-            a, b, c = float(res[maxl[1] - 1, maxl[0]]), float(res[maxl[1], maxl[0]]), float(res[maxl[1] + 1, maxl[0]])
-            d = a - 2.0 * b + c
-            if abs(d) > 1e-6:
-                py += float(np.clip(0.5 * (a - c) / d, -0.5, 0.5))
-        bg_dx_full = (px - mx) * (float(fw) / float(tw))
-        bg_dy_full = (py - my) * (float(fh) / float(th))
-        res_scale = max(0.25, float(fw) / 1280.0)
 
         for tr in self._tracks.values():
             if not tr.screen_hist:
                 tr.rel_disp_valid = False
                 continue
-            # Find track's unshifted screen position closest to ref_ts (within 0.25s)
-            best_pt = None
-            best_dt = 0.26
-            for pts, pcx, pcy in tr.screen_hist:
-                d_t = abs(pts - ref_ts)
-                if d_t < best_dt:
-                    best_dt = d_t
-                    best_pt = (pcx, pcy)
-            if best_pt is None:
+            matched_win = None
+            for cand_m in (long_m, short_m):
+                if cand_m is None:
+                    continue
+                r_ts, age_s, bg_dx, bg_dy = cand_m
+                best_pt = None
+                best_dt = 0.24
+                for pts, pcx, pcy in tr.screen_hist:
+                    d_t = abs(pts - r_ts)
+                    if d_t < best_dt:
+                        best_dt = d_t
+                        best_pt = (pcx, pcy)
+                if best_pt is not None:
+                    matched_win = (best_pt, age_s, bg_dx, bg_dy)
+                    break
+            if matched_win is None:
                 tr.rel_disp_valid = False
                 continue
-            rdx = (tr.cx - best_pt[0]) - bg_dx_full
-            rdy = (tr.cy - best_pt[1]) - bg_dy_full
+            (pcx0, pcy0), age_s, bg_dx_full, bg_dy_full = matched_win
+            rdx = (tr.cx - pcx0) - bg_dx_full
+            rdy = (tr.cy - pcy0) - bg_dy_full
             rel_d = math.hypot(rdx, rdy)
-            tr.rel_disp_1s_px = float(rel_d)
+            # Normalize displacement to a 1.0-second equivalent scale so thresholds stay consistent across windows
+            rel_1s = rel_d / max(0.30, age_s)
+            tr.rel_disp_1s_px = float(rel_1s)
             tr.rel_disp_valid = True
             diam_px = 2.0 * math.sqrt(max(1.0, tr.area_px) / math.pi)
             static_thr = max(18.0 * res_scale, 0.72 * diam_px)
-            tr.is_static_bg = bool(rel_d < static_thr)
+            tr.is_static_bg = bool(rel_1s < static_thr)
 
     def process(
         self,

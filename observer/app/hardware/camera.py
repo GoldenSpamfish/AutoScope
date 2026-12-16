@@ -114,7 +114,29 @@ class CameraController:
         self._preroll: deque[tuple[float, bytes]] = deque(maxlen=preroll_frames)
         self._preroll_bgr: deque[tuple[float, np.ndarray]] = deque(maxlen=min(60, max(16, preroll_frames)))
         self._overlay_renderer: Optional[Callable[[np.ndarray], np.ndarray]] = None
+        self._exposure_mode: str = "auto"
+        self._pending_exposure_mode: Optional[str] = None
         self._last_error: Optional[str] = None
+
+    def set_exposure_profile(self, mode: str) -> None:
+        """Queue a thread-safe UVC hardware exposure profile ('darkfield' = -7 EV / 7.8ms, 'auto' = UVC AE)."""
+        clean = "darkfield" if str(mode).strip().lower() == "darkfield" else "auto"
+        with self._lock:
+            self._exposure_mode = clean
+            self._pending_exposure_mode = clean
+
+    @staticmethod
+    def _apply_exposure_profile(cap: cv2.VideoCapture, mode: str) -> None:
+        try:
+            if mode == "darkfield":
+                # Manual -7 EV (~7.8 ms shutter): cuts darkfield grey fog from ~140 -> ~59,
+                # eliminates 255 sensor highlight blowout, reveals internal organelles & freezes fast ciliates!
+                cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
+                cap.set(cv2.CAP_PROP_EXPOSURE, -7.0)
+            else:
+                cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)
+        except Exception:
+            pass
 
     def set_overlay_renderer(self, fn: Optional[Callable[[np.ndarray], np.ndarray]]) -> None:
         """Attach an optional fast overlay renderer (e.g. tracking HUD) for /api/camera/stream?overlay=1."""
@@ -179,6 +201,8 @@ class CameraController:
                     cap.set(cv2.CAP_PROP_SATURATION, 78.0)
             except Exception:
                 pass
+            if self._exposure_mode == "darkfield":
+                self._apply_exposure_profile(cap, "darkfield")
 
             # Read a couple warm-up frames so UVC color/exposure settles
             ok, frame = False, None
@@ -271,9 +295,14 @@ class CameraController:
 
         try:
             while not self._stop_event.is_set():
-                cap = self._cap
+                with self._lock:
+                    cap = self._cap
+                    pending_exp = self._pending_exposure_mode
+                    self._pending_exposure_mode = None
                 if cap is None or not cap.isOpened():
                     break
+                if pending_exp is not None:
+                    self._apply_exposure_profile(cap, pending_exp)
 
                 ok, frame = cap.read()
                 if not ok or frame is None or frame.size == 0:

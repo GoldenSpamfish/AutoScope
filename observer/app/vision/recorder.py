@@ -381,6 +381,7 @@ class EncounterRecorder:
         self._stage_travel_deg: float = 0.0
         self._prev_stage_xy: Optional[tuple[float, float]] = None
         self._centered_frames: int = 0
+        self._static_bg_frames: int = 0
         self._best_frame_path: Optional[Path] = None
         self._best_crop_path: Optional[Path] = None
         self._enc_dir: Optional[Path] = None
@@ -568,6 +569,7 @@ class EncounterRecorder:
             self._stage_travel_deg = 0.0
             self._prev_stage_xy = None
             self._centered_frames = 0
+            self._static_bg_frames = 0
             self._best_frame_path = best_frame_path
             self._best_crop_path = best_crop_path
             self._enc_dir = enc_dir
@@ -631,9 +633,18 @@ class EncounterRecorder:
             misses = int(track_dict.get("misses", 0)) if track_dict else 99
             suppressed = bool(track_dict.get("suppressed", False)) if track_dict else False
             border_clipped = bool(track_dict.get("border_clipped", False)) if track_dict else False
+            is_static_bg = bool(track_dict.get("is_static_bg", False)) if track_dict else False
+            if is_static_bg:
+                self._static_bg_frames += 1
 
-            # NEVER credit frozen/suppressed, border-clipped, or missed-target frames as sharp or active!
-            is_valid_frame = (track_dict is not None) and (not suppressed) and (not border_clipped) and (misses == 0)
+            # NEVER credit frozen/suppressed, static-background-hijacked, border-clipped, or missed-target frames!
+            is_valid_frame = (
+                (track_dict is not None)
+                and (not suppressed)
+                and (not border_clipped)
+                and (not is_static_bg)
+                and (misses == 0)
+            )
             if is_valid_frame:
                 self._valid_frames += 1
                 self._speed_sum += speed
@@ -689,8 +700,11 @@ class EncounterRecorder:
                 elif focus >= self._sharp_frame_thresh and self._max_sharp_microbes < 1:
                     self._max_sharp_microbes = 1
 
-            # Save sharpest VALID (non-clipped, non-suppressed) frame & padded organism crop
-            if (is_valid_frame and focus >= self._peak_focus) or (self._best_frame_path and not self._best_frame_path.exists()):
+            # Save sharpest VALID, non-static, well-centered frame & padded organism crop
+            err_for_crop = float(track_dict.get("err_px", 0.0) or 0.0) if track_dict else 0.0
+            fw_for_crop = float(track_dict.get("frame_w") or w or 1280.0) if track_dict else float(w or 1280.0)
+            crop_centered_ok = (err_for_crop <= 0.42 * fw_for_crop)
+            if (is_valid_frame and crop_centered_ok and focus >= self._peak_focus) or (self._best_frame_path and not self._best_frame_path.exists()):
                 if is_valid_frame:
                     self._peak_focus = max(self._peak_focus, focus)
                 save_img = bgr if (bgr.shape[1] == w and bgr.shape[0] == h) else cv2.resize(bgr, (w, h))
@@ -828,7 +842,8 @@ class EncounterRecorder:
                     and avg_speed >= 6.0
                     and (self._max_net_disp_um >= 18.0 or self._interaction_events >= 1)
                 )
-                too_static = not (has_swim_motion or has_amoeba_motion or has_multi_scene)
+                too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35
+                too_static = too_static_hijack or (not (has_swim_motion or has_amoeba_motion or has_multi_scene))
                 if too_short or too_empty or too_blurry or tiny_phantom or too_static:
                     if too_short:
                         discard_reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
@@ -838,6 +853,8 @@ class EncounterRecorder:
                         discard_reason = f"tiny speck/phantom (D={avg_diam:.1f}um, avgV={avg_speed:.1f})"
                     elif too_blurry:
                         discard_reason = f"soft/blurry (medF={med_focus:.0f}, peakF={peak_focus_val:.0f}, sharpF={self._sharp_frames}/{live_n})"
+                    elif too_static_hijack:
+                        discard_reason = f"static debris hijack ({self._static_bg_frames}/{live_n}f rigid bg)"
                     else:
                         discard_reason = f"static (activeF={self._active_frames}, avgV={avg_speed:.1f}, disp={self._max_net_disp_um:.1f}um)"
 

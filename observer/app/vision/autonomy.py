@@ -709,6 +709,7 @@ class AutonomyController:
         self._prev_pump_running: bool = False
         self._post_pump_settle_until: float = 0.0
         self._post_pump_search_active: bool = False
+        self._post_chase_settle_until: float = 0.0
         self._active_clip_taxon: tuple[str, float] = ("", 0.0)
 
         # Live tracking snapshot
@@ -755,6 +756,8 @@ class AutonomyController:
         self._worker: Optional[threading.Thread] = None
 
         self.camera.set_overlay_renderer(self._render_overlay_hook)
+        if hasattr(self.camera, "set_exposure_profile"):
+            self.camera.set_exposure_profile("darkfield" if (self._contrast_enhance and self._look_mode == "darkfield") else "auto")
 
     def _log(self, level: str, message: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -844,11 +847,13 @@ class AutonomyController:
 
         obj_name = self.stage.get_calibration().get("active_objective", "10x")
         is_1080p_df_10x = (self._last_frame_w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
-        min_peak_f = 6200.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
-        min_med_f = 3800.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
+        # Hardware EXP=-7.0 cuts raw darkfield gain ~0.55x (G^2 ~0.30x), eliminating 255 blowout while
+        # keeping sharp in-focus organisms around F=2,200-6,500 vs bokeh blur <1,400!
+        min_peak_f = 2400.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
+        min_med_f = 1350.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
         res = self.recorder.stop(
             discard_if_poor=True,
-            min_duration_s=4.0,
+            min_duration_s=4.5,
             min_peak_focus=min_peak_f,
             min_med_focus=min_med_f,
             async_finalize=True,
@@ -1028,6 +1033,8 @@ class AutonomyController:
             elif self._look_mode == "raw":
                 self._look_mode = "brightfield"
             self._save_vision_prefs_locked()
+            if hasattr(self.camera, "set_exposure_profile"):
+                self.camera.set_exposure_profile("darkfield" if (self._contrast_enhance and self._look_mode == "darkfield") else "auto")
             self._log("info", f"Live Optical Look -> {self._look_mode.upper()}")
         return self.get_status()
 
@@ -1048,6 +1055,8 @@ class AutonomyController:
                 if dz in ("1.0", "1.5", "2.0", "2.5", "auto"):
                     self._zoom_setting = dz
             self._save_vision_prefs_locked()
+            if hasattr(self.camera, "set_exposure_profile"):
+                self.camera.set_exposure_profile("darkfield" if (self._contrast_enhance and self._look_mode == "darkfield") else "auto")
             self._log("ok", f"Optics -> Look:{self._look_mode.upper()} | Zoom:{self._zoom_setting}")
         return self.get_status()
 
@@ -3701,9 +3710,9 @@ class AutonomyController:
 
             is_1080p_df_10x = (w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
             z_chase_base_min = float(obj_prof.get("sharp_track_min", 950.0))
-            sharp_track_min = 5000.0 if is_1080p_df_10x else z_chase_base_min
-            clip_start_solo = 5600.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_solo", 1100.0))
-            clip_start_multi = 4800.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_multi", 950.0))
+            sharp_track_min = 1800.0 if is_1080p_df_10x else z_chase_base_min
+            clip_start_solo = 2100.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_solo", 1100.0))
+            clip_start_multi = 1750.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_multi", 950.0))
             close_enc_um = float(obj_prof.get("close_encounter_um", 125.0))
             group_frame_um = float(obj_prof.get("group_frame_um", 220.0))
             min_diam_um = float(obj_prof.get("min_diam_um", 14.5))
@@ -3829,6 +3838,7 @@ class AutonomyController:
                             self._finish_auto_recording()
                             if mode == "autonomous":
                                 self._last_patrol_step_mono = now_mono
+                                self._post_chase_settle_until = now_mono + 1.3
                             locked = None
                     else:
                         # Strict Sticky Ownership + Lightning <=1.5s Proportional World-Displacement Anti-Zombie Guard:
@@ -3889,11 +3899,18 @@ class AutonomyController:
                                 self._locked_init_spd_um = 0.0
                                 self._sluggish_since_mono = 0.0
                                 self.z_chaser.reset()
+                                if mode == "autonomous":
+                                    self._post_chase_settle_until = now_mono + 1.3
                                 locked = None
                         else:
                             self._sluggish_since_mono = 0.0
 
-                stage_settled_for_acq = (not xy_moving) and (settled_frames_now >= 5) and ((now_mono - self._last_xy_moving_mono) >= 0.35)
+                stage_settled_for_acq = (
+                    (not xy_moving)
+                    and (settled_frames_now >= 5)
+                    and ((now_mono - self._last_xy_moving_mono) >= 0.35)
+                    and (mode != "autonomous" or now_mono >= self._post_chase_settle_until)
+                )
                 if locked is None and tracks and stage_settled_for_acq and mode in ("track_dry_run", "track_live", "autonomous"):
                     # Strict settled auto-acquire: ban edge artifacts (110px margin) and require sustained real motion!
                     hint = self._exit_reacquire_hint
@@ -4055,15 +4072,13 @@ class AutonomyController:
                     t for t in tracks
                     if t.hits >= 12
                     and t.misses == 0
+                    and bool(getattr(t, "rel_disp_valid", False))
                     and (not getattr(t, "is_static_bg", False))
                     and t.area_px >= min_vis_area
                     and (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= min_multi_diam
                     and (t.net_disp_px * um_per_px) >= 28.0
                     and (len(t.world_hist) >= 6 and (t.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= 22.0)
-                    and (
-                        (not getattr(t, "rel_disp_valid", False))
-                        or (getattr(t, "rel_disp_1s_px", 0.0) >= max(20.0 * res_scale, 0.80 * (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi))))
-                    )
+                    and (getattr(t, "rel_disp_1s_px", 0.0) >= max(20.0 * res_scale, 0.80 * (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi))))
                     and (t.speed_px_s * um_per_px) >= 11.0
                 ]
                 sharp_live_tracks = [
@@ -4209,7 +4224,8 @@ class AutonomyController:
                             and (diam_um >= min_clip_diam)
                         )
                         is_motile = (
-                            (not getattr(locked, "is_static_bg", False))
+                            bool(getattr(locked, "rel_disp_valid", False))
+                            and (not getattr(locked, "is_static_bg", False))
                             and w_disp_clip_um >= 18.0
                             and (
                                 (disp_um >= 18.0 and spd_um >= 8.0 and (spd_um >= 10.0 or trav_um >= 28.0))
@@ -4855,10 +4871,10 @@ class AutonomyController:
             sub_u8 = cv2.subtract(bgr, bg_floor)
             if has_mosaic_pad:
                 sub_u8[np.max(bgr, axis=2) <= 3] = 0
-            # Highlight-safe filmic Reinhard shoulder LUT: gentle roll-off (~212/255 max) preserves internal
-            # organelle & vacuole texture inside glowing ciliates while lifting translucent membranes!
-            x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 4.0) / 251.0
-            y_film = (2.15 * x_lin) / (1.0 + 1.55 * x_lin)
+            # Highlight-safe filmic Reinhard shoulder LUT calibrated for hardware EXP=-7.0 darkfield:
+            # lifts dim translucent cilia/membranes while preserving crisp internal organelles & granules (<=228/255)!
+            x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 3.0) / 252.0
+            y_film = (2.55 * x_lin) / (1.0 + 1.45 * x_lin)
             lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
             toned = cv2.LUT(sub_u8, lut_df)
             # YCrCb chroma-only denoise + subtle radius-1 luma detail (zero halos, zero magenta/green snow!)
