@@ -5325,35 +5325,42 @@ class AutonomyController:
                 or int(small_bgr[0, -1].max()) <= 3
                 or int(small_bgr[-1, 0].max()) <= 3
             )
+            # Clamp BOTH pitch-black air-bubble interiors AND bright glares to a narrow band around
+            # clean-water p50 BEFORE smoothing the background floor — completely eliminating BOTH
+            # gray cloudy halos around dark bubbles AND dark moats around bright organisms!
+            sm_f = small_bgr.astype(np.float32)
+            valid_mask_sm = np.max(small_bgr, axis=2) > 5
+            if int(np.count_nonzero(valid_mask_sm)) >= 32:
+                p50_bg = np.median(sm_f[valid_mask_sm], axis=0)
+            else:
+                p50_bg = np.median(sm_f.reshape(-1, 3), axis=0)
+            lo_clamp = np.maximum(0.0, p50_bg - 4.0)
+            hi_clamp = np.minimum(255.0, p50_bg + 6.0)
+            sm_clean = np.clip(sm_f, lo_clamp[None, None, :], hi_clamp[None, None, :])
             if has_mosaic_pad:
-                valid_sm = (np.max(small_bgr, axis=2) > 3).astype(np.float32)
+                valid_sm = valid_mask_sm.astype(np.float32)
                 num_b = cv2.GaussianBlur(
-                    small_bgr.astype(np.float32) * valid_sm[:, :, None],
+                    sm_clean * valid_sm[:, :, None],
                     (15, 15),
                     0,
                     borderType=cv2.BORDER_REFLECT_101,
                 )
                 den_b = cv2.GaussianBlur(valid_sm, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
-                bg_small = np.clip((num_b / np.maximum(den_b[:, :, None], 0.08)) * 0.88, 0.0, 255.0).astype(np.uint8)
+                bg_small = np.clip((num_b / np.maximum(den_b[:, :, None], 0.08)) * 0.94, 0.0, 255.0).astype(np.uint8)
             else:
-                ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-                sm_open = cv2.morphologyEx(small_bgr, cv2.MORPH_OPEN, ker)
-                sm_med = cv2.medianBlur(sm_open, 5)
-                p55 = np.percentile(sm_med.reshape(-1, 3), 55, axis=0).astype(np.uint8)
-                sm_cap = np.minimum(sm_med, p55[None, None, :])
+                sm_u8 = sm_clean.astype(np.uint8)
                 bg_small = cv2.convertScaleAbs(
-                    cv2.GaussianBlur(sm_cap, (11, 11), 0, borderType=cv2.BORDER_REFLECT_101),
-                    alpha=0.94,
+                    cv2.GaussianBlur(sm_u8, (11, 11), 0, borderType=cv2.BORDER_REFLECT_101),
+                    alpha=0.95,
                 )
             bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
             sub_u8 = cv2.subtract(bgr, bg_floor)
             if has_mosaic_pad:
                 sub_u8[np.max(bgr, axis=2) <= 3] = 0
             # Highlight-safe filmic Reinhard shoulder LUT calibrated for hardware EXP=-7.0 darkfield:
-            # lifts dim translucent cilia/membranes while strictly capping peaks at <=236/255 (ZERO 255 blowout!)
-            # so internal vacuoles, granules, and cell walls stay crisp and richly shaded!
-            x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 3.0) / 252.0
-            y_film = (2.15 * x_lin) / (1.0 + 1.32 * x_lin)
+            # gentle 1.5-level noise floor preserves faint translucent diatoms while strictly capping peaks <=236/255!
+            x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 1.5) / 253.5
+            y_film = (2.25 * x_lin) / (1.0 + 1.38 * x_lin)
             lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
             toned = cv2.LUT(sub_u8, lut_df)
             # YCrCb chroma-only denoise + subtle radius-1 luma detail (zero halos, zero magenta/green snow!)

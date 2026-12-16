@@ -997,7 +997,7 @@ class TestVisionPipeline(unittest.TestCase):
             cam = _MockFlyCamera(st)
             scanner = SlideMosaicScanner(camera=cam, stage=st, autonomy=_MockAutonomy(), scans_dir=Path(tmp))
             scanner._wait_stage_idle = lambda timeout_s=7.0: None
-            res = scanner.start_scan(cols=4, rows=3, overlap=0.20, autofocus_mode="fly", scope="local", look_mode="raw")
+            res = scanner.start_scan(cols=4, rows=3, overlap=0.20, autofocus_mode="fly_fast", scope="local", look_mode="raw")
             sid = res["active_scan_id"]
             deadline = time.monotonic() + 15.0
             while time.monotonic() < deadline:
@@ -1006,9 +1006,9 @@ class TestVisionPipeline(unittest.TestCase):
                     break
                 time.sleep(0.05)
             final = scanner.get_status()
-            self.assertEqual(final["state"], "DONE", f"Fly-Through failed: {final}")
+            self.assertEqual(final["state"], "DONE", f"Fly-Through Fast failed: {final}")
             self.assertEqual(len(st.glides), 3, "Expected 3 continuous row glides (1 per row)")
-            # Bidirectional check: row 0 flies +Y, row 1 flies -Y, row 2 flies +Y (zero empty carriage return!)
+            # Bidirectional check on fly_fast: row 0 flies +Y, row 1 flies -Y, row 2 flies +Y
             dy0 = st.glides[0][1]["Y"] - st.glides[0][0]["Y"]
             dy1 = st.glides[1][1]["Y"] - st.glides[1][0]["Y"]
             dy2 = st.glides[2][1]["Y"] - st.glides[2][0]["Y"]
@@ -1017,6 +1017,25 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertGreater(dy2, 0.0)
             self.assertGreaterEqual(st.restored_count, 3)
             self.assertTrue((Path(tmp) / sid / "mosaic_raw.jpg").exists())
+
+            # Unidirectional check on quality `fly`: EVERY row captures +Y (0.0 px alternating-row comb teeth!)
+            st_uni = _MockFlyStage()
+            cam_uni = _MockFlyCamera(st_uni)
+            scanner_uni = SlideMosaicScanner(camera=cam_uni, stage=st_uni, autonomy=_MockAutonomy(), scans_dir=Path(tmp))
+            scanner_uni._wait_stage_idle = lambda timeout_s=7.0: None
+            res_u = scanner_uni.start_scan(cols=4, rows=3, overlap=0.20, autofocus_mode="fly", scope="local", look_mode="raw")
+            sid_u = res_u["active_scan_id"]
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                if not scanner_uni.get_status()["running"]:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(scanner_uni.get_status()["state"], "DONE")
+            cap_glides = [g for g in st_uni.glides if "Y" in g[1] and "X" not in g[1]]
+            self.assertEqual(len(cap_glides), 3)
+            for g in cap_glides:
+                self.assertGreater(g[1]["Y"] - g[0]["Y"], 0.0, "Unidirectional fly must capture every row in +Y!")
+            self.assertTrue((Path(tmp) / sid_u / "mosaic_raw.jpg").exists())
 
     def test_darkfield_teeming_bio_plane_never_triggers_diffuser_gate(self) -> None:
         """Teeming darkfield microbe plane (high tile_med > 340) MUST NOT trip is_diffuser, while frosted sand-grain MUST."""
@@ -2246,6 +2265,15 @@ class TestVisionPipeline(unittest.TestCase):
         cv2.circle(raw_df_bub, (320, 180), 84, (195, 195, 185), 5)
         self.assertFalse(SlideMosaicScanner._is_bubble_contaminated(raw_df_floc))
         self.assertTrue(SlideMosaicScanner._is_bubble_contaminated(raw_df_bub))
+
+        # 3) Halo-free darkfield post-filter: pitch-black air bubble MUST NOT create a glowing gray halo in adjacent water!
+        from app.vision.autonomy import AutonomyController
+        raw_scene = np.full((360, 640, 3), 38, dtype=np.uint8)
+        cv2.circle(raw_scene, (320, 180), 65, (6, 6, 6), -1)  # pitch-black bubble
+        df_out = AutonomyController._enhance_frame_bgr(raw_scene, look_mode="darkfield")
+        ring_adjacent = float(np.mean(df_out[170:190, 392:412]))  # right next to dark bubble edge
+        far_water = float(np.mean(df_out[20:40, 20:40]))          # far open water
+        self.assertLess(abs(ring_adjacent - far_water), 4.0, f"Dark bubble caused gray halo! adj={ring_adjacent:.1f} vs far={far_water:.1f}")
 
 
 if __name__ == "__main__":

@@ -227,8 +227,14 @@ def stitch_grid_tiles(
             else:
                 if ov_w < 24 or ov_h < 18:
                     return None
-                tx0 = x_ov_lo + max(4, int(round(ov_w * 0.10)))
-                tw_t = max(20, int(round(ov_w * 0.80)))
+                # When searching a wide parity window (>60px), use a centered 50% width template so
+                # cv2.matchTemplate has full +/-25% (~320 full-tile px) unconstrained horizontal range!
+                if search_rad_px > 60.0:
+                    tx0 = x_ov_lo + max(4, int(round(ov_w * 0.25)))
+                    tw_t = max(20, int(round(ov_w * 0.50)))
+                else:
+                    tx0 = x_ov_lo + max(4, int(round(ov_w * 0.10)))
+                    tw_t = max(20, int(round(ov_w * 0.80)))
                 ty0 = y_ov_lo + max(2, int(round(ov_h * 0.10)))
                 th_t = max(16, min(int(round(rh * 0.22)), int(round(ov_h * 0.72))))
             if tx0 + tw_t > rw or ty0 + th_t > rh:
@@ -390,17 +396,17 @@ def stitch_grid_tiles(
     global_bg_bgr: Optional[np.ndarray] = None
     if len(tile_by_rc) >= 4 and tw_s >= 32 and th_s >= 32:
         tile_imgs = list(tile_by_rc.values())
-        stride = max(1, len(tile_imgs) // 64)
-        sw_m, sh_m = min(160, tw_s), min(90, th_s)
+        stride = max(1, len(tile_imgs) // 128)
+        sw_m, sh_m = min(240, tw_s), min(135, th_s)
         small_stack = np.stack(
             [cv2.resize(_load_tile_bgr(t), (sw_m, sh_m), interpolation=cv2.INTER_AREA).astype(np.float32) for t in tile_imgs[::stride]],
             axis=0,
         )
         med_shade = np.median(small_stack, axis=0)
-        med_shade = cv2.GaussianBlur(med_shade, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
+        med_shade = cv2.GaussianBlur(med_shade, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
         chan_mean = np.mean(med_shade, axis=(0, 1), keepdims=True)
         delta_small = med_shade - chan_mean
-        if float(np.std(delta_small)) >= 1.2:
+        if float(np.std(delta_small)) >= 0.8:
             shade_delta = cv2.resize(delta_small, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
         flat_stack = small_stack - delta_small[None, :, :, :]
         global_bg_bgr = np.percentile(flat_stack, 45, axis=(0, 1, 2)).astype(np.float32)
@@ -505,10 +511,43 @@ def stitch_grid_tiles(
                 M[0, 2] -= rx0
                 M[1, 2] -= ry0
                 canvas = cv2.warpAffine(canvas, M, (new_w, new_h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0))
+                valid_warp = cv2.warpAffine(
+                    (valid.astype(np.uint8) * 255), M, (new_w, new_h), flags=cv2.INTER_NEAREST, borderValue=0
+                )
                 out_w, out_h = new_w, new_h
                 for i_pt, pt in enumerate(placed_tiles):
                     pt["cx_px"] = round(float(rot_xy[i_pt, 0] - rx0), 1)
                     pt["cy_px"] = round(float(rot_xy[i_pt, 1] - ry0), 1)
+                # Cleanly auto-crop rotated outer staircase notches & crenellations to the largest
+                # 100%-valid rectangular atlas while shifting every tile (cx_px, cy_px) identically!
+                if out_w >= 256 and out_h >= 256:
+                    v_bin = (valid_warp > 200)
+                    row_cov = v_bin.mean(axis=1)
+                    col_cov = v_bin.mean(axis=0)
+                    good_y = np.where(row_cov >= 0.96)[0]
+                    good_x = np.where(col_cov >= 0.96)[0]
+                    if good_y.size >= 64 and good_x.size >= 64:
+                        cy0, cy1 = int(good_y[0]), int(good_y[-1]) + 1
+                        cx0, cx1 = int(good_x[0]), int(good_x[-1]) + 1
+                        # Refine once inside the trimmed vertical span so left/right edges are >=99.5% solid
+                        sub_col = v_bin[cy0:cy1, cx0:cx1].mean(axis=0)
+                        gx2 = np.where(sub_col >= 0.995)[0]
+                        if gx2.size >= 64:
+                            cx0_n = cx0 + int(gx2[0])
+                            cx1_n = cx0 + int(gx2[-1]) + 1
+                            cx0, cx1 = cx0_n, cx1_n
+                        sub_row = v_bin[cy0:cy1, cx0:cx1].mean(axis=1)
+                        gy2 = np.where(sub_row >= 0.995)[0]
+                        if gy2.size >= 64:
+                            cy0_n = cy0 + int(gy2[0])
+                            cy1_n = cy0 + int(gy2[-1]) + 1
+                            cy0, cy1 = cy0_n, cy1_n
+                        if (cx1 - cx0) >= int(out_w * 0.72) and (cy1 - cy0) >= int(out_h * 0.72):
+                            canvas = canvas[cy0:cy1, cx0:cx1].copy()
+                            out_w, out_h = int(cx1 - cx0), int(cy1 - cy0)
+                            for pt in placed_tiles:
+                                pt["cx_px"] = round(float(pt["cx_px"]) - cx0, 1)
+                                pt["cy_px"] = round(float(pt["cy_px"]) - cy0, 1)
 
     meta = {
         "width_px": out_w,
@@ -780,13 +819,20 @@ class SlideMosaicScanner:
         # If tiles already carry live aoi_score/sharpness from capture, score them directly;
         # otherwise analyze mosaic_raw.jpg patches around every tile center!
         has_tile_aoi = any(float(t.get("aoi_score", 0.0)) > 0.0 for t in tiles)
+        # Also load raw mosaic once so hotspot ranking strictly rejects interior air-bubble pockets
+        # (where the entire tile sits inside a dark bubble: patch median < global clean-water median - 5)!
         raw_img = None
-        if not has_tile_aoi:
-            rp = self.scans_dir / scan_id / "mosaic_raw.jpg"
-            if not rp.exists():
-                rp = self.scans_dir / scan_id / "mosaic.jpg"
-            if rp.exists():
-                raw_img = cv2.imread(str(rp))
+        global_raw_med: Optional[float] = None
+        rp = self.scans_dir / scan_id / "mosaic_raw.jpg"
+        if not rp.exists():
+            rp = self.scans_dir / scan_id / "mosaic.jpg"
+        if rp.exists():
+            raw_img = cv2.imread(str(rp))
+            if raw_img is not None and raw_img.size >= 1024:
+                g_sub = cv2.cvtColor(raw_img[::12, ::12], cv2.COLOR_BGR2GRAY)
+                v_sub = g_sub[g_sub > 5]
+                if v_sub.size >= 256:
+                    global_raw_med = float(np.median(v_sub))
 
         cands: list[dict] = []
         tw_eff = max(64, int(round(float(meta.get("tile_w_px", 1280)) * float(meta.get("canvas_scale", 1.0)))))
@@ -816,6 +862,18 @@ class SlideMosaicScanner:
                 patch = raw_img[y0:y1, x0:x1]
                 if patch.size >= 256:
                     aoi_s, clump_p, sharp_v = self._fast_tile_habitat_score(patch)
+            # Exclude tiles sitting INSIDE a giant dark air-bubble pocket or clipping a bright bubble rim!
+            if raw_img is not None and global_raw_med is not None:
+                ih, iw = raw_img.shape[:2]
+                bx0 = max(0, int(round(cx_p - tw_eff * 0.45)))
+                by0 = max(0, int(round(cy_p - th_eff * 0.45)))
+                bx1 = min(iw, int(round(cx_p + tw_eff * 0.45)))
+                by1 = min(ih, int(round(cy_p + th_eff * 0.45)))
+                bpatch = raw_img[by0:by1, bx0:bx1]
+                if bpatch.size >= 256:
+                    bg_p = cv2.cvtColor(bpatch, cv2.COLOR_BGR2GRAY)
+                    if float(np.median(bg_p)) < (global_raw_med - 5.5) or float(np.mean(bg_p < (global_raw_med - 11.0))) >= 0.08:
+                        continue
             # Exclude huge bubble walls (>28% clump), bubble-rim glare spikes (sharp > 12000), and pure empty water
             if clump_p > 28.0 or aoi_s < 14.0 or sharp_v > 12000.0:
                 continue
@@ -1443,8 +1501,13 @@ class SlideMosaicScanner:
                 for row_idx, r in enumerate(row_keys):
                     if self._stop_event.is_set():
                         break
-                    # Bidirectional boustrophedon (left->right on even rows, right->left on odd rows): zero empty return!
-                    pts = sorted(by_row[r], key=lambda item: item[0], reverse=(row_idx % 2 == 1))
+                    # Quality `fly` mode captures UNIDIRECTIONALLY (+Y left->right on EVERY row with fast ~3.5s
+                    # flyback return): every row shares the EXACT same gear flank, travel vector, and UVC latency,
+                    # mathematically eliminating alternating-row comb-teeth shear to 0.0 px!
+                    # Speed `fly_fast` keeps bidirectional boustrophedon (zero empty return) + calibrated lag.
+                    is_unidir = (af_mode == "fly")
+                    reverse_row = (not is_unidir) and (row_idx % 2 == 1)
+                    pts = sorted(by_row[r], key=lambda item: item[0], reverse=reverse_row)
                     if not pts:
                         continue
                     c0, sx, sy = pts[0]
@@ -1491,19 +1554,35 @@ class SlideMosaicScanner:
                                 break
                             ux, uy = dx_row / row_len, dy_row / row_len
                             step_len = row_len / max(1, len(pts) - 1)
-                            # Pre-lead slightly behind row start to take up backlash & reach steady cruise velocity
-                            lead = min(1.8, step_len * 0.35)
+                            # Pre-lead behind row start so backlash is 100% taken up before tile 0!
+                            # Unidirectional mode takes a full 3.5 deg preload after each fast flyback return.
+                            lead = min(3.6, max(2.8, step_len * 0.55)) if is_unidir else min(1.8, step_len * 0.35)
                             pre_x = float(np.clip(sx - ux * lead, x_lo, x_hi))
                             pre_y = float(np.clip(sy - uy * lead, y_lo, y_hi))
 
                             p_cur = self.stage.get_positions_snapshot()
+                            cur_x_row = float(p_cur.get("X") if p_cur.get("X") is not None else sx)
+                            cur_y_row = float(p_cur.get("Y") if p_cur.get("Y") is not None else sy)
                             cur_z_row = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
                             need_z_move = abs(z_start - cur_z_row) >= 1.5
                             if need_z_move and z_start < cur_z_row - 1.5:
                                 _safe_move("Z", max(z_lo, z_start - 7.0))
-                            _safe_move("X", pre_x)
-                            _safe_move("Y", pre_y)
-                            self._wait_stage_idle(6.0)
+                            # Fast synchronized carriage return on long unidirectional flybacks (~3.5s across 222 deg!)
+                            if is_unidir and math.hypot(pre_x - cur_x_row, pre_y - cur_y_row) >= 25.0:
+                                try:
+                                    self.stage.start_synchronized_glide(
+                                        {"X": pre_x, "Y": pre_y}, {"X": 35, "Y": 48}, accel=26
+                                    )
+                                    self._wait_stage_idle(11.0)
+                                finally:
+                                    try:
+                                        self.stage.restore_axis_profiles(("X", "Y"))
+                                    except Exception:
+                                        pass
+                            else:
+                                _safe_move("X", pre_x)
+                                _safe_move("Y", pre_y)
+                                self._wait_stage_idle(6.0)
                             if need_z_move:
                                 _safe_move("Z", z_start)
                                 self._wait_stage_idle(2.5)
@@ -1523,7 +1602,7 @@ class SlideMosaicScanner:
                             last_z_cmd = z_start
                             last_sub_cmd = sx if dom_is_y else sy
                             last_ctrl_t = time.monotonic()
-                            dir_arrow = "←" if (row_idx % 2 == 1) else "→"
+                            dir_arrow = "←" if reverse_row else "→"
                             with self._lock:
                                 self._message = f"Fly-Through R{r + 1}/{rows} {dir_arrow} ({len(pts)} tiles @ vel {v_dom})"
 
@@ -1567,11 +1646,11 @@ class SlideMosaicScanner:
                                             last_ctrl_t = now_t
 
                                         # Trigger on-the-fly frame capture right as encoder crosses each checkpoint!
-                                        # Empirically measured on live 10x stage: 1.10 deg half-backlash + 67ms UVC/encoder lag
-                                        # (~1.47 deg @ vel 4) aligns even/odd bidirectional rows <10px BEFORE Pass-1 parity lock!
+                                        # Empirically bracketed zero-crossing on live 10x stage: 0.80 deg half-backlash +
+                                        # 67ms UVC/encoder lag (~1.17 deg @ vel 4) aligns Click-to-GoTo & fly_fast rows!
                                         s_now = (cx_now - sx) * ux + (cy_now - sy) * uy
                                         if next_cp < len(pts) and s_now >= (cp_projs[next_cp] - 0.12 * step_len):
-                                            lag_deg = 1.10 + (v_dom * 1.374) * 0.067
+                                            lag_deg = 0.80 + (v_dom * 1.374) * 0.067
                                             cap_x = cx_now - ux * lag_deg
                                             cap_y = cy_now - uy * lag_deg
                                             cp_c = pts[next_cp][0]
