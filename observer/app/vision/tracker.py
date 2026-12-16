@@ -809,14 +809,16 @@ class MicrobeTracker:
             if panning or xy_settling:
                 chase_updated = 0
                 stale_xy: list[int] = []
+                # Keep top 4 sharp moving peers tracked alongside locked_id during XY-CHASE so multi-organism
+                # interactions (2x_in_focus, close_interaction!) are preserved live during high-speed pursuit!
                 fast_peers = sorted(
                     [
                         tid for tid, t in self._tracks.items()
-                        if tid != locked_id and t.hits >= 3 and t.speed_px_s >= 42.0
+                        if tid != locked_id and t.hits >= 3 and t.speed_px_s >= 28.0
                     ],
                     key=lambda tid: self._tracks[tid].speed_px_s,
                     reverse=True,
-                )[:2]
+                )[:4]
                 active_chase_ids = set(fast_peers)
                 if locked_id is not None and locked_id in self._tracks:
                     active_chase_ids.add(locked_id)

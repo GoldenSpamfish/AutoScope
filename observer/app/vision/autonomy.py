@@ -3942,7 +3942,11 @@ class AutonomyController:
                 # STRICT per-track biological motility gate: every track counted toward multi-microbe
                 # or interaction telemetry MUST independently prove sustained locomotion (>= 12 hits,
                 # >= 28 um net displacement, >= 9 um/s speed) so static floc/cysts NEVER spoof 2x_in_focus!
-                is_suppressed = bool(metrics.get("suppressed"))
+                # IMPORTANT: "XY-CHASE" is an ACTIVELY TRACKED ego-compensated pursuit frame (NOT blind!),
+                # so NEVER treat "XY-CHASE" as suppressed for documentary clip recording!
+                sup_raw_str = str(metrics.get("suppressed") or "")
+                is_suppressed = bool(sup_raw_str) and (sup_raw_str != "XY-CHASE")
+                is_chasing_now = (sup_raw_str == "XY-CHASE")
                 min_vis_area = 95.0 if obj_name == "4x" else 110.0
                 motile_live = [
                     t for t in tracks
@@ -4008,6 +4012,9 @@ class AutonomyController:
                     is_well_framed = (bx >= 55) and (by >= 40) and ((bx + bw) <= (w - 55)) and ((by + bh) <= (h - 40))
                     t_dict["border_clipped"] = is_border_clipped
                     t_dict["suppressed"] = is_suppressed
+                    t_dict["chasing"] = is_chasing_now
+                    t_dict["err_px"] = round(math.hypot(locked.cx - cx0, locked.cy - cy0), 1)
+                    t_dict["frame_w"] = w
 
                     if self.recorder.is_recording:
                         if is_border_clipped:
@@ -4090,10 +4097,12 @@ class AutonomyController:
                             and is_sharp
                         ):
                             try:
-                                preroll = self.camera.get_preroll_jpegs(max_seconds=0.65)
+                                preroll = self.camera.get_preroll_jpegs(max_seconds=1.0)
+                                cam_fps = float(self.camera.get_status().get("fps", 20.0) or 20.0)
+                                rec_fps = max(10.0, min(30.0, float(v_fps) if v_fps >= 10.0 else cam_fps))
                                 enc_id = self.recorder.start(
                                     frame_shape=(h, w),
-                                    fps=self.camera.get_status().get("fps", 20.0),
+                                    fps=rec_fps,
                                     objective=obj_name,
                                     track_id=locked.track_id,
                                     preroll_jpegs=preroll,

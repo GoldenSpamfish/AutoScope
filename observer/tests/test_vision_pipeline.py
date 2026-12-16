@@ -1506,6 +1506,44 @@ class TestVisionPipeline(unittest.TestCase):
         self.assertGreater(tracks_after_z[0].speed_px_s, 10.0)
         self.assertGreaterEqual(len(tracks_after_z[0].world_hist), 2)
 
+    def test_recorder_high_speed_chase_scoring_and_tagging(self) -> None:
+        """EncounterRecorder must credit active stage-pursuit frames and auto-tag high_speed_chase."""
+        import tempfile
+        from app.vision.recorder import EncounterCatalog, EncounterRecorder
+
+        with tempfile.TemporaryDirectory() as td:
+            cat = EncounterCatalog(data_dir=Path(td))
+            rec = EncounterRecorder(cat)
+            frame = np.full((360, 640, 3), 24, dtype=np.uint8)
+            cv2.circle(frame, (320, 180), 12, (245, 245, 245), -1)
+            enc_id = rec.start((360, 640), fps=20.0, objective="10x", track_id=7, sharp_frame_thresh=700.0)
+            for k in range(30):
+                rec.write_frame(
+                    frame,
+                    {
+                        "track_id": 7,
+                        "bbox": [308, 168, 24, 24],
+                        "focus_score": 4500.0,
+                        "speed_um_s": 88.0,
+                        "equiv_diam_um": 18.0,
+                        "net_disp_um": 95.0,
+                        "total_travel_um": 140.0,
+                        "misses": 0,
+                        "suppressed": False,
+                        "border_clipped": False,
+                        "err_px": 45.0,
+                        "frame_w": 640,
+                    },
+                    {"X": -50.0 + k * 0.14, "Y": -220.0 + k * 0.08, "Z": -3432.0},
+                    scene_dict={"sharp_microbe_count": 2, "close_encounter": False, "turning_event": False},
+                )
+            res = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=950.0, min_med_focus=540.0)
+            self.assertIsNotNone(res)
+            self.assertFalse(res.get("discarded", False), f"Unexpected discard: {res}")
+            self.assertIn("high_speed_chase", res.get("behavior_tags", []))
+            self.assertIn("2x_in_focus", res.get("behavior_tags", []))
+            self.assertGreaterEqual(res["quality_score"], 55.0)
+
 
 if __name__ == "__main__":
     unittest.main()

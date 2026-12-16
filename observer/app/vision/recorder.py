@@ -378,6 +378,9 @@ class EncounterRecorder:
         self._close_encounter_frames: int = 0
         self._turn_events: int = 0
         self._in_close_encounter: bool = False
+        self._stage_travel_deg: float = 0.0
+        self._prev_stage_xy: Optional[tuple[float, float]] = None
+        self._centered_frames: int = 0
         self._best_frame_path: Optional[Path] = None
         self._best_crop_path: Optional[Path] = None
         self._enc_dir: Optional[Path] = None
@@ -531,6 +534,9 @@ class EncounterRecorder:
             self._close_encounter_frames = 0
             self._turn_events = 0
             self._in_close_encounter = False
+            self._stage_travel_deg = 0.0
+            self._prev_stage_xy = None
+            self._centered_frames = 0
             self._best_frame_path = best_frame_path
             self._best_crop_path = best_crop_path
             self._enc_dir = enc_dir
@@ -589,6 +595,20 @@ class EncounterRecorder:
                     self._max_net_disp_um = net_disp
                 if tot_travel > self._max_travel_um:
                     self._max_travel_um = tot_travel
+                # Track real XY stage pursuit distance & centered framing for documentary chase scoring!
+                sx_p = stage_pos.get("X") if isinstance(stage_pos, dict) else None
+                sy_p = stage_pos.get("Y") if isinstance(stage_pos, dict) else None
+                if sx_p is not None and sy_p is not None:
+                    cur_sxy = (float(sx_p), float(sy_p))
+                    if self._prev_stage_xy is not None:
+                        step_d = ((cur_sxy[0] - self._prev_stage_xy[0]) ** 2 + (cur_sxy[1] - self._prev_stage_xy[1]) ** 2) ** 0.5
+                        if 0.04 <= step_d <= 8.0:
+                            self._stage_travel_deg += step_d
+                    self._prev_stage_xy = cur_sxy
+                err_px_f = track_dict.get("err_px") if track_dict else None
+                fw_f = float(track_dict.get("frame_w") or w or 1280.0) if track_dict else float(w or 1280.0)
+                if err_px_f is not None and float(err_px_f) <= (0.35 * 0.5 * fw_f):
+                    self._centered_frames += 1
                 # Objective-calibrated foreground-masked sharpness gate:
                 if focus >= self._sharp_frame_thresh:
                     self._sharp_frames += 1
@@ -676,11 +696,17 @@ class EncounterRecorder:
             active_ratio = self._active_frames / live_n
 
             # Honest documentary-readiness quality score (0..100):
-            # Solo sharp swimmer tops out around ~74; 2+ simultaneous sharp microbes + complex
-            # interactions (close approaches, avoidance turns, grazing together) unlock 80-100!
+            # Rewards razor-sharp focus, vigorous motility, multi-FOV active high-speed stage pursuit,
+            # sustained duration, AND 2+ simultaneous sharp organisms interacting in frame!
             sharp_pts = min(36.0, (min(med_focus, sharp_ceil) / sharp_ceil) * 18.0 + sharp_ratio * 18.0)
             motil_pts = min(24.0, (min(avg_speed, 45.0) / 45.0) * 12.0 + active_ratio * 12.0)
             dur_pts = min(14.0, (min(duration_s, 18.0) / 18.0) * 14.0)
+            centered_ratio = self._centered_frames / max(1, valid_n)
+            chase_pts = min(
+                10.0,
+                (min(self._stage_travel_deg, 4.5) / 4.5) * 7.0
+                + (3.0 * centered_ratio if self._stage_travel_deg >= 1.0 else 0.0),
+            )
             multi_ratio = self._multi_frames / max(1, live_n)
             multi_pts = min(
                 14.0,
@@ -689,7 +715,7 @@ class EncounterRecorder:
                 + multi_ratio * 8.0,
             )
             interact_pts = min(12.0, self._interaction_events * 3.5 + (4.0 if self._close_encounter_frames >= 8 else 0.0))
-            quality = (sharp_pts + motil_pts + dur_pts + multi_pts + interact_pts) * min(1.0, valid_ratio / 0.55)
+            quality = min(100.0, (sharp_pts + motil_pts + dur_pts + chase_pts + multi_pts + interact_pts) * min(1.0, valid_ratio / 0.55))
             if self._peak_focus < min_peak_focus or med_focus < eff_med_min or sharp_ratio < 0.35:
                 quality = min(quality, 28.0)
             if self._active_frames < 10 and self._max_net_disp_um < 22.0:
@@ -735,7 +761,7 @@ class EncounterRecorder:
                 has_swim_motion = (
                     self._active_frames >= 12
                     and avg_speed >= 7.5
-                    and (self._max_net_disp_um >= 20.0 or self._max_travel_um >= 38.0)
+                    and (self._max_net_disp_um >= 20.0 or self._max_travel_um >= 38.0 or self._stage_travel_deg >= 1.0)
                 )
                 has_amoeba_motion = (
                     avg_diam >= 36.0
@@ -773,6 +799,8 @@ class EncounterRecorder:
                     }
 
             auto_tags: list[str] = []
+            if self._stage_travel_deg >= 1.5 and avg_speed >= 28.0:
+                auto_tags.append("high_speed_chase")
             if self._max_sharp_microbes >= 2 and self._multi_frames >= 6:
                 auto_tags.append(f"{self._max_sharp_microbes}x_in_focus")
             if self._close_encounter_frames >= 5:
