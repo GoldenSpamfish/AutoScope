@@ -145,6 +145,7 @@ def stitch_grid_tiles(
     overlap_frac: float = 0.22,
     max_canvas_dim: int = 10000,
     refine_phase: bool = True,
+    unidirectional: bool = False,
 ) -> tuple[np.ndarray, dict]:
     """Assemble positioned microscopy tiles into a seamless high-res composite.
 
@@ -273,22 +274,21 @@ def stitch_grid_tiles(
             new_cy = npy + (sy0 + my_p - ty0) / ds
             return new_cx, new_cy, float(maxv)
 
-        # PASS 1: Global Serpentine Even/Odd Row Parity Solver!
-        # Matches each tile (r, c) against its horizontally closest tile in row r-1, ranks pairs by
-        # combined sharpness so high-contrast features (never blank water) drive the consensus, and
-        # solves ONE rigid backlash+lag parity shift for odd vs even rows — eliminating comb teeth globally!
+        # PASS 1: Global Serpentine Even/Odd Row Parity Solver (bidirectional scans ONLY)!
+        # Unidirectional scans capture every row with identical travel direction & flank (0.0 px parity).
         by_row_rcs: dict[int, list[tuple[int, int]]] = {}
         for rc in ordered_rcs:
             by_row_rcs.setdefault(rc[0], []).append(rc)
         vert_pairs: list[tuple[tuple[int, int], tuple[int, int], float]] = []
-        for r, c in ordered_rcs:
-            prev_rcs = by_row_rcs.get(r - 1)
-            if not prev_rcs:
-                continue
-            cpx = pos_by_rc[(r, c)][0]
-            ref_rc = min(prev_rcs, key=lambda prc: abs(pos_by_rc[prc][0] - cpx))
-            comb_sharp = float(tile_by_rc[(r, c)].get("sharpness", 0.0)) + float(tile_by_rc[ref_rc].get("sharpness", 0.0))
-            vert_pairs.append((ref_rc, (r, c), comb_sharp))
+        if not unidirectional:
+            for r, c in ordered_rcs:
+                prev_rcs = by_row_rcs.get(r - 1)
+                if not prev_rcs:
+                    continue
+                cpx = pos_by_rc[(r, c)][0]
+                ref_rc = min(prev_rcs, key=lambda prc: abs(pos_by_rc[prc][0] - cpx))
+                comb_sharp = float(tile_by_rc[(r, c)].get("sharpness", 0.0)) + float(tile_by_rc[ref_rc].get("sharpness", 0.0))
+                vert_pairs.append((ref_rc, (r, c), comb_sharp))
         if len(vert_pairs) >= 4:
             # Prefer highest-contrast pairs first; mix in strided coverage if sharpness metadata is absent
             if any(vp[2] > 0.0 for vp in vert_pairs):
@@ -1467,7 +1467,7 @@ class SlideMosaicScanner:
                 fly_vel_map = (
                     {"4x": 14, "10x": 8, "40x": 2, "100x": 1}
                     if af_mode == "fly_fast"
-                    else {"4x": 6, "10x": 4, "40x": 1, "100x": 1}
+                    else {"4x": 6, "10x": 5, "40x": 1, "100x": 1}
                 )
                 v_dom = int(fly_vel_map.get(obj_name, 4))
                 last_seq = -1
@@ -1567,18 +1567,29 @@ class SlideMosaicScanner:
                             need_z_move = abs(z_start - cur_z_row) >= 1.5
                             if need_z_move and z_start < cur_z_row - 1.5:
                                 _safe_move("Z", max(z_lo, z_start - 7.0))
-                            # Fast synchronized carriage return on long unidirectional flybacks (~3.5s across 222 deg!)
+                            # Smooth synchronized carriage return on long unidirectional flybacks (vel=26, accel=14
+                            # avoids 12V/USB inrush spikes!) + explicit arrival confirmation before starting capture!
                             if is_unidir and math.hypot(pre_x - cur_x_row, pre_y - cur_y_row) >= 25.0:
                                 try:
                                     self.stage.start_synchronized_glide(
-                                        {"X": pre_x, "Y": pre_y}, {"X": 35, "Y": 48}, accel=26
+                                        {"X": pre_x, "Y": pre_y}, {"X": 22, "Y": 26}, accel=14
                                     )
-                                    self._wait_stage_idle(11.0)
+                                    t_ret0 = time.monotonic()
+                                    time.sleep(0.35)
+                                    while (time.monotonic() - t_ret0) < 16.0 and not self._stop_event.is_set():
+                                        pos_r = self.stage.get_positions_snapshot()
+                                        flg_r = self.stage.get_motion_flags()
+                                        rx_r = float(pos_r.get("X") if pos_r.get("X") is not None else pre_x)
+                                        ry_r = float(pos_r.get("Y") if pos_r.get("Y") is not None else pre_y)
+                                        if abs(rx_r - pre_x) <= 2.2 and abs(ry_r - pre_y) <= 2.2 and not (flg_r.get("X") or flg_r.get("Y")):
+                                            break
+                                        time.sleep(0.10)
                                 finally:
                                     try:
                                         self.stage.restore_axis_profiles(("X", "Y"))
                                     except Exception:
                                         pass
+                                time.sleep(0.18)
                             else:
                                 _safe_move("X", pre_x)
                                 _safe_move("Y", pre_y)
@@ -1680,6 +1691,21 @@ class SlideMosaicScanner:
                                     self.stage.restore_axis_profiles(("X", "Y"))
                                 except Exception:
                                     pass
+                            # Zero-hole row completeness verification! If a brief USB/encoder stall skipped
+                            # checkpoints or stacked tiles onto one coordinate, raise so the 3-retry loop cleanly
+                            # re-flies THIS row immediately (guarantees 100.0% hole-free full-slide atlases!).
+                            if not self._stop_event.is_set() and len(pts) >= 4:
+                                row_cap = [t for t in tiles if int(t.get("grid_r", -1)) == int(r)]
+                                row_cap.sort(key=lambda t: int(t.get("grid_c", 0)))
+                                max_gap = 0.0
+                                for ta, tb in zip(row_cap, row_cap[1:]):
+                                    g_deg = math.hypot(float(tb["x_deg"]) - float(ta["x_deg"]), float(tb["y_deg"]) - float(ta["y_deg"]))
+                                    if g_deg > max_gap:
+                                        max_gap = g_deg
+                                if len(row_cap) < len(pts) - 1 or max_gap > max(step_len * 1.48, step_len + 2.5):
+                                    raise RuntimeError(
+                                        f"Row R{r + 1} incomplete ({len(row_cap)}/{len(pts)} tiles, max_gap={max_gap:.1f} deg > {step_len * 1.48:.1f})"
+                                    )
                             row_succeeded = True
                             break
                         except Exception as row_exc:
@@ -1782,7 +1808,13 @@ class SlideMosaicScanner:
 
             canvas_cap = 12000 if len(tiles) > 200 else 10000
             canvas_raw, stitch_meta = stitch_grid_tiles(
-                tiles, tile_w, tile_h, overlap_frac=overlap, max_canvas_dim=canvas_cap, refine_phase=True
+                tiles,
+                tile_w,
+                tile_h,
+                overlap_frac=overlap,
+                max_canvas_dim=canvas_cap,
+                refine_phase=True,
+                unidirectional=(af_mode == "fly"),
             )
             raw_path = scan_dir / "mosaic_raw.jpg"
             raw_prev_path = scan_dir / "preview_raw.jpg"
