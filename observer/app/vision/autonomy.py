@@ -187,22 +187,36 @@ def compute_focus_metrics(bgr: np.ndarray, objective: str = "10x") -> tuple[floa
     tile_scores = np.mean(part, axis=1)
     tile_sorted = np.sort(tile_scores)
 
+    tile_q10 = float(tile_sorted[4])            # 10th percentile quietest water tiles
     tile_med = float(tile_sorted[24])           # 50th percentile tile
+    tile_top2 = float(np.mean(tile_sorted[-2:])) # Top 2 sharpest feature tiles (high SNR for lone microbes)
     tile_top4 = float(np.mean(tile_sorted[-4:])) # Top 4 sharpest feature tiles
-    excess = max(0.0, tile_top4 - tile_med)
-    ratio = tile_top4 / max(tile_med, 1.0)
+    baseline_tile = min(tile_med, tile_q10 * 1.4 + 10.0)
+    peak_tiles = 0.65 * tile_top2 + 0.35 * tile_top4
+    excess = max(0.0, peak_tiles - baseline_tile)
+    ratio_q10 = tile_top4 / max(tile_q10, 1.0)
+    ratio_med = tile_top4 / max(tile_med, 1.0)
 
-    # Reject uniform frosted back-pane AND its motion-blurred/defocused shoulders
-    if tile_med > 340.0 or (tile_med > frosted_bg_med and ratio < 4.5):
-        return 0.0, float(tile_top4), float(tile_med)
+    # Reject uniform frosted back-pane (EVERY tile is uniformly rough fine grain: high tile_q10,
+    # low tile spread, AND collapses under 5x5 Gaussian blur -> low macro_ratio < 0.28),
+    # while NEVER blacking out dense real focal planes (algae/debris/meniscus) whose macroscopic edges survive blur!
+    if (tile_q10 > frosted_bg_med and ratio_q10 < 3.2) or (tile_q10 > 260.0 and ratio_q10 < 4.0):
+        gb = cv2.GaussianBlur(small, (5, 5), 0)
+        bx = cv2.Sobel(gb, cv2.CV_32F, 1, 0, ksize=3)
+        by = cv2.Sobel(gb, cv2.CV_32F, 0, 1, ksize=3)
+        raw_mean = float(np.mean(grad2))
+        blur_mean = float(np.mean(bx * bx + by * by))
+        if (blur_mean / max(raw_mean, 1.0)) < 0.28:
+            return 0.0, float(tile_top4), float(tile_med)
+        # Dense real sharp focal plane covering >90% of tiles -> score its macroscopic edge sharpness directly!
+        return float(blur_mean), float(tile_top4), float(tile_med)
 
-    if tile_med <= bg_clean_ceil:
-        # Clean brightfield guaranteed -> never bias focus 30 deg soft on 4x or zero out fine specks!
+    if tile_q10 <= bg_clean_ceil:
         bg_penalty = 1.0
-        sparsity_boost = min(1.0, max(0.0, (ratio - 1.15) / 0.55))
+        sparsity_boost = min(1.0, max(0.0, (peak_tiles / max(baseline_tile, 1.0) - 1.15) / 0.55))
     else:
-        bg_penalty = (bg_clean_ceil / tile_med) ** 2.5
-        sparsity_boost = min(1.0, max(0.0, (ratio - 1.8) / 1.6))
+        bg_penalty = (bg_clean_ceil / tile_q10) ** 2.2
+        sparsity_boost = min(1.0, max(0.0, (ratio_q10 - 1.8) / 1.6))
     specimen_score = excess * bg_penalty * sparsity_boost
     return float(specimen_score), float(tile_top4), float(tile_med)
 
@@ -862,6 +876,12 @@ class AutonomyController:
                 hi = min(hi, float(z_ceil))
             else:
                 lo = max(lo, float(z_ceil))
+        cg_ceil = getattr(self.stage, "z_crash_ceiling_deg", None)
+        if cg_ceil is not None:
+            if int(cal.get("z_up_sign", 1)) >= 0:
+                hi = min(hi, float(cg_ceil))
+            else:
+                lo = max(lo, float(cg_ceil))
         if hi <= lo + 2.0:
             raise RuntimeError(f"Z sweep bounds too narrow ({lo:.1f}°..{hi:.1f}°).")
         return lo, hi, obj_name
@@ -988,12 +1008,13 @@ class AutonomyController:
         last_seq: int = -1,
     ) -> tuple[float, float, int]:
         """Move Z smoothly to target_z, flush UVC buffer settle frames, and average 2 crisp frames."""
+        safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
         actual_z = self.stage.move_axis_and_wait(
             "Z",
             target_z,
             profile_velocity=vel,
             profile_acceleration=10,
-            goal_pwm=400,
+            goal_pwm=safe_z_pwm,
             timeout_s=3.5,
             tol_deg=0.65,
         )
@@ -1027,13 +1048,15 @@ class AutonomyController:
         """Gentle, latency-compensated single-arc Z ramp in `direction` (+1/-1) with live encoder anchors.
 
         Starts softly (pacc=8), samples sharpness every frame at 30 fps, brakes immediately on peak
-        roll-off (<85% of peak for 3 frames), and aligns the peak timestamp (-45ms camera latency)
-        against live Z encoder anchors so peak localization is accurate within ~1 deg!
+        roll-off (<82% of peak for 3 frames), respects Stop & Crash Guard, and aligns peak timestamp
+        (-45ms camera latency) against live Z encoder anchors.
         """
         target_end = max(lo, min(hi, start_z + direction * max_travel))
         if abs(target_end - start_z) < 1.2:
             return start_z, start_s, last_seq
 
+        start_stop_gen = getattr(self.stage, "stop_generation", 0)
+        safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
         frame_samples: list[tuple[float, float]] = [(time.monotonic(), start_s)]
         z_anchors: list[tuple[float, float]] = [(time.monotonic(), start_z)]
         best_s = start_s
@@ -1046,7 +1069,7 @@ class AutonomyController:
             orig_vel = max(1, ax_z.profile_velocity)
             orig_acc = max(1, ax_z.profile_acceleration)
             orig_pwm = self.stage._z_pwm_cap
-            self.stage._write2_locked(ax_z.servo_id, 100, 420)
+            self.stage._write2_locked(ax_z.servo_id, 100, safe_z_pwm)
             self.stage._write4_locked(ax_z.servo_id, 108, 8)  # Gentle ramp-up acceleration!
             self.stage._write4_locked(ax_z.servo_id, 112, max(12, int(climb_vel)))
             self.stage._command_logical_ticks_locked(ax_z, ax_z.deg_to_logical_ticks(target_end), clamp_limits=True)
@@ -1055,7 +1078,7 @@ class AutonomyController:
         deadline = time.monotonic() + max(2.2, min(8.0, est_s + 2.0))
         try:
             while time.monotonic() < deadline:
-                if stop_event is not None and stop_event.is_set():
+                if (stop_event is not None and stop_event.is_set()) or getattr(self.stage, "stop_generation", 0) != start_stop_gen:
                     break
                 sq, _ts, frm = self.camera.wait_for_bgr_frame(last_seq, timeout_s=0.08)
                 now_f = time.monotonic()
@@ -1070,7 +1093,7 @@ class AutonomyController:
                         best_s = sc
                         best_t = now_f
                         drop_frames = 0
-                    elif sc < max(best_s * 0.85, best_s - 25.0):
+                    elif sc < max(best_s * 0.82, best_s - 22.0):
                         drop_frames += 1
                         if drop_frames >= 3 and frame_i >= 5:
                             z_now, _m, _tr = self.stage.read_axis_live("Z")
@@ -1081,7 +1104,7 @@ class AutonomyController:
                 if (frame_i % 3) == 0:
                     z_now, moving, tripped = self.stage.read_axis_live("Z")
                     z_anchors.append((time.monotonic(), z_now))
-                    if tripped or (abs(z_now - target_end) <= 1.2 and not moving):
+                    if tripped or getattr(self.stage, "stop_generation", 0) != start_stop_gen or (abs(z_now - target_end) <= 1.2 and not moving):
                         break
         finally:
             with self.stage._lock:
@@ -1396,22 +1419,28 @@ class AutonomyController:
         pts = [max(lo, min(hi, center_z + k * step)) for k in (-1, 0, 1)]
         measured: list[tuple[float, float, float]] = []  # (z, sharpness, signed_cue)
         last_seq = -1
+        start_stop_gen = getattr(self.stage, "stop_generation", 0)
+        safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
 
         # Pre-approach from below pts[0] so all 3 polish samples are loaded identically on the +Z flank!
         cur_now, _m, _tr = self.stage.read_axis_live("Z")
         if pre_drop > 0.0 and cur_now > (pts[0] - pre_drop + 1.0):
             preload_z = max(lo, pts[0] - pre_drop)
             self.stage.move_axis_and_wait(
-                "Z", preload_z, profile_velocity=48, profile_acceleration=16, goal_pwm=430, timeout_s=4.0, tol_deg=1.0
+                "Z", preload_z, profile_velocity=42, profile_acceleration=14, goal_pwm=safe_z_pwm, timeout_s=4.0, tol_deg=1.0
             )
+            if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                raise RuntimeError("Focus polish cancelled by Stop.")
 
         for pz in pts:
+            if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                raise RuntimeError("Focus polish cancelled by Stop.")
             actual_z = self.stage.move_axis_and_wait(
                 "Z",
                 pz,
-                profile_velocity=32,
-                profile_acceleration=12,
-                goal_pwm=420,
+                profile_velocity=28,
+                profile_acceleration=11,
+                goal_pwm=safe_z_pwm,
                 timeout_s=5.0,
                 tol_deg=0.65,
             )
@@ -1420,38 +1449,78 @@ class AutonomyController:
             last_seq, s, cue = self._sample_fresh_sharpness(last_seq, bbox=bbox)
             measured.append((actual_z, s, cue))
 
-        # Auto-calibrate signed chromatic defocus slope across (-step .. +step)
-        if len(measured) == 3 and (measured[2][0] - measured[0][0]) >= 1.5:
-            dcue = measured[2][2] - measured[0][2]
-            if abs(dcue) >= 0.015:
-                with self._lock:
-                    self._defocus_cue_slope = 1 if dcue > 0 else -1
+        # If the highest point sits at an edge (still climbing!), walk up to 4 extra steps in the
+        # improving direction so we ALWAYS bracket the true razor-sharp vertex instead of stopping on a flank!
+        for _ in range(4):
+            if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                raise RuntimeError("Focus polish cancelled by Stop.")
+            best_i = max(range(len(measured)), key=lambda i: measured[i][1])
+            if best_i == len(measured) - 1:
+                next_z = min(hi, measured[-1][0] + step)
+                if next_z <= measured[-1][0] + 0.5:
+                    break
+                actual_z = self.stage.move_axis_and_wait(
+                    "Z", next_z, profile_velocity=28, profile_acceleration=11, goal_pwm=safe_z_pwm, timeout_s=5.0, tol_deg=0.65
+                )
+                last_seq, _s0, _c0 = self._sample_fresh_sharpness(last_seq, bbox=bbox)
+                last_seq, _s1, _c1 = self._sample_fresh_sharpness(last_seq, bbox=bbox)
+                last_seq, s, cue = self._sample_fresh_sharpness(last_seq, bbox=bbox)
+                measured.append((actual_z, s, cue))
+                if s <= measured[-2][1] * 1.02:
+                    break
+            elif best_i == 0:
+                next_z = max(lo, measured[0][0] - step)
+                if next_z >= measured[0][0] - 0.5:
+                    break
+                if pre_drop > 0.0:
+                    self.stage.move_axis_and_wait(
+                        "Z", max(lo, next_z - pre_drop), profile_velocity=42, profile_acceleration=14, goal_pwm=safe_z_pwm, timeout_s=4.0, tol_deg=1.0
+                    )
+                actual_z = self.stage.move_axis_and_wait(
+                    "Z", next_z, profile_velocity=28, profile_acceleration=11, goal_pwm=safe_z_pwm, timeout_s=5.0, tol_deg=0.65
+                )
+                last_seq, _s0, _c0 = self._sample_fresh_sharpness(last_seq, bbox=bbox)
+                last_seq, _s1, _c1 = self._sample_fresh_sharpness(last_seq, bbox=bbox)
+                last_seq, s, cue = self._sample_fresh_sharpness(last_seq, bbox=bbox)
+                measured.insert(0, (actual_z, s, cue))
+                if s <= measured[1][1] * 1.02:
+                    break
+            else:
+                break
 
+        # Auto-calibrate signed chromatic defocus slope across the 3 points bracketing the peak
         best_i = max(range(len(measured)), key=lambda i: measured[i][1])
         best_z, best_s, _best_c = measured[best_i]
 
-        # Parabolic vertex refinement if middle point is highest
-        if best_i == 1:
-            z_m, s_m, _ = measured[0]
-            z_0, s_0, _ = measured[1]
-            z_p, s_p, _ = measured[2]
+        if 0 < best_i < len(measured) - 1:
+            z_m, s_m, c_m = measured[best_i - 1]
+            z_0, s_0, _c0 = measured[best_i]
+            z_p, s_p, c_p = measured[best_i + 1]
+            if (z_p - z_m) >= 1.5 and abs(c_p - c_m) >= 0.015:
+                with self._lock:
+                    self._defocus_cue_slope = 1 if (c_p - c_m) > 0 else -1
             denom = s_m - 2.0 * s_0 + s_p
             if denom < -1e-6:
                 offset_frac = max(-0.5, min(0.5, 0.5 * (s_m - s_p) / denom))
                 best_z = max(lo, min(hi, z_0 + offset_frac * (0.5 * (z_p - z_m))))
 
+        if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+            raise RuntimeError("Focus polish cancelled by Stop.")
+
         # Unidirectional +Z final landing: if best_z is below current Z (pts[-1]), pre-drop past backlash then glide +Z!
         if pre_drop > 0.0 and best_z < (measured[-1][0] - 0.5):
             preload_final = max(lo, best_z - pre_drop)
             self.stage.move_axis_and_wait(
-                "Z", preload_final, profile_velocity=48, profile_acceleration=16, goal_pwm=430, timeout_s=4.0, tol_deg=1.0
+                "Z", preload_final, profile_velocity=42, profile_acceleration=14, goal_pwm=safe_z_pwm, timeout_s=4.0, tol_deg=1.0
             )
+            if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                raise RuntimeError("Focus polish cancelled by Stop.")
         final_z = self.stage.move_axis_and_wait(
             "Z",
             best_z,
-            profile_velocity=28,
-            profile_acceleration=11,
-            goal_pwm=410,
+            profile_velocity=24,
+            profile_acceleration=10,
+            goal_pwm=safe_z_pwm,
             timeout_s=4.0,
             tol_deg=0.6,
         )
@@ -1477,57 +1546,46 @@ class AutonomyController:
                 s_lo = max(lo, s_hi - span)
         return s_lo, s_hi
 
-    def _run_z_sweep_pass(
+    def _watched_z_glide(
         self,
-        sweep_lo: float,
-        sweep_hi: float,
-        cur_z: float,
+        start_z: float,
+        end_z: float,
         lo: float,
         hi: float,
         obj_name: str,
-        sweep_vel: int,
+        eff_vel: int,
         use_user_roi: bool = False,
         fixed_roi_bbox: Optional[tuple[int, int, int, int]] = None,
         early_stop_peak: bool = False,
-    ) -> list[tuple[float, float]]:
-        """Execute one smooth, non-blurring 30 fps Z sweep across [sweep_lo, sweep_hi]."""
-        if abs(cur_z - sweep_lo) <= abs(cur_z - sweep_hi):
-            start_z, end_z = sweep_lo, sweep_hi
-        else:
-            start_z, end_z = sweep_hi, sweep_lo
+        start_stop_gen: Optional[int] = None,
+    ) -> tuple[list[tuple[float, float]], bool]:
+        """Execute ONE camera-watched Z glide from current position toward `end_z` (ZERO blind motion!).
 
-        # Smooth move to start edge (strictly inside soft limits, gentle Z PWM cap + Crash Guard active)
-        start_stop_gen = self.stage.stop_generation
-        safe_z_pwm = min(400, int(self.stage._z_pwm_cap))
-        self.stage.move_axis_and_wait(
-            "Z",
-            start_z,
-            profile_velocity=52,
-            profile_acceleration=20,
-            goal_pwm=safe_z_pwm,
-            timeout_s=10.0,
-            tol_deg=2.5,
-        )
-        if self.stage.stop_generation != start_stop_gen:
-            return []
-
-        eff_vel = min(int(sweep_vel), 22) if obj_name in ("40x", "100x") else min(int(sweep_vel), 48)
+        Returns (samples, stopped_early_on_peak). Automatically compensates -Z gear backlash so
+        peak coordinates always align with unidirectional +Z polish!
+        """
+        stop_gen = getattr(self.stage, "stop_generation", 0) if start_stop_gen is None else start_stop_gen
+        safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
         frame_scores: list[tuple[float, float]] = []
         z_anchors: list[tuple[float, float]] = []
+        stopped_on_peak = False
 
         z0, _m0, tr0 = self.stage.read_axis_live("Z")
-        if tr0:
-            return []
+        if tr0 or getattr(self.stage, "stop_generation", 0) != stop_gen:
+            return [], False
+        if abs(end_z - z0) < 1.0:
+            return [], False
         z_anchors.append((time.monotonic(), z0))
+        sweeping_down = end_z < z0
 
         with self.stage._lock:
             ax_z = self.stage._require_axis_online_locked("Z")
             orig_vel = max(1, ax_z.profile_velocity)
             orig_acc = max(1, ax_z.profile_acceleration)
             orig_pwm = self.stage._z_pwm_cap
-            self.stage._write2_locked(ax_z.servo_id, 100, safe_z_pwm)  # Never exceed safe Z PWM cap!
-            self.stage._write4_locked(ax_z.servo_id, 108, 28)  # Smooth acceleration
-            self.stage._write4_locked(ax_z.servo_id, 112, max(12, eff_vel))  # Gentle non-blurring sweep speed
+            self.stage._write2_locked(ax_z.servo_id, 100, safe_z_pwm)
+            self.stage._write4_locked(ax_z.servo_id, 108, 18)  # Gentle non-jerky acceleration
+            self.stage._write4_locked(ax_z.servo_id, 112, max(12, int(eff_vel)))
             target_ticks = ax_z.deg_to_logical_ticks(end_z)
             self.stage._command_logical_ticks_locked(ax_z, target_ticks, clamp_limits=True)
 
@@ -1535,11 +1593,13 @@ class AutonomyController:
         frame_i = 0
         run_peak = 0.0
         post_peak_drops = 0
-        est_s = abs(end_z - start_z) / max(10.0, eff_vel * 0.55)
-        deadline = time.monotonic() + max(8.0, min(35.0, est_s + 5.0))
+        init_scores: list[float] = []
+        noise_floor = 0.0
+        est_s = abs(end_z - z0) / max(10.0, eff_vel * 0.55)
+        deadline = time.monotonic() + max(6.0, min(30.0, est_s + 4.0))
         try:
             while time.monotonic() < deadline:
-                if self.stage.stop_generation != start_stop_gen:
+                if getattr(self.stage, "stop_generation", 0) != stop_gen:
                     break
                 seq, _ts, bgr = self.camera.wait_for_bgr_frame(last_seq, timeout_s=0.08)
                 now_f = time.monotonic()
@@ -1550,27 +1610,35 @@ class AutonomyController:
                         roi_box = fixed_roi_bbox if fixed_roi_bbox is not None else self._active_subject_bbox()
                         sc = self._score_frame_or_subject(bgr, roi_box)
                     else:
-                        sc = compute_center_focus_score(bgr, objective=self.stage.get_calibration().get("active_objective", "10x"))
+                        sc = compute_center_focus_score(bgr, objective=obj_name)
                     frame_scores.append((now_f, sc))
-                    if early_stop_peak and frame_i >= 6:
+                    with self._lock:
+                        self._hold_focus_sharpness = sc
+                    if len(init_scores) < 5:
+                        init_scores.append(sc)
+                        noise_floor = float(np.median(init_scores))
+                    if early_stop_peak and frame_i >= 5:
                         if sc > run_peak:
                             run_peak = sc
                             post_peak_drops = 0
-                        elif run_peak >= 120.0 and sc < run_peak * 0.62:
-                            post_peak_drops += 1
-                            if post_peak_drops >= 3:
-                                # Crisp peak passed -> brake right away instead of blowing past it!
-                                z_now, _m, _tr = self.stage.read_axis_live("Z")
-                                z_anchors.append((time.monotonic(), z_now))
-                                with self.stage._lock:
-                                    self.stage._halt_axis_locked(ax_z)
-                                break
+                        else:
+                            # Relative live peak threshold: catches crisp sparse/4x peaks (~40-90) AND strong 10x/40x peaks!
+                            peak_min = max(32.0, noise_floor * 2.2, noise_floor + 24.0)
+                            if run_peak >= peak_min and sc < run_peak * 0.65:
+                                post_peak_drops += 1
+                                if post_peak_drops >= 3:
+                                    z_now, _m, _tr = self.stage.read_axis_live("Z")
+                                    z_anchors.append((time.monotonic(), z_now))
+                                    with self.stage._lock:
+                                        self.stage._halt_axis_locked(ax_z)
+                                    stopped_on_peak = True
+                                    break
                 if (frame_i % 3) == 0:
                     z_now, moving, tripped = self.stage.read_axis_live("Z")
                     z_anchors.append((time.monotonic(), z_now))
-                    if tripped or self.stage.stop_generation != start_stop_gen:
+                    if tripped or getattr(self.stage, "stop_generation", 0) != stop_gen:
                         break
-                    if abs(z_now - end_z) <= 2.5 and not moving:
+                    if abs(z_now - end_z) <= 2.2 and not moving:
                         break
         finally:
             with self.stage._lock:
@@ -1583,22 +1651,88 @@ class AutonomyController:
                         pass
 
         samples: list[tuple[float, float]] = []
+        bl_shift = self._z_backlash_deg if (sweeping_down and self._z_backlash_deg > 0.0) else 0.0
         if frame_scores and len(z_anchors) >= 2:
             at = np.array([a[0] for a in z_anchors], dtype=np.float64)
             az = np.array([a[1] for a in z_anchors], dtype=np.float64)
+            span_t = float(at[-1] - at[0])
+            mean_frame_dt = span_t / max(1, len(frame_scores) - 1)
+            lat_s = 0.035 if (span_t >= 0.15 and mean_frame_dt >= 0.015) else 0.0
             for tf, sc in frame_scores:
-                z_est = float(np.interp(tf - 0.035, at, az))
+                z_est = float(np.interp(tf - lat_s, at, az)) + bl_shift
                 samples.append((max(lo, min(hi, z_est)), sc))
         elif frame_scores:
-            z_only = z_anchors[0][1] if z_anchors else cur_z
-            samples = [(z_only, sc) for _tf, sc in frame_scores]
-        return samples
+            z_only = (z_anchors[0][1] if z_anchors else start_z) + bl_shift
+            samples = [(max(lo, min(hi, z_only)), sc) for _tf, sc in frame_scores]
+        return samples, stopped_on_peak
+
+    def _run_z_sweep_pass(
+        self,
+        sweep_lo: float,
+        sweep_hi: float,
+        cur_z: float,
+        lo: float,
+        hi: float,
+        obj_name: str,
+        sweep_vel: int,
+        use_user_roi: bool = False,
+        fixed_roi_bbox: Optional[tuple[int, int, int, int]] = None,
+        early_stop_peak: bool = False,
+        start_at_cur: bool = False,
+    ) -> list[tuple[float, float]]:
+        """Execute a camera-watched, non-blurring 30 fps Z sweep across [sweep_lo, sweep_hi] (ZERO blind jumps!)."""
+        start_stop_gen = getattr(self.stage, "stop_generation", 0)
+        eff_vel = min(int(sweep_vel), 22) if obj_name in ("40x", "100x") else min(int(sweep_vel), 44)
+
+        if start_at_cur:
+            target_end = sweep_lo if abs(cur_z - sweep_lo) > abs(cur_z - sweep_hi) else sweep_hi
+            samples, _hit = self._watched_z_glide(
+                cur_z, target_end, lo, hi, obj_name, eff_vel,
+                use_user_roi=use_user_roi, fixed_roi_bbox=fixed_roi_bbox,
+                early_stop_peak=early_stop_peak, start_stop_gen=start_stop_gen,
+            )
+            return samples
+
+        if abs(cur_z - sweep_lo) <= abs(cur_z - sweep_hi):
+            start_z, end_z = sweep_lo, sweep_hi
+        else:
+            start_z, end_z = sweep_hi, sweep_lo
+
+        # Even the positioning move to `start_z` is camera-watched — if we cross a crisp focal plane
+        # on the way to `start_z`, BRAKE immediately instead of blindly flying past it!
+        pre_samples: list[tuple[float, float]] = []
+        if abs(cur_z - start_z) > 2.5:
+            pre_vel = min(max(eff_vel, 24), 42) if obj_name not in ("40x", "100x") else min(eff_vel, 22)
+            pre_samples, pre_hit = self._watched_z_glide(
+                cur_z, start_z, lo, hi, obj_name, pre_vel,
+                use_user_roi=use_user_roi, fixed_roi_bbox=fixed_roi_bbox,
+                early_stop_peak=early_stop_peak, start_stop_gen=start_stop_gen,
+            )
+            if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                return []
+            if pre_hit and pre_samples:
+                return pre_samples
+
+        cur_after, _m, tr_after = self.stage.read_axis_live("Z")
+        if tr_after or getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+            return pre_samples
+        main_samples, _hit = self._watched_z_glide(
+            cur_after, end_z, lo, hi, obj_name, eff_vel,
+            use_user_roi=use_user_roi, fixed_roi_bbox=fixed_roi_bbox,
+            early_stop_peak=early_stop_peak, start_stop_gen=start_stop_gen,
+        )
+        return main_samples if main_samples else pre_samples
 
     def quick_focus(self, sweep_vel: int = 38, span_deg: Optional[float] = None, full_range: bool = False) -> dict:
-        """Progressive 3-stage specimen-aware Quick Focus (micro -> local -> full):
-          1. Micro-adjustment (±50 deg at 10x / ±15 deg at 40x, slow ~24 deg/s, ~4s) — handles 90% of tweaks.
-          2. Local water-column sweep (±150 deg at 10x / ±45 deg at 40x) — only if Stage 1 saw nothing sharp.
-          3. Full-limit search — only if Stage 1 & 2 both found nothing sharp (or full_range=True).
+        """Trustworthy, camera-watched Quick Focus (Zero Blind Jumps):
+          1. Direction-first local hill-climb right from current Z (±tiny_step probe -> smooth ramp -> +Z polish).
+             Never jumps away when you are already close to focus!
+          2. Outward camera-watched local bubble (safely -Z away from lens first, then unidirectional +Z),
+             strictly bounded around current Z (±80° at 10x, ±25° at 40x, ±220° at 4x/5x).
+             Works safely even when Z limits are unset or stale — NEVER chases far-away stale limits!
+             Returns cleanly to start Z if no focal plane exists in the local bubble.
+          3. Full-limit multi-plane sweep ONLY when explicitly requested (`full_range=True` / Shift+Click)
+             and current Z is verified inside valid limits.
         """
         if not self.camera.get_status()["streaming"]:
             raise RuntimeError("Start the Server (OpenCV) camera feed before running Quick Focus.")
@@ -1614,27 +1748,69 @@ class AutonomyController:
             self.set_hold_focus(False)
 
         t0 = time.monotonic()
-        start_stop_gen = self.stage.stop_generation
+        start_stop_gen = getattr(self.stage, "stop_generation", 0)
         try:
-            lo, hi, obj_name = self._resolve_z_sweep_bounds()
+            st = self.stage.get_status()
+            cal = st["calibration"]
+            obj_name = cal["active_objective"]
             prof = get_objective_vision_profile(obj_name)
             cur_z, _mov, _trip = self.stage.read_axis_live("Z")
-            # Safety interlock: NEVER launch a blind multi-thousand-degree climb if Z is way outside
-            # the active objective's saved limits (e.g. stale limits or just swapped from 4x/5x!)
-            far_out_margin = 350.0 if obj_name != "4x" else 800.0
-            if (cur_z < lo - far_out_margin) or (cur_z > hi + far_out_margin):
-                raise RuntimeError(
-                    f"Blocked Quick Focus: Z ({cur_z:+.0f}°) is far outside {obj_name} limits [{lo:+.0f}°, {hi:+.0f}°]. "
-                    f"Jog near focus (or click Focus / re-set {obj_name} Z limits) first!"
-                )
             min_sep = float(prof["min_peak_sep_deg"])
+
+            # Objective-scaled safe local search radius around cur_z
+            local_radius = (
+                220.0 if obj_name == "4x"
+                else (25.0 if obj_name == "40x" else (12.0 if obj_name == "100x" else 80.0))
+            )
+            if span_deg is not None and span_deg > 10.0:
+                local_radius = min(float(span_deg) * 0.5, local_radius * 2.5)
+
+            # Resolve objective Z limits + physical Crash Guard ceiling
+            limits_stale = False
+            try:
+                lo, hi, obj_name = self._resolve_z_sweep_bounds()
+            except Exception:
+                lo, hi = cur_z - local_radius, cur_z + local_radius
+
+            cg_ceil = getattr(self.stage, "z_crash_ceiling_deg", None)
+            z_up_sign = int(cal.get("z_up_sign", 1))
+            if (cur_z < lo - local_radius * 1.5) or (cur_z > hi + local_radius * 1.5):
+                limits_stale = True
+                if full_range:
+                    raise RuntimeError(
+                        f"Blocked Full-Range Focus: Z ({cur_z:+.0f}°) is far outside {obj_name} limits [{lo:+.0f}°, {hi:+.0f}°]. "
+                        f"Clear or update {obj_name} Z limits first!"
+                    )
+                # Stay strictly inside a safe local bubble around cur_z (NEVER fly to stale limits!)
+                bubble_lo = cur_z - local_radius
+                bubble_hi = cur_z + local_radius
+                if cg_ceil is not None:
+                    if z_up_sign >= 0:
+                        bubble_hi = min(bubble_hi, float(cg_ceil))
+                    else:
+                        bubble_lo = max(bubble_lo, float(cg_ceil))
+                lo, hi = bubble_lo, bubble_hi
+                self._log(
+                    "warn",
+                    f"Quick Focus: {obj_name} Z limits look stale relative to Z={cur_z:+.0f}° — staying strictly inside safe local bubble [{lo:+.0f}°, {hi:+.0f}°]",
+                )
+            else:
+                bubble_lo = max(lo, cur_z - local_radius)
+                bubble_hi = min(hi, cur_z + local_radius)
+                if cg_ceil is not None:
+                    if z_up_sign >= 0:
+                        bubble_hi = min(bubble_hi, float(cg_ceil))
+                    else:
+                        bubble_lo = max(bubble_lo, float(cg_ceil))
+
+            if bubble_hi <= bubble_lo + 1.5:
+                raise RuntimeError(f"Safe Z focus bubble too narrow ({bubble_lo:+.1f}°..{bubble_hi:+.1f}°).")
+
             subject_bbox = None if full_range else self._active_subject_bbox()
 
-            # Fast path: ONLY short-circuit on a live track if it is ALREADY genuinely sharp (>= 220,
-            # well above the ~75-95 blurry brightfield ROI noise floor!). Blurry matched-filter tracks
-            # MUST fall through to a real sweep so detecting blurry microbes never degrades focus quality!
-            if subject_bbox is not None and span_deg is None:
-                best_z, best_s = self._fine_polish_z(cur_z, obj_name, lo, hi, bbox=subject_bbox)
+            # Fast path: ONLY short-circuit on a live track if it is ALREADY genuinely sharp (>= 220)
+            if subject_bbox is not None and span_deg is None and not full_range:
+                best_z, best_s = self._fine_polish_z(cur_z, obj_name, bubble_lo, bubble_hi, bbox=subject_bbox)
                 if best_s >= 220.0:
                     elapsed = round(time.monotonic() - t0, 2)
                     peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
@@ -1647,7 +1823,8 @@ class AutonomyController:
                         "ok",
                         f"Quick Focus [track-lock] ({elapsed:.1f}s): polished sharp microbe ROI -> Z={best_z:+.1f}° (Sharp {best_s:.0f})",
                     )
-                    self.stage.record_focus_sample(best_z, reset=False)
+                    if not limits_stale:
+                        self.stage.record_focus_sample(best_z, reset=False)
                     return {
                         "stage": "track-lock",
                         "elapsed_s": elapsed,
@@ -1660,93 +1837,200 @@ class AutonomyController:
                         "vision": self.get_status(),
                     }
 
-            cal = self.stage.get_calibration()
-            learned_band = cal["objectives"][obj_name].get("focus_band_deg")
-            band_bounds: Optional[tuple[float, float]] = None
-            if isinstance(learned_band, list) and len(learned_band) == 2:
-                b_lo = max(lo, float(learned_band[0]))
-                b_hi = min(hi, float(learned_band[1]))
-                if b_hi > b_lo + 4.0:
-                    band_bounds = (b_lo, b_hi)
-
-            # Build progressive search stages:
-            # - If a valid focus band has been learned: micro -> learned band (NEVER chases off to far Z ends!)
-            # - If no band yet (first focus on slide): micro -> local -> full
-            # - Shift+Click (full_range=True): explicit full Z sweep & resets learned band for a new slide
+            # ==================================================================
+            # FULL-RANGE MODE (Shift+Click ONLY — verified inside valid limits)
+            # ==================================================================
             if full_range:
-                stages = [("full", "full", max(int(sweep_vel), int(prof["full_vel"])))]
-            elif span_deg is not None and span_deg > 10.0:
-                stages = [("custom", float(span_deg), int(prof["micro_vel"]))]
-            elif band_bounds is not None:
-                micro_span = float(prof["micro_span_deg"])
-                micro_vel = int(prof["micro_vel"])
-                band_vel = int(prof["band_vel"])
-                near_margin = float(prof["band_margin_deg"])
-                if (band_bounds[0] - near_margin) <= cur_z <= (band_bounds[1] + near_margin):
-                    stages = [("micro", micro_span, micro_vel), ("band", "band", band_vel)]
-                else:
-                    stages = [("band", "band", band_vel)]
-            else:
-                stages = [
-                    ("micro", float(prof["micro_span_deg"]), int(prof["micro_vel"])),
-                    ("local", float(prof["local_span_deg"]), int(prof["band_vel"])),
-                    ("full", "full", int(prof["full_vel"])),
-                ]
-
-            samples: list[tuple[float, float]] = []
-            peaks: list[dict] = []
-            used_stage = stages[0][0]
-            prev_span = (0.0, 0.0)
-
-            for stage_name, st_span, st_vel in stages:
-                if self.stage.stop_generation != start_stop_gen:
-                    raise RuntimeError("Quick Focus cancelled by Stop.")
-                used_stage = stage_name
-                if st_span == "full":
-                    s_lo, s_hi = lo, hi
-                elif st_span == "band" and band_bounds is not None:
-                    s_lo, s_hi = band_bounds
-                else:
-                    # Clamp micro sweep inside learned band + small margin so it never wanders onto back pane
-                    eff_lo = max(lo, band_bounds[0] - 20.0) if band_bounds else lo
-                    eff_hi = min(hi, band_bounds[1] + 20.0) if band_bounds else hi
-                    s_lo, s_hi = self._window_bounds(cur_z, float(st_span), eff_lo, eff_hi)
-                if (s_lo, s_hi) == prev_span:
-                    continue
-                prev_span = (s_lo, s_hi)
-                cur_now, _m, trip_now = self.stage.read_axis_live("Z")
-                if trip_now or self.stage.stop_generation != start_stop_gen:
-                    raise RuntimeError("Quick Focus halted by Stop or Crash Guard.")
-                # Brake immediately as soon as a crisp peak is crossed on micro/local/band stages!
                 samples = self._run_z_sweep_pass(
-                    s_lo, s_hi, cur_now, lo, hi, obj_name, st_vel, early_stop_peak=(not full_range)
+                    lo, hi, cur_z, lo, hi, obj_name, max(int(sweep_vel), int(prof["full_vel"])),
+                    early_stop_peak=False,
                 )
-                if self.stage.stop_generation != start_stop_gen:
+                if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
                     raise RuntimeError("Quick Focus cancelled by Stop.")
                 peaks = extract_focus_peaks(samples, min_sep_deg=min_sep, max_peaks=6)
-                if peaks and peaks[0]["sharpness"] >= 35.0:
-                    break
+                if not peaks:
+                    raise RuntimeError("No focus samples captured during full-range sweep.")
+                best_z, best_s = self._fine_polish_z(peaks[0]["z_deg"], obj_name, lo, hi)
+                peaks[0]["z_deg"] = round(best_z, 2)
+                peaks[0]["sharpness"] = round(best_s, 1)
+                if len(peaks) >= 2 and peaks[1]["sharpness"] > best_s * 1.15:
+                    alt_z, alt_s = self._fine_polish_z(peaks[1]["z_deg"], obj_name, lo, hi)
+                    peaks[1]["z_deg"] = round(alt_z, 2)
+                    peaks[1]["sharpness"] = round(alt_s, 1)
+                    if alt_s > best_s:
+                        best_z, best_s = alt_z, alt_s
+                        peaks[0], peaks[1] = peaks[1], peaks[0]
+                elapsed = round(time.monotonic() - t0, 2)
+                if best_s >= 30.0:
+                    self.stage.record_focus_sample(best_z, reset=True)
+                with self._lock:
+                    self._focus_peaks = peaks
+                    self._focus_peak_idx = 0
+                    self._last_focus_time_s = elapsed
+                    self._hold_focus_sharpness = best_s
+                    self._tilt_samples.clear()
+                    self._tilt_slope = (0.0, 0.0)
+                self._log(
+                    "ok",
+                    f"Quick Focus [full] ({elapsed:.1f}s, {len(samples)} frames): {len(peaks)} plane(s) → Plane 1/{len(peaks)} Z={best_z:+.1f}° (Sharp {best_s:.0f})",
+                )
+                return {
+                    "stage": "full",
+                    "elapsed_s": elapsed,
+                    "samples": len(samples),
+                    "active_plane": 1,
+                    "total_planes": len(peaks),
+                    "z_deg": round(best_z, 2),
+                    "sharpness": round(best_s, 1),
+                    "peaks": peaks,
+                    "vision": self.get_status(),
+                }
 
-            if not peaks:
-                raise RuntimeError("No focus samples captured during sweep.")
+            # ==================================================================
+            # STAGE 1: Direction-First Local Hill-Climb Right From `cur_z`
+            # (Never jumps away if you can already see blurry shapes!)
+            # ==================================================================
+            tiny_step = float(prof["tiny_step_deg"])
+            ramp_vel = min(int(prof["ramp_vel"]), 34)
+            is_high_mag = obj_name in ("40x", "100x")
+            z_bl = self._z_backlash_deg if not is_high_mag else min(self._z_backlash_deg, 6.0)
+            safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
 
-            if self.stage.stop_generation != start_stop_gen:
+            z0, s0, last_seq = self._measure_settled_sharpness(cur_z, None, vel=24)
+            if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
                 raise RuntimeError("Quick Focus cancelled by Stop.")
-            # Jump to sharpest specimen peak and polish; if Peak #1 collapses below Peak #2, switch!
-            best_z, best_s = self._fine_polish_z(peaks[0]["z_deg"], obj_name, lo, hi)
-            peaks[0]["z_deg"] = round(best_z, 2)
-            peaks[0]["sharpness"] = round(best_s, 1)
-            if len(peaks) >= 2 and peaks[1]["sharpness"] > best_s * 1.15:
-                alt_z, alt_s = self._fine_polish_z(peaks[1]["z_deg"], obj_name, lo, hi)
-                peaks[1]["z_deg"] = round(alt_z, 2)
-                peaks[1]["sharpness"] = round(alt_s, 1)
-                if alt_s > best_s:
-                    best_z, best_s = alt_z, alt_s
-                    peaks[0], peaks[1] = peaks[1], peaks[0]
-            elapsed = round(time.monotonic() - t0, 2)
 
-            if best_s >= 30.0:
-                self.stage.record_focus_sample(best_z, reset=bool(full_range))
+            # Probe gently +tiny_step and -tiny_step (with -Z backlash take-up)
+            z_pos = min(bubble_hi, z0 + tiny_step)
+            z_neg = max(bubble_lo, z0 - (tiny_step + z_bl))
+            chosen_dir = 0
+            hill_z, hill_s = z0, s0
+            sa = sb = s0
+            probed_pos = probed_neg = False
+
+            if abs(z_pos - z0) >= 0.6:
+                za_act, sa, last_seq = self._measure_settled_sharpness(z_pos, None, vel=24, last_seq=last_seq)
+                probed_pos = True
+                if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                    raise RuntimeError("Quick Focus cancelled by Stop.")
+                if sa > max(s0 * 1.08, s0 + 8.0):
+                    chosen_dir = 1
+                    hill_z, hill_s = za_act, sa
+
+            if chosen_dir == 0 and abs(z_neg - z0) >= 0.6:
+                zb_act, sb, last_seq = self._measure_settled_sharpness(z_neg, None, vel=24, last_seq=last_seq)
+                probed_neg = True
+                if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                    raise RuntimeError("Quick Focus cancelled by Stop.")
+                if sb > max(s0 * 1.08, s0 + 8.0):
+                    chosen_dir = -1
+                    hill_z, hill_s = zb_act, sb
+
+            used_stage = ""
+            peaks: list[dict] = []
+            sample_count = 1 + int(probed_pos) + int(probed_neg)
+            best_z, best_s = z0, s0
+
+            if chosen_dir != 0:
+                # Clear slope found! Smoothly ramp in ONLY the winning direction until peak roll-off, then polish!
+                used_stage = "hill-climb"
+                ramp_z, _ramp_s, last_seq = self._ramp_to_peak_z(
+                    hill_z, hill_s, chosen_dir, local_radius, bubble_lo, bubble_hi, None,
+                    climb_vel=ramp_vel, last_seq=last_seq,
+                )
+                if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                    raise RuntimeError("Quick Focus cancelled by Stop.")
+                best_z, best_s = self._fine_polish_z(ramp_z, obj_name, bubble_lo, bubble_hi)
+                peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
+                sample_count += 12
+            elif probed_pos and probed_neg and s0 >= max(30.0, max(sa, sb) * 1.06):
+                # Already right on top of a real focal peak -> polish right in place!
+                used_stage = "peak-lock"
+                best_z, best_s = self._fine_polish_z(z0, obj_name, bubble_lo, bubble_hi)
+                peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
+                sample_count += 4
+            else:
+                # ==================================================================
+                # STAGE 2: Outward Camera-Watched Local Bubble (ZERO Blind Jumps!)
+                # Pass A: Sweep safely DOWN (-Z, away from lens) cur_z -> bubble_lo.
+                # Pass B: If no peak on way down, sweep unidirectionally UP (+Z) bubble_lo -> bubble_hi.
+                # ==================================================================
+                used_stage = "local-bubble"
+                local_vel = min(int(prof["micro_vel"]), 30 if obj_name != "4x" else 44)
+                cur_now, _m, trip_now = self.stage.read_axis_live("Z")
+                if trip_now or getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                    raise RuntimeError("Quick Focus halted by Stop or Crash Guard.")
+
+                all_samples: list[tuple[float, float]] = []
+                # Pass A: safe -Z outward from current position to bubble_lo
+                if cur_now > bubble_lo + 2.0:
+                    down_samples, hit_down = self._watched_z_glide(
+                        cur_now, bubble_lo, bubble_lo, bubble_hi, obj_name, local_vel,
+                        early_stop_peak=True, start_stop_gen=start_stop_gen,
+                    )
+                    all_samples.extend(down_samples)
+                else:
+                    hit_down = False
+
+                if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                    raise RuntimeError("Quick Focus cancelled by Stop.")
+
+                # Pass B: only if Pass A didn't hit a crisp peak, glide unidirectionally +Z across bubble_lo -> bubble_hi
+                if not hit_down:
+                    cur_after_down, _m, trip_d = self.stage.read_axis_live("Z")
+                    if trip_d or getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                        raise RuntimeError("Quick Focus halted by Stop or Crash Guard.")
+                    if cur_after_down < bubble_hi - 2.0:
+                        up_samples, _hit_up = self._watched_z_glide(
+                            cur_after_down, bubble_hi, bubble_lo, bubble_hi, obj_name, local_vel,
+                            early_stop_peak=True, start_stop_gen=start_stop_gen,
+                        )
+                        all_samples.extend(up_samples)
+
+                if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                    raise RuntimeError("Quick Focus cancelled by Stop.")
+
+                sample_count += len(all_samples)
+                peaks = extract_focus_peaks(all_samples, min_sep_deg=min_sep, max_peaks=6)
+                peak_threshold = max(25.0, s0 * 1.40, s0 + 12.0)
+
+                if not peaks or peaks[0]["sharpness"] < peak_threshold:
+                    # Nothing genuinely sharp inside the local bubble -> return quietly to start Z!
+                    self.stage.move_axis_and_wait(
+                        "Z", z0, profile_velocity=36, profile_acceleration=14, goal_pwm=safe_z_pwm, timeout_s=6.0, tol_deg=1.5
+                    )
+                    elapsed = round(time.monotonic() - t0, 2)
+                    self._log(
+                        "warn",
+                        f"Quick Focus [{used_stage}] ({elapsed:.1f}s): no sharp plane within [{bubble_lo:+.0f}°, {bubble_hi:+.0f}°] (returned to Z={z0:+.1f}°)",
+                    )
+                    return {
+                        "stage": f"{used_stage}-none",
+                        "elapsed_s": elapsed,
+                        "samples": sample_count,
+                        "active_plane": 0,
+                        "total_planes": 0,
+                        "z_deg": round(z0, 2),
+                        "sharpness": round(s0, 1),
+                        "peaks": [],
+                        "found": False,
+                        "vision": self.get_status(),
+                    }
+
+                best_z, best_s = self._fine_polish_z(peaks[0]["z_deg"], obj_name, bubble_lo, bubble_hi)
+                peaks[0]["z_deg"] = round(best_z, 2)
+                peaks[0]["sharpness"] = round(best_s, 1)
+                if len(peaks) >= 2 and peaks[1]["sharpness"] > best_s * 1.15:
+                    alt_z, alt_s = self._fine_polish_z(peaks[1]["z_deg"], obj_name, bubble_lo, bubble_hi)
+                    peaks[1]["z_deg"] = round(alt_z, 2)
+                    peaks[1]["sharpness"] = round(alt_s, 1)
+                    if alt_s > best_s:
+                        best_z, best_s = alt_z, alt_s
+                        peaks[0], peaks[1] = peaks[1], peaks[0]
+
+            elapsed = round(time.monotonic() - t0, 2)
+            if best_s >= 30.0 and not limits_stale:
+                self.stage.record_focus_sample(best_z, reset=False)
 
             with self._lock:
                 self._focus_peaks = peaks
@@ -1758,17 +2042,18 @@ class AutonomyController:
 
             self._log(
                 "ok",
-                f"Quick Focus [{used_stage}] ({elapsed:.1f}s, {len(samples)} frames): {len(peaks)} plane(s) → Plane 1/{len(peaks)} Z={best_z:+.1f}° (Sharp {best_s:.0f})",
+                f"Quick Focus [{used_stage}] ({elapsed:.1f}s, {sample_count} frames): {len(peaks)} plane(s) → Plane 1/{len(peaks)} Z={best_z:+.1f}° (Sharp {best_s:.0f})",
             )
             return {
                 "stage": used_stage,
                 "elapsed_s": elapsed,
-                "samples": len(samples),
+                "samples": sample_count,
                 "active_plane": 1,
                 "total_planes": len(peaks),
                 "z_deg": round(best_z, 2),
                 "sharpness": round(best_s, 1),
                 "peaks": peaks,
+                "found": True,
                 "vision": self.get_status(),
             }
         finally:

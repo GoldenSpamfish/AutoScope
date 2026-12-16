@@ -683,6 +683,161 @@ class TestVisionPipeline(unittest.TestCase):
         self.assertTrue(_is_local_client(_DummyReq("::1")))
         self.assertFalse(_is_local_client(_DummyReq("192.168.50.88")))
 
+    def test_dense_specimen_not_blacked_out_while_frosted_rejected(self) -> None:
+        """Dense real focal plane (>50% debris/algae tiles) must score high while uniform frosted diffuser scores 0."""
+        from app.vision.autonomy import compute_focus_metrics
+        rng = np.random.default_rng(123)
+        h, w = 360, 640
+
+        # 1. Dense sharp biological debris/algae covering ~65% of the frame (leaves clean water gaps in corners)
+        dense = np.full((h, w, 3), 185, dtype=np.uint8)
+        for cx in range(110, 540, 32):
+            for cy in range(60, 300, 28):
+                cv2.circle(dense, (cx, cy), 10, (55, 65, 45), -1)
+                cv2.circle(dense, (cx + 6, cy - 4), 5, (30, 40, 25), 2)
+        sc_dense, t4_d, med_d = compute_focus_metrics(dense, objective="10x")
+        self.assertGreater(med_d, 85.0, "Test setup should have high median tile gradient (>85)")
+        self.assertGreater(sc_dense, 400.0, f"Dense sharp focal plane was blacked out: sc={sc_dense}, med={med_d}, top4={t4_d}")
+
+        # 2. Uniform frosted diffuser across 100% of tiles MUST still score 0.0 on 10x and 40x
+        frosted = cv2.cvtColor((150 + rng.normal(0, 22.0, (h, w))).clip(0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+        sc_f10, _, _ = compute_focus_metrics(frosted, objective="10x")
+        sc_f40, _, _ = compute_focus_metrics(frosted, objective="40x")
+        self.assertEqual(sc_f10, 0.0)
+        self.assertEqual(sc_f40, 0.0)
+
+        # 3. Single tiny off-center microbe speck on clean water MUST still produce a strong focus peak
+        sparse = np.full((h, w, 3), 182, dtype=np.uint8)
+        cv2.circle(sparse, (510, 285), 9, (45, 50, 45), -1)
+        sc_sparse, _, _ = compute_focus_metrics(sparse, objective="10x")
+        self.assertGreater(sc_sparse, 80.0, f"Sparse off-center microbe under-scored: {sc_sparse}")
+
+    def test_quick_focus_v2_stale_limits_stays_in_local_bubble_and_handles_empty(self) -> None:
+        """Quick Focus v2 must NEVER fly to stale Z limits; it stays in a safe local bubble, finds peaks, and returns to start on empty water."""
+        import threading
+        from app.vision.autonomy import AutonomyController
+
+        class _FakeAxis:
+            servo_id = 3
+            online = True
+            profile_velocity = 35
+            profile_acceleration = 14
+            def deg_to_logical_ticks(self, d: float) -> int: return int(round(d * 10))
+
+        class _FakeStage:
+            def __init__(self, start_z: float, stale_lo: float, stale_hi: float):
+                self._lock = threading.RLock()
+                self._connected = True
+                self._z_pwm_cap = 420
+                self.stop_generation = 0
+                self.z_crash_ceiling_deg = None
+                self.z = float(start_z)
+                self.stale_lo = float(stale_lo)
+                self.stale_hi = float(stale_hi)
+                self.visited_z: list[float] = [self.z]
+                self.recorded: list[float] = []
+                self._ax = _FakeAxis()
+                self._target_z = self.z
+
+            def get_status(self):
+                return {
+                    "connected": True,
+                    "axes": [{"name": "Z", "online": True, "position_deg": self.z, "min_deg": self.stale_lo, "max_deg": self.stale_hi}],
+                    "calibration": {
+                        "active_objective": "10x",
+                        "z_up_sign": 1,
+                        "objectives": {"10x": {"z_floor_deg": None, "z_ceiling_deg": None, "focus_band_deg": None}},
+                    },
+                }
+
+            def get_calibration(self):
+                return self.get_status()["calibration"]
+
+            def read_axis_live(self, axis: str):
+                # Advance smoothly toward _target_z during watched sweeps (~4 deg per camera frame)
+                diff = self._target_z - self.z
+                if abs(diff) > 0.1:
+                    step = max(-4.0, min(4.0, diff))
+                    self.z += step
+                    self.visited_z.append(self.z)
+                moving = abs(self._target_z - self.z) > 0.5
+                return self.z, moving, False
+
+            def move_axis_and_wait(self, axis: str, target_deg: float, **kwargs):
+                self.z = float(target_deg)
+                self._target_z = self.z
+                self.visited_z.append(self.z)
+                return self.z
+
+            def _require_axis_online_locked(self, axis: str): return self._ax
+            def _write2_locked(self, *args): pass
+            def _write4_locked(self, *args): pass
+            def _halt_axis_locked(self, ax): self._target_z = self.z
+            def _command_logical_ticks_locked(self, ax, ticks, clamp_limits=True):
+                self._target_z = ticks / 10.0
+
+            def record_focus_sample(self, z_deg: float, reset: bool = False):
+                self.recorded.append(z_deg)
+
+        class _FakeCamera:
+            def __init__(self, stage: _FakeStage, peak_z: float | None):
+                self.stage = stage
+                self.peak_z = peak_z
+                self.seq = 0
+
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": True}
+
+            def _make_frame(self):
+                # Advance stage slightly during watched glides
+                self.stage.read_axis_live("Z")
+                img = np.full((360, 640, 3), 182, dtype=np.uint8)
+                if self.peak_z is not None:
+                    dz = abs(self.stage.z - self.peak_z)
+                    if dz < 28.0:
+                        cv2.circle(img, (320, 180), 22, (35, 40, 35), -1)
+                        cv2.circle(img, (355, 195), 14, (45, 50, 45), -1)
+                        sigma = max(0.01, dz * 0.65)
+                        if sigma > 0.4:
+                            img = cv2.GaussianBlur(img, (0, 0), sigmaX=sigma)
+                return img
+
+            def get_latest_bgr(self):
+                self.seq += 1
+                return self.seq, 0.0, self._make_frame()
+
+            def wait_for_bgr_frame(self, prev_seq: int, timeout_s: float = 0.1):
+                self.seq += 1
+                return self.seq, 0.0, self._make_frame()
+
+        # Case 1: Stale 10x limits [-286, +497] while Z = -3557, real peak at -3525 (+32 deg away)
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = _FakeStage(start_z=-3557.0, stale_lo=-286.5, stale_hi=496.8)
+            cam = _FakeCamera(stage, peak_z=-3525.0)
+            cat = EncounterCatalog(Path(tmp))
+            auto = AutonomyController(cam, stage, relay=None, catalog=cat)
+            auto._z_backlash_deg = 0.0
+
+            # Full-range MUST be blocked when limits are stale
+            with self.assertRaises(RuntimeError):
+                auto.quick_focus(full_range=True)
+
+            # Normal Quick Focus MUST stay inside [-3637, -3477] and lock onto -3525!
+            res = auto.quick_focus()
+            self.assertTrue(res["found"])
+            self.assertAlmostEqual(res["z_deg"], -3525.0, delta=4.5)
+            self.assertGreaterEqual(min(stage.visited_z), -3637.5, "Moved outside safe local bubble (low)")
+            self.assertLessEqual(max(stage.visited_z), -3476.5, "Moved outside safe local bubble (high) toward stale limits!")
+
+            # Case 2: Empty water bubble -> returns cleanly back to start Z (-3557) with found=False
+            stage2 = _FakeStage(start_z=-3557.0, stale_lo=-286.5, stale_hi=496.8)
+            cam2 = _FakeCamera(stage2, peak_z=None)
+            auto2 = AutonomyController(cam2, stage2, relay=None, catalog=cat)
+            auto2._z_backlash_deg = 0.0
+            res2 = auto2.quick_focus()
+            self.assertFalse(res2["found"])
+            self.assertAlmostEqual(stage2.z, -3557.0, delta=0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

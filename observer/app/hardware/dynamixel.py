@@ -437,12 +437,17 @@ class DynamixelStageController:
         self._seeking_axis: Optional[str] = None
         self._cancel_seek = threading.Event()
         self._stop_generation: int = 0
+        self._z_crash_ceiling_deg: Optional[float] = None
 
         self._load_memory()
 
     @property
     def stop_generation(self) -> int:
         return self._stop_generation
+
+    @property
+    def z_crash_ceiling_deg(self) -> Optional[float]:
+        return self._z_crash_ceiling_deg
 
     # ------------------------------------------------------------------
     # Subscriptions & logging
@@ -1161,6 +1166,16 @@ class DynamixelStageController:
                     eff_min = None
                 else:
                     eff_max = None
+            if self._z_crash_ceiling_deg is not None:
+                cg_ticks = ax.deg_to_logical_ticks(float(self._z_crash_ceiling_deg))
+                if z_up_sign >= 0:
+                    if eff_max is None or cg_ticks < eff_max:
+                        eff_max = cg_ticks
+                        max_reason = "Z Crash Guard ceiling"
+                else:
+                    if eff_min is None or cg_ticks > eff_min:
+                        eff_min = cg_ticks
+                        min_reason = "Z Crash Guard ceiling"
             if z_ceil is not None:
                 ceil_ticks = ax.deg_to_logical_ticks(float(z_ceil))
                 if z_up_sign >= 0:
@@ -1482,6 +1497,12 @@ class DynamixelStageController:
                     "warn",
                     f"CRASH GUARD: {name} hit stop (load {abs(ax.load_pct):.0f}%) — halted & backed off {backoff_deg:.0f}°",
                 )
+                if name == "Z":
+                    z_up = int(self._calibration.get("z_up_sign", 1))
+                    if (push_dir > 0 and z_up >= 0) or (push_dir < 0 and z_up < 0):
+                        safe_ceil = round(ax.position_deg - (15.0 if z_up >= 0 else -15.0), 2)
+                        self._z_crash_ceiling_deg = safe_ceil
+                        self._log("warn", f"Z Crash Guard physical safety ceiling latched at {safe_ceil:+.1f}°")
                 self._save_memory_locked(force=True)
                 tripped_any = True
         return tripped_any
@@ -1735,6 +1756,8 @@ class DynamixelStageController:
             if ax.max_pos_ticks is not None:
                 ax.max_pos_ticks -= old_logical
             if ax.name == "Z":
+                if self._z_crash_ceiling_deg is not None:
+                    self._z_crash_ceiling_deg = round(self._z_crash_ceiling_deg - old_deg, 2)
                 if self._calibration.get("z_swap_retract_deg") is not None:
                     self._calibration["z_swap_retract_deg"] = round(self._calibration["z_swap_retract_deg"] - old_deg, 3)
                 for obj in self._calibration["objectives"].values():
@@ -1794,6 +1817,7 @@ class DynamixelStageController:
                 if ax.name == "Z":
                     obj = self._calibration["objectives"][self._calibration["active_objective"]]
                     obj["z_max_deg"] = z_val
+                    self._z_crash_ceiling_deg = None
                 self._log("ok", f"{ax.name} soft MAX set to {z_val:+.2f}° ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
             elif bound == "clear":
                 ax.min_pos_ticks = None
@@ -1802,6 +1826,7 @@ class DynamixelStageController:
                     obj = self._calibration["objectives"][self._calibration["active_objective"]]
                     obj["z_min_deg"] = None
                     obj["z_max_deg"] = None
+                    self._z_crash_ceiling_deg = None
                 self._log("info", f"{ax.name} soft limits cleared")
             else:
                 raise StageConfigError(f"Unknown bound {bound!r}.")

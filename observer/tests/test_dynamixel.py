@@ -399,6 +399,26 @@ class TestDynamixelStageController(unittest.TestCase):
                 # Safety interlock: stall-seeking Z UP toward Willow Glass coverslip MUST be refused!
                 with self.assertRaises(StageLimitError):
                     ctrl.seek_stop("Z", 1, auto_set_limit=True)
+
+                # Safety interlock: +Z Crash Guard trip latches physical ceiling blocking further +Z motion!
+                ctrl.set_torque("Z", True)
+                with ctrl._lock:
+                    ctrl._axes["Y"].load_pct = 0.0
+                    ax_z = ctrl._axes["Z"]
+                    ctrl._read_axis_telemetry_locked(ax_z)
+                    ax_z.goal_logical_ticks = ax_z.logical_ticks + ax_z.deg_to_logical_ticks(120.0)
+                    ax_z.moving = True
+                    ax_z.load_pct = 28.0
+                    ax_z.present_velocity = 0
+                    ctrl._check_crash_guard_locked()
+                    tripped_z = ctrl._check_crash_guard_locked()
+                    self.assertTrue(tripped_z)
+                    self.assertIsNotNone(ctrl.z_crash_ceiling_deg)
+                    ceil_deg = float(ctrl.z_crash_ceiling_deg)
+                with self.assertRaises(StageLimitError):
+                    ctrl.move_abs("Z", ceil_deg + 80.0)
+                ctrl.set_limit("Z", "clear")
+                self.assertIsNone(ctrl.z_crash_ceiling_deg)
             finally:
                 ctrl.shutdown()
 
