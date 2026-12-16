@@ -11,6 +11,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal, Optional
 
 import cv2
@@ -30,7 +31,7 @@ VisionMode = Literal["off", "observe", "track_dry_run", "track_live", "autonomou
 OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
     "4x": {
         "min_area_px": 14.0,
-        "max_area_px": 7500.0,
+        "max_area_px": 45000.0,
         "tiny_step_deg": 12.0,
         "med_step_deg": 42.0,
         "polish_step_deg": 10.0,
@@ -61,7 +62,7 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
     },
     "10x": {
         "min_area_px": 65.0,
-        "max_area_px": 32000.0,
+        "max_area_px": 260000.0,
         "tiny_step_deg": 3.5,
         "med_step_deg": 14.0,
         "polish_step_deg": 3.5,
@@ -92,7 +93,7 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
     },
     "40x": {
         "min_area_px": 110.0,
-        "max_area_px": 95000.0,
+        "max_area_px": 420000.0,
         "tiny_step_deg": 1.2,
         "med_step_deg": 4.5,
         "polish_step_deg": 1.4,
@@ -159,12 +160,13 @@ def get_objective_vision_profile(obj_name: str) -> dict[str, float | int]:
     return OBJECTIVE_VISION_PROFILES.get(obj_name, OBJECTIVE_VISION_PROFILES["10x"])
 
 
-def compute_focus_metrics(bgr: np.ndarray, objective: str = "10x") -> tuple[float, float, float]:
-    """Specimen-aware focus metric that nails sparse microbes/droplets and rejects uniform frosted back-panes.
+def analyze_focus_frame(bgr: np.ndarray, objective: str = "10x") -> dict:
+    """Specimen-aware, darkfield-safe focus & diffuser analyzer (<1.5 ms per frame).
 
-    Objective-calibrated: 4x has ~6x deeper DOF than 10x so soft condenser luminance raises
-    tile_med to ~100-135 at true sharp biological focus, whereas the frosted back-pane itself
-    still sits far higher (tile_med > 215 with ratio < 4.5, or tile_med > 340 unconditionally).
+    Distinguishes genuine frosted condenser back-pane grain (uniformly rough fine high-frequency
+    noise across every tile that collapses under 5x5 Gaussian blur: macro_ratio < 0.28) from
+    teeming biological darkfield/brightfield planes (macro_ratio ~0.45-0.75, high tile contrast)
+    so a microbe-packed focal plane NEVER falsely triggers GATE:DIFFUSER or gets zeroed out!
     """
     prof = get_objective_vision_profile(objective)
     bg_clean_ceil = float(prof.get("bg_clean_ceil", 75.0))
@@ -187,29 +189,52 @@ def compute_focus_metrics(bgr: np.ndarray, objective: str = "10x") -> tuple[floa
     tile_scores = np.mean(part, axis=1)
     tile_sorted = np.sort(tile_scores)
 
-    tile_q10 = float(tile_sorted[4])            # 10th percentile quietest water tiles
-    tile_med = float(tile_sorted[24])           # 50th percentile tile
+    tile_q10 = float(tile_sorted[4])             # 10th percentile quietest water tiles
+    tile_med = float(tile_sorted[24])            # 50th percentile tile
     tile_top2 = float(np.mean(tile_sorted[-2:])) # Top 2 sharpest feature tiles (high SNR for lone microbes)
     tile_top4 = float(np.mean(tile_sorted[-4:])) # Top 4 sharpest feature tiles
     baseline_tile = min(tile_med, tile_q10 * 1.4 + 10.0)
     peak_tiles = 0.65 * tile_top2 + 0.35 * tile_top4
     excess = max(0.0, peak_tiles - baseline_tile)
     ratio_q10 = tile_top4 / max(tile_q10, 1.0)
-    ratio_med = tile_top4 / max(tile_med, 1.0)
+    rich_tiles = int(np.sum(tile_scores > max(tile_q10 * 2.5 + 30.0, 95.0)))
+    saturated_frac = float(np.mean(small >= 248))
 
-    # Reject uniform frosted back-pane (EVERY tile is uniformly rough fine grain: high tile_q10,
-    # low tile spread, AND collapses under 5x5 Gaussian blur -> low macro_ratio < 0.28),
-    # while NEVER blacking out dense real focal planes (algae/debris/meniscus) whose macroscopic edges survive blur!
+    # Reject uniform frosted back-pane ONLY when EVERY tile is uniformly rough fine grain
+    # (high tile_q10, low tile spread) AND collapses under 5x5 Gaussian blur (macro_ratio < 0.28).
+    # NEVER block dense real biological focal planes (darkfield or brightfield) whose macroscopic
+    # organism edges survive 5x5 blur (macro_ratio ~0.45-0.75)!
+    is_diffuser = False
+    macro_ratio = 1.0
     if (tile_q10 > frosted_bg_med and ratio_q10 < 3.2) or (tile_q10 > 260.0 and ratio_q10 < 4.0):
         gb = cv2.GaussianBlur(small, (5, 5), 0)
         bx = cv2.Sobel(gb, cv2.CV_32F, 1, 0, ksize=3)
         by = cv2.Sobel(gb, cv2.CV_32F, 0, 1, ksize=3)
         raw_mean = float(np.mean(grad2))
         blur_mean = float(np.mean(bx * bx + by * by))
-        if (blur_mean / max(raw_mean, 1.0)) < 0.28:
-            return 0.0, float(tile_top4), float(tile_med)
-        # Dense real sharp focal plane covering >90% of tiles -> score its macroscopic edge sharpness directly!
-        return float(blur_mean), float(tile_top4), float(tile_med)
+        macro_ratio = blur_mean / max(raw_mean, 1.0)
+        if macro_ratio < 0.28:
+            is_diffuser = True
+            return {
+                "specimen_score": 0.0,
+                "tile_top4": tile_top4,
+                "tile_med": tile_med,
+                "tile_q10": tile_q10,
+                "macro_ratio": macro_ratio,
+                "rich_tiles": 0,
+                "saturated_frac": saturated_frac,
+                "is_diffuser": True,
+            }
+        return {
+            "specimen_score": float(blur_mean),
+            "tile_top4": tile_top4,
+            "tile_med": tile_med,
+            "tile_q10": tile_q10,
+            "macro_ratio": macro_ratio,
+            "rich_tiles": rich_tiles,
+            "saturated_frac": saturated_frac,
+            "is_diffuser": False,
+        }
 
     if tile_q10 <= bg_clean_ceil:
         bg_penalty = 1.0
@@ -217,8 +242,23 @@ def compute_focus_metrics(bgr: np.ndarray, objective: str = "10x") -> tuple[floa
     else:
         bg_penalty = (bg_clean_ceil / tile_q10) ** 2.2
         sparsity_boost = min(1.0, max(0.0, (ratio_q10 - 1.8) / 1.6))
-    specimen_score = excess * bg_penalty * sparsity_boost
-    return float(specimen_score), float(tile_top4), float(tile_med)
+    specimen_score = float(excess * bg_penalty * sparsity_boost)
+    return {
+        "specimen_score": specimen_score,
+        "tile_top4": tile_top4,
+        "tile_med": tile_med,
+        "tile_q10": tile_q10,
+        "macro_ratio": macro_ratio,
+        "rich_tiles": rich_tiles,
+        "saturated_frac": saturated_frac,
+        "is_diffuser": False,
+    }
+
+
+def compute_focus_metrics(bgr: np.ndarray, objective: str = "10x") -> tuple[float, float, float]:
+    """Specimen-aware focus metric that nails sparse microbes/droplets and rejects uniform frosted back-panes."""
+    fm = analyze_focus_frame(bgr, objective=objective)
+    return float(fm["specimen_score"]), float(fm["tile_top4"]), float(fm["tile_med"])
 
 
 def compute_center_focus_score(bgr: np.ndarray, objective: str = "10x") -> float:
@@ -547,6 +587,7 @@ class AutonomyController:
         self._zoom_cy: float = 0.5
         self._last_frame_w: int = 1280
         self._last_frame_h: int = 720
+        self._last_view_rect: tuple[int, int, int, int] = (0, 0, 1280, 720)
         self._prefs_path = Path(self.catalog.encounters_dir).parent / "vision_prefs.json"
         self._load_vision_prefs()
         self._z_chase_enabled: bool = True
@@ -914,7 +955,11 @@ class AutonomyController:
         return self._active_subject_info()[1]
 
     def _update_user_roi_from_frame(self, bgr: np.ndarray) -> Optional[tuple[int, int, int, int]]:
-        """Track the user's drawn ROI box smoothly across frames via local normalized template matching."""
+        """Track the user's drawn ROI box gently via strict local normalized template matching.
+
+        Only shifts the box when the template has genuine visual contrast (std >= 8) and a
+        high-confidence local peak (>= 0.68), preventing drift onto background haze or nearby specks.
+        """
         with self._lock:
             roi = self._user_roi
             if roi is None:
@@ -924,8 +969,8 @@ class AutonomyController:
 
         fh, fw = bgr.shape[:2]
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        if tmpl is not None and tmpl.shape[0] >= 8 and tmpl.shape[1] >= 8:
-            pad = 36
+        if tmpl is not None and tmpl.shape[0] >= 10 and tmpl.shape[1] >= 10 and float(np.std(tmpl)) >= 8.0:
+            pad = max(16, int(round(22 * (fw / 1280.0))))
             sx0 = max(0, bx - pad)
             sy0 = max(0, by - pad)
             sx1 = min(fw, bx + bw + pad)
@@ -934,19 +979,18 @@ class AutonomyController:
             if search.shape[0] > tmpl.shape[0] + 2 and search.shape[1] > tmpl.shape[1] + 2:
                 res = cv2.matchTemplate(search, tmpl, cv2.TM_CCOEFF_NORMED)
                 _minv, maxv, _minl, maxl = cv2.minMaxLoc(res)
-                if maxv >= 0.45:
+                if maxv >= 0.68:
                     nx = sx0 + int(maxl[0])
                     ny = sy0 + int(maxl[1])
-                    # Smoothly follow moving object & gently refresh template so it survives focus changes
-                    bx = int(round(0.45 * bx + 0.55 * nx))
-                    by = int(round(0.45 * by + 0.55 * ny))
+                    # Smoothly follow moving object without snapping to distant identical specks
+                    bx = int(round(0.55 * bx + 0.45 * nx))
+                    by = int(round(0.55 * by + 0.45 * ny))
                     bx = max(0, min(fw - bw, bx))
                     by = max(0, min(fh - bh, by))
                     new_patch = gray[by : by + bh, bx : bx + bw]
                     if new_patch.shape == tmpl.shape:
-                        tmpl = cv2.addWeighted(tmpl, 0.85, new_patch, 0.15, 0)
+                        tmpl = cv2.addWeighted(tmpl, 0.88, new_patch, 0.12, 0)
 
-        from app.vision.tracker import compute_tenengrad_focus
         sc = self._score_frame_or_subject(bgr, (bx, by, bw, bh))
         with self._lock:
             if self._user_roi is not None:
@@ -963,12 +1007,34 @@ class AutonomyController:
         h: int,
         label: str = "",
         auto_focus: bool = True,
+        norm_x: Optional[float] = None,
+        norm_y: Optional[float] = None,
+        norm_w: Optional[float] = None,
+        norm_h: Optional[float] = None,
     ) -> dict:
-        """Pin a user-drawn ROI box on the live feed to label an object and/or pull focus using it as reference."""
+        """Pin a user-drawn ROI box on the live feed (mapped accurately across 1080p/720p and Digital Zoom).
+
+        Also snapshots the exact release-moment BGR frame so fast swimmers can still be labeled
+        cleanly even if they swim away before the user finishes typing a label.
+        """
         _seq, _ts, bgr = self.camera.get_latest_bgr()
         if bgr is None:
             raise RuntimeError("No live camera frame available.")
         fh, fw = bgr.shape[:2]
+        if (
+            norm_x is not None
+            and norm_y is not None
+            and norm_w is not None
+            and norm_h is not None
+        ):
+            with self._lock:
+                vx0, vy0, vw, vh = self._last_view_rect
+            if vw <= 0 or vh <= 0 or (vx0 + vw) > fw or (vy0 + vh) > fh:
+                vx0, vy0, vw, vh = 0, 0, fw, fh
+            x = int(round(vx0 + float(norm_x) * vw))
+            y = int(round(vy0 + float(norm_y) * vh))
+            w = int(round(float(norm_w) * vw))
+            h = int(round(float(norm_h) * vh))
         x = max(0, min(fw - 16, int(x)))
         y = max(0, min(fh - 16, int(y)))
         w = max(16, min(fw - x, int(w)))
@@ -984,6 +1050,9 @@ class AutonomyController:
                 "label": clean_label,
                 "template": tmpl,
                 "sharpness": round(float(init_sc), 1),
+                "capture_bgr": bgr.copy(),
+                "capture_bbox": [x, y, w, h],
+                "capture_sharpness": round(float(init_sc), 1),
             }
         self._log("ok", f"User ROI pinned ({w}x{h} at {x},{y})" + (f" [{clean_label}]" if clean_label else ""))
 
@@ -1249,7 +1318,7 @@ class AutonomyController:
                 best_z, best_s = self._fine_polish_z(best_raw_z, obj_name, b_lo, b_hi, bbox=pinned_bbox)
 
             elapsed = round(time.monotonic() - t0, 2)
-            # Refresh sharp template now that the object is crystal clear!
+            # Refresh sharp template & reference capture now that the object is crystal clear!
             _sq, _ts, bgr_sharp = self.camera.get_latest_bgr()
             if bgr_sharp is not None:
                 bx, by, bw, bh = pinned_bbox
@@ -1258,6 +1327,9 @@ class AutonomyController:
                     if self._user_roi is not None:
                         self._user_roi["template"] = gray_sharp[by : by + bh, bx : bx + bw].copy()
                         self._user_roi["sharpness"] = round(float(best_s), 1)
+                        self._user_roi["capture_bgr"] = bgr_sharp.copy()
+                        self._user_roi["capture_bbox"] = [bx, by, bw, bh]
+                        self._user_roi["capture_sharpness"] = round(float(best_s), 1)
             if best_s >= 180.0:
                 self.stage.record_focus_sample(best_z, reset=False)
             with self._lock:
@@ -1281,7 +1353,11 @@ class AutonomyController:
                 self.set_hold_focus(True)
 
     def label_user_roi(self, label: str) -> dict:
-        """Attach a user label to the pinned ROI and save cropped + full reference frames for AI/training."""
+        """Attach a user label to the pinned ROI and save cropped + full reference frames for AI/training.
+
+        Uses the exact snapshot captured when the user drew the box (or refreshed by Focus ROI)
+        so fast-moving creatures are preserved intact even if they swim out before Save is clicked!
+        """
         import json
         from pathlib import Path
 
@@ -1292,10 +1368,18 @@ class AutonomyController:
             if self._user_roi is None:
                 raise RuntimeError("Draw a box on the camera feed first before labeling.")
             self._user_roi["label"] = clean_label
-            bx, by, bw, bh = [int(v) for v in self._user_roi["bbox"]]
-            sc = float(self._user_roi.get("sharpness", 0.0))
+            cap_bgr = self._user_roi.get("capture_bgr")
+            if cap_bgr is not None:
+                bgr = cap_bgr.copy()
+                bx, by, bw, bh = [int(v) for v in self._user_roi.get("capture_bbox", self._user_roi["bbox"])]
+                sc = float(self._user_roi.get("capture_sharpness", self._user_roi.get("sharpness", 0.0)))
+            else:
+                bgr = None
+                bx, by, bw, bh = [int(v) for v in self._user_roi["bbox"]]
+                sc = float(self._user_roi.get("sharpness", 0.0))
 
-        _seq, _ts, bgr = self.camera.get_latest_bgr()
+        if bgr is None:
+            _seq, _ts, bgr = self.camera.get_latest_bgr()
         saved_crop = None
         if bgr is not None:
             labels_dir = Path(__file__).resolve().parent.parent.parent / "data" / "user_labels"
@@ -1343,15 +1427,13 @@ class AutonomyController:
 
     def _score_frame_or_subject(self, bgr: np.ndarray, bbox: Optional[tuple[int, int, int, int]]) -> float:
         """Score sharpness on a specific ROI using Gaussian(5x5)-denoised top-2% gradient energy
-        while STILL rejecting uniform frosted back-pane texture, or fall back to full-frame specimen score."""
+        while STILL rejecting uniform frosted back-pane texture (darkfield-safe!), or fall back to full-frame specimen score."""
         stage_obj = getattr(self, "stage", None)
         obj_name = stage_obj.get_calibration().get("active_objective", "10x") if stage_obj is not None else "10x"
-        obj_prof = get_objective_vision_profile(obj_name)
-        frosted_bg = float(obj_prof.get("frosted_bg_med", 85.0))
         if bbox is not None:
-            # Check full-frame background uniformity so Focus ROI NEVER latches onto the frosted back pane!
-            _spec, _top4, bg_med = compute_focus_metrics(bgr, objective=obj_name)
-            if bg_med > 340.0 or (bg_med > frosted_bg and (_top4 / max(bg_med, 1.0)) < 4.2):
+            # Unified darkfield-safe frosted diffuser check (NEVER zeros out teeming biological planes!)
+            fm = analyze_focus_frame(bgr, objective=obj_name)
+            if fm["is_diffuser"]:
                 return 0.0
             fh, fw = bgr.shape[:2]
             x, y, bw, bh = bbox
@@ -1806,37 +1888,6 @@ class AutonomyController:
             if bubble_hi <= bubble_lo + 1.5:
                 raise RuntimeError(f"Safe Z focus bubble too narrow ({bubble_lo:+.1f}°..{bubble_hi:+.1f}°).")
 
-            subject_bbox = None if full_range else self._active_subject_bbox()
-
-            # Fast path: ONLY short-circuit on a live track if it is ALREADY genuinely sharp (>= 220)
-            if subject_bbox is not None and span_deg is None and not full_range:
-                best_z, best_s = self._fine_polish_z(cur_z, obj_name, bubble_lo, bubble_hi, bbox=subject_bbox)
-                if best_s >= 220.0:
-                    elapsed = round(time.monotonic() - t0, 2)
-                    peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
-                    with self._lock:
-                        self._focus_peaks = peaks
-                        self._focus_peak_idx = 0
-                        self._last_focus_time_s = elapsed
-                        self._hold_focus_sharpness = best_s
-                    self._log(
-                        "ok",
-                        f"Quick Focus [track-lock] ({elapsed:.1f}s): polished sharp microbe ROI -> Z={best_z:+.1f}° (Sharp {best_s:.0f})",
-                    )
-                    if not limits_stale:
-                        self.stage.record_focus_sample(best_z, reset=False)
-                    return {
-                        "stage": "track-lock",
-                        "elapsed_s": elapsed,
-                        "samples": 4,
-                        "active_plane": 1,
-                        "total_planes": 1,
-                        "z_deg": round(best_z, 2),
-                        "sharpness": round(best_s, 1),
-                        "peaks": peaks,
-                        "vision": self.get_status(),
-                    }
-
             # ==================================================================
             # FULL-RANGE MODE (Shift+Click ONLY — verified inside valid limits)
             # ==================================================================
@@ -1850,16 +1901,9 @@ class AutonomyController:
                 peaks = extract_focus_peaks(samples, min_sep_deg=min_sep, max_peaks=6)
                 if not peaks:
                     raise RuntimeError("No focus samples captured during full-range sweep.")
-                best_z, best_s = self._fine_polish_z(peaks[0]["z_deg"], obj_name, lo, hi)
-                peaks[0]["z_deg"] = round(best_z, 2)
-                peaks[0]["sharpness"] = round(best_s, 1)
-                if len(peaks) >= 2 and peaks[1]["sharpness"] > best_s * 1.15:
-                    alt_z, alt_s = self._fine_polish_z(peaks[1]["z_deg"], obj_name, lo, hi)
-                    peaks[1]["z_deg"] = round(alt_z, 2)
-                    peaks[1]["sharpness"] = round(alt_s, 1)
-                    if alt_s > best_s:
-                        best_z, best_s = alt_z, alt_s
-                        peaks[0], peaks[1] = peaks[1], peaks[0]
+                best_z, best_s, peaks = self._select_best_bio_peak(
+                    peaks, obj_name, lo, hi, max_candidates=4, dwell_frames=7, start_stop_gen=start_stop_gen
+                )
                 elapsed = round(time.monotonic() - t0, 2)
                 if best_s >= 30.0:
                     self.stage.record_focus_sample(best_z, reset=True)
@@ -1870,9 +1914,11 @@ class AutonomyController:
                     self._hold_focus_sharpness = best_s
                     self._tilt_samples.clear()
                     self._tilt_slope = (0.0, 0.0)
+                mov_n = int(peaks[0].get("moving_organisms", 0))
+                life_tag = f" · {mov_n} live" if mov_n > 0 else ""
                 self._log(
                     "ok",
-                    f"Quick Focus [full] ({elapsed:.1f}s, {len(samples)} frames): {len(peaks)} plane(s) → Plane 1/{len(peaks)} Z={best_z:+.1f}° (Sharp {best_s:.0f})",
+                    f"Quick Focus [full] ({elapsed:.1f}s, {len(samples)} frames): {len(peaks)} plane(s) → Plane 1/{len(peaks)} Z={best_z:+.1f}° (Sharp {best_s:.0f}{life_tag})",
                 )
                 return {
                     "stage": "full",
@@ -1882,6 +1928,8 @@ class AutonomyController:
                     "total_planes": len(peaks),
                     "z_deg": round(best_z, 2),
                     "sharpness": round(best_s, 1),
+                    "moving_organisms": mov_n,
+                    "confirmed_life": mov_n > 0,
                     "peaks": peaks,
                     "vision": self.get_status(),
                 }
@@ -1962,30 +2010,28 @@ class AutonomyController:
                     raise RuntimeError("Quick Focus halted by Stop or Crash Guard.")
 
                 all_samples: list[tuple[float, float]] = []
-                # Pass A: safe -Z outward from current position to bubble_lo
+                # Sweep the FULL bounded local bubble cleanly (early_stop_peak=False) so a weak
+                # out-of-focus dust speck or bubble edge NEVER aborts before discovering the true
+                # biological plane! Pass A glides safely -Z away from lens, Pass B sweeps +Z.
                 if cur_now > bubble_lo + 2.0:
-                    down_samples, hit_down = self._watched_z_glide(
+                    down_samples, _hit_down = self._watched_z_glide(
                         cur_now, bubble_lo, bubble_lo, bubble_hi, obj_name, local_vel,
-                        early_stop_peak=True, start_stop_gen=start_stop_gen,
+                        early_stop_peak=False, start_stop_gen=start_stop_gen,
                     )
                     all_samples.extend(down_samples)
-                else:
-                    hit_down = False
 
                 if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
                     raise RuntimeError("Quick Focus cancelled by Stop.")
 
-                # Pass B: only if Pass A didn't hit a crisp peak, glide unidirectionally +Z across bubble_lo -> bubble_hi
-                if not hit_down:
-                    cur_after_down, _m, trip_d = self.stage.read_axis_live("Z")
-                    if trip_d or getattr(self.stage, "stop_generation", 0) != start_stop_gen:
-                        raise RuntimeError("Quick Focus halted by Stop or Crash Guard.")
-                    if cur_after_down < bubble_hi - 2.0:
-                        up_samples, _hit_up = self._watched_z_glide(
-                            cur_after_down, bubble_hi, bubble_lo, bubble_hi, obj_name, local_vel,
-                            early_stop_peak=True, start_stop_gen=start_stop_gen,
-                        )
-                        all_samples.extend(up_samples)
+                cur_after_down, _m, trip_d = self.stage.read_axis_live("Z")
+                if trip_d or getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                    raise RuntimeError("Quick Focus halted by Stop or Crash Guard.")
+                if cur_after_down < bubble_hi - 2.0:
+                    up_samples, _hit_up = self._watched_z_glide(
+                        cur_after_down, bubble_hi, bubble_lo, bubble_hi, obj_name, local_vel,
+                        early_stop_peak=False, start_stop_gen=start_stop_gen,
+                    )
+                    all_samples.extend(up_samples)
 
                 if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
                     raise RuntimeError("Quick Focus cancelled by Stop.")
@@ -2017,16 +2063,14 @@ class AutonomyController:
                         "vision": self.get_status(),
                     }
 
-                best_z, best_s = self._fine_polish_z(peaks[0]["z_deg"], obj_name, bubble_lo, bubble_hi)
-                peaks[0]["z_deg"] = round(best_z, 2)
-                peaks[0]["sharpness"] = round(best_s, 1)
-                if len(peaks) >= 2 and peaks[1]["sharpness"] > best_s * 1.15:
-                    alt_z, alt_s = self._fine_polish_z(peaks[1]["z_deg"], obj_name, bubble_lo, bubble_hi)
-                    peaks[1]["z_deg"] = round(alt_z, 2)
-                    peaks[1]["sharpness"] = round(alt_s, 1)
-                    if alt_s > best_s:
-                        best_z, best_s = alt_z, alt_s
-                        peaks[0], peaks[1] = peaks[1], peaks[0]
+                if len(peaks) >= 2:
+                    best_z, best_s, peaks = self._select_best_bio_peak(
+                        peaks, obj_name, bubble_lo, bubble_hi, max_candidates=3, dwell_frames=6, start_stop_gen=start_stop_gen
+                    )
+                else:
+                    best_z, best_s = self._fine_polish_z(peaks[0]["z_deg"], obj_name, bubble_lo, bubble_hi)
+                    peaks[0]["z_deg"] = round(best_z, 2)
+                    peaks[0]["sharpness"] = round(best_s, 1)
 
             elapsed = round(time.monotonic() - t0, 2)
             if best_s >= 30.0 and not limits_stale:
@@ -2054,6 +2098,326 @@ class AutonomyController:
                 "sharpness": round(best_s, 1),
                 "peaks": peaks,
                 "found": True,
+                "vision": self.get_status(),
+            }
+        finally:
+            with self._lock:
+                self._focus_busy = False
+            if was_hold:
+                self.set_hold_focus(True)
+
+    @staticmethod
+    def _score_bio_dwell_frames(frames: list[np.ndarray], obj_name: str, sharp_s: float) -> dict:
+        """Score a candidate focal plane by combining optical sharpness, multi-tile organism richness,
+        bubble-glare rejection, and CONFIRMED localized living biological motion across a short dwell!
+        """
+        if not frames:
+            return {
+                "bio_score": 0.0,
+                "moving_organisms": 0,
+                "mover_sharpness": 0.0,
+                "rich_tiles": 0,
+                "saturated_frac": 0.0,
+                "is_diffuser": False,
+            }
+        fm = analyze_focus_frame(frames[-1], objective=obj_name)
+        if fm["is_diffuser"]:
+            return {
+                "bio_score": 0.0,
+                "moving_organisms": 0,
+                "mover_sharpness": 0.0,
+                "rich_tiles": 0,
+                "saturated_frac": float(fm["saturated_frac"]),
+                "is_diffuser": True,
+            }
+
+        rich_tiles = int(fm["rich_tiles"])
+        sat_frac = float(fm["saturated_frac"])
+        moving_count = 0
+        mover_sharp = 0.0
+
+        if len(frames) >= 2:
+            grays = [
+                cv2.GaussianBlur(
+                    cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (480, 270), interpolation=cv2.INTER_AREA),
+                    (5, 5),
+                    0,
+                )
+                for f in frames
+            ]
+            diff_acc = np.zeros_like(grays[0], dtype=np.float32)
+            for k in range(1, len(grays)):
+                diff_acc = np.maximum(diff_acc, cv2.absdiff(grays[k], grays[0]).astype(np.float32))
+            d_med = float(np.median(diff_acc))
+            d_mad = float(np.median(np.abs(diff_acc - d_med))) * 1.4826
+            thr = max(7.0, d_med + 5.5 * max(0.5, d_mad))
+            mb = (diff_acc >= thr).astype(np.uint8) * 255
+            changed_frac = float(np.count_nonzero(mb)) / float(mb.size)
+            if changed_frac < 0.20:
+                mb = cv2.morphologyEx(mb, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+                mb = cv2.morphologyEx(mb, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+                cnts, _ = cv2.findContours(mb, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                movers = [c for c in cnts if 8.0 <= cv2.contourArea(c) <= 14000.0]
+                moving_count = len(movers)
+                if movers:
+                    m_mask = np.zeros_like(mb)
+                    cv2.drawContours(m_mask, movers, -1, 255, -1)
+                    m_mask = cv2.dilate(m_mask, np.ones((5, 5), np.uint8))
+                    gx_m = cv2.Sobel(grays[-1], cv2.CV_32F, 1, 0, ksize=3)
+                    gy_m = cv2.Sobel(grays[-1], cv2.CV_32F, 0, 1, ksize=3)
+                    mg2 = gx_m * gx_m + gy_m * gy_m
+                    vals = mg2[m_mask > 0]
+                    if vals.size:
+                        mover_sharp = float(np.percentile(vals, 90))
+
+        # Cap raw sharpness slightly so one blinding static bubble wall cannot infinitely dwarf
+        # a teeming biological plane with 15-50 crisp living microbes!
+        eff_sharp = max(float(sharp_s), float(fm["specimen_score"]))
+        opt_score = min(eff_sharp, 4500.0) * (1.0 + min(0.85, rich_tiles / 24.0))
+        if moving_count == 0 and sat_frac > 0.06 and rich_tiles <= 8:
+            # Penalize glaring static air-bubble walls with zero living motion
+            opt_score *= 0.45
+
+        life_bonus = 0.0
+        if moving_count >= 1 and mover_sharp >= 35.0:
+            life_bonus = 3500.0 + min(12, moving_count) * 450.0 + min(3000.0, mover_sharp * 1.4)
+
+        return {
+            "bio_score": round(float(opt_score + life_bonus), 1),
+            "moving_organisms": int(moving_count),
+            "mover_sharpness": round(float(mover_sharp), 1),
+            "rich_tiles": int(rich_tiles),
+            "saturated_frac": round(float(sat_frac), 4),
+            "is_diffuser": False,
+        }
+
+    def _probe_plane_bio(
+        self,
+        target_z: float,
+        obj_name: str,
+        lo: float,
+        hi: float,
+        dwell_frames: int = 7,
+        start_stop_gen: Optional[int] = None,
+    ) -> dict:
+        """Polish cleanly onto `target_z`, dwell ~0.4s capturing consecutive frames, and score biological richness + living motion."""
+        stop_gen = getattr(self.stage, "stop_generation", 0) if start_stop_gen is None else start_stop_gen
+        pz, sharp_s = self._fine_polish_z(target_z, obj_name, lo, hi)
+        if getattr(self.stage, "stop_generation", 0) != stop_gen:
+            raise RuntimeError("Bio-plane probe cancelled by Stop.")
+
+        frames: list[np.ndarray] = []
+        last_seq = -1
+        for k in range(max(2, int(dwell_frames))):
+            if getattr(self.stage, "stop_generation", 0) != stop_gen:
+                raise RuntimeError("Bio-plane probe cancelled by Stop.")
+            seq, _ts, frm = self.camera.wait_for_bgr_frame(last_seq, timeout_s=0.14)
+            if frm is not None:
+                frames.append(frm.copy())
+                if seq >= 0:
+                    last_seq = seq
+            if k < dwell_frames - 1:
+                time.sleep(0.035)
+
+        bio = self._score_bio_dwell_frames(frames, obj_name, sharp_s)
+        return {
+            "z_deg": round(float(pz), 2),
+            "sharpness": round(float(sharp_s), 1),
+            **bio,
+        }
+
+    def _select_best_bio_peak(
+        self,
+        peaks: list[dict],
+        obj_name: str,
+        lo: float,
+        hi: float,
+        max_candidates: int = 3,
+        dwell_frames: int = 7,
+        start_stop_gen: Optional[int] = None,
+    ) -> tuple[float, float, list[dict]]:
+        """Evaluate candidate focal planes for living biological motion + multi-organism sharpness,
+        pick the true biological plane, and return cleanly to it on the +Z flank."""
+        stop_gen = getattr(self.stage, "stop_generation", 0) if start_stop_gen is None else start_stop_gen
+        safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
+        n_eval = min(len(peaks), max(1, int(max_candidates)))
+
+        # Sort candidate visits from low Z -> high Z to minimize backlash reversals during probing!
+        visit_indices = sorted(range(n_eval), key=lambda idx: float(peaks[idx]["z_deg"]))
+        evaluated: list[dict] = []
+        for idx in visit_indices:
+            if getattr(self.stage, "stop_generation", 0) != stop_gen:
+                raise RuntimeError("Autofocus cancelled by Stop.")
+            ev = self._probe_plane_bio(
+                float(peaks[idx]["z_deg"]),
+                obj_name,
+                lo,
+                hi,
+                dwell_frames=dwell_frames,
+                start_stop_gen=stop_gen,
+            )
+            evaluated.append(ev)
+
+        evaluated.sort(key=lambda p: (float(p.get("bio_score", 0.0)), float(p.get("sharpness", 0.0))), reverse=True)
+        winner = evaluated[0]
+        win_z = float(winner["z_deg"])
+        win_s = float(winner["sharpness"])
+
+        # Return cleanly to the winning plane with unidirectional +Z anti-backlash approach if we aren't already parked there
+        cur_z, _m, _tr = self.stage.read_axis_live("Z")
+        if abs(cur_z - win_z) > 1.2:
+            pre_drop = (self._z_backlash_deg + 3.0) if self._z_backlash_deg > 0.0 else 0.0
+            if pre_drop > 0.0 and cur_z > (win_z - pre_drop + 1.0):
+                self.stage.move_axis_and_wait(
+                    "Z",
+                    max(lo, win_z - pre_drop),
+                    profile_velocity=42,
+                    profile_acceleration=14,
+                    goal_pwm=safe_z_pwm,
+                    timeout_s=4.0,
+                    tol_deg=1.0,
+                )
+            win_z = self.stage.move_axis_and_wait(
+                "Z",
+                win_z,
+                profile_velocity=26,
+                profile_acceleration=11,
+                goal_pwm=safe_z_pwm,
+                timeout_s=4.0,
+                tol_deg=0.65,
+            )
+            winner["z_deg"] = round(float(win_z), 2)
+
+        ordered_peaks = evaluated + list(peaks[n_eval:])
+        return float(win_z), float(win_s), ordered_peaks
+
+    def find_bio_plane(self, sweep_vel: int = 38) -> dict:
+        """Autonomous Biological Plane Finder: sweeps the objective's safe Z channel, discovers all
+        distinct focal planes (top glass, bubbles, mid-water, bottom glass), dwells briefly on each
+        candidate to check for CONFIRMED living microbial motion + crisp multi-organism density,
+        locks cleanly onto the true biological plane, and memorizes it as the active focal band!
+        """
+        if not self.camera.get_status()["streaming"]:
+            raise RuntimeError("Start the Server (OpenCV) camera feed before running Find Bio Plane.")
+        if not self.stage.get_status()["connected"]:
+            raise RuntimeError("Connect the U2D2 stage controller before running Find Bio Plane.")
+
+        with self._lock:
+            if self._focus_busy:
+                raise RuntimeError("Autofocus sweep already in progress.")
+            self._focus_busy = True
+            was_hold = self._hold_focus_enabled
+        if was_hold:
+            self.set_hold_focus(False)
+
+        t0 = time.monotonic()
+        start_stop_gen = getattr(self.stage, "stop_generation", 0)
+        try:
+            st = self.stage.get_status()
+            cal = st["calibration"]
+            obj_name = cal["active_objective"]
+            prof = get_objective_vision_profile(obj_name)
+            cur_z, _mov, _trip = self.stage.read_axis_live("Z")
+            min_sep = float(prof["min_peak_sep_deg"])
+
+            wide_radius = (
+                360.0 if obj_name == "4x"
+                else (45.0 if obj_name == "40x" else (22.0 if obj_name == "100x" else 180.0))
+            )
+            limits_stale = False
+            try:
+                lo, hi, obj_name = self._resolve_z_sweep_bounds()
+            except Exception:
+                lo, hi = cur_z - wide_radius, cur_z + wide_radius
+                limits_stale = True
+
+            cg_ceil = getattr(self.stage, "z_crash_ceiling_deg", None)
+            z_up_sign = int(cal.get("z_up_sign", 1))
+            if (cur_z < lo - wide_radius * 1.2) or (cur_z > hi + wide_radius * 1.2):
+                limits_stale = True
+                lo = cur_z - wide_radius
+                hi = cur_z + wide_radius
+            if cg_ceil is not None:
+                if z_up_sign >= 0:
+                    hi = min(hi, float(cg_ceil))
+                else:
+                    lo = max(lo, float(cg_ceil))
+
+            if hi <= lo + 4.0:
+                raise RuntimeError(f"Safe Z bio-plane sweep range too narrow ({lo:+.1f}°..{hi:+.1f}°).")
+
+            eff_vel = min(max(int(sweep_vel), int(prof["band_vel"])), 44 if obj_name != "40x" else 22)
+            samples = self._run_z_sweep_pass(
+                lo, hi, cur_z, lo, hi, obj_name, eff_vel, early_stop_peak=False
+            )
+            if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                raise RuntimeError("Find Bio Plane cancelled by Stop.")
+
+            peaks = extract_focus_peaks(samples, min_sep_deg=min_sep, max_peaks=5)
+            if not peaks:
+                safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
+                self.stage.move_axis_and_wait(
+                    "Z", cur_z, profile_velocity=36, profile_acceleration=14, goal_pwm=safe_z_pwm, timeout_s=6.0, tol_deg=1.5
+                )
+                elapsed = round(time.monotonic() - t0, 2)
+                self._log("warn", f"Find Bio Plane ({elapsed:.1f}s): no distinct focal planes found in [{lo:+.0f}°, {hi:+.0f}°]")
+                return {
+                    "stage": "bio-plane-none",
+                    "elapsed_s": elapsed,
+                    "samples": len(samples),
+                    "active_plane": 0,
+                    "total_planes": 0,
+                    "z_deg": round(cur_z, 2),
+                    "sharpness": 0.0,
+                    "moving_organisms": 0,
+                    "confirmed_life": False,
+                    "found": False,
+                    "peaks": [],
+                    "vision": self.get_status(),
+                }
+
+            best_z, best_s, ranked = self._select_best_bio_peak(
+                peaks, obj_name, lo, hi, max_candidates=4, dwell_frames=8, start_stop_gen=start_stop_gen
+            )
+            winner = ranked[0]
+            mov_n = int(winner.get("moving_organisms", 0))
+            rich_n = int(winner.get("rich_tiles", 0))
+            confirmed_life = mov_n > 0 and float(winner.get("mover_sharpness", 0.0)) >= 35.0
+            elapsed = round(time.monotonic() - t0, 2)
+
+            if best_s >= 30.0 and not limits_stale:
+                self.stage.record_focus_sample(best_z, reset=True)
+                try:
+                    self.stage.memorize_objective_focus(include_parcentric_xy=False)
+                except Exception:
+                    pass
+
+            with self._lock:
+                self._focus_peaks = ranked
+                self._focus_peak_idx = 0
+                self._last_focus_time_s = elapsed
+                self._hold_focus_sharpness = best_s
+                self._tilt_samples.clear()
+                self._tilt_slope = (0.0, 0.0)
+
+            life_str = f"{mov_n} moving microbes" if confirmed_life else f"{rich_n} textured tiles (static)"
+            self._log(
+                "ok",
+                f"Bio Plane Lock ({elapsed:.1f}s, {len(ranked)} plane(s)): Z={best_z:+.1f}° · Sharp {best_s:.0f} · {life_str}",
+            )
+            return {
+                "stage": "bio-plane",
+                "elapsed_s": elapsed,
+                "samples": len(samples),
+                "active_plane": 1,
+                "total_planes": len(ranked),
+                "z_deg": round(best_z, 2),
+                "sharpness": round(best_s, 1),
+                "moving_organisms": mov_n,
+                "rich_tiles": rich_n,
+                "confirmed_life": confirmed_life,
+                "found": True,
+                "peaks": ranked,
                 "vision": self.get_status(),
             }
         finally:
@@ -2691,13 +3055,10 @@ class AutonomyController:
             um_per_px = float(obj_cfg.get("um_per_px", 0.65)) / res_scale
             mat = np.array(obj_cfg.get("deg_per_px_matrix", [[0.012, 0.0], [0.0, 0.012]]), dtype=np.float64) / res_scale
 
-            # Fast frosted-diffuser guard (<1.2 ms): prevents condenser frosted-glass grain from spoofing
-            # fake microbe tracks or fake high-quality clips when Z drifts onto the diffuser plane!
-            _fm_spec, _fm_top4, _fm_bg_med = compute_focus_metrics(bgr, objective=obj_name)
-            frosted_bg_med = float(obj_prof.get("frosted_bg_med", 85.0))
-            on_frosted_diffuser = (_fm_bg_med > 340.0) or (
-                _fm_bg_med > frosted_bg_med and (_fm_top4 / max(1.0, _fm_bg_med)) < 3.6
-            )
+            # Fast frosted-diffuser guard (<1.5 ms, darkfield-safe via 5x5 Gaussian macro_ratio):
+            # blocks uniform frosted condenser glass grain while NEVER suppressing teeming biological planes!
+            _fm = analyze_focus_frame(bgr, objective=obj_name)
+            on_frosted_diffuser = bool(_fm["is_diffuser"])
             tracks, metrics = self.tracker.process(
                 bgr, ts, xy_moving=xy_moving, z_moving=z_moving, diffuser_blocked=on_frosted_diffuser
             )
@@ -3592,6 +3953,8 @@ class AutonomyController:
         z_eff, zx0, zy0, zcw, zch = self._step_digital_zoom_rect(
             orig_w, orig_h, zoom_setting, tracks, locked_id, user_roi, recording
         )
+        with self._lock:
+            self._last_view_rect = (int(zx0), int(zy0), int(zcw), int(zch))
 
         # Crop FIRST out of native 1080p sensor, then downscale wide 1.0x preview to crisp 1280x720
         # BEFORE running Optical Look shaders so live MJPEG sustains silky 22-29 fps while 1.5x-2.5x
@@ -3604,7 +3967,7 @@ class AutonomyController:
             interp = cv2.INTER_AREA if zcw >= out_w else cv2.INTER_LANCZOS4
             out = cv2.resize(styled, (out_w, out_h), interpolation=interp) if (zcw != out_w or zch != out_h) else styled
         else:
-            disp_src = cv2.resize(bgr, (out_w, out_h), interpolation=cv2.INTER_AREA) if orig_w > out_w else bgr
+            disp_src = cv2.resize(bgr, (out_w, out_h), interpolation=cv2.INTER_LINEAR) if orig_w > out_w else bgr
             out = self._enhance_frame_bgr(disp_src, clip_limit=1.75, look_mode=look_mode) if look_mode != "raw" else disp_src
 
         sx = out_w / float(max(1, zcw))
@@ -3627,13 +3990,14 @@ class AutonomyController:
                     nh = max(8, int(round(th * sy)))
                     if (nx + nw) < 0 or (ny + nh) < 0 or nx >= out_w or ny >= out_h:
                         continue
-                    proxy = TrackedMicrobe(
+                    proxy = SimpleNamespace(
                         track_id=tr.track_id,
                         bbox=(nx, ny, nw, nh),
                         cx=(tr.cx - zx0) * sx,
                         cy=(tr.cy - zy0) * sy,
                         vx_px_s=tr.vx_px_s * sx,
                         vy_px_s=tr.vy_px_s * sy,
+                        speed_px_s=tr.speed_px_s * sx,
                         area_px=tr.area_px * sx * sy,
                         focus_score=tr.focus_score,
                         peak_focus_score=tr.peak_focus_score,
@@ -3646,8 +4010,9 @@ class AutonomyController:
                         taxon_label=tr.taxon_label,
                         taxon_confidence=tr.taxon_confidence,
                         taxon_group=tr.taxon_group,
+                        confidence=tr.confidence,
+                        trail=deque((((px - zx0) * sx, (py - zy0) * sy) for px, py in tr.trail), maxlen=22),
                     )
-                    proxy.trail = deque((((px - zx0) * sx, (py - zy0) * sy) for px, py in tr.trail), maxlen=22)
                     vis_tracks.append(proxy)
             else:
                 vis_tracks = tracks

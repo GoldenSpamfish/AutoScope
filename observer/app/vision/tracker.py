@@ -640,8 +640,9 @@ class MicrobeTracker:
             y = int(round(y_s * inv_scale))
             w = max(8, int(round(w_s * inv_scale)))
             h = max(8, int(round(h_s * inv_scale)))
-            # Physical organism bounding sanity: reject frame-spanning boundary artifacts!
-            if w > int(fw * 0.32) or h > int(fh * 0.32):
+            # Physical organism bounding sanity: allow giant ciliates/nematodes up to 55% of frame,
+            # while still rejecting full-frame optical boundary artifacts!
+            if w > int(fw * 0.55) or h > int(fh * 0.55):
                 continue
             cx = x + w * 0.5
             cy = y + h * 0.5
@@ -675,7 +676,7 @@ class MicrobeTracker:
                     y0 = min(ex.bbox[1], det.bbox[1])
                     x1 = max(ex.bbox[0] + ex.bbox[2], det.bbox[0] + det.bbox[2])
                     y1 = max(ex.bbox[1] + ex.bbox[3], det.bbox[1] + det.bbox[3])
-                    if (x1 - x0) > int(fw * 0.32) or (y1 - y0) > int(fh * 0.32):
+                    if (x1 - x0) > int(fw * 0.55) or (y1 - y0) > int(fh * 0.55):
                         continue
                     nb = (x0, y0, x1 - x0, y1 - y0)
                     merged_dets[i] = Detection(

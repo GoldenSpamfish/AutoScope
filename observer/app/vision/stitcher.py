@@ -974,17 +974,22 @@ class SlideMosaicScanner:
                         z_seed_c = min(focus_anchors, key=lambda p: math.hypot(ctx - p[0], cty - p[1]))[2]
                     else:
                         z_seed_c = z_running
-                    best_zc, sc_c = z_seed_c, 0.0
+                    # For Fly-Through modes started on a confirmed microbe plane, clamp the focus-surface
+                    # bracket strictly within ±26 deg of cur_z (at 10x/40x) so floating top-coverslip
+                    # air bubbles (+120 deg higher!) can NEVER hijack the focal plane!
+                    surf_pad = 65.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 26.0)
+                    surf_lo = max(z_lo, cur_z - surf_pad) if af_mode in ("fly", "fly_fast") else z_lo
+                    surf_hi = min(z_hi, cur_z + surf_pad) if af_mode in ("fly", "fly_fast") else z_hi
+                    best_zc, sc_c = float(np.clip(z_seed_c, surf_lo, surf_hi)), 0.0
                     for _af_try in range(3 if len(grid_plan) >= 120 else 1):
                         _im_c, cand_z, cand_sc = self._micro_focus_tile(
-                            z_seed_c, z_lo, z_hi, obj_name, "fast", look_mode
+                            best_zc, surf_lo, surf_hi, obj_name, "fast", look_mode
                         )
                         if cand_sc >= sc_c:
                             best_zc, sc_c = cand_z, cand_sc
                         # If peak landed at the center slice, we've bracketed the true focal plane!
-                        if abs(cand_z - z_seed_c) < 2.0:
+                        if abs(cand_z - best_zc) < 2.0:
                             break
-                        z_seed_c = cand_z
                     if sc_c >= 40.0 or ci == 1:
                         z_running = best_zc
                         pos_c = self.stage.get_positions_snapshot()
@@ -1082,9 +1087,9 @@ class SlideMosaicScanner:
                 for r, c, tx, ty in grid_plan:
                     by_row.setdefault(r, []).append((c, tx, ty))
                 fly_vel_map = (
-                    {"4x": 12, "10x": 6, "40x": 2, "100x": 1}
+                    {"4x": 14, "10x": 8, "40x": 2, "100x": 1}
                     if af_mode == "fly_fast"
-                    else {"4x": 6, "10x": 3, "40x": 1, "100x": 1}
+                    else {"4x": 6, "10x": 4, "40x": 1, "100x": 1}
                 )
                 v_dom = int(fly_vel_map.get(obj_name, 4))
                 last_seq = -1
@@ -1148,13 +1153,15 @@ class SlideMosaicScanner:
 
                         p_cur = self.stage.get_positions_snapshot()
                         cur_z_row = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
-                        if z_start < cur_z_row - 1.0:
+                        need_z_move = abs(z_start - cur_z_row) >= 1.5
+                        if need_z_move and z_start < cur_z_row - 1.5:
                             _safe_move("Z", max(z_lo, z_start - 7.0))
                         _safe_move("X", pre_x)
                         _safe_move("Y", pre_y)
                         self._wait_stage_idle(6.0)
-                        _safe_move("Z", z_start)
-                        self._wait_stage_idle(3.0)
+                        if need_z_move:
+                            _safe_move("Z", z_start)
+                            self._wait_stage_idle(2.5)
 
                         # Glide the dominant axis continuously and steer the subordinate axis smoothly
                         # along the exact straight ground track (zero integer-velocity dog-leg error!).
@@ -1215,11 +1222,11 @@ class SlideMosaicScanner:
                                         last_ctrl_t = now_t
 
                                     # Trigger on-the-fly frame capture right as encoder crosses each checkpoint!
-                                    # Compensate ~45ms UVC camera frame lag along flight vector so bidirectional
-                                    # rows line up cleanly horizontally!
+                                    # Compensate ~55ms UVC lag + half-rail reversal backlash (~0.33 deg) along flight
+                                    # vector so bidirectional even/odd rows line up cleanly with zero double-image!
                                     s_now = (cx_now - sx) * ux + (cy_now - sy) * uy
                                     if next_cp < len(pts) and s_now >= (cp_projs[next_cp] - 0.12 * step_len):
-                                        lag_deg = (v_dom * 1.374) * 0.045
+                                        lag_deg = 0.33 + (v_dom * 1.374) * 0.055
                                         cap_x = cx_now - ux * lag_deg
                                         cap_y = cy_now - uy * lag_deg
                                         cp_c = pts[next_cp][0]

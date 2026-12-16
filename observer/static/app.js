@@ -192,6 +192,7 @@
     stageHomeAllBtn: document.getElementById("stage-home-all-btn"),
     stageStopBtn: document.getElementById("stage-stop-btn"),
     quickFocusBtn: document.getElementById("quick-focus-btn"),
+    bioPlaneBtn: document.getElementById("bio-plane-btn"),
     nextFocusBtn: document.getElementById("next-focus-btn"),
     holdFocusBtn: document.getElementById("hold-focus-btn"),
     spotLifeBtn: document.getElementById("spot-life-btn"),
@@ -1091,6 +1092,7 @@
     if (el.watchEstopBtn) el.watchEstopBtn.disabled = !connected;
     const fBusy = Boolean(latestVision?.focus?.busy);
     el.quickFocusBtn.disabled = !someOnline || fBusy;
+    if (el.bioPlaneBtn) el.bioPlaneBtn.disabled = !someOnline || fBusy;
     el.nextFocusBtn.disabled = !someOnline || fBusy;
     el.holdFocusBtn.disabled = !someOnline;
     el.stageScanBtn.disabled = !connected;
@@ -1817,6 +1819,7 @@
       const f = v.focus;
       const someOnline = Boolean(latestStage?.online_count > 0);
       el.quickFocusBtn.disabled = !someOnline || Boolean(f.busy);
+      if (el.bioPlaneBtn) el.bioPlaneBtn.disabled = !someOnline || Boolean(f.busy);
       el.nextFocusBtn.disabled = !someOnline || Boolean(f.busy);
       el.quickFocusBtn.textContent = f.busy ? "Focusing…" : "Quick Focus";
       el.holdFocusBtn.classList.toggle("btn-hold-active", Boolean(f.hold_enabled));
@@ -2835,6 +2838,23 @@
     }
   });
 
+  if (el.bioPlaneBtn) {
+    el.bioPlaneBtn.addEventListener("click", async () => {
+      showStageError(null);
+      el.bioPlaneBtn.disabled = true;
+      el.bioPlaneBtn.textContent = "Finding Bio…";
+      try {
+        const res = await apiPost("/api/vision/bio-plane", {});
+        if (res.vision) renderVisionState(res.vision);
+      } catch (err) {
+        showStageError(err.message);
+      } finally {
+        el.bioPlaneBtn.textContent = "Bio Plane";
+        el.bioPlaneBtn.disabled = !(latestStage?.online_count > 0);
+      }
+    });
+  }
+
   el.nextFocusBtn.addEventListener("click", async () => {
     showStageError(null);
     el.nextFocusBtn.disabled = true;
@@ -3213,6 +3233,10 @@
         y: Math.round((ry0 / dispH) * natH),
         w: Math.round((rbw / dispW) * natW),
         h: Math.round((rbh / dispH) * natH),
+        norm_x: Number((rx0 / dispW).toFixed(5)),
+        norm_y: Number((ry0 / dispH).toFixed(5)),
+        norm_w: Number((rbw / dispW).toFixed(5)),
+        norm_h: Number((rbh / dispH).toFixed(5)),
         label: (el.roiLabelInput?.value || "").trim(),
         auto_focus: false,
       };

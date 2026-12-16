@@ -148,6 +148,10 @@ class CameraController:
             # On Windows CAP_DSHOW, set MJPG + W/H without a trailing CAP_PROP_FPS call
             # (setting FPS after FOURCC resets Sunplus/UVC pins back to monochrome YUY2 @ 10 fps).
             try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:
+                pass
+            try:
                 cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             except Exception:
                 pass
@@ -155,6 +159,10 @@ class CameraController:
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             if height:
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:
+                pass
             try:
                 cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             except Exception:
@@ -287,23 +295,26 @@ class CameraController:
                         fps = (len(frame_times) - 1) / dt
 
                 h, w = frame.shape[:2]
-                enc_ok, buf = cv2.imencode(
-                    ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality]
-                )
-                raw_jpeg = buf.tobytes() if enc_ok else None
-
                 overlay_fn = self._overlay_renderer
-                overlay_jpeg = raw_jpeg
+                overlay_jpeg: Optional[bytes] = None
+                raw_jpeg: Optional[bytes] = None
                 if overlay_fn is not None:
                     try:
                         annotated = overlay_fn(frame)
-                        if annotated is not None and annotated is not frame:
-                            ov_ok, ov_buf = cv2.imencode(
-                                ".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality]
-                            )
-                            if ov_ok:
-                                overlay_jpeg = ov_buf.tobytes()
+                        disp = annotated if annotated is not None else frame
                     except Exception:
+                        disp = frame
+                    ov_ok, ov_buf = cv2.imencode(
+                        ".jpg", disp, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality]
+                    )
+                    if ov_ok:
+                        overlay_jpeg = ov_buf.tobytes()
+                else:
+                    enc_ok, buf = cv2.imencode(
+                        ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality]
+                    )
+                    if enc_ok:
+                        raw_jpeg = buf.tobytes()
                         overlay_jpeg = raw_jpeg
 
                 with self._frame_cond:
@@ -312,10 +323,10 @@ class CameraController:
                     self._fps = fps
                     self._latest_bgr = frame
                     self._latest_ts = now_wall
-                    if raw_jpeg is not None:
-                        self._latest_jpeg = raw_jpeg
+                    self._latest_jpeg = raw_jpeg
+                    if overlay_jpeg is not None:
                         self._latest_overlay_jpeg = overlay_jpeg
-                        self._preroll.append((now_wall, raw_jpeg))
+                        self._preroll.append((now_wall, overlay_jpeg))
                     self._frame_seq += 1
                     self._frame_cond.notify_all()
         finally:
@@ -368,8 +379,16 @@ class CameraController:
         with self._frame_cond:
             if self._frame_seq == last_seq and self._streaming:
                 self._frame_cond.wait(timeout=timeout_s)
-            jpeg = self._latest_overlay_jpeg if overlay else self._latest_jpeg
-            return self._frame_seq, jpeg
+            seq = self._frame_seq
+            if overlay:
+                return seq, self._latest_overlay_jpeg
+            if self._latest_jpeg is not None:
+                return seq, self._latest_jpeg
+            bgr = self._latest_bgr.copy() if self._latest_bgr is not None else None
+        if bgr is None:
+            return seq, None
+        enc_ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
+        return seq, (buf.tobytes() if enc_ok else None)
 
     def wait_for_bgr_frame(
         self,
@@ -397,7 +416,15 @@ class CameraController:
 
     def get_latest_jpeg(self, overlay: bool = False) -> Optional[bytes]:
         with self._lock:
-            return self._latest_overlay_jpeg if overlay else self._latest_jpeg
+            if overlay:
+                return self._latest_overlay_jpeg
+            if self._latest_jpeg is not None:
+                return self._latest_jpeg
+            bgr = self._latest_bgr.copy() if self._latest_bgr is not None else None
+        if bgr is None:
+            return None
+        enc_ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
+        return buf.tobytes() if enc_ok else None
 
     def get_status(self) -> dict:
         with self._lock:

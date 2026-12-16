@@ -1018,6 +1018,184 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertGreaterEqual(st.restored_count, 3)
             self.assertTrue((Path(tmp) / sid / "mosaic_raw.jpg").exists())
 
+    def test_darkfield_teeming_bio_plane_never_triggers_diffuser_gate(self) -> None:
+        """Teeming darkfield microbe plane (high tile_med > 340) MUST NOT trip is_diffuser, while frosted sand-grain MUST."""
+        from app.vision.autonomy import analyze_focus_frame
+
+        rng = np.random.default_rng(2026)
+        # 1. Teeming darkfield biological plane: 65 crisp glowing microbes across all 48 tiles (tile_med > 340!)
+        bio = np.full((720, 1280, 3), 138, dtype=np.uint8)
+        for _ in range(75):
+            cx = int(rng.integers(60, 1220))
+            cy = int(rng.integers(50, 670))
+            r = int(rng.integers(7, 16))
+            cv2.circle(bio, (cx, cy), r, (245, 248, 252), -1)
+        fm_bio = analyze_focus_frame(bio, objective="10x")
+        self.assertFalse(fm_bio["is_diffuser"], f"Teeming bio plane falsely flagged as diffuser: {fm_bio}")
+        self.assertGreater(fm_bio["specimen_score"], 500.0)
+        self.assertGreaterEqual(fm_bio["rich_tiles"], 12)
+
+        # 2. Uniform fine frosted glass pixel grain: MUST still be rejected as diffuser!
+        frosted = np.clip(180 + rng.normal(0, 14.0, (720, 1280, 3)), 0, 255).astype(np.uint8)
+        fm_fr = analyze_focus_frame(frosted, objective="10x")
+        self.assertTrue(fm_fr["is_diffuser"], f"Uniform frosted grain failed diffuser rejection: {fm_fr}")
+        self.assertEqual(fm_fr["specimen_score"], 0.0)
+
+    def test_find_bio_plane_prefers_living_microbes_over_static_bubble(self) -> None:
+        """Autonomous find_bio_plane() MUST pick the living biological plane (-3439) over a static glaring bubble wall (-3530)."""
+        import threading
+        from app.vision.autonomy import AutonomyController
+
+        class _BioStage:
+            def __init__(self):
+                self._lock = threading.RLock()
+                self._connected = True
+                self._z_pwm_cap = 380
+                self.stop_generation = 0
+                self.z_crash_ceiling_deg = -3250.0
+                self.z = -3560.0
+                self.goal_z = -3560.0
+                self.recorded = []
+                self.memorized = 0
+
+                class _Ax:
+                    servo_id = 3
+                    online = True
+                    profile_velocity = 40
+                    profile_acceleration = 12
+                    def deg_to_logical_ticks(self, d): return int(round(d * 10))
+                self.ax = _Ax()
+
+            def _require_axis_online_locked(self, axis): return self.ax
+            def _write2_locked(self, *a): pass
+            def _write4_locked(self, *a): pass
+            def _halt_axis_locked(self, ax): self.goal_z = self.z
+            def _command_logical_ticks_locked(self, ax, ticks, clamp_limits=True):
+                self.goal_z = max(-3620.0, min(-3350.0, ticks / 10.0))
+
+            def read_axis_live(self, axis):
+                if abs(self.goal_z - self.z) > 1.0:
+                    step = 5.5 if self.goal_z > self.z else -5.5
+                    self.z = self.goal_z if abs(self.goal_z - self.z) <= abs(step) else (self.z + step)
+                    return self.z, True, False
+                self.z = self.goal_z
+                return self.z, False, False
+
+            def move_axis_and_wait(self, axis, target_deg, **kw):
+                self.z = max(-3620.0, min(-3350.0, float(target_deg)))
+                self.goal_z = self.z
+                return self.z
+
+            def get_status(self):
+                return {
+                    "connected": True,
+                    "axes": [{"name": "Z", "online": True, "position_deg": self.z, "min_deg": -3620.0, "max_deg": -3350.0}],
+                    "calibration": {
+                        "active_objective": "10x",
+                        "z_up_sign": 1,
+                        "objectives": {"10x": {"um_per_px": 0.65, "z_floor_deg": -3620.0, "z_ceiling_deg": -3350.0}},
+                    },
+                }
+
+            def get_calibration(self): return self.get_status()["calibration"]
+            def get_positions_snapshot(self): return {"X": 0.0, "Y": 0.0, "Z": self.z}
+            def record_focus_sample(self, z_deg, reset=False): self.recorded.append((z_deg, reset))
+            def memorize_objective_focus(self, include_parcentric_xy=False): self.memorized += 1
+
+        class _BioCamera:
+            def __init__(self, st: _BioStage):
+                self.st = st
+                self.seq = 0
+                self.t_step = 0
+
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": True}
+
+            def _frame(self):
+                self.st.read_axis_live("Z")
+                self.t_step += 1
+                img = np.full((360, 640, 3), 128, dtype=np.uint8)
+                # Plane A (-3530): blazing static white air-bubble ring (high glare, 0 motion!)
+                dz_bub = abs(self.st.z - (-3530.0))
+                if dz_bub < 22.0:
+                    cv2.circle(img, (200, 175), 68, (254, 254, 254), 16)
+                    if dz_bub > 1.2:
+                        img = cv2.GaussianBlur(img, (0, 0), sigmaX=dz_bub * 0.6)
+                # Plane B (-3439): teeming living biological plane with moving swimming microbes!
+                dz_bio = abs(self.st.z - (-3439.0))
+                if dz_bio < 22.0:
+                    for k in range(10):
+                        mx = int((110 + k * 46 + self.t_step * (4 if k % 2 == 0 else -5)) % 560) + 40
+                        my = int((90 + (k * 37) % 180 + self.t_step * (3 if k % 3 == 0 else -3)) % 280) + 40
+                        cv2.circle(img, (mx, my), 7, (242, 246, 250), -1)
+                    if dz_bio > 1.2:
+                        img = cv2.GaussianBlur(img, (0, 0), sigmaX=dz_bio * 0.6)
+                return img
+
+            def get_latest_bgr(self):
+                self.seq += 1
+                return self.seq, 0.0, self._frame()
+
+            def wait_for_bgr_frame(self, prev_seq, timeout_s=0.1):
+                self.seq += 1
+                return self.seq, 0.0, self._frame()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            st = _BioStage()
+            cam = _BioCamera(st)
+            auto = AutonomyController(cam, st, relay=None, catalog=EncounterCatalog(Path(tmp)))
+            auto._z_backlash_deg = 0.0
+            res = auto.find_bio_plane()
+            self.assertTrue(res["found"])
+            self.assertTrue(res["confirmed_life"], f"Expected confirmed life on bio plane: {res}")
+            self.assertGreaterEqual(res["moving_organisms"], 2)
+            self.assertAlmostEqual(res["z_deg"], -3439.0, delta=5.0, msg=f"Picked wrong plane instead of bio plane: {res}")
+            self.assertGreaterEqual(st.memorized, 1)
+
+    def test_user_roi_1080p_norm_mapping_and_release_snapshot(self) -> None:
+        """Normalized ROI coords MUST map accurately onto native 1920x1080 (including Digital Zoom) and freeze release snapshot."""
+        from app.vision.autonomy import AutonomyController
+
+        class _SnapCam:
+            def __init__(self):
+                self.frame = np.full((1080, 1920, 3), 120, dtype=np.uint8)
+                cv2.circle(self.frame, (960, 540), 40, (250, 250, 250), -1)
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": True}
+            def get_latest_bgr(self): return 1, 0.0, self.frame
+
+        class _StubStage:
+            def get_status(self):
+                return {
+                    "connected": False,
+                    "axes": [
+                        {"name": "X", "online": False, "min_deg": None, "max_deg": None},
+                        {"name": "Y", "online": False, "min_deg": None, "max_deg": None},
+                        {"name": "Z", "online": False, "min_deg": None, "max_deg": None},
+                    ],
+                    "calibration": {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65}}},
+                }
+            def get_calibration(self): return self.get_status()["calibration"]
+            def get_positions_snapshot(self): return {"X": 0.0, "Y": 0.0, "Z": 0.0}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cam = _SnapCam()
+            auto = AutonomyController(cam, _StubStage(), relay=None, catalog=EncounterCatalog(Path(tmp)))
+            auto._mode = "observe"
+            # Simulate 2.0x zoomed view centered on (960, 540): rect = (480, 270, 960, 540)
+            auto._last_view_rect = (480, 270, 960, 540)
+            auto.set_user_roi(
+                x=640, y=360, w=120, h=80, auto_focus=False,
+                norm_x=0.45, norm_y=0.40, norm_w=0.10, norm_h=0.20,
+            )
+            roi = auto._public_user_roi()
+            # Expected native 1080p coords: x=480+0.45*960=912, y=270+0.40*540=486, w=96, h=108
+            self.assertEqual(roi["bbox"], [912, 486, 96, 108])
+            # Release snapshot must preserve the bright white microbe even if camera clears afterwards!
+            cam.frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+            cap = auto._user_roi["capture_bgr"]
+            self.assertGreater(int(np.max(cap[486:594, 912:1008])), 240)
+
 
 if __name__ == "__main__":
     unittest.main()

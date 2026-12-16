@@ -223,7 +223,7 @@ class VisionEnhanceRequest(BaseModel):
 
 
 class VisionOpticsRequest(BaseModel):
-    look_mode: Optional[Literal["raw", "brightfield", "dic", "rheinberg"]] = None
+    look_mode: Optional[Literal["raw", "brightfield", "darkfield", "dic", "rheinberg"]] = None
     digital_zoom: Optional[Literal["1.0", "1.5", "2.0", "2.5", "auto"]] = None
 
 
@@ -258,6 +258,10 @@ class VisionUserRoiRequest(BaseModel):
     h: int = Field(..., ge=8)
     label: str = Field(default="", max_length=48)
     auto_focus: bool = True
+    norm_x: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    norm_y: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    norm_w: Optional[float] = Field(default=None, gt=0.0, le=1.0)
+    norm_h: Optional[float] = Field(default=None, gt=0.0, le=1.0)
 
 
 class VisionUserRoiLabelRequest(BaseModel):
@@ -784,6 +788,14 @@ async def run_quick_focus(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@app.post("/api/vision/bio-plane")
+async def run_find_bio_plane() -> dict:
+    try:
+        return await asyncio.to_thread(autonomy.find_bio_plane, 38)
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @app.post("/api/vision/next-focus")
 async def run_next_focus() -> dict:
     try:
@@ -816,7 +828,17 @@ async def update_vision_optics(body: VisionOpticsRequest) -> dict:
 async def set_user_roi(body: VisionUserRoiRequest) -> dict:
     try:
         return await asyncio.to_thread(
-            autonomy.set_user_roi, body.x, body.y, body.w, body.h, body.label, body.auto_focus
+            autonomy.set_user_roi,
+            body.x,
+            body.y,
+            body.w,
+            body.h,
+            body.label,
+            body.auto_focus,
+            body.norm_x,
+            body.norm_y,
+            body.norm_w,
+            body.norm_h,
         )
     except (RuntimeError, StageConnectionError, StageLimitError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
