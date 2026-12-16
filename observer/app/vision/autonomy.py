@@ -392,7 +392,7 @@ class ZFocusChaser:
         probe_deg_40x: float = 1.0,
         probe_deg_4x: float = 7.5,
         drop_ratio: float = 0.82,
-        min_probe_interval_s: float = 0.24,
+        min_probe_interval_s: float = 0.38,
         z_backlash_deg: float = 5.0,
         settle_hold_s: float = 1.2,
     ) -> None:
@@ -3656,9 +3656,9 @@ class AutonomyController:
                 if self._locked_id is not None:
                     locked = next((t for t in tracks if t.track_id == self._locked_id), None)
                     fast_init_m = max(self._user_locked_init_spd_um, self._locked_init_spd_um) >= 35.0
-                    # Drop fast swimmers cleanly at misses>=5 (~170ms) so empty-water coasting NEVER re-binds
-                    # onto a static 13um debris speck 7 frames later!
-                    max_lock_misses = 16 if self.recorder.is_recording else (5 if (fast_init_m and mode == "track_live") else (10 if mode in ("track_live", "autonomous") else 8))
+                    # Drop fast swimmers cleanly at misses>=7 (~230ms) — survives brief cross-focus blinks
+                    # while preventing 10-frame empty-water coast & dirt re-bind (guarded by motion_cue>=10)!
+                    max_lock_misses = 16 if self.recorder.is_recording else (7 if (fast_init_m and mode == "track_live") else (10 if mode in ("track_live", "autonomous") else 8))
                     if locked is None or locked.misses >= max_lock_misses:
                         # Multi-microbe relay handoff: if we're actively recording and another sharp in-frame
                         # swimmer is visible, hand off lock seamlessly to keep the multi-organism scene rolling!
