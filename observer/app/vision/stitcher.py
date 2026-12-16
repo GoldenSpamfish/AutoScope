@@ -14,6 +14,7 @@ import math
 import shutil
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -125,6 +126,18 @@ def _make_feather_mask(h: int, w: int, margin_frac: float = 0.22) -> np.ndarray:
     return np.outer(wy, wx)
 
 
+def _load_tile_bgr(tile: dict) -> np.ndarray:
+    img = tile.get("image")
+    if img is not None:
+        return img
+    p = tile.get("image_path")
+    if p:
+        loaded = cv2.imread(str(p))
+        if loaded is not None:
+            return loaded
+    raise RuntimeError(f"Missing tile image for grid ({tile.get('grid_r')}, {tile.get('grid_c')}).")
+
+
 def stitch_grid_tiles(
     tiles: list[dict],
     tile_w: int,
@@ -136,36 +149,47 @@ def stitch_grid_tiles(
     """Assemble positioned microscopy tiles into a seamless high-res composite.
 
     Each tile dict must contain:
-      - "image": np.ndarray (BGR, tile_h x tile_w)
+      - "image": np.ndarray (BGR, tile_h x tile_w) OR "image_path": str (disk-backed JPEG for 1000+ tile scans)
       - "grid_c": int, "grid_r": int
       - "nom_px_x": float, "nom_px_y": float  (kinematic prior position on canvas)
       - "x_deg": float, "y_deg": float, "z_deg": float
 
     Uses kinematic priors from the calibrated stage Jacobian, refines neighbor offsets via
-    high-pass phase correlation (rejecting outlier shifts > 35% of tile width), and blends
-    seamlessly using 2D raised-cosine feathering.
+    high-pass NCC (bounded on huge grids to prevent cumulative drift), flattens static
+    condenser/darkfield vignetting, and blends seamlessly using 2D raised-cosine feathering.
     """
     if not tiles:
         raise ValueError("No tiles to stitch.")
 
     # Start from kinematic prior pixel coordinates
-    pos_by_rc: dict[tuple[int, int], list[float]] = {
-        (int(t["grid_r"]), int(t["grid_c"])): [float(t["nom_px_x"]), float(t["nom_px_y"])]
+    nom_by_rc: dict[tuple[int, int], tuple[float, float]] = {
+        (int(t["grid_r"]), int(t["grid_c"])): (float(t["nom_px_x"]), float(t["nom_px_y"]))
         for t in tiles
+    }
+    pos_by_rc: dict[tuple[int, int], list[float]] = {
+        rc: [xy[0], xy[1]] for rc, xy in nom_by_rc.items()
     }
     tile_by_rc: dict[tuple[int, int], dict] = {(int(t["grid_r"]), int(t["grid_c"])): t for t in tiles}
 
     aligned_pairs = 0
+    is_huge_grid = len(tiles) > 120
     if refine_phase and len(tiles) > 1:
-        max_shift = min(440.0, max(56.0, tile_w * 0.36))
+        max_shift = min(140.0 if is_huge_grid else 440.0, max(56.0, tile_w * (0.14 if is_huge_grid else 0.36)))
+        max_global_drift = 95.0 if is_huge_grid else 9999.0
         # Refine row-by-row & column-by-column against already-placed left & top neighbors
         ordered_rcs = sorted(tile_by_rc.keys())
-        hp_cache: dict[tuple[int, int], np.ndarray] = {}
+        hp_cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
+        hp_cache_limit = 96
 
         def _get_hp(rc: tuple[int, int]) -> np.ndarray:
-            if rc not in hp_cache:
-                hp_cache[rc] = _highpass_gray(tile_by_rc[rc]["image"])
-            return hp_cache[rc]
+            if rc in hp_cache:
+                hp_cache.move_to_end(rc)
+                return hp_cache[rc]
+            hp = _highpass_gray(_load_tile_bgr(tile_by_rc[rc]))
+            hp_cache[rc] = hp
+            if len(hp_cache) > hp_cache_limit:
+                hp_cache.popitem(last=False)
+            return hp
 
         for r, c in ordered_rcs:
             cur_px, cur_py = pos_by_rc[(r, c)]
@@ -242,10 +266,14 @@ def stitch_grid_tiles(
                     estimates.append((new_cx, new_cy, float(maxv)))
             if estimates:
                 w_tot = sum(e[2] for e in estimates)
-                pos_by_rc[(r, c)] = [
-                    sum(e[0] * e[2] for e in estimates) / w_tot,
-                    sum(e[1] * e[2] for e in estimates) / w_tot,
-                ]
+                est_x = sum(e[0] * e[2] for e in estimates) / w_tot
+                est_y = sum(e[1] * e[2] for e in estimates) / w_tot
+                # On huge 1000+ tile grids, keep local seam lock anchored within max_global_drift of encoder prior
+                if is_huge_grid:
+                    nx0, ny0 = nom_by_rc[(r, c)]
+                    est_x = float(np.clip(est_x, nx0 - max_global_drift, nx0 + max_global_drift))
+                    est_y = float(np.clip(est_y, ny0 - max_global_drift, ny0 + max_global_drift))
+                pos_by_rc[(r, c)] = [est_x, est_y]
                 aligned_pairs += 1
 
     xs = [p[0] for p in pos_by_rc.values()]
@@ -280,7 +308,7 @@ def stitch_grid_tiles(
         stride = max(1, len(tile_imgs) // 64)
         sw_m, sh_m = min(160, tw_s), min(90, th_s)
         small_stack = np.stack(
-            [cv2.resize(t["image"], (sw_m, sh_m), interpolation=cv2.INTER_AREA).astype(np.float32) for t in tile_imgs[::stride]],
+            [cv2.resize(_load_tile_bgr(t), (sw_m, sh_m), interpolation=cv2.INTER_AREA).astype(np.float32) for t in tile_imgs[::stride]],
             axis=0,
         )
         med_shade = np.median(small_stack, axis=0)
@@ -301,7 +329,7 @@ def stitch_grid_tiles(
         px, py = pos_by_rc[rc]
         dx = int(round((px - min_x) * scale))
         dy = int(round((py - min_y) * scale))
-        img = tile["image"]
+        img = _load_tile_bgr(tile)
         if img.shape[1] != tw_s or img.shape[0] != th_s:
             img = cv2.resize(img, (tw_s, th_s), interpolation=cv2.INTER_AREA)
         img_f = img.astype(np.float32)
@@ -633,8 +661,8 @@ class SlideMosaicScanner:
         if not self.stage.get_status().get("connected"):
             raise RuntimeError("Connect the U2D2 stage controller before running a Whole-Slide Scan.")
 
-        cols = max(1, min(24, int(cols)))
-        rows = max(1, min(24, int(rows)))
+        cols = max(1, min(60, int(cols)))
+        rows = max(1, min(60, int(rows)))
         overlap = float(np.clip(overlap, 0.10, 0.40))
         af_mode = autofocus_mode if autofocus_mode in ("off", "tilt3", "fast", "edf3") else "fast"
         scope_mode = scope if scope in ("local", "full_slide") else "local"
@@ -829,7 +857,7 @@ class SlideMosaicScanner:
                 center_x = 0.5 * (x_lo + x_hi)
                 center_y = 0.5 * (y_lo + y_hi)
                 cols, rows = compute_auto_full_slide_grid(
-                    x_hi - x_lo, y_hi - y_lo, d_col, d_row, max_cols=20, max_rows=20, max_tiles=140
+                    x_hi - x_lo, y_hi - y_lo, d_col, d_row, max_cols=50, max_rows=50, max_tiles=1800
                 )
                 with self._lock:
                     self._total_tiles = cols * rows
@@ -851,45 +879,91 @@ class SlideMosaicScanner:
                     ty = float(np.clip(center_y + dc * d_col[1] + dr * d_row[1], y_lo, y_hi))
                     grid_plan.append((r, c, tx, ty))
 
+            use_disk_tiles = len(grid_plan) > 80
+            tiles_dir = scan_dir / "tiles"
+            if use_disk_tiles:
+                tiles_dir.mkdir(parents=True, exist_ok=True)
+
             tiles: list[dict] = []
             z_running = float(np.clip(cur_z, z_lo, z_hi))
             origin_xy = None
             xy_bl_pad = 2.0 if obj_name in ("40x", "100x") else 2.5
 
-            # Optional 3-Point Slide-Tilt Plane Calibration (fast full-slide mode!)
+            # Slide-Tilt / Focus Surface Calibration (3-pt for small scans, 3x3 = 9-pt surface for huge full-slide scans!)
             tilt_plane: Optional[tuple[float, float, float]] = None
+            focus_anchors: list[tuple[float, float, float]] = []
             if af_mode == "tilt3" and len(grid_plan) >= 4:
-                corner_rcs = [
-                    (0, 0),
-                    (0, cols - 1),
-                    (rows - 1, cols // 2),
-                ]
+                if len(grid_plan) >= 120:
+                    r_idxs = [0, rows // 2, rows - 1]
+                    c_idxs = [0, cols // 2, cols - 1]
+                    corner_rcs = [(rr, cc) for rr in r_idxs for cc in c_idxs]
+                    cal_label = "9-Pt Focus Surface"
+                else:
+                    corner_rcs = [(0, 0), (0, cols - 1), (rows - 1, cols // 2)]
+                    cal_label = "3-Pt Tilt Cal"
                 plan_by_rc = {(r, c): (tx, ty) for (r, c, tx, ty) in grid_plan}
-                plane_pts: list[tuple[float, float, float]] = []
                 for ci, crc in enumerate(corner_rcs, 1):
                     if self._stop_event.is_set() or crc not in plan_by_rc:
                         break
                     ctx, cty = plan_by_rc[crc]
                     with self._lock:
-                        self._message = f"3-Pt Tilt Cal {ci}/3 -> ({ctx:+.1f}°, {cty:+.1f}°)"
+                        self._message = f"{cal_label} {ci}/{len(corner_rcs)} -> ({ctx:+.1f}°, {cty:+.1f}°)"
                     self.stage.move_abs("X", ctx)
                     self.stage.move_abs("Y", cty)
                     self._wait_stage_idle(6.0)
-                    _im_c, best_zc, sc_c = self._micro_focus_tile(
-                        z_running, z_lo, z_hi, obj_name, "fast", look_mode
-                    )
+                    # Seed from nearest already-locked anchor & follow focus edge up to 3 brackets for tilted slides!
+                    if focus_anchors:
+                        z_seed_c = min(focus_anchors, key=lambda p: math.hypot(ctx - p[0], cty - p[1]))[2]
+                    else:
+                        z_seed_c = z_running
+                    best_zc, sc_c = z_seed_c, 0.0
+                    for _af_try in range(3 if len(grid_plan) >= 120 else 1):
+                        _im_c, cand_z, cand_sc = self._micro_focus_tile(
+                            z_seed_c, z_lo, z_hi, obj_name, "fast", look_mode
+                        )
+                        if cand_sc >= sc_c:
+                            best_zc, sc_c = cand_z, cand_sc
+                        # If peak landed at the center slice, we've bracketed the true focal plane!
+                        if abs(cand_z - z_seed_c) < 2.0:
+                            break
+                        z_seed_c = cand_z
                     if sc_c >= 40.0 or ci == 1:
                         z_running = best_zc
                         pos_c = self.stage.get_positions_snapshot()
-                        plane_pts.append((
+                        focus_anchors.append((
                             float(pos_c.get("X") if pos_c.get("X") is not None else ctx),
                             float(pos_c.get("Y") if pos_c.get("Y") is not None else cty),
                             float(best_zc),
                         ))
-                tilt_plane = fit_slide_tilt_plane(plane_pts)
+                if len(focus_anchors) >= 3:
+                    # Least-squares plane fit across all focus anchors (3 or 9 points)
+                    A = np.array([[p[0], p[1], 1.0] for p in focus_anchors], dtype=np.float64)
+                    b_v = np.array([p[2] for p in focus_anchors], dtype=np.float64)
+                    try:
+                        coeffs, _res, rank, _s = np.linalg.lstsq(A, b_v, rcond=None)
+                        if rank >= 3:
+                            tilt_plane = (float(coeffs[0]), float(coeffs[1]), float(coeffs[2]))
+                    except Exception:
+                        tilt_plane = fit_slide_tilt_plane(focus_anchors[:3])
                 if tilt_plane is not None:
                     with self._lock:
-                        self._message = f"Tilt plane locked ({len(plane_pts)} pts) — scanning {cols}x{rows}..."
+                        self._message = f"Focus surface locked ({len(focus_anchors)} pts) — scanning {cols}x{rows}..."
+
+            def _eval_focus_surface(qx: float, qy: float) -> float:
+                if tilt_plane is None:
+                    return z_running
+                z_lin = tilt_plane[0] * qx + tilt_plane[1] * qy + tilt_plane[2]
+                if len(focus_anchors) >= 5:
+                    # Add smooth IDW local bow residual so coverslip curvature is tracked too!
+                    ws = []
+                    resids = []
+                    for ax_a, ay_a, az_a in focus_anchors:
+                        d2 = (qx - ax_a) ** 2 + (qy - ay_a) ** 2 + 120.0
+                        ws.append(1.0 / d2)
+                        resids.append(az_a - (tilt_plane[0] * ax_a + tilt_plane[1] * ay_a + tilt_plane[2]))
+                    wsum = sum(ws)
+                    z_lin += sum(w * r_v for w, r_v in zip(ws, resids)) / max(wsum, 1e-9)
+                return float(np.clip(z_lin, z_lo, z_hi))
 
             for idx, (r, c, tx, ty) in enumerate(grid_plan, 1):
                 if self._stop_event.is_set():
@@ -915,10 +989,7 @@ class SlideMosaicScanner:
                     need_pre = True
                 z_plane_target: Optional[float] = None
                 if af_mode == "tilt3":
-                    if tilt_plane is not None:
-                        z_plane_target = float(np.clip(tilt_plane[0] * tx + tilt_plane[1] * ty + tilt_plane[2], z_lo, z_hi))
-                    else:
-                        z_plane_target = z_running
+                    z_plane_target = _eval_focus_surface(tx, ty)
                     if z_plane_target < pre_z - 1.0:
                         self.stage.move_abs("Z", z_plane_target - 7.0)
                         need_pre = True
@@ -965,8 +1036,22 @@ class SlideMosaicScanner:
                     origin_xy = (ax_x, ax_y)
                 # Kinematic prior canvas pixel position relative to first tile
                 d_px = px_per_deg @ np.array([ax_x - origin_xy[0], ax_y - origin_xy[1]], dtype=np.float64)
-                tiles.append(
-                    {
+                if use_disk_tiles:
+                    tile_path = tiles_dir / f"r{r:02d}_c{c:02d}.jpg"
+                    cv2.imwrite(str(tile_path), tile_img, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+                    tile_entry = {
+                        "image_path": str(tile_path),
+                        "grid_r": r,
+                        "grid_c": c,
+                        "nom_px_x": float(d_px[0]),
+                        "nom_px_y": float(d_px[1]),
+                        "x_deg": ax_x,
+                        "y_deg": ax_y,
+                        "z_deg": ax_z,
+                        "sharpness": sharp,
+                    }
+                else:
+                    tile_entry = {
                         "image": tile_img,
                         "grid_r": r,
                         "grid_c": c,
@@ -977,7 +1062,7 @@ class SlideMosaicScanner:
                         "z_deg": ax_z,
                         "sharpness": sharp,
                     }
-                )
+                tiles.append(tile_entry)
                 with self._lock:
                     self._tile_idx = idx
 
@@ -992,14 +1077,19 @@ class SlideMosaicScanner:
             with self._lock:
                 self._state = "STITCHING"
                 self._message = f"Registering & blending {len(tiles)} tiles..."
-                self._eta_s = 2.0
+                self._eta_s = 8.0 if use_disk_tiles else 2.0
 
-            canvas_raw, stitch_meta = stitch_grid_tiles(tiles, tile_w, tile_h, overlap_frac=overlap, refine_phase=True)
+            canvas_cap = 16000 if len(tiles) > 200 else 10000
+            canvas_raw, stitch_meta = stitch_grid_tiles(
+                tiles, tile_w, tile_h, overlap_frac=overlap, max_canvas_dim=canvas_cap, refine_phase=True
+            )
             raw_path = scan_dir / "mosaic_raw.jpg"
             raw_prev_path = scan_dir / "preview_raw.jpg"
             mosaic_path = scan_dir / "mosaic.jpg"
             preview_path = scan_dir / "preview.jpg"
-            cv2.imwrite(str(raw_path), canvas_raw, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+            cv2.imwrite(str(raw_path), canvas_raw, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+            if use_disk_tiles and tiles_dir.exists():
+                shutil.rmtree(tiles_dir, ignore_errors=True)
 
             ch, cw = canvas_raw.shape[:2]
             if max(cw, ch) > 2048:

@@ -237,12 +237,12 @@ class ObjectiveClearanceRequest(BaseModel):
 
 
 class SlideScanStartRequest(BaseModel):
-    cols: int = Field(default=4, ge=1, le=24)
-    rows: int = Field(default=3, ge=1, le=24)
+    cols: int = Field(default=4, ge=1, le=60)
+    rows: int = Field(default=3, ge=1, le=60)
     overlap: float = Field(default=0.22, ge=0.10, le=0.40)
     autofocus_mode: Literal["off", "tilt3", "fast", "edf3"] = "fast"
     scope: Literal["local", "full_slide"] = "local"
-    look_mode: Optional[Literal["raw", "brightfield", "dic", "rheinberg"]] = None
+    look_mode: Optional[Literal["raw", "brightfield", "darkfield", "dic", "rheinberg"]] = None
 
 
 class SlideScanGotoRequest(BaseModel):
