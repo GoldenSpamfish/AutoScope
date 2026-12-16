@@ -693,20 +693,29 @@ class MicrobeTracker:
                         yy, xx = np.mgrid[y0:y1, x0:x1]
                         body_cx = float(np.sum(xx * contrast) / w_sum)
                         body_cy = float(np.sum(yy * contrast) / w_sum)
+                        prev_z_cx, prev_z_cy = tr.cx, tr.cy
                         tr.cx = 0.55 * tr.cx + 0.45 * body_cx
                         tr.cy = 0.55 * tr.cy + 0.45 * body_cy
                         tr._kf.statePost[0, 0] = tr.cx
                         tr._kf.statePost[1, 0] = tr.cy
+                        # Preserve live swimmer velocity during Z micro-steps instead of wiping speed_um_s to 0!
+                        inst_vx = float(np.clip((tr.cx - prev_z_cx) / max(0.02, dt), -600.0, 600.0))
+                        inst_vy = float(np.clip((tr.cy - prev_z_cy) / max(0.02, dt), -600.0, 600.0))
+                        tr._kf.statePost[2, 0] = 0.78 * tr._kf.statePost[2, 0] + 0.22 * inst_vx
+                        tr._kf.statePost[3, 0] = 0.78 * tr._kf.statePost[3, 0] + 0.22 * inst_vy
+                        tr.world_x += (tr.cx - prev_z_cx)
+                        tr.world_y += (tr.cy - prev_z_cy)
+                        tr.world_hist.append((timestamp, tr.world_x, tr.world_y))
                         tr.bbox = (int(round(tr.cx - bw * 0.5)), int(round(tr.cy - bh * 0.5)), bw, bh)
                         tr.trail.append((tr.cx, tr.cy))
                         found_body = True
                 if not found_body:
                     tr.misses += 1
-                # Always damp velocity during FOCUS/ZOOM so stale 125 um/s velocity never slams XY on resume!
-                tr._kf.statePost[2, 0] *= 0.72
-                tr._kf.statePost[3, 0] *= 0.72
+                    tr._kf.statePost[2, 0] *= 0.82
+                    tr._kf.statePost[3, 0] *= 0.82
                 tr.vx_px_s = float(tr._kf.statePost[2, 0])
                 tr.vy_px_s = float(tr._kf.statePost[3, 0])
+                tr.speed_px_s = math.hypot(tr.vx_px_s, tr.vy_px_s)
                 tr.focus_score = compute_tenengrad_focus(gray_full, tr.bbox, bg_small=self._bg_small)
                 if tr.misses > 12:
                     stale_z.append(tid)

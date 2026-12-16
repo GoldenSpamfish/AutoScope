@@ -79,7 +79,7 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "min_peak_sep_deg": 32.0,
         "band_margin_deg": 42.0,
         "kp_xy": 0.64,
-        "max_step_deg": 1.05,
+        "max_step_deg": 0.85,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
         "sharp_track_min": 700.0,
@@ -388,11 +388,11 @@ class ZFocusChaser:
 
     def __init__(
         self,
-        probe_deg_10x: float = 3.2,
+        probe_deg_10x: float = 2.0,
         probe_deg_40x: float = 1.0,
         probe_deg_4x: float = 7.5,
         drop_ratio: float = 0.82,
-        min_probe_interval_s: float = 0.32,
+        min_probe_interval_s: float = 0.24,
         z_backlash_deg: float = 5.0,
         settle_hold_s: float = 1.2,
     ) -> None:
@@ -651,9 +651,9 @@ class AutonomyController:
         self._deadband_px: float = 34.0
         self._max_step_deg: float = 0.95
         self._y_gear_scale: float = 1.0  # Empirically 1:1 matched with X (~214 vs 185 px/deg @1280)
-        # Empirically measured dynamic backlash at vel=13 across 4 independent reversals (Iter 8):
-        # X ~1.05-1.25 deg -> 1.12 deg, Y ~0.70-0.80 deg -> 0.74 deg (clears ~95% slack without overshoot!)
-        self._xy_backlash_deg: dict[str, float] = {"X": 1.12, "Y": 0.74}
+        # Empirically measured dynamic backlash at vel=13 across Iter 8 & 9 independent reversals:
+        # X ~1.05-1.25 deg -> 1.12 deg, Y ~1.05-1.23 deg -> 1.02 deg (clears ~90% slack without overshoot!)
+        self._xy_backlash_deg: dict[str, float] = {"X": 1.12, "Y": 1.02}
         self._xy_slide_pos: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._committed_slide_target: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._axis_settle_mono: dict[str, float] = {"X": 0.0, "Y": 0.0}
@@ -3796,7 +3796,7 @@ class AutonomyController:
                             ((not is_user_pin) and (xy_settled_now or xy_idle_s >= 1.3) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
                             or zombie_fast
                         )
-                        if is_static_dirt and not self._agent_directive.get("hold_current_target"):
+                        if is_static_dirt and (not z_moving) and not self._agent_directive.get("hold_current_target"):
                             if self._sluggish_since_mono <= 0.0:
                                 self._sluggish_since_mono = now_mono
                             elif (now_mono - self._sluggish_since_mono) >= (0.35 if zombie_fast else 1.2) and mode in ("track_live", "autonomous"):
@@ -4179,14 +4179,13 @@ class AutonomyController:
                         else (22.0 if (is_fast_chase or is_user_pin) else (28.0 if is_active_swimmer else self._deadband_px))
                     ) * res_scale
 
-                    # HARD ANTI-RUNAWAY & FOCUS/ZOOM INTERLOCK:
-                    # NEVER command XY moves when missed, out-of-frame, or during FOCUS/ZOOM/EXPOSURE!
+                    # HARD ANTI-RUNAWAY INTERLOCK (NEVER freeze XY during Z FOCUS/ZOOM when track is visibly locked!):
                     in_frame_ok = (4.0 <= locked.cx <= (w - 4.0)) and (4.0 <= locked.cy <= (h - 4.0))
                     track_valid_for_xy = (
                         (locked.misses == 0)
                         and in_frame_ok
                         and (locked.focus_score > 1.0)
-                        and (sup_now_str not in ("FOCUS/ZOOM", "EXPOSURE"))
+                        and (sup_now_str != "EXPOSURE")
                     )
                     kp_scale = max(0.45, self._kp_xy / 0.62)
                     if not track_valid_for_xy:
@@ -4362,8 +4361,12 @@ class AutonomyController:
                                 if committed is None:
                                     continue
                                 extra = desired_slide_abs - committed
-                                ext_thr = 0.15 if (is_fast_chase or edge_urgent) else 0.24
-                                if cur_move_dir != 0 and (extra * cur_move_dir) >= ext_thr:
+                                ext_thr = 0.19 if (is_fast_chase or edge_urgent) else 0.26
+                                if (
+                                    cur_move_dir != 0
+                                    and (extra * cur_move_dir) >= ext_thr
+                                    and (ax_idle_dt >= 0.12 or abs(extra) >= 0.34)
+                                ):
                                     rem_slide = desired_slide_abs - s_now
                                     dm = self._slide_delta_to_motor_delta(ax_name, rem_slide, m_now, reverse_thresh=99.0)
                                     if abs(dm) >= 0.10:
