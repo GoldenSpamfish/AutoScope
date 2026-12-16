@@ -844,11 +844,11 @@ class AutonomyController:
 
         obj_name = self.stage.get_calibration().get("active_objective", "10x")
         is_1080p_df_10x = (self._last_frame_w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
-        min_peak_f = 7500.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
-        min_med_f = 4800.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
+        min_peak_f = 6200.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
+        min_med_f = 3800.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
         res = self.recorder.stop(
             discard_if_poor=True,
-            min_duration_s=4.5,
+            min_duration_s=4.0,
             min_peak_focus=min_peak_f,
             min_med_focus=min_med_f,
             async_finalize=True,
@@ -3548,6 +3548,7 @@ class AutonomyController:
         last_frame_mono = time.monotonic()
         border_clip_streak = 0
         rec_soft_streak = 0
+        z_rec_soft_streak = 0
         recent_recorded_tracks: dict[int, float] = {}  # track_id -> mono_ts cooldown (prevents duplicate fragments!)
         prev_headings: dict[int, tuple[float, float]] = {}  # track_id -> (heading_rad, last_turn_mono)
         prev_slide_exp: Optional[tuple[float, float]] = None
@@ -3699,9 +3700,10 @@ class AutonomyController:
             cx0, cy0 = w * 0.5, h * 0.5
 
             is_1080p_df_10x = (w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
-            sharp_track_min = 6000.0 if is_1080p_df_10x else float(obj_prof.get("sharp_track_min", 950.0))
-            clip_start_solo = 7000.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_solo", 1100.0))
-            clip_start_multi = 6000.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_multi", 950.0))
+            z_chase_base_min = float(obj_prof.get("sharp_track_min", 950.0))
+            sharp_track_min = 5000.0 if is_1080p_df_10x else z_chase_base_min
+            clip_start_solo = 5600.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_solo", 1100.0))
+            clip_start_multi = 4800.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_multi", 950.0))
             close_enc_um = float(obj_prof.get("close_encounter_um", 125.0))
             group_frame_um = float(obj_prof.get("group_frame_um", 220.0))
             min_diam_um = float(obj_prof.get("min_diam_um", 14.5))
@@ -3993,11 +3995,13 @@ class AutonomyController:
                     self._last_target_seen_mono = now_mono
                     self._post_pump_search_active = False
                     self._auto_state = "CHASE"
-                    # Track the true biological focal plane while locked onto a sharp living swimmer!
+                    # Track the true biological focal plane while locked onto a sharp living swimmer
+                    # (bounded within +-3.5 deg of initial anchor so a Z-chase excursion NEVER drags patrol off-plane!)
                     if locked.misses == 0 and locked.focus_score >= sharp_track_min and (not z_moving):
                         z_cur_p = pos_now.get("Z")
                         if z_cur_p is not None:
-                            self._patrol_anchor_z = float(z_cur_p)
+                            if self._patrol_anchor_z is None or abs(float(z_cur_p) - self._patrol_anchor_z) <= 3.5:
+                                self._patrol_anchor_z = float(z_cur_p)
                         self._patrol_blur_streak = 0
                     # Only refresh exit-chase snapshot on genuine in-frame hits (never overwrite with missed coast!)
                     if locked.misses == 0 and locked.focus_score >= 25.0:
@@ -4389,7 +4393,7 @@ class AutonomyController:
                         sh_mag_now = float(metrics.get("shift_mag_px") or 0.0)
                         z_rel_drop = (
                             (locked.focus_score < 950.0 and self.z_chaser._peak_focus >= 900.0 and locked.focus_score < self.z_chaser._peak_focus * 0.30)
-                            or (locked.focus_score < sharp_track_min * 0.75)
+                            or (locked.focus_score < z_chase_base_min * 0.75)
                         )
                         z_emergency_blur = (
                             z_rel_drop
@@ -4397,13 +4401,13 @@ class AutonomyController:
                             and (sh_mag_now < 28.0 * res_scale)
                         )
                         if self.recorder.is_recording:
-                            if xy_settled_for_z and locked.focus_score < (sharp_track_min * 0.65):
-                                rec_soft_streak += 1
+                            if xy_settled_for_z and locked.focus_score < (z_chase_base_min * 0.65):
+                                z_rec_soft_streak += 1
                             else:
-                                rec_soft_streak = 0
-                            allow_z_now = (xy_settled_for_z or z_emergency_blur) and (locked.misses == 0) and (rec_soft_streak >= 10 or z_emergency_blur)
+                                z_rec_soft_streak = 0
+                            allow_z_now = (xy_settled_for_z or z_emergency_blur) and (locked.misses == 0) and (z_rec_soft_streak >= 10 or z_emergency_blur)
                         else:
-                            rec_soft_streak = 0
+                            z_rec_soft_streak = 0
                             allow_z_now = (
                                 (xy_settled_for_z or z_emergency_blur)
                                 and (locked.misses == 0)
