@@ -78,8 +78,8 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "full_vel": 46,
         "min_peak_sep_deg": 32.0,
         "band_margin_deg": 42.0,
-        "kp_xy": 0.64,
-        "max_step_deg": 0.85,
+        "kp_xy": 0.66,
+        "max_step_deg": 0.68,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
         "sharp_track_min": 700.0,
@@ -651,9 +651,9 @@ class AutonomyController:
         self._deadband_px: float = 34.0
         self._max_step_deg: float = 0.95
         self._y_gear_scale: float = 1.0  # Empirically 1:1 matched with X (~214 vs 185 px/deg @1280)
-        # Empirically measured dynamic backlash at vel=13 across Iter 8 & 9 independent reversals:
-        # X ~1.05-1.25 deg -> 1.12 deg, Y ~1.05-1.23 deg -> 1.02 deg (clears ~90% slack without overshoot!)
-        self._xy_backlash_deg: dict[str, float] = {"X": 1.12, "Y": 1.02}
+        # Empirically measured dynamic backlash at vel=13 across Iter 8-11 independent reversals:
+        # X ~1.25-1.31 deg -> 1.24 deg, Y ~1.5-1.9 deg -> 1.45 deg (clears ~85-90% slack immediately with zero overshoot!)
+        self._xy_backlash_deg: dict[str, float] = {"X": 1.24, "Y": 1.45}
         self._xy_slide_pos: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._committed_slide_target: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._axis_settle_mono: dict[str, float] = {"X": 0.0, "Y": 0.0}
@@ -2834,43 +2834,16 @@ class AutonomyController:
             self.z_chaser.reset()
 
             # Non-blocking 1-click high-speed XYZ pursuit:
-            # Engage boosted track_live immediately, fire ONE critically-damped backlash-compensated
-            # intercept step, and commit the slide goal so _vision_loop never double-commands on top of it!
+            # Engage boosted track_live and clear settle clocks so _vision_loop launches a synchronized,
+            # critically-damped coupled 2-axis Smith-Predictor pull-in on the very next camera frame (<35 ms)!
+            # (Avoids unsynchronized HTTP-thread giant slews that caused 310px 1-frame blur jumps!)
             stage_connected = bool(self.stage.get_status().get("connected"))
             if track_xy and stage_connected:
+                with self._lock:
+                    self._last_servo_mono = 0.0
+                    self._axis_settle_mono = {"X": 0.0, "Y": 0.0}
+                    self._committed_slide_target = {"X": None, "Y": None}
                 self.set_mode("track_live", z_chase_enabled=bool(auto_focus))
-                obj_cfg = cal_c["objectives"][obj_c]
-                mat = np.array(obj_cfg.get("deg_per_px_matrix", [[0.012, 0.0], [0.0, 0.012]]), dtype=np.float64) / res_sc_c
-                pos_now = self.stage.get_positions_snapshot()
-                self._sync_xy_slide_observer(pos_now, now_click)
-                v_cx = float(np.clip(chosen.vx_px_s, -500.0, 500.0))
-                v_cy = float(np.clip(chosen.vy_px_s, -500.0, 500.0))
-                aim_x = chosen.cx + v_cx * 0.22
-                aim_y = chosen.cy + v_cy * 0.22
-                ex = aim_x - (fw * 0.5)
-                ey = aim_y - (fh * 0.5)
-                if math.hypot(ex, ey) > (45.0 * res_sc_c):
-                    st_ax = {a["name"]: a for a in self.stage.get_status()["axes"]}
-                    d_slide = mat @ np.array([ex * 0.65, ey * 0.65], dtype=np.float64)
-                    mx = float(pos_now.get("X") or 0.0)
-                    my = float(pos_now.get("Y") or 0.0)
-                    # Cap initial click step to <= 0.95 deg slide (~280px) so smooth vel=13 glide never blurs!
-                    ds_x = float(np.clip(d_slide[0], -0.95, 0.95)) if (st_ax["X"]["homed"] or st_ax["X"]["min_deg"] is not None) else 0.0
-                    ds_y = float(np.clip(d_slide[1], -0.95, 0.95)) if (st_ax["Y"]["homed"] or st_ax["Y"]["min_deg"] is not None) else 0.0
-                    dx = self._slide_delta_to_motor_delta("X", ds_x, mx, reverse_thresh=0.18) if abs(ds_x) >= 0.12 else 0.0
-                    dy = self._slide_delta_to_motor_delta("Y", ds_y, my, reverse_thresh=0.18) if abs(ds_y) >= 0.12 else 0.0
-                    if abs(dx) >= 0.12 or abs(dy) >= 0.12:
-                        self._last_servo_mono = now_click
-                        self._xy_settle_after_move_mono = now_click + 0.35
-                        if abs(dx) >= 0.12 and self._xy_slide_pos.get("X") is not None:
-                            self._committed_slide_target["X"] = float(self._xy_slide_pos["X"]) + ds_x
-                            self._axis_settle_mono["X"] = now_click + 0.35
-                            self._axis_last_moving_mono["X"] = now_click
-                        if abs(dy) >= 0.12 and self._xy_slide_pos.get("Y") is not None:
-                            self._committed_slide_target["Y"] = float(self._xy_slide_pos["Y"]) + ds_y
-                            self._axis_settle_mono["Y"] = now_click + 0.35
-                            self._axis_last_moving_mono["Y"] = now_click
-                        self.stage.stream_delta_deg(dx, dy, 0.0, allow_z_channel_clamp=True)
 
                 self._log(
                     "ok",
@@ -4198,10 +4171,10 @@ class AutonomyController:
                         raw_dx = float(np.clip(cmd_slide[0], -max_x_urg, max_x_urg))
                         raw_dy = float(np.clip(cmd_slide[1], -max_y_urg, max_y_urg))
                     elif (not in_rec_safe_zone) and (pos_err_mag > eff_deadband or (vel_clean and err_mag > eff_deadband * 1.15)):
-                        # Smith-Predictor balanced tracking authority: crisp <100px lock without creep overshoot!
+                        # Smith-Predictor balanced tracking authority: crisp <85px lock without creep overshoot!
                         kp_eff = (
-                            0.72 if is_turbo_chase
-                            else (0.66 if is_fast_chase else (0.58 if (is_active_swimmer or is_user_pin) else 0.48))
+                            0.74 if is_turbo_chase
+                            else (0.68 if is_fast_chase else (0.58 if (is_active_swimmer or is_user_pin) else 0.48))
                         ) * kp_scale
                         cmd_slide = mat @ np.array([ex * kp_eff, ey * kp_eff], dtype=np.float64)
                         step_mult = 1.25 if is_turbo_chase else (1.15 if is_fast_chase else 1.0)
@@ -4214,17 +4187,20 @@ class AutonomyController:
                     # Pure position-only slide error (used to enforce error-gated backlash reversals!)
                     pos_slide = mat @ np.array([pos_ex, pos_ey], dtype=np.float64)
 
-                    # Hard-Interlock Z-Chase against normal XY motion blur, PLUS parallel emergency Z rescue
-                    # when a live swimmer dives steeply out of plane (e.g. >78% focus plunge below 1300)!
+                    # Hard-Interlock Z-Chase against normal XY motion blur, PLUS parallel relative-drop Z rescue
+                    # whenever a crisp darkfield swimmer drops >62% below its rolling peak (e.g. 12.2k -> 2.1k)!
                     raw_dz = 0.0
                     if z_chase:
                         xy_settled_for_z = (not xy_moving) and ((now_mono - self._last_xy_moving_mono) >= 0.28)
                         sh_mag_now = float(metrics.get("shift_mag_px") or 0.0)
+                        z_rel_drop = (
+                            (self.z_chaser._peak_focus >= 900.0 and locked.focus_score < self.z_chaser._peak_focus * 0.38)
+                            or (locked.focus_score < sharp_track_min * 0.78)
+                        )
                         z_emergency_blur = (
-                            (locked.focus_score < max(sharp_track_min * 0.70, self.z_chaser._peak_focus * 0.22))
-                            and (locked.focus_score < 1300.0)
+                            z_rel_drop
                             and (locked.misses == 0)
-                            and (sh_mag_now < 40.0 * res_scale)
+                            and (sh_mag_now < 28.0 * res_scale)
                         )
                         if self.recorder.is_recording:
                             if xy_settled_for_z and locked.focus_score < (sharp_track_min * 0.65):

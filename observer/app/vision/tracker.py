@@ -929,6 +929,18 @@ class MicrobeTracker:
                                         measured_xy = (mcx, mcy)
                     if measured_xy is not None:
                         mcx, mcy = measured_xy
+                        # Velocity-cone anti-hijack guard: a fast swimmer (>=100 px/s) CANNOT teleport >55px
+                        # BACKWARD opposite its heading during a 1-frame debris occlusion!
+                        if is_target and tr.speed_px_s >= 100.0 and shift_resp >= 0.60:
+                            dx_w = mcx - bg_shifted_cx
+                            dy_w = mcy - bg_shifted_cy
+                            dw_mag = math.hypot(dx_w, dy_w)
+                            if dw_mag > (55.0 * scale_1280):
+                                cos_h = (dx_w * tr.vx_px_s + dy_w * tr.vy_px_s) / max(1e-3, dw_mag * tr.speed_px_s)
+                                if cos_h < -0.20:
+                                    measured_xy = None
+                    if measured_xy is not None:
+                        mcx, mcy = measured_xy
                         nb = (int(round(mcx - bw * 0.5)), int(round(mcy - bh * 0.5)), bw, bh)
                         f_now = compute_tenengrad_focus(gray_full, nb, bg_small=self._bg_small)
                         # Focus-continuity anti-hijack guard: reject sudden >3.2x sharpness jump onto crisp
@@ -1304,6 +1316,15 @@ class MicrobeTracker:
                             and shift_mag_full < 12.0
                         ):
                             continue
+                        # Reject backward >55px occlusion hops opposite a fast swimmer's heading!
+                        if tr.speed_px_s >= 100.0:
+                            dx_d = det.cx - tr.cx
+                            dy_d = det.cy - tr.cy
+                            dd_m = math.hypot(dx_d, dy_d)
+                            if dd_m > (55.0 * gate_scale):
+                                cos_d = (dx_d * tr.vx_px_s + dy_d * tr.vy_px_s) / max(1e-3, dd_m * tr.speed_px_s)
+                                if cos_d < -0.20:
+                                    continue
                     pairs.append((dist, tid, di))
         pairs.sort(key=lambda item: item[0])
 
