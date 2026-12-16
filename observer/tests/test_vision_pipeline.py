@@ -1459,6 +1459,32 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertLessEqual(tm.cy, h - 1)
         self.assertLess(tm.speed_px_s, 20.0, f"Missed track velocity failed to damp: {tm.speed_px_s:.1f} px/s")
 
+    def test_z_move_suppresses_xy_shift_and_razor_sharp_skips_z_probe(self) -> None:
+        """Z-only focus moves must NEVER spoof XY-JOG shift teleports, and razor-sharp darkfield swimmers skip Z probes."""
+        from app.vision.autonomy import ZFocusChaser
+        from app.vision.tracker import MicrobeTracker
+
+        tr = MicrobeTracker(proc_width=640, min_area_px_full=40.0, diff_threshold=8)
+        h, w = 360, 640
+        bg = np.full((h, w, 3), 24, dtype=np.uint8)
+        rng = np.random.default_rng(108)
+        for _ in range(70):
+            cv2.circle(bg, (int(rng.integers(30, w - 30)), int(rng.integers(30, h - 30))), 4, (130, 130, 130), -1)
+        tr.process(bg, 0.0)
+        # Artificially shift frame by +30 px while declaring z_moving=True, xy_moving=False -> MUST report 0.0 XY shift!
+        M = np.float32([[1, 0, 30], [0, 1, 15]])
+        shifted = cv2.warpAffine(bg, M, (w, h))
+        _tracks, m_z = tr.process(shifted, 0.05, xy_moving=False, z_moving=True)
+        self.assertEqual(m_z["stage_shift_px"], [0.0, 0.0])
+        self.assertNotEqual(m_z["suppressed"], "XY-JOG")
+
+        # ZFocusChaser must NOT fire disruptive probes on an already razor-sharp F=2,635 darkfield target
+        # even after a single bright F=7,108 specular flash!
+        ch = ZFocusChaser(probe_deg_10x=3.0, min_probe_interval_s=0.0, z_backlash_deg=11.0, settle_hold_s=1.0)
+        self.assertEqual(ch.step(7108.0, "10x", 0.05, target_sharp=700.0), 0.0)
+        for _ in range(6):
+            self.assertEqual(ch.step(2635.0, "10x", 0.05, target_sharp=700.0), 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

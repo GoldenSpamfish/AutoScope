@@ -723,17 +723,21 @@ class MicrobeTracker:
                 "suppressed": "FOCUS/ZOOM",
             }
 
-        # 1. Estimate global stage shift via dust- & darkfield-immune high-pass matchTemplate;
-        #    if motion blur or sparse open water drops NCC < 0.48 during xy_moving, seamlessly use the
-        #    calibrated encoder Jacobian prior so shift_px NEVER collapses to [0, 0] mid-slew!
-        dx_s, dy_s, shift_resp = self._estimate_ego_shift(self._prev_small, small_blur)
-        used_encoder_shift = False
-        if expected_shift_px is not None:
-            ex_sx, ex_sy = float(expected_shift_px[0]) * scale, float(expected_shift_px[1]) * scale
-            ex_mag = math.hypot(ex_sx, ex_sy)
-            if ex_mag > 0.6 and (shift_resp < 0.45 or (xy_moving and shift_resp < 0.58 and math.hypot(dx_s, dy_s) < ex_mag * 0.25)):
-                dx_s, dy_s = ex_sx, ex_sy
-                used_encoder_shift = True
+        # 1. Estimate global stage shift via dust- & darkfield-immune high-pass matchTemplate.
+        #    NEVER run global XY shift or fire XY-JOG when ONLY Z moved (`z_moving and not xy_moving`),
+        #    eliminating Z-focus breathing artifacts that previously spoofed +107 px XY-JOG teleports!
+        if z_moving and not xy_moving:
+            dx_s, dy_s, shift_resp = 0.0, 0.0, 1.0
+            used_encoder_shift = False
+        else:
+            dx_s, dy_s, shift_resp = self._estimate_ego_shift(self._prev_small, small_blur)
+            used_encoder_shift = False
+            if expected_shift_px is not None:
+                ex_sx, ex_sy = float(expected_shift_px[0]) * scale, float(expected_shift_px[1]) * scale
+                ex_mag = math.hypot(ex_sx, ex_sy)
+                if ex_mag > 0.6 and (shift_resp < 0.45 or (xy_moving and shift_resp < 0.58 and math.hypot(dx_s, dy_s) < ex_mag * 0.25)):
+                    dx_s, dy_s = ex_sx, ex_sy
+                    used_encoder_shift = True
         shift_mag_s = math.hypot(dx_s, dy_s)
         shift_full = (dx_s * inv_scale, dy_s * inv_scale)
         shift_mag_full = math.hypot(shift_full[0], shift_full[1])

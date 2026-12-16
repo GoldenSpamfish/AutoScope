@@ -78,8 +78,8 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "full_vel": 46,
         "min_peak_sep_deg": 32.0,
         "band_margin_deg": 42.0,
-        "kp_xy": 0.58,
-        "max_step_deg": 0.95,
+        "kp_xy": 0.64,
+        "max_step_deg": 1.05,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
         "sharp_track_min": 700.0,
@@ -517,8 +517,12 @@ class ZFocusChaser:
             self.trend_symbol = "●"
             return 0.0
 
-        # Trigger seek if EITHER focus dropped below peak OR newly acquired track is still soft/blurry!
-        needs_focus = (focus_score < self._peak_focus * self.drop_ratio) or (focus_score < target_sharp * 0.80)
+        # Trigger seek ONLY if the organism is genuinely softening/blurry — NEVER fire unnecessary Z probes
+        # on an already razor-sharp swimmer (e.g. darkfield F=2,635 after a 1-frame 7,108 specular flash!)
+        already_razor_sharp = (focus_score >= max(target_sharp * 2.8, 2100.0)) and (focus_score >= self._peak_focus * 0.30)
+        needs_focus = (not already_razor_sharp) and (
+            (focus_score < self._peak_focus * self.drop_ratio) or (focus_score < target_sharp * 0.80)
+        )
         if needs_focus:
             self._drop_streak += 1
         else:
@@ -647,9 +651,9 @@ class AutonomyController:
         self._deadband_px: float = 34.0
         self._max_step_deg: float = 0.95
         self._y_gear_scale: float = 1.0  # Empirically 1:1 matched with X (~214 vs 185 px/deg @1280)
-        # Empirically tuned dynamic backlash at vel=13 (deliberately conservative so reversals slightly
-        # UNDER-shoot rather than crossing zero into a bang-bang limit cycle! Iter 6 proved 1.62/1.05 overshot 2x!)
-        self._xy_backlash_deg: dict[str, float] = {"X": 0.72, "Y": 0.32}
+        # Empirically tuned dynamic backlash at vel=13 (sweet spot from Iter 6-7: clears ~80% of deadband
+        # on the first step without overshooting zero into a bang-bang limit cycle!)
+        self._xy_backlash_deg: dict[str, float] = {"X": 0.85, "Y": 0.85}
         self._xy_slide_pos: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._committed_slide_target: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._axis_settle_mono: dict[str, float] = {"X": 0.0, "Y": 0.0}
@@ -3755,9 +3759,9 @@ class AutonomyController:
                             self._finish_auto_recording()
                             locked = None
                     else:
-                        # Strict Sticky Ownership + Fast <=2.0s World-Displacement Anti-Zombie Guard:
-                        # Uses 2.0s net chord displacement relative to background (immune to adjacent-speck
-                        # centroid ping-pong!) AND a 2.2s zero-XY-motion watchdog for clicked fast swimmers!
+                        # Strict Sticky Ownership + Fast <=1.8s World-Displacement Anti-Zombie Guard:
+                        # Runs ALWAYS (never paused during FOCUS/ZOOM!) using 2.0s background-referenced chord
+                        # displacement + zero-XY watchdog so static landmarks never masquerade as live chase!
                         ld = locked.to_dict(um_per_px=um_per_px)
                         is_user_pin = (self._user_locked_id is not None and locked.track_id == self._user_locked_id)
                         cur_spd_l = float(ld.get("speed_um_s", 0.0))
@@ -3765,24 +3769,24 @@ class AutonomyController:
                         w_disp_px = locked.world_net_disp_window_px(ts, window_s=2.0)
                         w_disp_um = w_disp_px * um_per_px
                         xy_idle_s = now_mono - max(self._axis_last_moving_mono["X"], self._axis_last_moving_mono["Y"])
-                        xy_settled_now = (not xy_moving) and (settled_frames_now >= 4)
+                        xy_settled_now = (not xy_moving) and (settled_frames_now >= 3)
                         zombie_fast = (
                             is_user_pin
                             and (self._user_locked_init_spd_um >= 25.0)
-                            and ((now_mono - self._user_locked_mono) >= 2.0)
+                            and ((now_mono - self._user_locked_mono) >= 1.8)
                             and (
-                                (len(locked.world_hist) >= 10 and w_disp_px < 22.0)
-                                or (xy_idle_s >= 2.2 and w_disp_px < 28.0)
+                                (len(locked.world_hist) >= 8 and w_disp_px < 22.0)
+                                or (xy_idle_s >= 1.8 and w_disp_px < 28.0)
                             )
                         )
                         is_static_dirt = (
-                            ((not is_user_pin) and xy_settled_now and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 12 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
+                            ((not is_user_pin) and (xy_settled_now or xy_idle_s >= 1.5) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 10 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
                             or zombie_fast
                         )
                         if is_static_dirt and not self._agent_directive.get("hold_current_target"):
                             if self._sluggish_since_mono <= 0.0:
                                 self._sluggish_since_mono = now_mono
-                            elif (now_mono - self._sluggish_since_mono) >= (0.8 if zombie_fast else 1.8) and mode in ("track_live", "autonomous"):
+                            elif (now_mono - self._sluggish_since_mono) >= (0.6 if zombie_fast else 1.5) and mode in ("track_live", "autonomous"):
                                 self._finish_auto_recording()
                                 self._log("info", f"Dropped static/zombie target #{locked.track_id} (world_disp={w_disp_um:.1f}um)")
                                 self._locked_id = None
@@ -4111,9 +4115,9 @@ class AutonomyController:
                         and ((settled_frames_now >= 2) or (sup_now_str == "XY-CHASE" and shift_ncc_now >= 0.65))
                         and spd_um_locked >= 18.0
                     )
-                    ff_lead = (0.28 if is_turbo_chase else (0.22 if is_fast_chase else 0.14)) if vel_clean else 0.0
-                    v_ff_x = float(np.clip(locked.vx_px_s, -680.0, 680.0)) if vel_clean else 0.0
-                    v_ff_y = float(np.clip(locked.vy_px_s, -680.0, 680.0)) if vel_clean else 0.0
+                    ff_lead = (0.30 if is_turbo_chase else (0.24 if is_fast_chase else 0.14)) if vel_clean else 0.0
+                    v_ff_x = float(np.clip(locked.vx_px_s, -700.0, 700.0)) if vel_clean else 0.0
+                    v_ff_y = float(np.clip(locked.vy_px_s, -700.0, 700.0)) if vel_clean else 0.0
                     aim_x = locked.cx + v_ff_x * ff_lead
                     aim_y = locked.cy + v_ff_y * ff_lead
                     if group_peers and not is_fast_chase and not is_user_pin:
@@ -4172,22 +4176,22 @@ class AutonomyController:
                     if not track_valid_for_xy:
                         raw_dx = raw_dy = 0.0
                     elif edge_urgent:
-                        lead_x = locked.cx + v_ff_x * 0.34 - cx0
-                        lead_y = locked.cy + v_ff_y * 0.34 - cy0
-                        cmd_slide = mat @ np.array([lead_x * 0.64 * kp_scale, lead_y * 0.64 * kp_scale], dtype=np.float64)
-                        max_x_urg = self._max_step_deg * 1.25
-                        max_y_urg = self._max_step_deg * self._y_gear_scale * 1.25
+                        lead_x = locked.cx + v_ff_x * 0.38 - cx0
+                        lead_y = locked.cy + v_ff_y * 0.38 - cy0
+                        cmd_slide = mat @ np.array([lead_x * 0.78 * kp_scale, lead_y * 0.78 * kp_scale], dtype=np.float64)
+                        max_x_urg = self._max_step_deg * 1.35
+                        max_y_urg = self._max_step_deg * self._y_gear_scale * 1.35
                         raw_dx = float(np.clip(cmd_slide[0], -max_x_urg, max_x_urg))
                         raw_dy = float(np.clip(cmd_slide[1], -max_y_urg, max_y_urg))
                     elif (not in_rec_safe_zone) and (pos_err_mag > eff_deadband or (vel_clean and err_mag > eff_deadband * 1.15)):
-                        # Deliberately slightly under-damped gain (0.58-0.64) so moves approach center cleanly
-                        # from the same flank WITHOUT crossing zero into backlash reversals!
+                        # High same-flank tracking authority (0.76-0.80) for tight <100px centering on fast swimmers!
+                        # Reversals scale down to 0.62 below so zero-crossings never bang-bang overshoot!
                         kp_eff = (
-                            0.64 if is_turbo_chase
-                            else (0.60 if is_fast_chase else (0.55 if (is_active_swimmer or is_user_pin) else 0.48))
+                            0.80 if is_turbo_chase
+                            else (0.74 if is_fast_chase else (0.62 if (is_active_swimmer or is_user_pin) else 0.50))
                         ) * kp_scale
                         cmd_slide = mat @ np.array([ex * kp_eff, ey * kp_eff], dtype=np.float64)
-                        step_mult = 1.20 if is_turbo_chase else (1.10 if is_fast_chase else 1.0)
+                        step_mult = 1.25 if is_turbo_chase else (1.15 if is_fast_chase else 1.0)
                         raw_dx = float(np.clip(cmd_slide[0], -self._max_step_deg * step_mult, self._max_step_deg * step_mult))
                         max_y_step = self._max_step_deg * self._y_gear_scale * step_mult
                         raw_dy = float(np.clip(cmd_slide[1], -max_y_step, max_y_step))
@@ -4274,29 +4278,44 @@ class AutonomyController:
                                 continue
                             desired_slide_abs = b_s + d_sl_want
                             committed = self._committed_slide_target.get(ax_name)
+                            # Also allow early hairpin-turn reversal flush if target flipped hard (>0.42 deg = ~130px)
+                            # in the opposite direction while motor is already idle & image settled (kills 0.41s coast lag!)
+                            cur_move_dir = self._last_xy_dir.get(ax_name, 0)
+                            hairpin_flip = (
+                                (not ax_info["moving"])
+                                and (settled_frames_now >= 2)
+                                and (cur_move_dir != 0)
+                                and ((p_sl_err * cur_move_dir) <= -0.42)
+                                and ((now_mono - self._axis_last_moving_mono.get(ax_name, 0.0)) >= 0.14)
+                            )
                             ax_settled = (
                                 (not ax_info["moving"])
-                                and (now_mono >= self._axis_settle_mono.get(ax_name, 0.0))
-                                and ((now_mono - self._axis_last_moving_mono.get(ax_name, 0.0)) >= 0.28)
+                                and (
+                                    hairpin_flip
+                                    or (
+                                        (now_mono >= self._axis_settle_mono.get(ax_name, 0.0))
+                                        and ((now_mono - self._axis_last_moving_mono.get(ax_name, 0.0)) >= 0.24)
+                                    )
+                                )
                             )
                             if ax_settled:
                                 self._committed_slide_target[ax_name] = None
                                 rem_slide = desired_slide_abs - s_now
-                                if abs(rem_slide) < 0.09:
+                                if abs(rem_slide) < 0.08:
                                     continue
                                 half_b = 0.5 * float(self._xy_backlash_deg.get(ax_name, 0.0))
                                 want_dir = 1 if rem_slide > 0 else -1
                                 flank_off = m_now - s_now
                                 is_reversal = (want_dir * flank_off) < -(half_b * 0.25)
-                                rev_thr = 0.30 if (is_fast_chase or edge_urgent) else 0.38
-                                # Require optical frame settle (settled_frames >= 2) before crossing backlash in reverse!
+                                rev_thr = 0.28 if (is_fast_chase or edge_urgent) else 0.36
                                 if is_reversal and (settled_frames_now < 2 or abs(p_sl_err) < rev_thr or (p_sl_err * want_dir) <= 0.0):
                                     continue
-                                dm = self._slide_delta_to_motor_delta(ax_name, rem_slide, m_now, reverse_thresh=0.04)
-                                if abs(dm) >= 0.09:
-                                    self._committed_slide_target[ax_name] = s_now + rem_slide
-                                    # Longer 450ms blanking floor on reversals (true backlash+camera settle is ~450-600ms!)
-                                    blank_s = 0.45 if is_reversal else 0.28
+                                # Scale reversals slightly gentler (0.76x) so zero-crossings NEVER overshoot!
+                                eff_rem = rem_slide * (0.76 if is_reversal else 1.0)
+                                dm = self._slide_delta_to_motor_delta(ax_name, eff_rem, m_now, reverse_thresh=0.04)
+                                if abs(dm) >= 0.08:
+                                    self._committed_slide_target[ax_name] = s_now + eff_rem
+                                    blank_s = 0.40 if is_reversal else 0.22
                                     self._axis_settle_mono[ax_name] = now_mono + blank_s
                                     self._axis_last_moving_mono[ax_name] = now_mono
                                     if ax_name == "X":
@@ -4305,17 +4324,17 @@ class AutonomyController:
                                         dy_motor = dm
                             else:
                                 # Axis is currently gliding -> continuously extend forward in SAME direction ONLY!
+                                # Tight 0.12 deg (~38px) threshold keeps fast 150-300 um/s swimmers dead-center (<100px)!
                                 if committed is None:
                                     continue
-                                cur_move_dir = self._last_xy_dir.get(ax_name, 0)
                                 extra = desired_slide_abs - committed
-                                ext_thr = 0.26 if (is_fast_chase or edge_urgent) else 0.36
+                                ext_thr = 0.12 if (is_fast_chase or edge_urgent) else 0.22
                                 if cur_move_dir != 0 and (extra * cur_move_dir) >= ext_thr:
                                     rem_slide = desired_slide_abs - s_now
                                     dm = self._slide_delta_to_motor_delta(ax_name, rem_slide, m_now, reverse_thresh=99.0)
-                                    if abs(dm) >= 0.15:
+                                    if abs(dm) >= 0.10:
                                         self._committed_slide_target[ax_name] = desired_slide_abs
-                                        self._axis_settle_mono[ax_name] = now_mono + 0.28
+                                        self._axis_settle_mono[ax_name] = now_mono + 0.20
                                         self._axis_last_moving_mono[ax_name] = now_mono
                                         if ax_name == "X":
                                             dx_motor = dm
