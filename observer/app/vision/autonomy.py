@@ -826,35 +826,39 @@ class AutonomyController:
         return get_objective_vision_profile(obj_name)
 
     def _finish_auto_recording(self) -> Optional[dict]:
-        """Stop an active auto-recorded encounter clip and auto-discard short/blurry/static junk."""
+        """Stop an active auto-recorded encounter clip non-blockingly and auto-discard poor junk."""
         if not self.recorder.is_recording:
             return None
         obj_prof = self._active_vision_profile()
+        tx_lbl, tx_conf = self._active_clip_taxon
+        self._active_clip_taxon = ("", 0.0)
+
+        def _on_saved(saved_enc: dict) -> None:
+            if tx_lbl:
+                try:
+                    if saved_enc.get("taxon_label") in (None, "", "Unclassified"):
+                        self.catalog.annotate_encounter(saved_enc["id"], taxon_label=tx_lbl, taxon_confidence=tx_conf)
+                    self.diversity.record_saved_clip(tx_lbl)
+                except Exception:
+                    pass
+
         res = self.recorder.stop(
             discard_if_poor=True,
             min_duration_s=4.5,
             min_peak_focus=float(obj_prof.get("clip_keep_peak", 1350.0)),
             min_med_focus=float(obj_prof.get("clip_keep_med", 900.0)),
+            async_finalize=True,
+            on_complete=_on_saved,
         )
         if not res:
             return None
         if res.get("discarded"):
             self._log("info", f"Discarded clip {res['id']}: {res.get('reason', 'low quality')}")
         else:
-            tx_lbl, tx_conf = self._active_clip_taxon
-            if tx_lbl:
-                try:
-                    existing = self.catalog.get_encounter(res["id"])
-                    if existing and existing.get("taxon_label") in (None, "", "Unclassified"):
-                        self.catalog.annotate_encounter(res["id"], taxon_label=tx_lbl, taxon_confidence=tx_conf)
-                    self.diversity.record_saved_clip(tx_lbl)
-                except Exception:
-                    pass
             self._log(
                 "ok",
                 f"Saved clip {res['id']} ({res.get('duration_s', 0):.1f}s · {tx_lbl or 'Microbe'} · F:{res.get('peak_focus', 0):.0f} · Q:{res.get('quality_score', 0):.0f})",
             )
-        self._active_clip_taxon = ("", 0.0)
         return res
 
     def lock_target(self, track_id: Optional[int]) -> dict:
@@ -1068,6 +1072,7 @@ class AutonomyController:
             self.set_ai_control(False)
             self.set_hold_focus(False)
             self.set_mode("off")
+            self.recorder.wait_pending_finalizers(timeout_s=25.0)
         except Exception:
             pass
 

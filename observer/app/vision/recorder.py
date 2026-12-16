@@ -388,6 +388,7 @@ class EncounterRecorder:
         self._sharp_frame_thresh: float = 950.0
         self._write_q: Optional[queue.Queue] = None
         self._write_thread: Optional[threading.Thread] = None
+        self._finalizer_threads: list[threading.Thread] = []
         self._enhance_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None
         self._enhance_still_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None
         self._preroll_s: float = 0.0
@@ -705,14 +706,16 @@ class EncounterRecorder:
                     cv2.imwrite(str(self._best_frame_path), save_img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
                 if self._best_crop_path and track_dict and "bbox" in track_dict:
                     x, y, bw, bh = track_dict["bbox"]
-                    pad = max(32, int(max(bw, bh) * 0.65))
-                    x0 = max(0, int(x) - pad)
-                    y0 = max(0, int(y) - pad)
-                    x1 = min(w, int(x + bw) + pad)
-                    y1 = min(h, int(y + bh) + pad)
-                    crop = save_img[y0:y1, x0:x1]
-                    if crop.size > 0:
-                        cv2.imwrite(str(self._best_crop_path), crop, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                    # Reject anomalous merged-clump wide bboxes (>35% of frame) so best_crop stays a tight portrait
+                    if (bw <= w * 0.35 and bh <= h * 0.35) or not self._best_crop_path.exists():
+                        pad = max(32, int(max(bw, bh) * 0.65))
+                        x0 = max(0, int(x) - pad)
+                        y0 = max(0, int(y) - pad)
+                        x1 = min(w, int(x + bw) + pad)
+                        y1 = min(h, int(y + bh) + pad)
+                        crop = save_img[y0:y1, x0:x1]
+                        if crop.size > 0:
+                            cv2.imwrite(str(self._best_crop_path), crop, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
 
             if self._telemetry_fp is not None:
                 rec = {
@@ -722,12 +725,25 @@ class EncounterRecorder:
                 }
                 self._telemetry_fp.write(json.dumps(rec) + "\n")
 
+    def wait_pending_finalizers(self, timeout_s: float = 30.0) -> None:
+        """Wait for any background WebM encoding finalizers to flush cleanly."""
+        with self._lock:
+            threads = [t for t in self._finalizer_threads if t.is_alive()]
+        deadline = time.monotonic() + max(0.5, float(timeout_s))
+        for t in threads:
+            rem = max(0.1, deadline - time.monotonic())
+            t.join(timeout=rem)
+        with self._lock:
+            self._finalizer_threads = [t for t in self._finalizer_threads if t.is_alive()]
+
     def stop(
         self,
         discard_if_poor: bool = False,
         min_duration_s: float = 2.6,
         min_peak_focus: float = 1350.0,
         min_med_focus: Optional[float] = None,
+        async_finalize: bool = False,
+        on_complete: Optional[Callable[[dict], None]] = None,
     ) -> Optional[dict]:
         with self._lock:
             if self._active_id is None:
@@ -746,6 +762,12 @@ class EncounterRecorder:
             valid_ratio = self._valid_frames / live_n
             sharp_ratio = self._sharp_frames / live_n
             active_ratio = self._active_frames / live_n
+            peak_focus_val = float(self._peak_focus)
+            sharp_frames_val = int(self._sharp_frames)
+            active_frames_val = int(self._active_frames)
+            max_sharp_val = max(1, int(self._max_sharp_microbes))
+            multi_frames_val = int(self._multi_frames)
+            interact_val = int(self._interaction_events)
 
             # Honest documentary-readiness quality score (0..100):
             # Rewards razor-sharp focus, vigorous motility, multi-FOV active high-speed stage pursuit,
@@ -768,44 +790,18 @@ class EncounterRecorder:
             )
             interact_pts = min(12.0, self._interaction_events * 3.5 + (4.0 if self._close_encounter_frames >= 8 else 0.0))
             quality = min(100.0, (sharp_pts + motil_pts + dur_pts + chase_pts + multi_pts + interact_pts) * min(1.0, valid_ratio / 0.55))
-            if self._peak_focus < min_peak_focus or med_focus < eff_med_min or sharp_ratio < 0.35:
+            if peak_focus_val < min_peak_focus or med_focus < eff_med_min or sharp_ratio < 0.35:
                 quality = min(quality, 28.0)
             if self._active_frames < 10 and self._max_net_disp_um < 22.0:
                 quality = min(quality, 22.0)
 
-            if self._write_q is not None:
-                try:
-                    self._write_q.put(None, timeout=2.0)
-                except Exception:
-                    pass
-                self._write_q = None
-            if self._write_thread is not None:
-                try:
-                    self._write_thread.join(timeout=20.0)
-                except Exception:
-                    pass
-                self._write_thread = None
-            self._writer = None
-            self._enhance_fn = None
-            self._enhance_still_fn = None
-            if self._telemetry_fp is not None:
-                try:
-                    self._telemetry_fp.flush()
-                    self._telemetry_fp.close()
-                except Exception:
-                    pass
-                self._telemetry_fp = None
-
-            self._active_id = None
-
+            discard_reason: Optional[str] = None
             if discard_if_poor:
                 too_short = duration_s < min_duration_s or self._valid_frames < 14
-                # Fast-chased swimmers legitimately incur brief XY-JOG chase glides (~30-45% valid frames);
-                # keep them if they still have >=16 genuinely sharp valid frames!
                 min_valid_ratio = 0.28 if (self._peak_speed >= 32.0 and self._valid_frames >= 16) else 0.45
                 too_empty = valid_ratio < min_valid_ratio
                 too_blurry = (
-                    self._peak_focus < min_peak_focus
+                    peak_focus_val < min_peak_focus
                     or med_focus < eff_med_min
                     or self._sharp_frames < 14
                     or sharp_ratio < 0.35
@@ -835,24 +831,15 @@ class EncounterRecorder:
                 too_static = not (has_swim_motion or has_amoeba_motion or has_multi_scene)
                 if too_short or too_empty or too_blurry or tiny_phantom or too_static:
                     if too_short:
-                        reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
+                        discard_reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
                     elif too_empty:
-                        reason = f"empty/clipped tail (valid={self._valid_frames}/{live_n})"
+                        discard_reason = f"empty/clipped tail (valid={self._valid_frames}/{live_n})"
                     elif tiny_phantom:
-                        reason = f"tiny speck/phantom (D={avg_diam:.1f}um, avgV={avg_speed:.1f})"
+                        discard_reason = f"tiny speck/phantom (D={avg_diam:.1f}um, avgV={avg_speed:.1f})"
                     elif too_blurry:
-                        reason = f"soft/blurry (medF={med_focus:.0f}, peakF={self._peak_focus:.0f}, sharpF={self._sharp_frames}/{live_n})"
+                        discard_reason = f"soft/blurry (medF={med_focus:.0f}, peakF={peak_focus_val:.0f}, sharpF={self._sharp_frames}/{live_n})"
                     else:
-                        reason = f"static (activeF={self._active_frames}, avgV={avg_speed:.1f}, disp={self._max_net_disp_um:.1f}um)"
-                    self.catalog.delete_encounter(enc_id)
-                    return {
-                        "id": enc_id,
-                        "discarded": True,
-                        "reason": reason,
-                        "duration_s": round(duration_s, 2),
-                        "peak_focus": round(self._peak_focus, 1),
-                        "avg_speed_um_s": round(avg_speed, 1),
-                    }
+                        discard_reason = f"static (activeF={self._active_frames}, avgV={avg_speed:.1f}, disp={self._max_net_disp_um:.1f}um)"
 
             auto_tags: list[str] = []
             if self._stage_travel_deg >= 1.5 and avg_speed >= 28.0:
@@ -864,20 +851,99 @@ class EncounterRecorder:
             if self._turn_events >= 2:
                 auto_tags.append("active_maneuvers")
 
-            self.catalog.finish_encounter(
-                enc_id=enc_id,
-                ended_at=datetime.now().isoformat(timespec="seconds"),
-                duration_s=duration_s,
-                frame_count=frames,
-                peak_focus=self._peak_focus,
-                avg_speed_um_s=avg_speed,
-                equiv_diam_um=avg_diam,
-                quality_score=quality,
-                sharp_frames=self._sharp_frames,
-                active_frames=self._active_frames,
-                max_sharp_microbes=max(1, self._max_sharp_microbes),
-                multi_frames=self._multi_frames,
-                interaction_events=self._interaction_events,
-                behavior_tags=auto_tags if auto_tags else None,
-            )
-            return self.catalog.get_encounter(enc_id)
+            wq = self._write_q
+            wt = self._write_thread
+            self._write_q = None
+            self._write_thread = None
+            self._writer = None
+            self._enhance_fn = None
+            self._enhance_still_fn = None
+            if self._telemetry_fp is not None:
+                try:
+                    self._telemetry_fp.flush()
+                    self._telemetry_fp.close()
+                except Exception:
+                    pass
+                self._telemetry_fp = None
+            self._active_id = None
+
+            if wq is not None:
+                # If discarding a poor clip, drop remaining queued frames immediately so encoder exits in <20ms!
+                if discard_reason is not None:
+                    while True:
+                        try:
+                            wq.get_nowait()
+                        except queue.Empty:
+                            break
+                try:
+                    wq.put(None, timeout=2.0)
+                except Exception:
+                    pass
+
+            def _complete_io() -> Optional[dict]:
+                if wt is not None:
+                    try:
+                        wt.join(timeout=45.0)
+                    except Exception:
+                        pass
+                if discard_reason is not None:
+                    self.catalog.delete_encounter(enc_id)
+                    return {
+                        "id": enc_id,
+                        "discarded": True,
+                        "reason": discard_reason,
+                        "duration_s": round(duration_s, 2),
+                        "peak_focus": round(peak_focus_val, 1),
+                        "avg_speed_um_s": round(avg_speed, 1),
+                    }
+                self.catalog.finish_encounter(
+                    enc_id=enc_id,
+                    ended_at=datetime.now().isoformat(timespec="seconds"),
+                    duration_s=duration_s,
+                    frame_count=frames,
+                    peak_focus=peak_focus_val,
+                    avg_speed_um_s=avg_speed,
+                    equiv_diam_um=avg_diam,
+                    quality_score=quality,
+                    sharp_frames=sharp_frames_val,
+                    active_frames=active_frames_val,
+                    max_sharp_microbes=max_sharp_val,
+                    multi_frames=multi_frames_val,
+                    interaction_events=interact_val,
+                    behavior_tags=auto_tags if auto_tags else None,
+                )
+                saved = self.catalog.get_encounter(enc_id)
+                if on_complete is not None and saved is not None:
+                    try:
+                        on_complete(saved)
+                    except Exception:
+                        pass
+                return saved
+
+            if async_finalize:
+                ft = threading.Thread(target=_complete_io, name=f"autoscope-fin-{enc_id}", daemon=True)
+                ft.start()
+                self._finalizer_threads = [t for t in self._finalizer_threads if t.is_alive()]
+                self._finalizer_threads.append(ft)
+                if discard_reason is not None:
+                    return {
+                        "id": enc_id,
+                        "discarded": True,
+                        "reason": discard_reason,
+                        "duration_s": round(duration_s, 2),
+                        "peak_focus": round(peak_focus_val, 1),
+                        "avg_speed_um_s": round(avg_speed, 1),
+                    }
+                return {
+                    "id": enc_id,
+                    "discarded": False,
+                    "finalizing": True,
+                    "duration_s": round(duration_s, 2),
+                    "frame_count": int(frames),
+                    "peak_focus": round(peak_focus_val, 1),
+                    "avg_speed_um_s": round(avg_speed, 1),
+                    "quality_score": round(quality, 3),
+                    "behavior_tags": auto_tags,
+                }
+
+            return _complete_io()
