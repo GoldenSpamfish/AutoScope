@@ -268,34 +268,52 @@ def stitch_grid_tiles(
             return new_cx, new_cy, float(maxv)
 
         # PASS 1: Global Serpentine Even/Odd Row Parity Solver!
-        # Measures vertical (r-1, c) <-> (r, c) overlaps across the slide and solves ONE rigid
-        # backlash+lag parity shift for odd vs even rows, eliminating alternating-row comb teeth globally!
-        vert_pairs = [(r, c) for (r, c) in ordered_rcs if (r - 1, c) in pos_by_rc]
+        # Matches each tile (r, c) against its horizontally closest tile in row r-1, ranks pairs by
+        # combined sharpness so high-contrast features (never blank water) drive the consensus, and
+        # solves ONE rigid backlash+lag parity shift for odd vs even rows — eliminating comb teeth globally!
+        by_row_rcs: dict[int, list[tuple[int, int]]] = {}
+        for rc in ordered_rcs:
+            by_row_rcs.setdefault(rc[0], []).append(rc)
+        vert_pairs: list[tuple[tuple[int, int], tuple[int, int], float]] = []
+        for r, c in ordered_rcs:
+            prev_rcs = by_row_rcs.get(r - 1)
+            if not prev_rcs:
+                continue
+            cpx = pos_by_rc[(r, c)][0]
+            ref_rc = min(prev_rcs, key=lambda prc: abs(pos_by_rc[prc][0] - cpx))
+            comb_sharp = float(tile_by_rc[(r, c)].get("sharpness", 0.0)) + float(tile_by_rc[ref_rc].get("sharpness", 0.0))
+            vert_pairs.append((ref_rc, (r, c), comb_sharp))
         if len(vert_pairs) >= 4:
-            stride_v = max(1, len(vert_pairs) // 140)
+            # Prefer highest-contrast pairs first; mix in strided coverage if sharpness metadata is absent
+            if any(vp[2] > 0.0 for vp in vert_pairs):
+                vert_pairs.sort(key=lambda item: item[2], reverse=True)
+                sample_pairs = vert_pairs[:220]
+            else:
+                stride_v = max(1, len(vert_pairs) // 200)
+                sample_pairs = vert_pairs[::stride_v]
             par_dx_votes: list[float] = []
             par_dy_votes: list[float] = []
-            for (r, c) in vert_pairs[::stride_v]:
-                meas = _measure_pair_ncc((r - 1, c), (r, c), is_horiz=False, search_rad_px=130.0)
+            for ref_rc, cur_rc, _sh in sample_pairs:
+                meas = _measure_pair_ncc(ref_rc, cur_rc, is_horiz=False, search_rad_px=240.0)
                 if meas is None:
                     continue
                 ncx, ncy, ncc_v = meas
-                if ncc_v < 0.44:
+                if ncc_v < 0.38:
                     continue
-                cpx, cpy = pos_by_rc[(r, c)]
+                cpx, cpy = pos_by_rc[cur_rc]
                 err_x = ncx - cpx
                 err_y = ncy - cpy
-                if abs(err_x) <= 125.0 and abs(err_y) <= 70.0:
+                if abs(err_x) <= 220.0 and abs(err_y) <= 80.0:
                     # Odd row r relative to even row r-1 has sign +1; even row r relative to odd r-1 has sign -1
-                    sgn = 1.0 if (r % 2 == 1) else -1.0
+                    sgn = 1.0 if (cur_rc[0] % 2 == 1) else -1.0
                     par_dx_votes.append(sgn * err_x)
                     par_dy_votes.append(sgn * err_y)
             if len(par_dx_votes) >= 3:
                 med_dx = float(np.median(par_dx_votes))
                 med_dy = float(np.median(par_dy_votes))
-                # Only apply if votes are coherent (MAD <= 28px) so random empty water never shifts rows
+                # Only apply if votes are coherent (MAD <= 32px) so random empty water never shifts rows
                 mad_dx = float(np.median(np.abs(np.array(par_dx_votes) - med_dx)))
-                if mad_dx <= 28.0 and math.hypot(med_dx, med_dy) >= 2.5:
+                if mad_dx <= 32.0 and math.hypot(med_dx, med_dy) >= 2.0:
                     serpentine_parity_px = [round(med_dx, 2), round(med_dy, 2)]
                     for (r, c) in ordered_rcs:
                         half = 0.5 if (r % 2 == 1) else -0.5
@@ -779,6 +797,7 @@ class SlideMosaicScanner:
         min_c, max_c = min(all_cs), max(all_cs)
         use_interior_margin = (max_r - min_r >= 5) and (max_c - min_c >= 5)
         eff_min_sep = max(float(min_sep_deg), 22.0 if len(tiles) >= 120 else 10.0)
+        tile_grid_lookup = {(int(t["r"]), int(t["c"])): t for t in tiles}
         for t in tiles:
             tr, tc = int(t["r"]), int(t["c"])
             if use_interior_margin and (tr <= min_r + 1 or tr >= max_r - 1 or tc <= min_c + 1 or tc >= max_c - 1):
@@ -797,9 +816,24 @@ class SlideMosaicScanner:
                 patch = raw_img[y0:y1, x0:x1]
                 if patch.size >= 256:
                     aoi_s, clump_p, sharp_v = self._fast_tile_habitat_score(patch)
-            # Exclude huge bubble walls (>30% clump) and pure empty water (aoi_s < 14)
-            if clump_p > 30.0 or aoi_s < 14.0:
+            # Exclude huge bubble walls (>28% clump), bubble-rim glare spikes (sharp > 12000), and pure empty water
+            if clump_p > 28.0 or aoi_s < 14.0 or sharp_v > 12000.0:
                 continue
+            # Also avoid tiles immediately bordering a rejected air-bubble tile so habitats sit in clean water!
+            if use_interior_margin and has_tile_aoi:
+                adj_bubble = False
+                for dr in (-1, 0, 1):
+                    for dc in (-1, 0, 1):
+                        if dr == 0 and dc == 0:
+                            continue
+                        nb = tile_grid_lookup.get((tr + dr, tc + dc))
+                        if nb is not None and float(nb.get("aoi_score", 0.0)) == 0.0 and float(nb.get("sharpness", 0.0)) > 1500.0:
+                            adj_bubble = True
+                            break
+                    if adj_bubble:
+                        break
+                if adj_bubble:
+                    continue
             rank_score = aoi_s + min(30.0, sharp_v / 35.0)
             cands.append({
                 "scan_id": scan_id,
@@ -836,12 +870,17 @@ class SlideMosaicScanner:
         if valid.size < 256:
             return False
         med = float(np.median(valid))
-        if med < 22.0:
-            # Already post-darkfield jet-black background: detect thick chrome ring arcs (>215)
-            return float(np.mean(inner > 215)) >= 0.012
-        dark_void = float(np.mean(inner < (med - 22.0)))
-        chrome_glare = float(np.mean(inner > 205))
-        return bool((dark_void >= 0.028 and chrome_glare >= 0.0025) or dark_void >= 0.14)
+        if med < 20.0:
+            # Already post-darkfield jet-black background: detect thick chrome ring arcs (>205)
+            return float(np.mean(inner > 205)) >= 0.008
+        dark_void = float(np.mean(inner < (med - 14.0)))
+        chrome_glare = float(np.mean(inner > 165))
+        severe_glare = float(np.mean(inner > 210))
+        return bool(
+            (dark_void >= 0.020 and chrome_glare >= 0.0015)
+            or dark_void >= 0.085
+            or severe_glare >= 0.004
+        )
 
     @staticmethod
     def _fast_tile_habitat_score(bgr: np.ndarray) -> tuple[float, float, float]:
@@ -1212,6 +1251,9 @@ class SlideMosaicScanner:
                             best_pt = min(grid_plan, key=lambda p: math.hypot(p[2] - qx, p[3] - qy))
                             if (best_pt[2], best_pt[3]) not in anchor_targets:
                                 anchor_targets.append((best_pt[2], best_pt[3]))
+                    # Radiate outward from current verified biological focus (cur_x, cur_y) so each
+                    # edge/corner anchor starts seeded from its nearest locked interior neighbor!
+                    anchor_targets.sort(key=lambda pt: math.hypot(pt[0] - cur_x, pt[1] - cur_y))
                     cal_label = "9-Pt Focus Surface"
                 else:
                     plan_by_rc = {(r, c): (tx, ty) for (r, c, tx, ty) in grid_plan}
@@ -1227,31 +1269,41 @@ class SlideMosaicScanner:
                     _safe_move("X", ctx)
                     _safe_move("Y", cty)
                     self._wait_stage_idle(6.0)
-                    # Seed from nearest already-locked anchor & follow focus edge up to 3 brackets for tilted slides!
+                    # Seed from nearest already-locked anchor & follow focus edge up to 4 brackets for tilted slides!
                     if focus_anchors:
                         z_seed_c = min(focus_anchors, key=lambda p: math.hypot(ctx - p[0], cty - p[1]))[2]
                     else:
                         z_seed_c = z_running
-                    # For Fly-Through modes started on a confirmed microbe plane, clamp the focus-surface
-                    # bracket tightly within ±22 deg of cur_z on 10x (tracks real glass tilt while
-                    # preventing giant air-bubble rims 30-120 deg away from EVER hijacking the plane!).
-                    surf_pad = 65.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 22.0)
+                    # For Fly-Through modes started on a confirmed center microbe plane, allow ±48 deg on 10x
+                    # so real glass tilt across a 28mm slide (~55-65 deg corner-to-corner) tracks razor-sharp
+                    # while still blocking far top/bottom bubble rims 100+ deg away!
+                    surf_pad = 70.0 if obj_name == "4x" else (18.0 if obj_name in ("40x", "100x") else 48.0)
                     surf_lo = max(z_lo, cur_z - surf_pad) if af_mode in ("fly", "fly_fast") else z_lo
                     surf_hi = min(z_hi, cur_z + surf_pad) if af_mode in ("fly", "fly_fast") else z_hi
                     best_zc, sc_c = float(np.clip(z_seed_c, surf_lo, surf_hi)), 0.0
                     best_im_c = None
-                    for _af_try in range(3 if len(grid_plan) >= 120 else 1):
+                    # If an anchor lands directly on an air bubble, nudge 6 deg off-bubble once before focusing
+                    probe_anc = self._grab_clean_frame(0.14)
+                    if self._is_bubble_contaminated(probe_anc):
+                        nx_n = float(np.clip(ctx + (6.0 if ctx < center_x else -6.0), x_lo, x_hi))
+                        ny_n = float(np.clip(cty + (6.0 if cty < center_y else -6.0), y_lo, y_hi))
+                        _safe_move("X", nx_n)
+                        _safe_move("Y", ny_n)
+                        self._wait_stage_idle(4.0)
+                        ctx, cty = nx_n, ny_n
+                    for _af_try in range(4 if len(grid_plan) >= 120 else 1):
+                        prev_zc = best_zc
                         _im_c, cand_z, cand_sc = self._micro_focus_tile(
-                            best_zc, surf_lo, surf_hi, obj_name, "fast", look_mode
+                            prev_zc, surf_lo, surf_hi, obj_name, "fast", look_mode
                         )
                         if cand_sc >= sc_c:
                             best_zc, sc_c, best_im_c = cand_z, cand_sc, _im_c
-                        # If peak landed at the center slice, we've bracketed the true focal plane!
-                        if abs(cand_z - best_zc) < 2.0:
+                        # Stop once the peak lands at the center slice (no further slope in either direction!)
+                        if abs(cand_z - prev_zc) < 2.0 or cand_sc < sc_c:
                             break
                     is_bub_anchor = best_im_c is not None and self._is_bubble_contaminated(best_im_c)
                     # Reject bubble anchors & weak outlier jumps so focus surface stays dead-on the biological plane!
-                    outlier_jump = bool(focus_anchors) and abs(best_zc - z_seed_c) > 20.0 and sc_c < 180.0
+                    outlier_jump = bool(focus_anchors) and abs(best_zc - z_seed_c) > 36.0 and sc_c < 140.0
                     if (not is_bub_anchor) and (sc_c >= 40.0 or ci == 1) and (not outlier_jump):
                         z_running = best_zc
                         pos_c = self.stage.get_positions_snapshot()
@@ -1515,10 +1567,11 @@ class SlideMosaicScanner:
                                             last_ctrl_t = now_t
 
                                         # Trigger on-the-fly frame capture right as encoder crosses each checkpoint!
-                                        # Empirically calibrated 0.34 deg half-rail + 55ms UVC lag aligns even/odd rows <4px!
+                                        # Empirically measured on live 10x stage: 1.10 deg half-backlash + 67ms UVC/encoder lag
+                                        # (~1.47 deg @ vel 4) aligns even/odd bidirectional rows <10px BEFORE Pass-1 parity lock!
                                         s_now = (cx_now - sx) * ux + (cy_now - sy) * uy
                                         if next_cp < len(pts) and s_now >= (cp_projs[next_cp] - 0.12 * step_len):
-                                            lag_deg = 0.34 + (v_dom * 1.374) * 0.055
+                                            lag_deg = 1.10 + (v_dom * 1.374) * 0.067
                                             cap_x = cx_now - ux * lag_deg
                                             cap_y = cy_now - uy * lag_deg
                                             cp_c = pts[next_cp][0]

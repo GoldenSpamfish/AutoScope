@@ -2205,6 +2205,48 @@ class TestVisionPipeline(unittest.TestCase):
         _cv_r, meta_r = stitch_grid_tiles(tiles_rot, 320, 180, overlap_frac=0.25, refine_phase=False)
         self.assertAlmostEqual(abs(meta_r["rotation_deg"]), 10.5, delta=0.5, msg=f"Expected ~10.5 deg de-rotation, got {meta_r['rotation_deg']}")
 
+    def test_stitcher_v21_sparse_darkfield_parity_and_low_med_bubble_rejection(self) -> None:
+        """Stitcher v2.1 sharpness-ranked parity solver must lock large shifts on sparse darkfield slides and reject low-pedestal darkfield bubbles."""
+        from app.vision.stitcher import SlideMosaicScanner, stitch_grid_tiles
+
+        # 1) Sparse darkfield slide (most tiles empty, only middle columns textured) with +136px alternating-row shift!
+        rng = np.random.default_rng(77)
+        big = np.full((1100, 3200, 3), 38, dtype=np.uint8)
+        for _ in range(360):
+            cx, cy = int(rng.integers(1100, 1950)), int(rng.integers(60, 1040))
+            cv2.circle(big, (cx, cy), int(rng.integers(3, 11)), (165, 195, 220), -1)
+        tw, th = 640, 360
+        sx, sy = 480, 260
+        tiles = []
+        for r in range(4):
+            for c in range(5):
+                true_x = 180 + c * sx
+                true_y = 40 + r * sy
+                tile_im = big[true_y : true_y + th, true_x : true_x + tw].copy()
+                # Inject +136px odd-row parity shift AND realistic per-tile sharpness metadata
+                nom_x = float(true_x + (136 if (r % 2 == 1) else 0))
+                sh = float(np.var(cv2.Laplacian(cv2.cvtColor(tile_im, cv2.COLOR_BGR2GRAY), cv2.CV_32F)))
+                tiles.append({
+                    "image": tile_im,
+                    "grid_r": r, "grid_c": c,
+                    "nom_px_x": nom_x, "nom_px_y": float(true_y),
+                    "x_deg": float(r), "y_deg": float(c), "z_deg": -3418.0,
+                    "sharpness": sh,
+                })
+        _cv, meta = stitch_grid_tiles(tiles, tw, th, overlap_frac=0.25, refine_phase=True)
+        par_x = float(meta["serpentine_parity_px"][0])
+        self.assertAlmostEqual(abs(par_x), 136.0, delta=8.0, msg=f"Sparse darkfield parity solver missed 136px shift: {meta['serpentine_parity_px']}")
+
+        # 2) Realistic physical darkfield (med=38): bubble with dark shadow (18) + rim glare (185) MUST reject, while floc passes!
+        raw_df_floc = np.full((360, 640, 3), 38, dtype=np.uint8)
+        cv2.circle(raw_df_floc, (320, 180), 34, (120, 138, 152), -1)
+        cv2.circle(raw_df_floc, (315, 175), 14, (150, 160, 155), 2)
+        raw_df_bub = np.full((360, 640, 3), 38, dtype=np.uint8)
+        cv2.circle(raw_df_bub, (320, 180), 90, (16, 16, 16), 28)
+        cv2.circle(raw_df_bub, (320, 180), 84, (195, 195, 185), 5)
+        self.assertFalse(SlideMosaicScanner._is_bubble_contaminated(raw_df_floc))
+        self.assertTrue(SlideMosaicScanner._is_bubble_contaminated(raw_df_bub))
+
 
 if __name__ == "__main__":
     unittest.main()
