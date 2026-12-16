@@ -2362,17 +2362,62 @@ button.dock-tab:hover:not(.active) {
   opacity: 0.45;
 }
 
-/* LAN Read-Only Viewer Mode (Watch, Clips & Slide Map only — zero hardware actuation!) */
+/* LAN Read-Only Viewer Mode (Mobile-First Family Showcase: Live, Clips & Slide Map) */
+.viewer-only-flex,
+.viewer-only-inline,
+.viewer-only-block {
+  display: none !important;
+}
+body.viewer-readonly .viewer-only-flex {
+  display: inline-flex !important;
+}
+body.viewer-readonly .viewer-only-inline {
+  display: inline-flex !important;
+}
+body.viewer-readonly .viewer-only-block {
+  display: block !important;
+}
+
 .ribbon-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding-right: 10px;
 }
+.ribbon-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 .ribbon-right {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+}
+.viewer-brand {
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px 0 12px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #f4f4f5;
+  white-space: nowrap;
+}
+.live-pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+  animation: livePulse 2s infinite;
+}
+@keyframes livePulse {
+  0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.65); }
+  70% { box-shadow: 0 0 0 7px rgba(34, 197, 94, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
 }
 .lan-share-pill {
   font-family: Consolas, monospace;
@@ -2388,7 +2433,7 @@ button.dock-tab:hover:not(.active) {
   font-family: Consolas, monospace;
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   color: #fff;
   background: #d95a11;
   border: 1px solid #f26c1d;
@@ -2396,17 +2441,66 @@ button.dock-tab:hover:not(.active) {
   padding: 2px 7px;
 }
 
-body.viewer-readonly .ribbon-tab[data-view="home"],
+.scan-map-viewport {
+  touch-action: none;
+}
+.scan-map-zoom-fab {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.scan-fab-btn {
+  min-width: 36px;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 14px;
+  font-weight: 700;
+  background: rgba(24, 24, 27, 0.9);
+  border: 1px solid #3f3f46;
+  color: #f4f4f5;
+  backdrop-filter: blur(4px);
+}
+.scan-fab-btn:hover {
+  border-color: #d95a11;
+}
+
+.clip-readonly-caption {
+  padding: 8px 10px;
+  background: #141416;
+  border: 1px solid #2b2b30;
+  border-radius: 2px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #e4e4e7;
+}
+.clip-readonly-caption strong {
+  color: #f26c1d;
+}
+
+/* Hide all engineering/control chrome in View-Only LAN Showcase */
+body.viewer-readonly .window-bar,
 body.viewer-readonly .toolbar-band,
+body.viewer-readonly .statusbar,
+body.viewer-readonly .ribbon-tab[data-view="home"],
 body.viewer-readonly #watch-takeover-btn,
 body.viewer-readonly #watch-estop-btn,
+body.viewer-readonly #watch-log-toggle-btn,
+body.viewer-readonly #reticle-overlay,
 body.viewer-readonly .roi-bar,
+body.viewer-readonly #roi-control-bar,
 body.viewer-readonly #hud-toggle,
 body.viewer-readonly #enhance-toggle,
 body.viewer-readonly #look-select,
 body.viewer-readonly #zoom-select,
+body.viewer-readonly #reticle-toggle,
 body.viewer-readonly label:has(#hud-toggle),
 body.viewer-readonly label:has(#enhance-toggle),
+body.viewer-readonly label:has(#reticle-toggle),
+body.viewer-readonly #placeholder-start-btn,
 body.viewer-readonly #clip-star-btn,
 body.viewer-readonly #clip-delete-btn,
 body.viewer-readonly #clip-prune-btn,
@@ -2421,4 +2515,219 @@ body.viewer-readonly #scan-goto-toggle-btn,
 body.viewer-readonly #scan-delete-btn,
 body.viewer-readonly #lan-share-pill {
   display: none !important;
+}
+
+/* Sleek Dark-Orange Showcase Theme for LAN Viewers (Desktop, Tablet & Mobile) */
+body.viewer-readonly {
+  background: #121212;
+}
+body.viewer-readonly .ribbon-bar {
+  background: #18181b;
+  border-bottom: 1px solid #2c2c31;
+  min-height: 44px;
+  padding: 0 12px 0 4px;
+}
+body.viewer-readonly .ribbon-tab {
+  height: 44px;
+  padding: 0 14px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: #a1a1aa;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+}
+body.viewer-readonly .ribbon-tab.active {
+  color: #ffffff;
+  border-bottom-color: #d95a11;
+  background: rgba(217, 90, 17, 0.12);
+}
+body.viewer-readonly .desktop-workspace {
+  background: #121212;
+  padding: 10px;
+  gap: 10px;
+}
+body.viewer-readonly .dock-panel {
+  background: #1a1a1a;
+  border: 1px solid #2c2c31;
+  border-radius: 3px;
+}
+body.viewer-readonly .dock-header {
+  background: #202024;
+  border-bottom: 1px solid #2c2c31;
+  min-height: 36px;
+}
+body.viewer-readonly .watch-chip {
+  background: #141416;
+  border: 1px solid #2e2e34;
+  padding: 3px 8px;
+  border-radius: 2px;
+  font-size: 11.5px;
+}
+body.viewer-readonly .scan-controls-body {
+  padding-top: 8px;
+}
+
+/* Mobile & Tablet Responsive Layout for LAN View-Only Showcase */
+@media (max-width: 900px) {
+  body.viewer-readonly,
+  body.viewer-readonly .matlab-app {
+    height: auto !important;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overflow-y: auto !important;
+  }
+  body.viewer-readonly .ribbon-bar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    flex-wrap: wrap;
+    padding: 4px 8px;
+    gap: 4px;
+  }
+  body.viewer-readonly .ribbon-left {
+    width: 100%;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  body.viewer-readonly .viewer-brand {
+    padding: 0 4px;
+    font-size: 12px;
+  }
+  body.viewer-readonly .ribbon-tabs {
+    display: flex;
+    gap: 2px;
+  }
+  body.viewer-readonly .ribbon-tab {
+    height: 38px;
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+  body.viewer-readonly .ribbon-right {
+    display: none;
+  }
+  body.viewer-readonly .desktop-workspace {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 8px;
+  }
+  body.viewer-readonly .left-column,
+  body.viewer-readonly .figure-panel {
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+  body.viewer-readonly .figure-dock-header {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 10px;
+    height: auto;
+  }
+  body.viewer-readonly .figure-dock-header .dock-tabs {
+    display: none;
+  }
+  body.viewer-readonly .watch-status-strip {
+    display: flex !important;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: 100%;
+  }
+  body.viewer-readonly .figure-dock-header .dock-header-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+  body.viewer-readonly .viewport-axes {
+    height: auto !important;
+    aspect-ratio: 16 / 9 !important;
+    min-height: 210px;
+  }
+
+  /* Clips Mobile Stack: Player on top, library below */
+  body.viewer-readonly .desktop-workspace.view-clips .clips-workspace {
+    display: flex !important;
+    flex-direction: column;
+    gap: 10px;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  body.viewer-readonly .clip-player-panel,
+  body.viewer-readonly .clip-library-panel {
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0;
+  }
+  body.viewer-readonly .clip-video-stage {
+    aspect-ratio: 16 / 9;
+    height: auto;
+    min-height: 200px;
+  }
+  body.viewer-readonly .clip-transport-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px;
+  }
+  body.viewer-readonly .clip-transport-bar .ml-btn,
+  body.viewer-readonly .clip-speed-btn {
+    min-height: 34px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+  body.viewer-readonly .clip-detail-grid {
+    grid-template-columns: 84px 1fr;
+    gap: 8px;
+  }
+  body.viewer-readonly .clip-metrics-row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  body.viewer-readonly .clip-filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  body.viewer-readonly .clip-filter-chips {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+  }
+  body.viewer-readonly .clip-library-list {
+    max-height: 55dvh;
+  }
+
+  /* Slide Map Mobile Stack: Interactive pinch-zoom Map ON TOP, saved maps strip below */
+  body.viewer-readonly .desktop-workspace.view-scan .scan-view {
+    display: flex !important;
+    flex-direction: column-reverse;
+    gap: 10px;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  body.viewer-readonly .scan-map-panel,
+  body.viewer-readonly .scan-sidebar-panel {
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+  }
+  body.viewer-readonly .scan-map-panel .dock-header {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  body.viewer-readonly .scan-map-panel .dock-header-right {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  body.viewer-readonly .scan-map-viewport {
+    height: 58dvh;
+    min-height: 320px;
+  }
+  body.viewer-readonly .scan-history-list {
+    max-height: 36dvh;
+  }
+  body.viewer-readonly .scan-item-card {
+    padding: 10px 12px;
+  }
 }

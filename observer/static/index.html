@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=31" />
+  <link rel="stylesheet" href="/static/styles.css?v=32" />
 </head>
 <body>
   <div id="matlab-app" class="matlab-app app-view-home">
@@ -15,15 +15,18 @@
       </div>
 
       <div class="ribbon-bar">
-        <nav class="ribbon-tabs" aria-label="Sections">
-          <button type="button" class="ribbon-tab active" data-view="home">CONTROL</button>
-          <button type="button" class="ribbon-tab" data-view="watch">WATCH</button>
-          <button type="button" class="ribbon-tab" data-view="clips">CLIPS <span id="clips-count-badge" class="ribbon-count-badge">0</span></button>
-          <button type="button" class="ribbon-tab" data-view="scan">SLIDE MAP <span id="scans-count-badge" class="ribbon-count-badge">0</span></button>
-        </nav>
+        <div class="ribbon-left">
+          <span class="viewer-brand viewer-only-flex"><span class="live-pulse-dot" aria-hidden="true"></span>AUTOSCOPE</span>
+          <nav class="ribbon-tabs" aria-label="Sections">
+            <button type="button" class="ribbon-tab active" data-view="home">CONTROL</button>
+            <button type="button" class="ribbon-tab" data-view="watch">WATCH</button>
+            <button type="button" class="ribbon-tab" data-view="clips">CLIPS <span id="clips-count-badge" class="ribbon-count-badge">0</span></button>
+            <button type="button" class="ribbon-tab" data-view="scan">SLIDE MAP <span id="scans-count-badge" class="ribbon-count-badge">0</span></button>
+          </nav>
+        </div>
         <div class="ribbon-right">
           <span id="lan-share-pill" class="lan-share-pill hidden" title="Open this URL on any phone, tablet, or laptop on your Wi-Fi for live View-Only Watch, Clips &amp; Slide Map"></span>
-          <span id="readonly-badge" class="readonly-badge hidden">VIEW ONLY &middot; LAN</span>
+          <span id="readonly-badge" class="readonly-badge hidden">LIVE VIEWER</span>
         </div>
       </div>
 
@@ -153,6 +156,7 @@
               <input id="reticle-toggle" type="checkbox" checked />
               <span class="switch-track"><span class="switch-thumb"></span></span>
             </label>
+            <button id="viewer-fullscreen-btn" class="ml-btn btn-xs viewer-only-inline" type="button" title="Watch Fullscreen">Fullscreen</button>
             <button id="feed-expand-btn" class="ml-btn btn-xs control-only" type="button" title="Toggle wide Optical Feed (compact right sidebar)">Expand Feed</button>
             <button id="watch-takeover-btn" class="ml-btn btn-xs tool-btn-danger watch-only hidden" type="button" title="Immediately stop AI/autonomy and return to manual control">Take Control</button>
             <button id="watch-estop-btn" class="ml-btn btn-xs tool-btn-danger watch-only" type="button" title="Halt all axes and cut torque (Esc)">E-Stop</button>
@@ -710,6 +714,7 @@
                 <div class="clip-metric-chip"><span class="k">In Focus</span><strong id="clip-m-multi">&mdash;</strong></div>
                 <div class="clip-metric-chip"><span class="k">Size</span><strong id="clip-m-size">&mdash;</strong></div>
               </div>
+              <div id="clip-readonly-caption" class="clip-readonly-caption viewer-only-block"></div>
               <div class="clip-annotate-row">
                 <input id="clip-taxon-input" class="ml-input clip-taxon-input" type="text" placeholder="Taxon / organism label (e.g. Paramecium, Pennate diatom)" />
                 <button id="clip-save-note-btn" class="ml-btn btn-xs btn-run-sm" type="button" disabled>Save Label</button>
@@ -869,6 +874,11 @@
             <div id="scan-map-stage" class="scan-map-stage hidden">
               <img id="scan-map-img" class="scan-map-img" alt="Stitched whole-slide microscope mosaic" draggable="false" />
             </div>
+            <div class="scan-map-zoom-fab" aria-label="Map zoom controls">
+              <button id="scan-zoom-in-btn" class="ml-btn scan-fab-btn" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+              <button id="scan-zoom-out-btn" class="ml-btn scan-fab-btn" type="button" title="Zoom out" aria-label="Zoom out">&minus;</button>
+              <button id="scan-zoom-fit-btn" class="ml-btn scan-fab-btn" type="button" title="Fit map" aria-label="Fit map">Fit</button>
+            </div>
             <div id="scan-map-empty" class="clip-empty-state">
               <span>Run a Whole-Slide Scan (or select a saved map) &middot; Scroll to zoom, drag to pan, toggle <strong>Click-to-GoTo</strong> to navigate directly to any organism</span>
             </div>
@@ -884,6 +894,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=31"></script>
+  <script src="/static/app.js?v=32"></script>
 </body>
 </html>

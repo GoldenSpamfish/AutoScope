@@ -19,6 +19,8 @@
     ribbonTabs: Array.from(document.querySelectorAll(".ribbon-tab")),
     lanSharePill: document.getElementById("lan-share-pill"),
     readonlyBadge: document.getElementById("readonly-badge"),
+    viewerFullscreenBtn: document.getElementById("viewer-fullscreen-btn"),
+    clipReadonlyCaption: document.getElementById("clip-readonly-caption"),
     feedSplitter: document.getElementById("feed-splitter"),
     feedHeightSplitter: document.getElementById("feed-height-splitter"),
     feedExpandBtn: document.getElementById("feed-expand-btn"),
@@ -121,6 +123,9 @@
     scanMapMeta: document.getElementById("scan-map-meta"),
     scanGotoToggleBtn: document.getElementById("scan-goto-toggle-btn"),
     scanZoomResetBtn: document.getElementById("scan-zoom-reset-btn"),
+    scanZoomInBtn: document.getElementById("scan-zoom-in-btn"),
+    scanZoomOutBtn: document.getElementById("scan-zoom-out-btn"),
+    scanZoomFitBtn: document.getElementById("scan-zoom-fit-btn"),
     scanDownloadLink: document.getElementById("scan-download-link"),
     scanDeleteBtn: document.getElementById("scan-delete-btn"),
     scanMapViewport: document.getElementById("scan-map-viewport"),
@@ -1505,6 +1510,7 @@
     if (el.clipMSize) el.clipMSize.textContent = "—";
     if (el.clipTaxonInput) el.clipTaxonInput.value = "";
     if (el.clipNotesInput) el.clipNotesInput.value = "";
+    if (el.clipReadonlyCaption) el.clipReadonlyCaption.textContent = "Select a recorded microbe clip below to watch.";
     if (el.clipStarBtn) {
       el.clipStarBtn.disabled = true;
       el.clipStarBtn.classList.remove("starred");
@@ -1542,6 +1548,13 @@
 
     if (el.clipTaxonInput) el.clipTaxonInput.value = enc.taxon_label || "";
     if (el.clipNotesInput) el.clipNotesInput.value = enc.agent_notes || "";
+    if (el.clipReadonlyCaption) {
+      const labelTxt = enc.taxon_label && enc.taxon_label !== "Unclassified" ? enc.taxon_label : "Live Pond Microbe";
+      const notesTxt = (enc.agent_notes || "").trim();
+      el.clipReadonlyCaption.innerHTML = notesTxt
+        ? `<strong>${labelTxt}</strong> &mdash; ${notesTxt}`
+        : `<strong>${labelTxt}</strong> &middot; Captured at ${enc.objective || "10x"} (${Number(enc.duration_s || 0).toFixed(1)}s)`;
+    }
     if (el.clipSaveNoteBtn) el.clipSaveNoteBtn.disabled = false;
     if (el.clipDeleteBtn) el.clipDeleteBtn.disabled = false;
     if (el.clipStarBtn) {
@@ -3127,7 +3140,7 @@
     let dragShift = false;
 
     el.viewportAxes.addEventListener("pointerdown", (evt) => {
-      if (evt.button !== 0 || !cameraActive) return;
+      if (isReadOnlyViewer || evt.button !== 0 || !cameraActive) return;
       if (evt.target && evt.target.closest("button")) return;
       const rect = el.viewportAxes.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
@@ -3638,8 +3651,45 @@
     el.scanGotoToggleBtn.addEventListener("click", () => setScanGotoArmed(!scanGotoArmed));
   }
 
+  function zoomScanMapBy(factor) {
+    if (!el.scanMapViewport || !selectedScanId || !el.scanMapImg || !el.scanMapImg.naturalWidth) return;
+    const vw = el.scanMapViewport.clientWidth;
+    const vh = el.scanMapViewport.clientHeight;
+    const cx = vw * 0.5;
+    const cy = vh * 0.5;
+    const nextScale = Math.max(0.08, Math.min(8.0, mapTransform.scale * factor));
+    const ratio = nextScale / mapTransform.scale;
+    mapTransform.tx = cx - (cx - mapTransform.tx) * ratio;
+    mapTransform.ty = cy - (cy - mapTransform.ty) * ratio;
+    mapTransform.scale = nextScale;
+    applyMapTransform();
+  }
+
   if (el.scanZoomResetBtn) {
     el.scanZoomResetBtn.addEventListener("click", () => fitScanMapToViewport());
+  }
+  if (el.scanZoomInBtn) {
+    el.scanZoomInBtn.addEventListener("click", () => zoomScanMapBy(1.38));
+  }
+  if (el.scanZoomOutBtn) {
+    el.scanZoomOutBtn.addEventListener("click", () => zoomScanMapBy(1 / 1.38));
+  }
+  if (el.scanZoomFitBtn) {
+    el.scanZoomFitBtn.addEventListener("click", () => fitScanMapToViewport());
+  }
+
+  if (el.viewerFullscreenBtn) {
+    el.viewerFullscreenBtn.addEventListener("click", () => {
+      const target = el.viewportAxes || el.cameraMjpeg;
+      if (!target) return;
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      } else if (target.requestFullscreen) {
+        target.requestFullscreen().catch(() => {});
+      } else if (target.webkitRequestFullscreen) {
+        target.webkitRequestFullscreen();
+      }
+    });
   }
 
   if (el.scanDeleteBtn) {
@@ -3659,6 +3709,13 @@
   }
 
   if (el.scanMapViewport) {
+    const activeMapPointers = new Map();
+    let pinchStartDist = 0;
+    let pinchStartScale = 1;
+    let pinchStartMid = { x: 0, y: 0 };
+    let pinchStartTx = 0;
+    let pinchStartTy = 0;
+
     el.scanMapViewport.addEventListener(
       "wheel",
       (evt) => {
@@ -3679,16 +3736,53 @@
     );
 
     el.scanMapViewport.addEventListener("pointerdown", (evt) => {
-      if (evt.button !== 0 || !selectedScanId) return;
-      mapDragging = true;
-      mapDragMoved = false;
-      mapDragStart = { x: evt.clientX, y: evt.clientY, tx: mapTransform.tx, ty: mapTransform.ty };
+      if (!selectedScanId) return;
+      if (evt.pointerType === "mouse" && evt.button !== 0) return;
+      if (evt.target && evt.target.closest(".scan-map-zoom-fab")) return;
+      activeMapPointers.set(evt.pointerId, { x: evt.clientX, y: evt.clientY });
       try {
         el.scanMapViewport.setPointerCapture(evt.pointerId);
       } catch (_) {}
+
+      if (activeMapPointers.size === 1) {
+        mapDragging = true;
+        mapDragMoved = false;
+        mapDragStart = { x: evt.clientX, y: evt.clientY, tx: mapTransform.tx, ty: mapTransform.ty };
+      } else if (activeMapPointers.size === 2) {
+        mapDragging = false;
+        mapDragMoved = true;
+        const pts = Array.from(activeMapPointers.values());
+        const rect = el.scanMapViewport.getBoundingClientRect();
+        pinchStartDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        pinchStartScale = mapTransform.scale;
+        pinchStartMid = {
+          x: (pts[0].x + pts[1].x) * 0.5 - rect.left,
+          y: (pts[0].y + pts[1].y) * 0.5 - rect.top,
+        };
+        pinchStartTx = mapTransform.tx;
+        pinchStartTy = mapTransform.ty;
+      }
     });
 
     el.scanMapViewport.addEventListener("pointermove", (evt) => {
+      if (!activeMapPointers.has(evt.pointerId)) return;
+      activeMapPointers.set(evt.pointerId, { x: evt.clientX, y: evt.clientY });
+
+      if (activeMapPointers.size === 2 && pinchStartDist > 0) {
+        const pts = Array.from(activeMapPointers.values());
+        const rect = el.scanMapViewport.getBoundingClientRect();
+        const curDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const curMidX = (pts[0].x + pts[1].x) * 0.5 - rect.left;
+        const curMidY = (pts[0].y + pts[1].y) * 0.5 - rect.top;
+        const nextScale = Math.max(0.08, Math.min(8.0, pinchStartScale * (curDist / pinchStartDist)));
+        const ratio = nextScale / pinchStartScale;
+        mapTransform.scale = nextScale;
+        mapTransform.tx = curMidX - (pinchStartMid.x - pinchStartTx) * ratio;
+        mapTransform.ty = curMidY - (pinchStartMid.y - pinchStartTy) * ratio;
+        applyMapTransform();
+        return;
+      }
+
       if (!mapDragging) return;
       const dx = evt.clientX - mapDragStart.x;
       const dy = evt.clientY - mapDragStart.y;
@@ -3698,13 +3792,30 @@
       applyMapTransform();
     });
 
-    el.scanMapViewport.addEventListener("pointerup", async (evt) => {
-      if (!mapDragging) return;
-      mapDragging = false;
+    const releaseMapPointer = async (evt, allowGoto) => {
+      activeMapPointers.delete(evt.pointerId);
       try {
         el.scanMapViewport.releasePointerCapture(evt.pointerId);
       } catch (_) {}
-      if (!mapDragMoved && scanGotoArmed && selectedScanId && el.scanMapImg && el.scanMapImg.naturalWidth > 0) {
+      if (activeMapPointers.size === 1) {
+        // Transition smoothly from 2-finger pinch back to 1-finger pan
+        const [rem] = Array.from(activeMapPointers.values());
+        mapDragging = true;
+        mapDragMoved = true;
+        mapDragStart = { x: rem.x, y: rem.y, tx: mapTransform.tx, ty: mapTransform.ty };
+        return;
+      }
+      if (!mapDragging) return;
+      mapDragging = false;
+      if (
+        allowGoto &&
+        !isReadOnlyViewer &&
+        !mapDragMoved &&
+        scanGotoArmed &&
+        selectedScanId &&
+        el.scanMapImg &&
+        el.scanMapImg.naturalWidth > 0
+      ) {
         const rect = el.scanMapViewport.getBoundingClientRect();
         const vx = evt.clientX - rect.left;
         const vy = evt.clientY - rect.top;
@@ -3731,7 +3842,10 @@
           }
         }
       }
-    });
+    };
+
+    el.scanMapViewport.addEventListener("pointerup", (evt) => releaseMapPointer(evt, true));
+    el.scanMapViewport.addEventListener("pointercancel", (evt) => releaseMapPointer(evt, false));
   }
 
   // Initialize (detect LAN View-Only mode before attaching streams & views)
@@ -3746,7 +3860,11 @@
         isReadOnlyViewer = Boolean(vm.read_only || forceViewerParam);
         if (isReadOnlyViewer) {
           document.body.classList.add("viewer-readonly");
+          document.title = "AutoScope Live";
           if (el.readonlyBadge) el.readonlyBadge.classList.remove("hidden");
+          const watchTab = el.ribbonTabs.find((t) => t.dataset.view === "watch");
+          if (watchTab) watchTab.textContent = "LIVE";
+          if (el.reticleOverlay) el.reticleOverlay.classList.add("hidden");
           setScanGotoArmed(false);
           switchWorkspaceView("watch");
         } else if (el.lanSharePill && vm.lan_url && vm.lan_ip && vm.lan_ip !== "127.0.0.1") {
