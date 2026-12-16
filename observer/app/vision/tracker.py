@@ -1320,6 +1320,9 @@ class MicrobeTracker:
                             and shift_mag_full < 12.0
                         ):
                             continue
+                        # Reject post-miss re-bind onto a dim/static debris speck for a fast swimmer!
+                        if tr.misses >= 2 and tr.speed_px_s >= 45.0 and det.motion_cue < 10.0:
+                            continue
                         # Reject backward >55px occlusion hops opposite a fast swimmer's heading!
                         if tr.speed_px_s >= 100.0:
                             dx_d = det.cx - tr.cx

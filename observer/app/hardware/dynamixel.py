@@ -405,6 +405,12 @@ class DynamixelStageController:
         self._packet_handler_cls = packet_handler_cls
 
         self._lock = threading.RLock()
+        self._snap_lock = threading.Lock()
+        self._snap_positions: dict[str, Optional[float]] = {n: None for n in AXIS_ORDER}
+        self._snap_motion: dict[str, bool] = {n: False for n in AXIS_ORDER}
+        self._snap_axis_ready: dict[str, dict] = {
+            n: {"homed": False, "min_deg": None, "moving": False} for n in AXIS_ORDER
+        }
         self._port_handler: Optional[PortHandler] = None
         self._packet_handler: Optional[PacketHandler] = None
         self._port: Optional[str] = None
@@ -944,15 +950,16 @@ class DynamixelStageController:
         ax: AxisState,
         update_memory: bool = True,
         read_status_block: bool = False,
+        retries: int = 1,
     ) -> None:
         # 1 contiguous 25-byte read covers Moving (122), Load (126), Position (132), Voltage (144), Temp (146)
-        buf, pkt_err = self._read_block_locked(ax.servo_id, TELEMETRY_BLOCK_START, TELEMETRY_BLOCK_LEN)
+        buf, pkt_err = self._read_block_locked(ax.servo_id, TELEMETRY_BLOCK_START, TELEMETRY_BLOCK_LEN, retries=retries)
         self._apply_telemetry_bytes_locked(ax, buf, update_memory=update_memory)
 
         # Protocol 2.0 sets bit 7 (0x80 Alert) in every status packet if Hardware Error != 0
         alert_bit = bool(pkt_err & 0x80)
         if read_status_block or alert_bit or ax.hw_error != 0:
-            sbuf, _serr = self._read_block_locked(ax.servo_id, STATUS_BLOCK_START, STATUS_BLOCK_LEN)
+            sbuf, _serr = self._read_block_locked(ax.servo_id, STATUS_BLOCK_START, STATUS_BLOCK_LEN, retries=retries)
             ax.torque_enabled = bool(sbuf[0])
             ax.hw_error = int(sbuf[6])
 
@@ -1057,7 +1064,9 @@ class DynamixelStageController:
                     prev_pos, prev_mov, prev_trq, prev_err = prev_snap[name]
                     try:
                         if name not in sync_updated:
-                            self._read_axis_telemetry_locked(ax, read_status_block=read_status)
+                            # Use retries=0 inside background poller so a single transient EMI glitch
+                            # on Z startup NEVER holds self._lock for 1.4s blocking the 30 FPS vision loop!
+                            self._read_axis_telemetry_locked(ax, read_status_block=read_status, retries=0)
                         if ax.moving:
                             any_moving = True
                         if (
@@ -1067,8 +1076,6 @@ class DynamixelStageController:
                             or ax.hw_error != prev_err
                         ):
                             changed = True
-                        if prev_mov and not ax.moving:
-                            self._save_memory_locked(force=True)
                     except StageConnectionError as exc:
                         ax.comm_failures += 1
                         if ax.comm_failures >= MAX_CONSECUTIVE_FAILURES:
@@ -1078,7 +1085,8 @@ class DynamixelStageController:
                             changed = True
                             self._log("error", f"{ax.name} (ID {ax.servo_id}) lost communication")
 
-                if self._dirty_memory:
+                self._refresh_snapshots_locked()
+                if self._dirty_memory and not any_moving:
                     self._save_memory_locked(force=False)
 
                 # Drive any active hold-to-jog axes at 25 Hz (auto-halts on 0.45s deadman expiry)
@@ -2191,21 +2199,58 @@ class DynamixelStageController:
         with self._lock:
             return round(ax.position_deg, 2)
 
-    def get_positions_snapshot(self) -> dict[str, Optional[float]]:
-        """Fast lock-protected snapshot of current X, Y, Z logical positions in degrees."""
-        with self._lock:
-            return {
-                name: (round(ax.position_deg, 3) if ax.online else None)
-                for name, ax in self._axes.items()
+    def _refresh_snapshots_locked(self) -> None:
+        """Update atomic non-blocking state snapshots (call while holding self._lock)."""
+        pos = {
+            name: (round(ax.position_deg, 3) if ax.online else None)
+            for name, ax in self._axes.items()
+        }
+        mot = {
+            name: bool(ax.online and (ax.moving or name in self._hold_jogs or abs(ax.present_velocity) > 1))
+            for name, ax in self._axes.items()
+        }
+        rdy = {
+            name: {
+                "homed": bool(ax.homed),
+                "min_deg": ax.logical_ticks_to_deg(ax.min_pos_ticks) if ax.min_pos_ticks is not None else None,
+                "moving": bool(mot[name]),
             }
+            for name, ax in self._axes.items()
+        }
+        with self._snap_lock:
+            self._snap_positions = pos
+            self._snap_motion = mot
+            self._snap_axis_ready = rdy
+
+    def get_positions_snapshot(self) -> dict[str, Optional[float]]:
+        """Non-blocking snapshot of current X, Y, Z logical positions (never stalls on serial I/O!)."""
+        if self._lock.acquire(blocking=False):
+            try:
+                self._refresh_snapshots_locked()
+            finally:
+                self._lock.release()
+        with self._snap_lock:
+            return dict(self._snap_positions)
 
     def get_motion_flags(self) -> dict[str, bool]:
-        """Fast lock-protected snapshot of whether X, Y, Z are currently moving (or hold-jogging)."""
-        with self._lock:
-            return {
-                name: bool(ax.online and (ax.moving or name in self._hold_jogs or abs(ax.present_velocity) > 1))
-                for name, ax in self._axes.items()
-            }
+        """Non-blocking snapshot of whether X, Y, Z are currently moving (never stalls on serial I/O!)."""
+        if self._lock.acquire(blocking=False):
+            try:
+                self._refresh_snapshots_locked()
+            finally:
+                self._lock.release()
+        with self._snap_lock:
+            return dict(self._snap_motion)
+
+    def get_axis_readiness_snapshot(self) -> dict[str, dict]:
+        """Non-blocking snapshot of homed/min_deg/moving per axis for 30 FPS visual servoing."""
+        if self._lock.acquire(blocking=False):
+            try:
+                self._refresh_snapshots_locked()
+            finally:
+                self._lock.release()
+        with self._snap_lock:
+            return {k: dict(v) for k, v in self._snap_axis_ready.items()}
 
     def get_calibration(self) -> dict:
         with self._lock:
@@ -2623,7 +2668,9 @@ class DynamixelStageController:
             if not raw_commands:
                 return sent
 
-            if self._use_group_sync and self._sync_write_goal is not None and len(raw_commands) >= 2:
+            # ALWAYS prefer GroupSyncWrite.txPacket() for 1, 2, or 3 axes (0.3 ms fire-and-forget,
+            # ZERO RX timeout wait — completely eliminates 1.44s single-axis Z-chase serial stalls!)
+            if self._use_group_sync and self._sync_write_goal is not None and len(raw_commands) >= 1:
                 sw = self._sync_write_goal
                 sw.clearParam()
                 for ax, target_logical, raw_goal in raw_commands:
@@ -2636,9 +2683,10 @@ class DynamixelStageController:
                         ax.goal_logical_ticks = target_logical
                         ax.moving = True
                         sent[ax.name] = True
+                    self._refresh_snapshots_locked()
                     return sent
 
-            # Fallback / single-axis write
+            # Fallback / mock handler write
             for ax, target_logical, raw_goal in raw_commands:
                 try:
                     self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, raw_goal)
@@ -2647,6 +2695,7 @@ class DynamixelStageController:
                     sent[ax.name] = True
                 except StageConnectionError:
                     pass
+            self._refresh_snapshots_locked()
         return sent
 
     # ------------------------------------------------------------------
