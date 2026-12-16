@@ -413,6 +413,7 @@ class ZFocusChaser:
         self._settle_until_mono: float = 0.0
         self._probing: bool = False
         self._pre_probe_focus: float = 0.0
+        self._probe_best_focus: float = 0.0
         self._drop_streak: int = 0
         self._soft_steps_same_dir: int = 0
         self.trend_symbol: str = "●"
@@ -427,6 +428,7 @@ class ZFocusChaser:
         self._settle_until_mono = 0.0
         self._probing = False
         self._pre_probe_focus = 0.0
+        self._probe_best_focus = 0.0
         self._drop_streak = 0
         self._soft_steps_same_dir = 0
         self.trend_symbol = "●"
@@ -463,12 +465,19 @@ class ZFocusChaser:
         probe_deg = self._probe_step_for_objective(objective) * max(0.5, min(3.5, float(dive_boost)))
         self._peak_focus = max(self._peak_focus * 0.9985, focus_score)
 
+        # Track peak focus observed across the entire probe window so a single 1-frame rotational flicker
+        # NEVER causes a false wrong-way reversal after a probe already improved focus (fixes Iter 20 -8.78deg plunge!)
+        if self._probing:
+            self._probe_best_focus = max(self._probe_best_focus, focus_score)
+
         # Evaluate outcome of previous probe step after optics settle
         if self._probing and (now - self._last_probe_mono) >= self.min_probe_interval_s:
             self._probing = False
-            delta_f = focus_score - self._pre_probe_focus
+            eval_focus = max(focus_score, self._probe_best_focus)
+            self._probe_best_focus = 0.0
+            delta_f = eval_focus - self._pre_probe_focus
             rel_gain = delta_f / max(80.0, self._pre_probe_focus)
-            if rel_gain >= 0.04 or (self._pre_probe_focus < 50.0 and focus_score >= self._pre_probe_focus + 25.0):
+            if rel_gain >= 0.04 or (self._pre_probe_focus < 50.0 and eval_focus >= self._pre_probe_focus + 25.0):
                 # Moving in _direction clearly improved focus — reinforce Z velocity estimate smoothly
                 inst_vz = self._direction * (probe_deg / max(0.25, now - self._last_probe_mono))
                 self._vz_deg_s = 0.60 * self._vz_deg_s + 0.40 * inst_vz
@@ -491,6 +500,7 @@ class ZFocusChaser:
                 self.trend_symbol = "▲" if self._direction > 0 else "▼"
                 self._probing = True
                 self._pre_probe_focus = focus_score
+                self._probe_best_focus = 0.0
                 return self._with_backlash(self._direction, probe_deg * 1.5, objective)
             else:
                 if focus_score < target_sharp * 0.80:
@@ -501,6 +511,7 @@ class ZFocusChaser:
                         self._soft_steps_same_dir = 0
                     self._probing = True
                     self._pre_probe_focus = focus_score
+                    self._probe_best_focus = 0.0
                     self._last_probe_mono = now
                     self.trend_symbol = "▲" if self._direction > 0 else "▼"
                     return self._with_backlash(self._direction, probe_deg * 1.5, objective)
@@ -534,6 +545,7 @@ class ZFocusChaser:
                     self._direction = int(signed_dir_hint)
                 self._probing = True
                 self._pre_probe_focus = focus_score
+                self._probe_best_focus = 0.0
                 self._last_probe_mono = now
                 self._drop_streak = 0
                 step_mult = 1.45 if focus_score < target_sharp * 0.65 else 1.0
@@ -620,7 +632,14 @@ class AutonomyController:
         self.catalog = catalog or EncounterCatalog()
         self.recorder = EncounterRecorder(self.catalog)
         self.tracker = MicrobeTracker()
-        self.z_chaser = ZFocusChaser()
+        # Hardware Z backlash was mechanically eliminated -> small 0.8 deg take-up & gentle 1.6 deg probes
+        # prevent catastrophic -8.78 deg blind Z plunges during high-speed pursuit!
+        self.z_chaser = ZFocusChaser(
+            probe_deg_10x=1.6,
+            z_backlash_deg=0.8,
+            min_probe_interval_s=0.35,
+            settle_hold_s=1.4,
+        )
         self.diversity = SpeciesDiversityTracker()
 
         self._lock = threading.RLock()
@@ -651,9 +670,9 @@ class AutonomyController:
         self._deadband_px: float = 34.0
         self._max_step_deg: float = 0.95
         self._y_gear_scale: float = 1.0  # Empirically 1:1 matched with X (~214 vs 185 px/deg @1280)
-        # Empirically verified sweet-spot dynamic backlash at vel=13 (Iter 18 proved X had ~0.85 deg remaining
-        # lash at 0.92 while Y=0.68 had zero oscillation -> X=1.18 deg, Y=0.68 deg!)
-        self._xy_backlash_deg: dict[str, float] = {"X": 1.18, "Y": 0.68}
+        # Empirically verified sweet-spot dynamic backlash at vel=13 (Iter 18-20):
+        # X=1.18 deg, Y=0.88 deg (eliminates #309's 0.55s Y reversal stall without Iter 12's 1.45 deg overshoot!)
+        self._xy_backlash_deg: dict[str, float] = {"X": 1.18, "Y": 0.88}
         self._xy_slide_pos: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._committed_slide_target: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._axis_settle_mono: dict[str, float] = {"X": 0.0, "Y": 0.0}
@@ -3769,14 +3788,21 @@ class AutonomyController:
                                 or (xy_idle_s >= 1.5 and w_disp_um < max(14.0, min_exp_um))
                             )
                         )
+                        blur_zombie = (
+                            (init_spd_ref >= 25.0)
+                            and (acq_age_s >= 1.2)
+                            and (cur_spd_l < 14.0)
+                            and (locked.focus_score < 600.0)
+                        )
                         is_static_dirt = (
                             ((not is_user_pin) and (xy_settled_now or xy_idle_s >= 1.3) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
                             or zombie_fast
+                            or blur_zombie
                         )
                         if is_static_dirt and not self._agent_directive.get("hold_current_target"):
                             if self._sluggish_since_mono <= 0.0:
                                 self._sluggish_since_mono = now_mono
-                            elif (not z_moving or (now_mono - self._sluggish_since_mono) >= 1.2) and (now_mono - self._sluggish_since_mono) >= (0.45 if zombie_fast else 1.2) and mode in ("track_live", "autonomous"):
+                            elif (not z_moving or (now_mono - self._sluggish_since_mono) >= 0.9) and (now_mono - self._sluggish_since_mono) >= (0.35 if (zombie_fast or blur_zombie) else 1.0) and mode in ("track_live", "autonomous"):
                                 self._finish_auto_recording()
                                 self._log("info", f"Dropped static/zombie target #{locked.track_id} (world_disp={w_disp_um:.1f}um)")
                                 self._locked_id = None
@@ -4113,7 +4139,7 @@ class AutonomyController:
                         and ((settled_frames_now >= 2) or (sup_now_str == "XY-CHASE" and shift_ncc_now >= 0.65))
                         and spd_um_locked >= 18.0
                     )
-                    ff_lead = (0.28 if is_turbo_chase else (0.22 if is_fast_chase else 0.14)) if vel_clean else 0.0
+                    ff_lead = (0.30 if is_turbo_chase else (0.25 if is_fast_chase else 0.14)) if vel_clean else 0.0
                     v_ff_x = float(np.clip(locked.vx_px_s, -700.0, 700.0)) if vel_clean else 0.0
                     v_ff_y = float(np.clip(locked.vy_px_s, -700.0, 700.0)) if vel_clean else 0.0
                     aim_x = locked.cx + v_ff_x * ff_lead
@@ -4181,10 +4207,10 @@ class AutonomyController:
                         raw_dx = float(np.clip(cmd_slide[0], -max_x_urg, max_x_urg))
                         raw_dy = float(np.clip(cmd_slide[1], -max_y_urg, max_y_urg))
                     elif (not in_rec_safe_zone) and (pos_err_mag > eff_deadband or (vel_clean and err_mag > eff_deadband * 1.15)):
-                        # Smith-Predictor balanced tracking authority: crisp <100px centering without 205px/frame slams!
+                        # Smith-Predictor balanced tracking authority: tight <85px steady centering with zero overshoot!
                         kp_eff = (
-                            0.74 if is_turbo_chase
-                            else (0.68 if is_fast_chase else (0.58 if (is_active_swimmer or is_user_pin) else 0.48))
+                            0.78 if is_turbo_chase
+                            else (0.72 if is_fast_chase else (0.60 if (is_active_swimmer or is_user_pin) else 0.48))
                         ) * kp_scale
                         cmd_slide = mat @ np.array([ex * kp_eff, ey * kp_eff], dtype=np.float64)
                         step_mult = 1.25 if is_turbo_chase else (1.15 if is_fast_chase else 1.0)
@@ -4256,8 +4282,8 @@ class AutonomyController:
                                 target_sharp=sharp_track_min,
                                 dive_boost=d_boost,
                             )
-                            if z_emergency_blur and not xy_settled_for_z:
-                                raw_dz = float(np.clip(raw_dz, -4.5, 4.5))
+                            # Hard-cap ANY single chase Z micro-step to +-2.5 deg (eliminates -8.78 deg blind plunges!)
+                            raw_dz = float(np.clip(raw_dz, -2.5, 2.5))
                         # Enforce >=0.45 deg minimum Z motor step deadband so sub-encoder 0.059 deg ticks
                         # NEVER fire empty stream_delta_deg calls or useless FOCUS/ZOOM suppression!
                         if abs(raw_dz) < 0.45:

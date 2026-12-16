@@ -693,20 +693,22 @@ class MicrobeTracker:
                         yy, xx = np.mgrid[y0:y1, x0:x1]
                         body_cx = float(np.sum(xx * contrast) / w_sum)
                         body_cy = float(np.sum(yy * contrast) / w_sum)
-                        prev_z_cx, prev_z_cy = tr.cx, tr.cy
-                        tr.cx = 0.55 * tr.cx + 0.45 * body_cx
-                        tr.cy = 0.55 * tr.cy + 0.45 * body_cy
-                        tr._kf.statePost[0, 0] = tr.cx
-                        tr._kf.statePost[1, 0] = tr.cy
-                        # Preserve live swimmer velocity during Z micro-steps instead of wiping speed_um_s to 0!
-                        inst_vx = float(np.clip((tr.cx - prev_z_cx) / max(0.02, dt), -600.0, 600.0))
-                        inst_vy = float(np.clip((tr.cy - prev_z_cy) / max(0.02, dt), -600.0, 600.0))
-                        tr._kf.statePost[2, 0] = 0.78 * tr._kf.statePost[2, 0] + 0.22 * inst_vx
-                        tr._kf.statePost[3, 0] = 0.78 * tr._kf.statePost[3, 0] + 0.22 * inst_vy
-                        tr.world_hist.append((timestamp, tr.cx, tr.cy))
-                        tr.bbox = (int(round(tr.cx - bw * 0.5)), int(round(tr.cy - bh * 0.5)), bw, bh)
-                        tr.trail.append((tr.cx, tr.cy))
-                        found_body = True
+                        # Cap FOCUS/ZOOM centroid update to <= 45px @1280 so defocused halo drift never teleports +96px!
+                        if math.hypot(body_cx - tr.cx, body_cy - tr.cy) <= (45.0 * (fw / 1280.0)):
+                            prev_z_cx, prev_z_cy = tr.cx, tr.cy
+                            tr.cx = 0.55 * tr.cx + 0.45 * body_cx
+                            tr.cy = 0.55 * tr.cy + 0.45 * body_cy
+                            tr._kf.statePost[0, 0] = tr.cx
+                            tr._kf.statePost[1, 0] = tr.cy
+                            # Preserve live swimmer velocity during Z micro-steps instead of wiping speed_um_s to 0!
+                            inst_vx = float(np.clip((tr.cx - prev_z_cx) / max(0.02, dt), -600.0, 600.0))
+                            inst_vy = float(np.clip((tr.cy - prev_z_cy) / max(0.02, dt), -600.0, 600.0))
+                            tr._kf.statePost[2, 0] = 0.78 * tr._kf.statePost[2, 0] + 0.22 * inst_vx
+                            tr._kf.statePost[3, 0] = 0.78 * tr._kf.statePost[3, 0] + 0.22 * inst_vy
+                            tr.world_hist.append((timestamp, tr.cx, tr.cy))
+                            tr.bbox = (int(round(tr.cx - bw * 0.5)), int(round(tr.cy - bh * 0.5)), bw, bh)
+                            tr.trail.append((tr.cx, tr.cy))
+                            found_body = True
                 if not found_body:
                     tr.misses += 1
                     tr._kf.statePost[2, 0] *= 0.82
