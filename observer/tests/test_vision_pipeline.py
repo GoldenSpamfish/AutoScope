@@ -500,6 +500,18 @@ class TestVisionPipeline(unittest.TestCase):
         self.assertLess(abs(corner_l - center_bg), raw_delta * 0.70, f"Vignette not flattened: corner={corner_l}, center={center_bg}, raw_delta={raw_delta}")
         self.assertLess(org_min, center_bg - 55.0, f"Organism lost contrast: org_min={org_min}, bg={center_bg}")
 
+        # Verify Pseudo-DIC 3D relief and Virtual Rheinberg darkfield color modes render valid distinct looks
+        dic_img = AutonomyController._enhance_frame_bgr(raw, look_mode="dic")
+        rhein_img = AutonomyController._enhance_frame_bgr(raw, look_mode="rheinberg")
+        self.assertEqual(dic_img.shape, raw.shape)
+        self.assertEqual(rhein_img.shape, raw.shape)
+        # Rheinberg: background water must be deep sapphire blue (B > R and dark), organism must glow bright golden!
+        bg_bgr = rhein_img[20:60, 20:60].mean(axis=(0, 1))
+        org_bgr = rhein_img[175:185, 310:330].max(axis=(0, 1))
+        self.assertGreater(bg_bgr[0], bg_bgr[2] + 20.0, f"Rheinberg water not sapphire blue: {bg_bgr}")
+        self.assertLess(bg_bgr[2], 40.0, f"Rheinberg water red channel too bright: {bg_bgr}")
+        self.assertGreater(float(org_bgr[2]), 140.0, f"Rheinberg organism did not glow warm gold: {org_bgr}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=27" />
+  <link rel="stylesheet" href="/static/styles.css?v=28" />
 </head>
 <body>
   <div id="matlab-app" class="matlab-app app-view-home">
@@ -130,11 +130,19 @@
               <input id="hud-toggle" type="checkbox" checked />
               <span class="switch-track"><span class="switch-thumb"></span></span>
             </label>
-            <label class="ml-switch" title="Real-time CLAHE contrast boost for translucent microbes">
-              <span>Enhance</span>
-              <input id="enhance-toggle" type="checkbox" checked />
-              <span class="switch-track"><span class="switch-thumb"></span></span>
-            </label>
+            <select id="look-select" class="ml-select feed-mini-select" aria-label="Optical Look" title="Optical contrast &amp; color look (applied live &amp; to saved clips)">
+              <option value="brightfield">Brightfield</option>
+              <option value="dic">DIC 3D</option>
+              <option value="rheinberg">Rheinberg</option>
+              <option value="raw">Raw</option>
+            </select>
+            <select id="zoom-select" class="ml-select feed-mini-select" aria-label="Digital Follow-Zoom" title="Smooth digital follow-zoom using native 1080p sensor pixels">
+              <option value="1.0">1.0&times;</option>
+              <option value="1.5">1.5&times;</option>
+              <option value="2.0">2.0&times;</option>
+              <option value="2.5">2.5&times;</option>
+              <option value="auto">Auto Zoom</option>
+            </select>
             <label class="ml-switch" title="Toggle Reticle">
               <span>Reticle</span>
               <input id="reticle-toggle" type="checkbox" checked />
@@ -732,6 +740,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=27"></script>
+  <script src="/static/app.js?v=28"></script>
 </body>
 </html>

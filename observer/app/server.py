@@ -191,8 +191,8 @@ class CameraStartRequest(BaseModel):
         default=None,
         description="Camera index. Omit to auto-select external USB microscope camera.",
     )
-    width: Optional[int] = Field(default=1280, ge=160, le=3840)
-    height: Optional[int] = Field(default=720, ge=120, le=2160)
+    width: Optional[int] = Field(default=1920, ge=160, le=3840)
+    height: Optional[int] = Field(default=1080, ge=120, le=2160)
 
 
 class VisionModeRequest(BaseModel):
@@ -216,6 +216,11 @@ class VisionHoldFocusRequest(BaseModel):
 
 class VisionEnhanceRequest(BaseModel):
     enabled: bool
+
+
+class VisionOpticsRequest(BaseModel):
+    look_mode: Optional[Literal["raw", "brightfield", "dic", "rheinberg"]] = None
+    digital_zoom: Optional[Literal["1.0", "1.5", "2.0", "2.5", "auto"]] = None
 
 
 class VisionUserRoiRequest(BaseModel):
@@ -708,6 +713,11 @@ async def toggle_contrast_enhance(body: VisionEnhanceRequest) -> dict:
 @app.post("/api/vision/overlay")
 async def toggle_overlay_hud(body: VisionEnhanceRequest) -> dict:
     return await asyncio.to_thread(autonomy.set_overlay_enabled, body.enabled)
+
+
+@app.post("/api/vision/optics")
+async def update_vision_optics(body: VisionOpticsRequest) -> dict:
+    return await asyncio.to_thread(autonomy.set_optics_display, body.look_mode, body.digital_zoom)
 
 
 @app.post("/api/vision/roi")

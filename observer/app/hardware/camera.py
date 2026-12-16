@@ -159,6 +159,17 @@ class CameraController:
                 cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             except Exception:
                 pass
+            # Gentle hardware UVC brightness/saturation polish so brightfield exposes cleanly
+            # at the sensor level (lower CMOS grain & richer natural chlorophyll/amber color)
+            try:
+                cur_bright = float(cap.get(cv2.CAP_PROP_BRIGHTNESS))
+                if -64.0 <= cur_bright < -4.0:
+                    cap.set(cv2.CAP_PROP_BRIGHTNESS, 0.0)
+                cur_sat = float(cap.get(cv2.CAP_PROP_SATURATION))
+                if 10.0 <= cur_sat < 74.0:
+                    cap.set(cv2.CAP_PROP_SATURATION, 78.0)
+            except Exception:
+                pass
 
             # Read a couple warm-up frames so UVC color/exposure settles
             ok, frame = False, None
@@ -201,8 +212,8 @@ class CameraController:
     def start(
         self,
         index: Optional[int] = None,
-        width: Optional[int] = 1280,
-        height: Optional[int] = 720,
+        width: Optional[int] = 1920,
+        height: Optional[int] = 1080,
     ) -> dict:
         self.stop()
 

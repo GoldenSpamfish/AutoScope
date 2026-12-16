@@ -183,6 +183,8 @@
     cameraLamp: document.getElementById("camera-lamp"),
     hudToggle: document.getElementById("hud-toggle"),
     enhanceToggle: document.getElementById("enhance-toggle"),
+    lookSelect: document.getElementById("look-select"),
+    zoomSelect: document.getElementById("zoom-select"),
     reticleToggle: document.getElementById("reticle-toggle"),
     reticleOverlay: document.getElementById("reticle-overlay"),
     viewportAxes: document.getElementById("viewport-axes"),
@@ -1580,6 +1582,12 @@
     if (el.enhanceToggle && v.contrast_enhance !== undefined) {
       el.enhanceToggle.checked = Boolean(v.contrast_enhance);
     }
+    if (el.lookSelect && v.look_mode && document.activeElement !== el.lookSelect) {
+      el.lookSelect.value = v.look_mode;
+    }
+    if (el.zoomSelect && v.digital_zoom && document.activeElement !== el.zoomSelect) {
+      el.zoomSelect.value = String(v.digital_zoom);
+    }
 
     el.visionStateBadge.textContent = v.recording ? `${v.auto_state} · REC` : (v.auto_state || "IDLE");
     el.visionStateBadge.className = v.recording
@@ -2057,8 +2065,8 @@
     const idxVal = el.cameraSelect.value;
     const payload = {
       index: idxVal === "" ? null : parseInt(idxVal, 10),
-      width: 1280,
-      height: 720,
+      width: 1920,
+      height: 1080,
     };
 
     const status = await apiPost("/api/camera/start", payload);
@@ -3000,6 +3008,24 @@
     el.enhanceToggle.addEventListener("change", async () => {
       try {
         renderVisionState(await apiPost("/api/vision/enhance", { enabled: el.enhanceToggle.checked }));
+      } catch (err) {
+        showVisionError(err.message);
+      }
+    });
+  }
+  if (el.lookSelect) {
+    el.lookSelect.addEventListener("change", async () => {
+      try {
+        renderVisionState(await apiPost("/api/vision/optics", { look_mode: el.lookSelect.value }));
+      } catch (err) {
+        showVisionError(err.message);
+      }
+    });
+  }
+  if (el.zoomSelect) {
+    el.zoomSelect.addEventListener("change", async () => {
+      try {
+        renderVisionState(await apiPost("/api/vision/optics", { digital_zoom: el.zoomSelect.value }));
       } catch (err) {
         showVisionError(err.message);
       }

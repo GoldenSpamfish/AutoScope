@@ -430,9 +430,9 @@ class EncounterRecorder:
             telemetry_path = enc_dir / "telemetry.jsonl"
 
             target_fps = max(5.0, min(60.0, float(fps) if fps and fps > 1.0 else 20.0))
-            # Encode WebM at crisp 960x540 (2.5x faster VP8 encoding = <8ms/frame, instant stop & smooth scrubbing!)
-            # while keeping best_frame.jpg & best_crop.jpg at full native 1280x720 sensor resolution!
-            enc_w, enc_h = (960, int(round(h * 960 / w)) & ~1) if w > 960 else (w, h)
+            # Encode WebM at crisp 1280x720 HD (1:1 lossless sensor pixels at 1.5x digital zoom out of 1080p!)
+            # while keeping best_frame.jpg & best_crop.jpg at full native sensor resolution!
+            enc_w, enc_h = (1280, int(round(h * 1280 / w)) & ~1) if w > 1280 else (w, h)
             video_path = enc_dir / "clip.webm"
             writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"VP80"), target_fps, (enc_w, enc_h))
             if not writer.isOpened():
@@ -482,13 +482,13 @@ class EncounterRecorder:
                             vw.write(img)
                         elif kind == "bgr":
                             img = payload
-                            if img.shape[1] != tw or img.shape[0] != th:
-                                img = cv2.resize(img, (tw, th))
                             if efn is not None:
                                 try:
                                     img = efn(img)
                                 except Exception:
                                     pass
+                            if img.shape[1] != tw or img.shape[0] != th:
+                                img = cv2.resize(img, (tw, th), interpolation=cv2.INTER_AREA)
                             vw.write(img)
                 finally:
                     try:
