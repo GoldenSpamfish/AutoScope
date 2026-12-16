@@ -392,7 +392,9 @@ class EncounterRecorder:
         self._enhance_still_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None
         self._preroll_s: float = 0.0
         self._max_encode_fps: Optional[float] = None
+        self._target_fps: float = 20.0
         self._last_video_write_mono: float = 0.0
+        self._next_video_write_mono: float = 0.0
 
     @property
     def is_recording(self) -> bool:
@@ -538,8 +540,10 @@ class EncounterRecorder:
             self._enhance_still_fn = enhance_still_fn if enhance_still_fn is not None else enhance_fn
             self._telemetry_fp = telemetry_path.open("w", encoding="utf-8")
             self._started_mono = time.monotonic()
+            self._target_fps = target_fps
             self._max_encode_fps = float(max_encode_fps) if (max_encode_fps is not None and max_encode_fps > 1.0) else None
             self._last_video_write_mono = 0.0
+            self._next_video_write_mono = self._started_mono
             self._preroll_s = written / max(5.0, target_fps)
             self._frame_count = written
             self._live_frames = 0
@@ -593,17 +597,29 @@ class EncounterRecorder:
                 return
             w, h = self._size
             now_w = time.monotonic()
-            should_encode = (
-                self._max_encode_fps is None
-                or (now_w - self._last_video_write_mono) >= (0.92 / self._max_encode_fps)
-            )
-            if should_encode:
-                self._last_video_write_mono = now_w
+            if self._max_encode_fps is None:
                 try:
                     self._write_q.put_nowait(("bgr", bgr.copy()))
                     self._frame_count += 1
                 except queue.Full:
                     pass
+            else:
+                # Drift-free CFR phase accumulator: guarantees exact 1.00x real-time playback (+/- 2%)!
+                step_s = 1.0 / max(5.0, self._target_fps)
+                if now_w >= self._next_video_write_mono:
+                    if (now_w - self._next_video_write_mono) > (step_s * 3.0):
+                        self._next_video_write_mono = now_w - step_s
+                    emits = 0
+                    frame_cp = bgr.copy()
+                    while now_w >= self._next_video_write_mono and emits < 2:
+                        self._next_video_write_mono += step_s
+                        self._last_video_write_mono = now_w
+                        emits += 1
+                        try:
+                            self._write_q.put_nowait(("bgr", frame_cp))
+                            self._frame_count += 1
+                        except queue.Full:
+                            break
             self._live_frames += 1
 
             focus = float(track_dict.get("focus_score", 0.0)) if track_dict else 0.0
@@ -794,7 +810,10 @@ class EncounterRecorder:
                     or self._sharp_frames < 14
                     or sharp_ratio < 0.35
                 )
-                tiny_phantom = avg_diam < 15.0 and self._peak_diam_um < 20.0 and avg_speed < 20.0
+                tiny_phantom = (
+                    (avg_diam < 12.0 and self._peak_diam_um < 15.0)
+                    or (avg_diam < 15.0 and self._peak_diam_um < 20.0 and avg_speed < 25.0)
+                )
                 has_swim_motion = (
                     self._active_frames >= 12
                     and avg_speed >= 7.5

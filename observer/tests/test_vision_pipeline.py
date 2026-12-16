@@ -1702,6 +1702,37 @@ class TestVisionPipeline(unittest.TestCase):
             cap.release()
             self.assertEqual(dec, 18, f"WebM truncated! decoded {dec}/18 frames")
 
+    def test_filmic_darkfield_zero_moat_and_tiny_speck_rejection(self) -> None:
+        """Filmic darkfield must prevent 255 neon blowout & black moats, and recorder must reject <12um specks."""
+        from app.vision.autonomy import AutonomyController
+        from app.vision.recorder import EncounterCatalog, EncounterRecorder
+
+        # Bright glowing organism sitting on grey darkfield pedestal (140)
+        raw = np.full((360, 640, 3), 140, dtype=np.uint8)
+        cv2.circle(raw, (320, 180), 22, (250, 250, 250), -1)
+        out = AutonomyController._enhance_frame_bgr(raw, look_mode="darkfield")
+        # Zero highlight blowout (<248) AND no black moat ring around organism (annulus >= background floor - 3)
+        self.assertLessEqual(int(out.max()), 248)
+        ring_val = float(np.mean(out[145:155, 315:325]))
+        far_val = float(np.mean(out[20:40, 20:40]))
+        self.assertGreaterEqual(ring_val, far_val - 4.0, f"Black moat detected around bright organism: ring={ring_val:.1f} vs far={far_val:.1f}")
+
+        # 6.7 um pinpoint speck MUST be discarded even at 25 um/s!
+        with tempfile.TemporaryDirectory() as td:
+            rec = EncounterRecorder(EncounterCatalog(data_dir=Path(td)))
+            frame = np.full((360, 640, 3), 24, dtype=np.uint8)
+            cv2.circle(frame, (320, 180), 4, (250, 250, 250), -1)
+            rec.start((360, 640), fps=20.0, objective="10x", track_id=99, sharp_frame_thresh=700.0)
+            for _ in range(30):
+                rec.write_frame(
+                    frame,
+                    {"track_id": 99, "bbox": [316, 176, 8, 8], "focus_score": 15000.0, "speed_um_s": 25.0, "equiv_diam_um": 6.7, "net_disp_um": 60.0, "total_travel_um": 80.0, "misses": 0, "suppressed": False, "border_clipped": False},
+                    {"X": 0.0, "Y": 0.0, "Z": 0.0},
+                )
+            res = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=950.0, min_med_focus=540.0)
+            self.assertTrue(res.get("discarded"), f"Expected 6.7um pinpoint speck to be discarded, got: {res}")
+            self.assertIn("tiny", str(res.get("reason", "")))
+
 
 if __name__ == "__main__":
     unittest.main()

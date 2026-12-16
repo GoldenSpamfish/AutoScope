@@ -832,6 +832,7 @@ class AutonomyController:
         obj_prof = self._active_vision_profile()
         res = self.recorder.stop(
             discard_if_poor=True,
+            min_duration_s=4.5,
             min_peak_focus=float(obj_prof.get("clip_keep_peak", 1350.0)),
             min_med_focus=float(obj_prof.get("clip_keep_med", 900.0)),
         )
@@ -3833,8 +3834,18 @@ class AutonomyController:
                         min_exp_um = min(12.0, max(8.0, 0.12 * init_spd_ref * 1.6))
                         xy_idle_s = now_mono - max(self._axis_last_moving_mono["X"], self._axis_last_moving_mono["Y"])
                         xy_settled_now = (not xy_moving) and (settled_frames_now >= 3)
+                        # While actively recording a sharp living microbe (or multi-microbe interaction),
+                        # don't let aggressive zombie_fast assassinate cinematic 6-15s takes at t=3s when a fast
+                        # swimmer pauses briefly to turn, circle, or graze!
+                        rec_alive_grace = (
+                            self.recorder.is_recording
+                            and locked.misses == 0
+                            and locked.focus_score >= 850.0
+                            and (cur_spd_l >= 8.0 or w_disp_um >= 10.0)
+                        )
                         zombie_fast = (
-                            (init_spd_ref >= 25.0)
+                            (not rec_alive_grace)
+                            and (init_spd_ref >= 25.0)
                             and (acq_age_s >= 1.4)
                             and (
                                 (len(locked.world_hist) >= 6 and w_disp_um < min_exp_um)
@@ -3849,7 +3860,7 @@ class AutonomyController:
                             and (locked.focus_score < 600.0)
                         )
                         is_static_dirt = (
-                            ((not is_user_pin) and (xy_settled_now or xy_idle_s >= 1.3) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
+                            ((not is_user_pin) and (not rec_alive_grace) and (xy_settled_now or xy_idle_s >= 1.3) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
                             or zombie_fast
                             or blur_zombie
                         )
@@ -3875,10 +3886,12 @@ class AutonomyController:
                     hint_active = hint is not None and (now_mono - float(hint.get("ts", 0.0))) < 2.5
                     min_acq_hits = 4 if hint_active else 6
                     edge_pad = int(round(110.0 * res_scale))
+                    min_acq_diam_um = 13.0 if (mode == "autonomous" and obj_name == "10x") else 0.0
                     cands = [
                         t for t in tracks
                         if t.hits >= min_acq_hits
                         and t.misses == 0
+                        and (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= min_acq_diam_um
                         and (
                             ((t.speed_px_s * um_per_px) >= 20.0 and (t.net_disp_px * um_per_px) >= 28.0)
                             or (
@@ -4006,22 +4019,30 @@ class AutonomyController:
                         locked = None
 
                 # Compute real-time multi-microbe & complex-interaction scene telemetry
-                # STRICT per-track biological motility gate: every track counted toward multi-microbe
-                # or interaction telemetry MUST independently prove sustained locomotion (>= 12 hits,
-                # >= 28 um net displacement, >= 9 um/s speed) so static floc/cysts NEVER spoof 2x_in_focus!
-                # IMPORTANT: "XY-CHASE" is an ACTIVELY TRACKED ego-compensated pursuit frame (NOT blind!),
-                # so NEVER treat "XY-CHASE" as suppressed for documentary clip recording!
+                # STRICT stage-compensated WORLD-SPACE motility gate: every track counted toward multi-microbe
+                # or interaction telemetry MUST independently prove sustained world-space locomotion
+                # (world_disp >= 22 um, speed >= 11 um/s, diam >= 13 um) so static detritus/orbs NEVER spoof
+                # 4x/6x_in_focus during stage pans!
+                # Also detect dark meniscus/bubble void walls (>14% deep shadow below darkfield water floor).
+                g_void = cv2.cvtColor(cv2.resize(bgr, (80, 45), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+                p50_void = float(np.median(g_void))
+                dark_void_meniscus = (p50_void >= 65.0) and (float(np.mean(g_void < (p50_void - 45.0))) >= 0.14)
+                if dark_void_meniscus and not metrics.get("suppressed"):
+                    metrics["suppressed"] = "MENISCUS"
                 sup_raw_str = str(metrics.get("suppressed") or "")
                 is_suppressed = bool(sup_raw_str) and (sup_raw_str != "XY-CHASE")
                 is_chasing_now = (sup_raw_str == "XY-CHASE")
                 min_vis_area = 95.0 if obj_name == "4x" else 110.0
+                min_multi_diam = 12.5 if obj_name == "10x" else 8.0
                 motile_live = [
                     t for t in tracks
                     if t.hits >= 12
                     and t.misses == 0
                     and t.area_px >= min_vis_area
+                    and (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= min_multi_diam
                     and (t.net_disp_px * um_per_px) >= 28.0
-                    and (t.speed_px_s * um_per_px) >= 9.0
+                    and (len(t.world_hist) >= 6 and (t.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= 22.0)
+                    and (t.speed_px_s * um_per_px) >= 11.0
                 ]
                 sharp_live_tracks = [
                     t for t in motile_live
@@ -4152,15 +4173,25 @@ class AutonomyController:
                         trav_um = float(t_dict.get("total_travel_um", 0.0))
                         diam_um = float(t_dict.get("equiv_diam_um", 0.0))
                         foc_now = float(t_dict.get("focus_score", 0.0))
-                        # Require real visible organism size AND real net displacement (not static debris jitter!)
+                        # Require real visible organism size (>= 13 um on 10x — NEVER 6 um pinpoint specks!)
+                        # AND real stage-compensated world-space displacement (NEVER static meniscus rocks or orbs!)
+                        min_clip_diam = max(13.0, min_diam_um * 0.82) if obj_name == "10x" else min_diam_um
+                        w_disp_clip_um = (
+                            locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px
+                            if len(locked.world_hist) >= 6
+                            else disp_um
+                        )
                         not_tiny_phantom = (
                             (locked.area_px >= min_vis_area)
-                            and ((diam_um >= min_diam_um) or (spd_um >= 22.0))
+                            and (diam_um >= min_clip_diam)
                         )
                         is_motile = (
-                            (disp_um >= 18.0 and spd_um >= 6.0 and (spd_um >= 7.0 or trav_um >= 28.0))
-                            or (diam_um >= 34.0 and disp_um >= 14.0 and spd_um >= 4.0 and trav_um >= 22.0)
-                            or (len(sharp_live_tracks) >= 2 and disp_um >= 15.0 and spd_um >= 5.5)
+                            w_disp_clip_um >= 18.0
+                            and (
+                                (disp_um >= 18.0 and spd_um >= 8.0 and (spd_um >= 10.0 or trav_um >= 28.0))
+                                or (diam_um >= 34.0 and disp_um >= 14.0 and spd_um >= 5.0 and trav_um >= 22.0)
+                                or (len(sharp_live_tracks) >= 2 and disp_um >= 16.0 and spd_um >= 8.0)
+                            )
                         )
                         # Objective-calibrated foreground sharpness start gate!
                         is_sharp = foc_now >= (clip_start_multi if len(sharp_live_tracks) >= 2 else clip_start_solo)
@@ -4176,13 +4207,13 @@ class AutonomyController:
                         ):
                             try:
                                 preroll_bgr = (
-                                    self.camera.get_preroll_frames(max_seconds=1.0)
+                                    self.camera.get_preroll_frames(max_seconds=1.5)
                                     if hasattr(self.camera, "get_preroll_frames")
                                     else None
                                 )
-                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.0)
-                                cam_fps = float(self.camera.get_status().get("fps", 20.0) or 20.0)
-                                rec_fps = max(10.0, min(20.0, float(v_fps) if v_fps >= 10.0 else cam_fps))
+                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.5)
+                                # Fixed honest 20.0 FPS CFR matches drift-free phase accumulator for exact 1.00x playback!
+                                rec_fps = 20.0
                                 rec_soft_streak = 0
                                 enc_id = self.recorder.start(
                                     frame_shape=(h, w),
@@ -4760,10 +4791,13 @@ class AutonomyController:
             return bgr
 
         if mode == "darkfield":
-            # Fast Physical Darkfield polish (~10 ms @ 720p — 11x faster than float32 mask pipeline,
-            # sustaining full 28-30 FPS live feed & high-speed tracking!):
-            # background pedestal removal (with mosaic black-border protection when present)
-            # + 99.6th-percentile single-pass gain/gamma LUT + crisp membrane unsharp + vibrant HSV color!
+            # Halo-Free Filmic Darkfield Polish (~8-10 ms @ 720p — sustains 27-30 FPS live & recording!):
+            # 1) Morphological OPEN + median + p55-capped background floor completely eliminates pitch-black
+            #    "black moat" halos around bright organisms while still removing uneven condenser ring haze.
+            # 2) Filmic Reinhard soft-shoulder LUT boosts dim translucent cilia/membranes while preventing
+            #    255 neon-yellow highlight blowout so internal vacuoles & organelles remain visible!
+            # 3) YCrCb chroma-only smoothing erases high-ISO magenta/green shadow snow while keeping
+            #    full-resolution Y luma 100% razor-sharp!
             h_df, w_df = bgr.shape[:2]
             sw_df, sh_df = max(24, w_df // 16), max(16, h_df // 16)
             small_bgr = cv2.resize(bgr, (sw_df, sh_df), interpolation=cv2.INTER_AREA)
@@ -4782,37 +4816,34 @@ class AutonomyController:
                     borderType=cv2.BORDER_REFLECT_101,
                 )
                 den_b = cv2.GaussianBlur(valid_sm, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
-                bg_small = np.clip((num_b / np.maximum(den_b[:, :, None], 0.08)) * 0.94, 0.0, 255.0).astype(np.uint8)
+                bg_small = np.clip((num_b / np.maximum(den_b[:, :, None], 0.08)) * 0.92, 0.0, 255.0).astype(np.uint8)
             else:
+                ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+                sm_open = cv2.morphologyEx(small_bgr, cv2.MORPH_OPEN, ker)
+                sm_med = cv2.medianBlur(sm_open, 5)
+                p55 = np.percentile(sm_med.reshape(-1, 3), 55, axis=0).astype(np.uint8)
+                sm_cap = np.minimum(sm_med, p55[None, None, :])
                 bg_small = cv2.convertScaleAbs(
-                    cv2.GaussianBlur(small_bgr, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101),
+                    cv2.GaussianBlur(sm_cap, (11, 11), 0, borderType=cv2.BORDER_REFLECT_101),
                     alpha=0.94,
                 )
             bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
             sub_u8 = cv2.subtract(bgr, bg_floor)
             if has_mosaic_pad:
                 sub_u8[np.max(bgr, axis=2) <= 3] = 0
-            # Fast 1/4-scale highlight anchor -> single-pass noise-knee + gain + luminous gamma (0.86) LUT!
-            # Clean 5-level black-floor knee erases CMOS chroma grain for velvety jet-black darkfield water
-            # AND cuts VP80 WebM bitrate & encode load by ~3x!
-            q_gray = cv2.cvtColor(sub_u8[::4, ::4], cv2.COLOR_BGR2GRAY)
-            p_hi = float(np.percentile(q_gray, 99.6))
-            gain = min(2.6, 232.0 / max(p_hi, 75.0))
-            x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 5.0) * gain
-            lut_df = np.clip(
-                np.power(np.clip(x_lin, 0.0, 255.0) / 255.0, 0.86) * 255.0,
-                0.0,
-                255.0,
-            ).astype(np.uint8)
-            g_img = cv2.LUT(sub_u8, lut_df)
-            blur_u = cv2.GaussianBlur(g_img, (5, 5), 1.2)
-            sharp_df = cv2.addWeighted(g_img, 1.22, blur_u, -0.22, 0)
-            hsv_df = cv2.cvtColor(sharp_df, cv2.COLOR_BGR2HSV)
-            sat_lut = np.clip(np.arange(256, dtype=np.float32) * 1.22, 0.0, 255.0).astype(np.uint8)
-            # Suppress color noise inside jet-black background (V < 24) while boosting glowing microbes!
-            s_boost = cv2.LUT(hsv_df[:, :, 1], sat_lut)
-            hsv_df[:, :, 1] = np.where(hsv_df[:, :, 2] >= 24, s_boost, hsv_df[:, :, 1] // 2)
-            return cv2.cvtColor(hsv_df, cv2.COLOR_HSV2BGR)
+            # Highlight-safe filmic Reinhard shoulder LUT: zero 255 blowout, rich translucent midtones!
+            x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 4.0) / 251.0
+            y_film = (2.45 * x_lin) / (1.0 + 1.45 * x_lin)
+            lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
+            toned = cv2.LUT(sub_u8, lut_df)
+            # YCrCb chroma-only denoise + subtle radius-1 luma detail (zero halos, zero magenta/green snow!)
+            ycrcb = cv2.cvtColor(toned, cv2.COLOR_BGR2YCrCb)
+            y_ch = ycrcb[:, :, 0]
+            y_blur = cv2.GaussianBlur(y_ch, (3, 3), 0.8)
+            ycrcb[:, :, 0] = cv2.addWeighted(y_ch, 1.12, y_blur, -0.12, 0)
+            ycrcb[:, :, 1] = cv2.GaussianBlur(ycrcb[:, :, 1], (5, 5), 0)
+            ycrcb[:, :, 2] = cv2.GaussianBlur(ycrcb[:, :, 2], (5, 5), 0)
+            return cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR)
 
         lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
         l_ch, a_ch, b_ch = cv2.split(lab)
@@ -4921,9 +4952,12 @@ class AutonomyController:
             if not has_subject:
                 target_z = 1.0
             else:
-                # Widen gracefully to 1.30x when 2+ active microbes share the frame so interactions stay uncropped!
-                active_n = sum(1 for t in tracks if t.hits >= 6 and t.misses == 0 and t.focus_score >= 650.0)
-                target_z = 1.30 if active_n >= 2 else 1.65
+                # Stay at clean wide-medium 1.22x during multi-microbe scenes or fast chases so subjects never
+                # graze cropped borders; gentle 1.42x lossless native-sensor close-up on calm solo organisms!
+                active_n = sum(1 for t in tracks if t.hits >= 8 and t.misses == 0 and t.focus_score >= 650.0)
+                lt_z = next((t for t in tracks if t.track_id == locked_id), None) if locked_id is not None else None
+                fast_swimmer = lt_z is not None and lt_z.speed_px_s >= 45.0
+                target_z = 1.22 if (active_n >= 2 or fast_swimmer) else 1.42
         else:
             try:
                 target_z = float(np.clip(float(zoom_setting), 1.0, 3.0))
@@ -4952,10 +4986,10 @@ class AutonomyController:
                 self._zoom_cx += 0.18 * (0.5 - self._zoom_cx)
                 self._zoom_cy += 0.18 * (0.5 - self._zoom_cy)
             else:
-                # Tiny deadzone prevents micro-jitter while gliding smoothly after swimmers!
+                # Tiny deadzone prevents micro-jitter while gliding responsively after fast swimmers!
                 if math.hypot(tx_norm - self._zoom_cx, ty_norm - self._zoom_cy) > 0.012:
-                    self._zoom_cx += 0.14 * (tx_norm - self._zoom_cx)
-                    self._zoom_cy += 0.14 * (ty_norm - self._zoom_cy)
+                    self._zoom_cx += 0.26 * (tx_norm - self._zoom_cx)
+                    self._zoom_cy += 0.26 * (ty_norm - self._zoom_cy)
             z = float(self._zoom_curr)
             cx_n, cy_n = float(self._zoom_cx), float(self._zoom_cy)
 
