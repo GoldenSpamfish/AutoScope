@@ -3901,14 +3901,20 @@ class AutonomyController:
                         xy_settled_now = (not xy_moving) and (settled_frames_now >= 3)
                         # Direct 1-second pixel-space rigid background check: if mathematically proven stationary
                         # relative to the slide constellation (`is_static_bg`), drop IMMEDIATELY (never film dirt)!
-                        proven_static_bg = bool(getattr(locked, "is_static_bg", False))
+                        # In tripod Habitat Watch, an organism that ALREADY moved >=22um and pauses to graze on a
+                        # debris floc is NOT static debris — keep filming its natural feeding behavior!
+                        camp_xy_here = bool(self._mission.get("camp_xy", False)) and (not is_user_pin)
+                        proved_motile_habitat = camp_xy_here and self.recorder.is_recording and (
+                            w_disp_um >= 20.0 or (locked.net_disp_px * um_per_px) >= 24.0 or (locked.total_travel_px * um_per_px) >= 40.0
+                        )
+                        proven_static_bg = bool(getattr(locked, "is_static_bg", False)) and (not proved_motile_habitat)
                         camp_rec_grace = (
-                            bool(self._mission.get("camp_xy", False))
+                            camp_xy_here
                             and self.recorder.is_recording
                             and (not proven_static_bg)
                             and locked.misses == 0
                             and locked.focus_score >= (sharp_track_min * 0.65)
-                            and (w_disp_um >= 12.0 or (locked.net_disp_px * um_per_px) >= 18.0)
+                            and (w_disp_um >= 12.0 or (locked.net_disp_px * um_per_px) >= 18.0 or proved_motile_habitat)
                         )
                         rec_alive_grace = camp_rec_grace or (
                             self.recorder.is_recording
@@ -4216,6 +4222,12 @@ class AutonomyController:
                     t_dict["err_px"] = round(math.hypot(locked.cx - cx0, locked.cy - cy0), 1)
                     t_dict["frame_w"] = w
                     t_dict["stage_shift_px"] = metrics.get("stage_shift_px") or [0.0, 0.0]
+                    # On a parked tripod Habitat Camp, an organism that ALREADY moved >=20um and pauses to
+                    # feed on a debris floc is genuine grazing behavior — NOT a stage-pan static debris hijack!
+                    if camp_xy_mode and (not xy_moving) and (
+                        float(t_dict.get("net_disp_um", 0.0)) >= 22.0 or float(t_dict.get("total_travel_um", 0.0)) >= 38.0
+                    ):
+                        t_dict["is_static_bg"] = False
 
                     if self.recorder.is_recording:
                         if is_border_clipped:
@@ -4946,12 +4958,13 @@ class AutonomyController:
         sup_now = self._frame_metrics.get("suppressed")
         if camp_xy_mode and sup_now not in ("MENISCUS", "DIFFUSER"):
             aoi = self._aoi_info or {}
-            # Only camp on GENUINE Areas of Interest (focused organic debris floc, >=2 motile organisms,
-            # large organism, or dramatic arrival) — briskly skip empty AOI=0 water!
-            is_rich = bool(aoi.get("is_rich", False)) or bool(self._dramatic_event.get("active", False))
+            # Once committed to camping on a rich AOI (`_camp_started_mono > 0`), STAY PARKED across all
+            # fine Z-focus planes even if a +5/-5 deg Z slice temporarily softens the debris floc!
+            already_camped = self._camp_started_mono > 0.0
+            is_rich = already_camped or bool(aoi.get("is_rich", False)) or bool(self._dramatic_event.get("active", False))
             if is_rich:
                 self._auto_state = "HABITAT-CAMP"
-                if self._camp_started_mono <= 0.0:
+                if not already_camped:
                     self._camp_started_mono = now_mono
                     self._camp_last_z_step_mono = now_mono
                     self._camp_last_activity_mono = now_mono
@@ -4962,10 +4975,10 @@ class AutonomyController:
                     )
                 camp_age = now_mono - self._camp_started_mono
                 quiet_age = now_mono - max(self._camp_started_mono, self._camp_last_activity_mono)
-                # Stay parked on this rich AOI up to 48s (or move on after 22s if zero living organisms appeared across all planes)
-                if camp_age < 48.0 and (quiet_age < 22.0 or self._camp_plane_idx < 3):
+                # Stay parked on this rich AOI up to 44s (exploring at least 3 fine focus planes!)
+                if camp_age < 44.0 and (quiet_age < 22.0 or self._camp_plane_idx < 3):
                     z_strat = str(self._mission.get("z_strategy", "habitat_planes"))
-                    if z_strat in ("habitat_planes", "cycle_planes") and (now_mono - self._camp_last_z_step_mono) >= 7.5:
+                    if z_strat in ("habitat_planes", "cycle_planes") and (now_mono - self._camp_last_z_step_mono) >= 6.5:
                         # Gently explore 4 fine depth slices right around the sharp bio plane!
                         anchor_z = self._patrol_anchor_z
                         if anchor_z is None:
