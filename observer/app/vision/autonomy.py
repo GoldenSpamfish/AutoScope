@@ -456,10 +456,11 @@ class ZFocusChaser:
         dt: float,
         signed_dir_hint: int = 0,
         target_sharp: float = 650.0,
+        dive_boost: float = 1.0,
     ) -> float:
         """Compute backlash-compensated incremental Z command (deg) with soft-acquisition seek & settle hold."""
         now = time.monotonic()
-        probe_deg = self._probe_step_for_objective(objective)
+        probe_deg = self._probe_step_for_objective(objective) * max(0.5, min(3.5, float(dive_boost)))
         self._peak_focus = max(self._peak_focus * 0.994, focus_score)
 
         # Evaluate outcome of previous probe step after optics settle
@@ -554,6 +555,50 @@ class VisionEvent:
         return {"timestamp": self.timestamp, "level": self.level, "message": self.message}
 
 
+MISSION_PRESETS: dict[str, dict] = {
+    "balanced": {
+        "label": "Balanced",
+        "target_pref": "balanced",
+        "z_strategy": "dive_oof",
+        "search_pace": "balanced",
+        "min_size_um": 10.0,
+        "max_chase_s": 65.0,
+    },
+    "macro_hunter": {
+        "label": "Big & Fast",
+        "target_pref": "big_fast",
+        "z_strategy": "dive_oof",
+        "search_pace": "rapid",
+        "min_size_um": 24.0,
+        "max_chase_s": 80.0,
+    },
+    "group_action": {
+        "label": "Group Action",
+        "target_pref": "groups",
+        "z_strategy": "hold_plane",
+        "search_pace": "linger",
+        "min_size_um": 10.0,
+        "max_chase_s": 95.0,
+    },
+    "species_hunter": {
+        "label": "Species Hunter",
+        "target_pref": "diversity",
+        "z_strategy": "cycle_planes",
+        "search_pace": "rapid",
+        "min_size_um": 12.0,
+        "max_chase_s": 38.0,
+    },
+    "z_layer_patrol": {
+        "label": "Z-Layer Patrol",
+        "target_pref": "balanced",
+        "z_strategy": "cycle_planes",
+        "search_pace": "balanced",
+        "min_size_um": 12.0,
+        "max_chase_s": 55.0,
+    },
+}
+
+
 class AutonomyController:
     """Orchestrates real-time microbe detection, XYZ visual servoing, Z-focus chasing,
     encounter recording, automated camera-to-stage calibration, and AI agent observation."""
@@ -588,6 +633,8 @@ class AutonomyController:
         self._last_frame_w: int = 1280
         self._last_frame_h: int = 720
         self._last_view_rect: tuple[int, int, int, int] = (0, 0, 1280, 720)
+        self._mission: dict = dict(MISSION_PRESETS["balanced"])
+        self._mission["preset"] = "balanced"
         self._prefs_path = Path(self.catalog.encounters_dir).parent / "vision_prefs.json"
         self._load_vision_prefs()
         self._z_chase_enabled: bool = True
@@ -633,6 +680,7 @@ class AutonomyController:
         self._focus_busy: bool = False
         self._focus_peaks: list[dict] = []
         self._focus_peak_idx: int = -1
+        self._z_profile: list[list[float]] = []  # Downsampled [[z_deg, sharpness], ...] for interactive Z-Column UI
         self._last_focus_time_s: float = 0.0
         self._hold_focus_enabled: bool = False
         self._hold_focus_stop = threading.Event()
@@ -800,6 +848,16 @@ class AutonomyController:
                         self._contrast_enhance = self._look_mode != "raw"
                     if str(data.get("digital_zoom", "")) in ("1.0", "1.5", "2.0", "2.5", "auto"):
                         self._zoom_setting = str(data["digital_zoom"])
+                    if isinstance(data.get("mission"), dict):
+                        m = data["mission"]
+                        for k in ("preset", "target_pref", "z_strategy", "search_pace"):
+                            if isinstance(m.get(k), str):
+                                self._mission[k] = m[k]
+                        if isinstance(m.get("min_size_um"), (int, float)):
+                            self._mission["min_size_um"] = float(np.clip(m["min_size_um"], 4.0, 150.0))
+                        if isinstance(m.get("max_chase_s"), (int, float)):
+                            self._mission["max_chase_s"] = float(np.clip(m["max_chase_s"], 15.0, 240.0))
+                            self._max_chase_s = self._mission["max_chase_s"]
         except Exception:
             pass
 
@@ -813,6 +871,7 @@ class AutonomyController:
                         "overlay_enabled": self._overlay_enabled,
                         "look_mode": self._look_mode,
                         "digital_zoom": self._zoom_setting,
+                        "mission": self._mission,
                     },
                     indent=2,
                 ),
@@ -820,6 +879,70 @@ class AutonomyController:
             )
         except Exception:
             pass
+
+    def set_mission(
+        self,
+        preset: Optional[str] = None,
+        target_pref: Optional[str] = None,
+        z_strategy: Optional[str] = None,
+        search_pace: Optional[str] = None,
+        min_size_um: Optional[float] = None,
+        max_chase_s: Optional[float] = None,
+        mode: Optional[VisionMode] = None,
+        auto_record: Optional[bool] = None,
+        z_chase_enabled: Optional[bool] = None,
+    ) -> dict:
+        """Configure live AI chase & search mission strategy (presets + granular target/Z/pace controls)."""
+        with self._lock:
+            if preset is not None and preset in MISSION_PRESETS:
+                self._mission = dict(MISSION_PRESETS[preset])
+                self._mission["preset"] = preset
+            if target_pref in ("balanced", "big_fast", "groups", "diversity"):
+                self._mission["target_pref"] = target_pref
+                if preset is None:
+                    self._mission["preset"] = "custom"
+            if z_strategy in ("hold_plane", "dive_oof", "cycle_planes", "full_band"):
+                self._mission["z_strategy"] = z_strategy
+                if preset is None:
+                    self._mission["preset"] = "custom"
+            if search_pace in ("linger", "balanced", "rapid"):
+                self._mission["search_pace"] = search_pace
+                if preset is None:
+                    self._mission["preset"] = "custom"
+            if min_size_um is not None:
+                self._mission["min_size_um"] = round(float(np.clip(min_size_um, 4.0, 150.0)), 1)
+            if max_chase_s is not None:
+                self._mission["max_chase_s"] = round(float(np.clip(max_chase_s, 15.0, 240.0)), 1)
+            self._max_chase_s = float(self._mission.get("max_chase_s", 65.0))
+            self._save_vision_prefs_locked()
+            self._log(
+                "ok",
+                f"Mission -> {self._mission.get('preset')} (target:{self._mission['target_pref']} · Z:{self._mission['z_strategy']} · pace:{self._mission['search_pace']} · >={self._mission['min_size_um']:.0f}um)",
+            )
+        if mode is not None or auto_record is not None or z_chase_enabled is not None:
+            return self.set_mode(
+                mode or self._mode,
+                auto_record=auto_record,
+                z_chase_enabled=z_chase_enabled,
+            )
+        return self.get_status()
+
+    @staticmethod
+    def _downsample_z_profile(samples: list[tuple[float, float]], max_pts: int = 90) -> list[list[float]]:
+        """Downsample sorted (z_deg, sharpness) sweep samples for the interactive Z-Column visualizer."""
+        if not samples:
+            return []
+        pts = sorted(samples, key=lambda p: p[0])
+        if len(pts) <= max_pts:
+            return [[round(float(z), 1), round(float(s), 1)] for z, s in pts]
+        idxs = np.linspace(0, len(pts) - 1, max_pts).round().astype(int)
+        # Preserve local maxima inside each bin so sharp narrow biological peaks never flatten!
+        out: list[list[float]] = []
+        for k in range(len(idxs) - 1):
+            a, b = int(idxs[k]), max(int(idxs[k]) + 1, int(idxs[k + 1]))
+            best_z, best_s = max(pts[a:b], key=lambda p: p[1])
+            out.append([round(float(best_z), 1), round(float(best_s), 1)])
+        return out
 
     def set_contrast_enhance(self, enabled: bool) -> dict:
         """Toggle live optical enhancement on/off (syncs with look_mode)."""
@@ -1915,6 +2038,7 @@ class AutonomyController:
                 with self._lock:
                     self._focus_peaks = peaks
                     self._focus_peak_idx = 0
+                    self._z_profile = self._downsample_z_profile(samples)
                     self._last_focus_time_s = elapsed
                     self._hold_focus_sharpness = best_s
                     self._tilt_samples.clear()
@@ -2047,6 +2171,9 @@ class AutonomyController:
                     raise RuntimeError("Quick Focus cancelled by Stop.")
 
                 sample_count += len(all_samples)
+                with self._lock:
+                    if all_samples:
+                        self._z_profile = self._downsample_z_profile(all_samples)
                 peaks = extract_focus_peaks(all_samples, min_sep_deg=min_sep, max_peaks=6)
                 peak_threshold = max(25.0, s0 * 1.40, s0 + 12.0)
 
@@ -2411,6 +2538,7 @@ class AutonomyController:
             with self._lock:
                 self._focus_peaks = ranked
                 self._focus_peak_idx = 0
+                self._z_profile = self._downsample_z_profile(samples)
                 self._last_focus_time_s = elapsed
                 self._hold_focus_sharpness = best_s
                 self._tilt_samples.clear()
@@ -2439,6 +2567,160 @@ class AutonomyController:
         except Exception as exc:
             self._log("error", f"Find Bio Plane failed: {exc}")
             raise
+        finally:
+            with self._lock:
+                self._focus_busy = False
+            if was_hold:
+                self.set_hold_focus(True)
+
+    def jump_to_z_plane(self, target_z: float, polish: bool = False) -> dict:
+        """Glide Z cleanly to a user-selected depth on the Z-Column visualizer (unidirectional +Z approach)."""
+        if not self.stage.get_status()["connected"]:
+            raise RuntimeError("Connect the U2D2 stage controller before jumping Z planes.")
+        with self._lock:
+            if self._focus_busy:
+                raise RuntimeError("Autofocus sweep already in progress.")
+            self._focus_busy = True
+            was_hold = self._hold_focus_enabled
+        if was_hold:
+            self.set_hold_focus(False)
+        t0 = time.monotonic()
+        try:
+            lo, hi, obj_name = self._resolve_z_sweep_bounds()
+            tz = max(lo, min(hi, float(target_z)))
+            safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
+            if polish and self.camera.get_status()["streaming"]:
+                final_z, final_s = self._fine_polish_z(tz, obj_name, lo, hi)
+            else:
+                cur_z, _m, _tr = self.stage.read_axis_live("Z")
+                pre_drop = (self._z_backlash_deg + 3.0) if self._z_backlash_deg > 0.0 else 0.0
+                if pre_drop > 0.0 and cur_z > (tz - pre_drop + 1.0):
+                    pre_t = max(lo, tz - pre_drop)
+                    hop_to = max(5.0, abs(pre_t - cur_z) / 22.0 + 3.5)
+                    self.stage.move_axis_and_wait(
+                        "Z", pre_t, profile_velocity=52, profile_acceleration=18, goal_pwm=safe_z_pwm, timeout_s=hop_to, tol_deg=1.2
+                    )
+                cur2, _m2, _tr2 = self.stage.read_axis_live("Z")
+                hop_to2 = max(5.0, abs(tz - cur2) / 20.0 + 3.5)
+                final_z = self.stage.move_axis_and_wait(
+                    "Z", tz, profile_velocity=42 if abs(tz - cur2) > 20.0 else 28, profile_acceleration=14, goal_pwm=safe_z_pwm, timeout_s=hop_to2, tol_deg=0.8
+                )
+                final_s = self._sample_sharpness_now() if self.camera.get_status()["streaming"] else 0.0
+            elapsed = round(time.monotonic() - t0, 2)
+            with self._lock:
+                self._hold_focus_sharpness = final_s
+                for idx, pk in enumerate(self._focus_peaks):
+                    if abs(float(pk.get("z_deg", 0.0)) - final_z) <= 12.0:
+                        self._focus_peak_idx = idx
+                        break
+            self._log("ok", f"Z-Plane Jump ({elapsed:.1f}s) -> Z={final_z:+.1f}° (Sharp {final_s:.0f})")
+            return {
+                "z_deg": round(float(final_z), 2),
+                "sharpness": round(float(final_s), 1),
+                "elapsed_s": elapsed,
+                "vision": self.get_status(),
+            }
+        finally:
+            with self._lock:
+                self._focus_busy = False
+            if was_hold:
+                self.set_hold_focus(True)
+
+    def dive_to_track(self, track_id: Optional[int] = None) -> dict:
+        """Pull Z directly onto an out-of-focus organism (e.g. a big fast swimmer passing below the current plane!).
+
+        If `track_id` is omitted, automatically targets the largest/fastest blurry mover currently visible.
+        """
+        if not self.camera.get_status()["streaming"]:
+            raise RuntimeError("Start the Server (OpenCV) camera feed before diving to a target.")
+        if not self.stage.get_status()["connected"]:
+            raise RuntimeError("Connect the U2D2 stage controller before diving to a target.")
+        with self._lock:
+            if self._focus_busy:
+                raise RuntimeError("Autofocus sweep already in progress.")
+            target_tr = None
+            if track_id is not None:
+                target_tr = next((t for t in self._tracks if t.track_id == int(track_id)), None)
+            if target_tr is None and self._tracks:
+                # Prefer the largest/fastest out-of-focus organism first, then strongest live track!
+                oof = [t for t in self._tracks if t.misses <= 2 and t.focus_score < 280.0]
+                pool = oof if oof else [t for t in self._tracks if t.misses <= 2]
+                if pool:
+                    target_tr = max(pool, key=lambda t: (t.area_px ** 0.5) * max(1.0, t.speed_px_s))
+            if target_tr is None:
+                raise RuntimeError("No active moving organism visible to dive onto.")
+            tid = target_tr.track_id
+            bbox = tuple(int(v) for v in target_tr.bbox)
+            self._locked_id = tid
+            self._focus_busy = True
+            was_hold = self._hold_focus_enabled
+        if was_hold:
+            self.set_hold_focus(False)
+
+        t0 = time.monotonic()
+        start_stop_gen = getattr(self.stage, "stop_generation", 0)
+        try:
+            lo, hi, obj_name = self._resolve_z_sweep_bounds()
+            prof = get_objective_vision_profile(obj_name)
+            cur_z, _m, _tr = self.stage.read_axis_live("Z")
+            cal = self.stage.get_calibration()
+            band = cal["objectives"][obj_name].get("focus_band_deg")
+            # Default dive preference: if currently in the upper half of the bio band, probe DOWN (-Z) first!
+            prefer_dir = -1
+            if isinstance(band, list) and len(band) == 2 and cur_z < 0.5 * (band[0] + band[1]):
+                prefer_dir = 1
+            dive_step = float(prof["med_step_deg"])
+            dive_radius = 120.0 if obj_name == "10x" else (280.0 if obj_name == "4x" else 35.0)
+            b_lo = max(lo, cur_z - dive_radius)
+            b_hi = min(hi, cur_z + dive_radius)
+            z_bl = self._z_backlash_deg if obj_name not in ("40x", "100x") else min(self._z_backlash_deg, 6.0)
+
+            z0, s0, last_seq = self._measure_settled_sharpness(cur_z, bbox, vel=32)
+            chosen_dir = 0
+            best_z, best_s = z0, s0
+            for try_dir in (prefer_dir, -prefer_dir):
+                if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                    raise RuntimeError("Dive cancelled by Stop.")
+                step_eff = dive_step if try_dir > 0 else (dive_step + z_bl)
+                cand_z = max(b_lo, min(b_hi, z0 + try_dir * step_eff))
+                if abs(cand_z - z0) < 1.0:
+                    continue
+                az, sc, last_seq = self._measure_settled_sharpness(cand_z, bbox, vel=32, last_seq=last_seq)
+                if sc > max(s0 * 1.08, s0 + 12.0):
+                    chosen_dir = try_dir
+                    best_z, best_s = az, sc
+                    break
+
+            if chosen_dir != 0:
+                ramp_z, _rs, last_seq = self._ramp_to_peak_z(
+                    best_z, best_s, chosen_dir, dive_radius, b_lo, b_hi, bbox,
+                    climb_vel=min(int(prof["ramp_vel"]) + 8, 36), last_seq=last_seq,
+                )
+                best_z, best_s = self._fine_polish_z(ramp_z, obj_name, b_lo, b_hi, bbox=bbox)
+            else:
+                # Sweep downward first (under current plane!) then upward to locate the swimmer's depth
+                samples = self._run_z_sweep_pass(
+                    b_lo, b_hi, cur_z, b_lo, b_hi, obj_name, min(40, int(prof["band_vel"])),
+                    use_user_roi=True, fixed_roi_bbox=bbox, early_stop_peak=False,
+                )
+                if samples:
+                    raw_z, _ = max(samples, key=lambda p: p[1])
+                    best_z, best_s = self._fine_polish_z(raw_z, obj_name, b_lo, b_hi, bbox=bbox)
+
+            elapsed = round(time.monotonic() - t0, 2)
+            if best_s >= 80.0:
+                self.stage.record_focus_sample(best_z, reset=False)
+            with self._lock:
+                self._hold_focus_sharpness = best_s
+            self._log("ok", f"Z-Dive onto #{tid} ({elapsed:.1f}s): Z={cur_z:+.1f}° → {best_z:+.1f}° (Sharp {best_s:.0f})")
+            return {
+                "track_id": tid,
+                "start_z_deg": round(float(cur_z), 2),
+                "z_deg": round(float(best_z), 2),
+                "sharpness": round(float(best_s), 1),
+                "elapsed_s": elapsed,
+                "vision": self.get_status(),
+            }
         finally:
             with self._lock:
                 self._focus_busy = False
@@ -3266,13 +3548,20 @@ class AutonomyController:
                         )
                     ]
                     if cands:
-                        # Cluster-aware selection: prefer sharp motile subjects surrounded by active peers
-                        # (captures vibrant multi-microbe group scenes, especially on wide-field 4x!)
+                        # Mission-driven target ranking: honors Ryan's selected target_pref, min_size_um & z_strategy!
+                        m_pref = str(self._mission.get("target_pref", "balanced"))
+                        m_zstrat = str(self._mission.get("z_strategy", "dive_oof"))
+                        m_min_um = float(self._mission.get("min_size_um", 10.0))
+                        sized_cands = [
+                            t for t in cands
+                            if (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= m_min_um
+                        ]
+                        rank_pool = sized_cands if sized_cands else cands
+
                         def _group_rank(cand: TrackedMicrobe) -> float:
                             c_spd = cand.speed_px_s * um_per_px
                             c_disp = cand.net_disp_px * um_per_px
-                            # Strongly prefer genuinely moving swimmers over stationary 0-2 um/s specks
-                            # AND boost novel/unfilmed species for documentary diversity!
+                            c_diam = 2.0 * math.sqrt(max(1.0, cand.area_px) / math.pi) * um_per_px
                             motile_bonus = 140.0 if (c_spd >= 7.0 or c_disp >= 16.0) else (-80.0 if (c_spd < 3.0 and c_disp < 10.0) else 0.0)
                             novelty_pts = 0.0
                             if cand.taxon_label and (c_spd >= 6.0 or c_disp >= 14.0):
@@ -3288,9 +3577,19 @@ class AutonomyController:
                                 and ((p.speed_px_s * um_per_px) >= 5.0 or (p.net_disp_px * um_per_px) >= 10.0)
                             )
                             sharp_bonus = 25.0 if cand.focus_score >= sharp_track_min else 0.0
+                            if m_pref == "big_fast":
+                                # Macro Hunter: heavily prioritize large & fast organisms (even OOF ones if dive_oof is active!)
+                                size_boost = c_diam * 4.2
+                                spd_boost = min(260.0, c_spd * 2.2)
+                                oof_ok = 40.0 if (m_zstrat == "dive_oof" and c_diam >= 22.0 and c_spd >= 15.0) else 0.0
+                                return cand.interest_score + motile_bonus + size_boost + spd_boost + oof_ok + sharp_bonus
+                            if m_pref == "groups":
+                                return cand.interest_score + motile_bonus + sharp_bonus + peers * 85.0 + novelty_pts * 0.6
+                            if m_pref == "diversity":
+                                return cand.interest_score + motile_bonus + novelty_pts * 2.4 + sharp_bonus + peers * 20.0
                             return cand.interest_score + motile_bonus + novelty_pts + sharp_bonus + peers * 35.0
 
-                        best = max(cands, key=_group_rank)
+                        best = max(rank_pool, key=_group_rank)
                         self._locked_id = best.track_id
                         self._chase_started_mono = now_mono
                         locked = best
@@ -3590,12 +3889,26 @@ class AutonomyController:
                             allow_z_now = not edge_urgent
                         if allow_z_now:
                             signed_hint = self._predict_z_direction(bgr, bbox=locked.bbox)
+                            m_zstrat = str(self._mission.get("z_strategy", "dive_oof"))
+                            if m_zstrat == "dive_oof" and locked.focus_score < 220.0:
+                                # Adaptive decisive Z-dive step to drop down / rise up onto blurry swimmers!
+                                d_boost = 2.6
+                                if signed_hint == 0:
+                                    band_z = obj_cfg.get("focus_band_deg")
+                                    z_now_val = self.stage.get_positions_snapshot().get("Z")
+                                    if isinstance(band_z, list) and len(band_z) == 2 and z_now_val is not None:
+                                        signed_hint = -1 if float(z_now_val) >= 0.5 * (band_z[0] + band_z[1]) else 1
+                            elif m_zstrat == "hold_plane":
+                                d_boost = 0.75
+                            else:
+                                d_boost = 1.15
                             raw_dz = self.z_chaser.step(
                                 locked.focus_score,
                                 obj_name,
                                 dt,
                                 signed_dir_hint=signed_hint,
                                 target_sharp=sharp_track_min,
+                                dive_boost=d_boost,
                             )
 
                     # Fast swimmers bypass slow smoothing on urgent edge-escape so they don't exit first!
@@ -3686,16 +3999,16 @@ class AutonomyController:
 
         if not self.stage.get_status().get("connected") or not self._patrol_waypoints:
             return
-        # Rapid-search discipline: NEVER pause staring at empty water, trapped bubbles (MENISCUS),
-        # or diffuser planes! Advance every 2.0-2.5s when empty, and linger up to 4.5s only when
-        # candidate tracks are present and building confirmation hits.
+        # Mission-paced search discipline: honors Ryan's chosen search_pace & z_strategy!
         sup_now = self._frame_metrics.get("suppressed")
+        pace = str(self._mission.get("search_pace", "balanced"))
+        pace_mult = 0.65 if pace == "rapid" else (1.65 if pace == "linger" else 1.0)
         if sup_now in ("MENISCUS", "DIFFUSER"):
             dwell_s = 1.2
         elif not self._tracks:
-            dwell_s = 2.0 if self._post_pump_search_active else 2.5
+            dwell_s = (2.0 if self._post_pump_search_active else 2.5) * pace_mult
         else:
-            dwell_s = 3.0 if self._post_pump_search_active else 4.5
+            dwell_s = (3.0 if self._post_pump_search_active else 4.5) * pace_mult
         if (now_mono - self._last_patrol_step_mono) < dwell_s:
             return
 
@@ -3708,11 +4021,17 @@ class AutonomyController:
                 self.stage.move_abs("X", tx)
             if ty is not None:
                 self.stage.move_abs("Y", ty)
-            # Also cycle Z gently inside learned valid focus band so tilted slides stay in the water column!
+            # Depth patrol strategy: cycle discovered bio planes, sweep full bio band, or hold plane!
+            m_zstrat = str(self._mission.get("z_strategy", "dive_oof"))
             cal = self.stage.get_calibration()
             band = cal["objectives"][cal["active_objective"]].get("focus_band_deg")
-            if isinstance(band, list) and len(band) == 2 and band[1] > band[0] + 10.0:
-                fracs = (0.35, 0.50, 0.65)
+            if m_zstrat == "cycle_planes" and len(self._focus_peaks) >= 2:
+                active_pks = [p for p in self._focus_peaks if float(p.get("sharpness", 0.0)) >= 40.0][:4]
+                if active_pks:
+                    tz = float(active_pks[step_i % len(active_pks)]["z_deg"])
+                    self.stage.move_abs("Z", round(tz, 1))
+            elif m_zstrat != "hold_plane" and isinstance(band, list) and len(band) == 2 and band[1] > band[0] + 10.0:
+                fracs = (0.15, 0.35, 0.55, 0.75, 0.90) if m_zstrat == "full_band" else (0.30, 0.50, 0.70)
                 tz = band[0] + fracs[step_i % len(fracs)] * (band[1] - band[0])
                 self.stage.move_abs("Z", round(tz, 1))
         except Exception:
@@ -4169,7 +4488,10 @@ class AutonomyController:
                     "total_planes": len(self._focus_peaks),
                     "last_elapsed_s": self._last_focus_time_s,
                     "peaks": list(self._focus_peaks),
+                    "z_profile": list(self._z_profile),
                 },
+                "mission": dict(self._mission),
+                "mission_presets": {k: {"label": v["label"], **{pk: pv for pk, pv in v.items() if pk != "label"}} for k, v in MISSION_PRESETS.items()},
                 "last_servo_cmd_deg": dict(self._last_cmd_deg),
                 "frame_metrics": dict(self._frame_metrics),
                 "agent_directive": dict(self._agent_directive),

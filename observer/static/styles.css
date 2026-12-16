@@ -1193,8 +1193,172 @@ button.dock-tab:hover:not(.active) {
 
 #sharpness-sparkline {
   width: 100%;
-  height: 44px;
+  height: 36px;
   display: block;
+}
+
+.ai-tab-pane.hidden {
+  display: none;
+}
+
+/* Interactive Z-Column Bio-Plane Visualizer */
+.z-col-card {
+  background: #14161a;
+  border: 1px solid #282c33;
+  border-radius: 2px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.z-col-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.z-col-title {
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  color: var(--text-dim);
+}
+
+.z-col-hint {
+  color: #7c8594;
+  letter-spacing: 0;
+}
+
+.z-col-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+#z-column-canvas {
+  width: 100%;
+  height: 58px;
+  display: block;
+  background: #0f1114;
+  border: 1px solid #242830;
+  border-radius: 2px;
+  cursor: crosshair;
+}
+
+.z-plane-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.z-plane-chip {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 2px;
+  background: #1b1e24;
+  border: 1px solid #303640;
+  color: #c8d0dc;
+  cursor: pointer;
+}
+
+.z-plane-chip:hover {
+  border-color: #d95a11;
+  color: #ffffff;
+}
+
+.z-plane-chip.is-living {
+  border-color: rgba(88, 224, 128, 0.55);
+  color: #8cf0a8;
+}
+
+.z-plane-chip.is-active {
+  background: rgba(217, 90, 17, 0.22);
+  border-color: #f26c1d;
+  color: #ffffff;
+}
+
+.muted-inline {
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+/* AI Mission Setup Tab */
+.mission-presets-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.mission-preset-btn {
+  flex: 1 1 92px;
+  font-size: 11px;
+  padding: 5px 8px;
+  background: #1a1d22;
+  border: 1px solid #2f343d;
+  color: #cbd2dc;
+}
+
+.mission-preset-btn.active {
+  background: rgba(217, 90, 17, 0.24);
+  border-color: #f26c1d;
+  color: #ffffff;
+}
+
+.mission-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.mission-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mission-launch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid #262a32;
+}
+
+.mission-toggles,
+.mission-launch-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* AI Live Targets Tab */
+.ai-targets-wrap {
+  max-height: 175px;
+  overflow-y: auto;
+  border: 1px solid #282c33;
+  border-radius: 2px;
+}
+
+.ai-targets-table {
+  width: 100%;
+  font-size: 11px;
+}
+
+.conf-pill {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-family: Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  color: #0e1014;
 }
 
 /* Interactive Drag-to-Box User ROI Overlay & Label Bar */

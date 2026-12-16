@@ -210,6 +210,30 @@
     aiMetricTracks: document.getElementById("ai-metric-tracks"),
     aiMetricZpred: document.getElementById("ai-metric-zpred"),
     sharpnessCanvas: document.getElementById("sharpness-sparkline"),
+    aiTabButtons: Array.from(document.querySelectorAll("[data-ai-tab]")),
+    aiTabPanes: {
+      live: document.getElementById("ai-tab-live"),
+      mission: document.getElementById("ai-tab-mission"),
+      targets: document.getElementById("ai-tab-targets"),
+    },
+    aiTargetsTabLabel: document.getElementById("ai-targets-tab-label"),
+    zColumnCanvas: document.getElementById("z-column-canvas"),
+    zPlaneChips: document.getElementById("z-plane-chips"),
+    zDiveStepBtn: document.getElementById("z-dive-step-btn"),
+    zRiseStepBtn: document.getElementById("z-rise-step-btn"),
+    zDiveOofBtn: document.getElementById("z-dive-oof-btn"),
+    zScanLayersBtn: document.getElementById("z-scan-layers-btn"),
+    missionPresetBtns: Array.from(document.querySelectorAll("[data-mission-preset]")),
+    missionTargetSelect: document.getElementById("mission-target-select"),
+    missionZstratSelect: document.getElementById("mission-zstrat-select"),
+    missionPaceSelect: document.getElementById("mission-pace-select"),
+    missionMinsizeSelect: document.getElementById("mission-minsize-select"),
+    missionAutorecChk: document.getElementById("mission-autorec-chk"),
+    missionZchaseChk: document.getElementById("mission-zchase-chk"),
+    missionObserveBtn: document.getElementById("mission-observe-btn"),
+    missionTrackBtn: document.getElementById("mission-track-btn"),
+    missionPatrolBtn: document.getElementById("mission-patrol-btn"),
+    aiTargetsTbody: document.getElementById("ai-targets-tbody"),
     stageAxesList: document.getElementById("stage-axes-list"),
     stageHomingList: document.getElementById("stage-homing-list"),
     stageErrorBanner: document.getElementById("stage-error-banner"),
@@ -1310,6 +1334,7 @@
     }
     showStageError(state.last_error);
     renderUnifiedEvents();
+    if (latestVision) drawZColumnCanvas(latestVision);
     updateFooter();
   }
 
@@ -1872,6 +1897,271 @@
     }
 
     renderUnifiedEvents();
+    renderZColumnAndMission(v);
+  }
+
+  let lastZColRange = null;
+
+  function confCssColor(conf) {
+    const c = Math.max(0.35, Math.min(1.0, Number(conf || 0.5)));
+    const stops = [
+      [0.35, [224, 132, 92]],
+      [0.62, [242, 206, 72]],
+      [0.82, [68, 218, 232]],
+      [1.00, [104, 238, 112]],
+    ];
+    for (let i = 0; i < stops.length - 1; i++) {
+      const [c0, col0] = stops[i];
+      const [c1, col1] = stops[i + 1];
+      if (c <= c1) {
+        const t = (c - c0) / Math.max(1e-6, c1 - c0);
+        const r = Math.round(col0[0] + t * (col1[0] - col0[0]));
+        const g = Math.round(col0[1] + t * (col1[1] - col0[1]));
+        const b = Math.round(col0[2] + t * (col1[2] - col0[2]));
+        return `rgb(${r},${g},${b})`;
+      }
+    }
+    return "rgb(104,238,112)";
+  }
+
+  function drawZColumnCanvas(v) {
+    const canvas = el.zColumnCanvas;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const zAx = latestStage?.axes?.find((a) => a.name === "Z");
+    const curZ = zAx?.position_deg;
+    const f = v?.focus || {};
+    const peaks = Array.isArray(f.peaks) ? f.peaks : [];
+    const prof = Array.isArray(f.z_profile) ? f.z_profile : [];
+    const band = Array.isArray(f.focus_band_deg) && f.focus_band_deg.length === 2 ? f.focus_band_deg : null;
+
+    // Determine clean horizontal Z span covering profile, peaks, band, and current Z
+    let zLo = zAx?.min_deg ?? null;
+    let zHi = zAx?.max_deg ?? null;
+    const zs = [];
+    if (typeof curZ === "number") zs.push(curZ);
+    if (band) { zs.push(band[0], band[1]); }
+    peaks.forEach((p) => { if (typeof p.z_deg === "number") zs.push(p.z_deg); });
+    prof.forEach((pt) => { if (Array.isArray(pt) && typeof pt[0] === "number") zs.push(pt[0]); });
+    if (zLo === null || zHi === null || zHi <= zLo + 5) {
+      if (zs.length) {
+        zLo = Math.min(...zs) - 45;
+        zHi = Math.max(...zs) + 45;
+      } else {
+        zLo = -100; zHi = 100;
+      }
+    }
+    const padL = 10;
+    const padR = 10;
+    const span = Math.max(10, zHi - zLo);
+    const zToX = (z) => padL + ((Math.max(zLo, Math.min(zHi, z)) - zLo) / span) * (w - padL - padR);
+    lastZColRange = { zLo, zHi, padL, padR, w };
+
+    // Subtle grid lines
+    ctx.strokeStyle = "#20242c";
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 4; i++) {
+      const gx = padL + (i / 4) * (w - padL - padR);
+      ctx.beginPath(); ctx.moveTo(gx, 4); ctx.lineTo(gx, h - 14); ctx.stroke();
+    }
+
+    // Active Biological Focus Band shading
+    if (band) {
+      const bx0 = zToX(Math.min(band[0], band[1]));
+      const bx1 = zToX(Math.max(band[0], band[1]));
+      ctx.fillStyle = "rgba(62, 207, 114, 0.14)";
+      ctx.fillRect(bx0, 4, Math.max(4, bx1 - bx0), h - 18);
+      ctx.strokeStyle = "rgba(62, 207, 114, 0.45)";
+      ctx.strokeRect(bx0, 4, Math.max(4, bx1 - bx0), h - 18);
+    }
+
+    // Sharpness vs Z depth curve from last sweep
+    if (prof.length >= 2) {
+      const maxS = Math.max(100, ...prof.map((pt) => Number(pt[1] || 0)));
+      ctx.beginPath();
+      prof.forEach((pt, idx) => {
+        const px = zToX(pt[0]);
+        const py = (h - 16) - (Math.max(0, pt[1]) / maxS) * (h - 24);
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.strokeStyle = "rgba(72, 212, 232, 0.85)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.lineTo(zToX(prof[prof.length - 1][0]), h - 15);
+      ctx.lineTo(zToX(prof[0][0]), h - 15);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(72, 212, 232, 0.12)";
+      ctx.fill();
+    }
+
+    // Discovered focal / biological plane pins
+    peaks.slice(0, 5).forEach((pk, idx) => {
+      if (typeof pk.z_deg !== "number") return;
+      const px = zToX(pk.z_deg);
+      const live = Number(pk.moving_organisms || 0) > 0;
+      ctx.strokeStyle = live ? "#5ce888" : "#d8a848";
+      ctx.lineWidth = live ? 2 : 1.2;
+      ctx.beginPath();
+      ctx.moveTo(px, 6);
+      ctx.lineTo(px, h - 14);
+      ctx.stroke();
+      ctx.fillStyle = live ? "#5ce888" : "#d8a848";
+      ctx.font = "10px Consolas, monospace";
+      ctx.fillText(`P${idx + 1}`, Math.max(4, Math.min(w - 22, px - 6)), 14);
+    });
+
+    // Live current Z cursor (signal engineering orange)
+    if (typeof curZ === "number") {
+      const cx = zToX(curZ);
+      ctx.strokeStyle = "#f26c1d";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, 2);
+      ctx.lineTo(cx, h - 12);
+      ctx.stroke();
+      ctx.fillStyle = "#f26c1d";
+      ctx.beginPath();
+      ctx.moveTo(cx, h - 13);
+      ctx.lineTo(cx - 4, h - 7);
+      ctx.lineTo(cx + 4, h - 7);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Axis min/max/current text labels along bottom
+    ctx.fillStyle = "#8a929e";
+    ctx.font = "9.5px Consolas, monospace";
+    ctx.fillText(`${Math.round(zLo)}° (deep)`, padL, h - 2);
+    const hiTxt = `${Math.round(zHi)}° (high)`;
+    ctx.fillText(hiTxt, w - padR - ctx.measureText(hiTxt).width, h - 2);
+    if (typeof curZ === "number") {
+      const curTxt = `Z ${curZ.toFixed(1)}°`;
+      ctx.fillStyle = "#f2a068";
+      ctx.fillText(curTxt, (w - ctx.measureText(curTxt).width) / 2, h - 2);
+    }
+  }
+
+  function renderZColumnAndMission(v) {
+    if (!v) return;
+    drawZColumnCanvas(v);
+
+    // Clickable Plane Chips
+    if (el.zPlaneChips) {
+      const peaks = v.focus?.peaks || [];
+      const curZ = latestStage?.axes?.find((a) => a.name === "Z")?.position_deg;
+      if (peaks.length === 0) {
+        el.zPlaneChips.innerHTML = `<span class="mono-readout muted-inline">Run <b>Scan Z Layers</b> or <b>Bio Plane</b> to map biological depth planes</span>`;
+      } else {
+        el.zPlaneChips.innerHTML = "";
+        peaks.slice(0, 5).forEach((pk, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          const live = Number(pk.moving_organisms || 0);
+          const nearCur = typeof curZ === "number" && Math.abs(curZ - Number(pk.z_deg)) <= 9.0;
+          btn.className = `z-plane-chip${live > 0 ? " is-living" : ""}${nearCur ? " is-active" : ""}`;
+          const liveTxt = live > 0 ? ` · ${live} live` : (pk.rich_tiles ? ` · ${pk.rich_tiles}t` : "");
+          btn.textContent = `P${idx + 1} ${Number(pk.z_deg).toFixed(0)}° (S:${Math.round(pk.sharpness || 0)}${liveTxt})`;
+          btn.title = `Click to jump Z directly to Plane ${idx + 1} (${Number(pk.z_deg).toFixed(1)}°)`;
+          btn.addEventListener("click", async () => {
+            showStageError(null);
+            btn.disabled = true;
+            try {
+              const res = await apiPost("/api/vision/z-jump", { target_z: Number(pk.z_deg), polish: false });
+              if (res.vision) renderVisionState(res.vision);
+            } catch (err) {
+              showStageError(err.message);
+            } finally {
+              btn.disabled = false;
+            }
+          });
+          el.zPlaneChips.appendChild(btn);
+        });
+      }
+    }
+
+    // Sync AI Mission tab controls
+    if (v.mission) {
+      const m = v.mission;
+      el.missionPresetBtns.forEach((b) => {
+        b.classList.toggle("active", b.dataset.missionPreset === m.preset);
+      });
+      if (el.missionTargetSelect && document.activeElement !== el.missionTargetSelect) {
+        el.missionTargetSelect.value = m.target_pref || "balanced";
+      }
+      if (el.missionZstratSelect && document.activeElement !== el.missionZstratSelect) {
+        el.missionZstratSelect.value = m.z_strategy || "dive_oof";
+      }
+      if (el.missionPaceSelect && document.activeElement !== el.missionPaceSelect) {
+        el.missionPaceSelect.value = m.search_pace || "balanced";
+      }
+      if (el.missionMinsizeSelect && document.activeElement !== el.missionMinsizeSelect) {
+        const ms = Number(m.min_size_um || 10);
+        el.missionMinsizeSelect.value = ms >= 35 ? "40" : (ms >= 20 ? "24" : (ms >= 11 ? "12" : "8"));
+      }
+      if (el.missionAutorecChk) el.missionAutorecChk.checked = Boolean(v.auto_record);
+      if (el.missionZchaseChk) el.missionZchaseChk.checked = Boolean(v.z_chase_enabled);
+    }
+
+    // Sync AI Targets tab count & live table with Lock + Dive Z buttons!
+    const visTracks = (v.tracks || []).filter((t) => t.track_id === v.locked_track_id || Number(t.confidence || 0) >= 0.38);
+    if (el.aiTargetsTabLabel) {
+      el.aiTargetsTabLabel.textContent = `Targets (${visTracks.length})`;
+    }
+    if (el.aiTargetsTbody) {
+      if (visTracks.length === 0) {
+        el.aiTargetsTbody.innerHTML = `<tr><td colspan="7" class="muted-cell">No active organisms above confidence gate</td></tr>`;
+      } else {
+        el.aiTargetsTbody.innerHTML = "";
+        for (const tr of visTracks.slice(0, 10)) {
+          const isLocked = tr.track_id === v.locked_track_id;
+          const isOof = Number(tr.focus_score || 0) < 160;
+          const confPct = Math.round(Number(tr.confidence || 0) * 100);
+          const pillCol = confCssColor(tr.confidence);
+          const row = document.createElement("tr");
+          row.innerHTML = `
+            <td class="mono">#${tr.track_id}${isLocked ? " ★" : ""}</td>
+            <td>${escapeHtml((tr.taxon_label || "Microbe").split("/")[0].trim())}${isOof ? " <span class='muted-inline'>(OOF)</span>" : ""}</td>
+            <td class="mono">${Number(tr.equiv_diam_um || 0).toFixed(0)}µm</td>
+            <td class="mono">${Number(tr.speed_um_s || 0).toFixed(0)}u/s</td>
+            <td class="mono">${Math.round(tr.focus_score || 0)}</td>
+            <td><span class="conf-pill" style="background:${pillCol}">${confPct}%</span></td>
+            <td style="white-space:nowrap">
+              <button type="button" class="ml-btn btn-xs ${isLocked ? "tool-btn-danger" : "btn-run-sm"}" data-ai-lock="${tr.track_id}">${isLocked ? "Drop" : "Lock"}</button>
+              <button type="button" class="ml-btn btn-xs primary-btn-sm" data-ai-dive="${tr.track_id}" title="Pull Z onto this organism's focal depth">Dive Z</button>
+            </td>
+          `;
+          row.querySelector("[data-ai-lock]").addEventListener("click", async () => {
+            showStageError(null);
+            try {
+              renderVisionState(await apiPost("/api/vision/lock", { track_id: isLocked ? null : tr.track_id }));
+            } catch (err) {
+              showStageError(err.message);
+            }
+          });
+          row.querySelector("[data-ai-dive]").addEventListener("click", async (ev) => {
+            const b = ev.currentTarget;
+            showStageError(null);
+            b.disabled = true;
+            b.textContent = "Diving…";
+            try {
+              const res = await apiPost("/api/vision/dive", { track_id: tr.track_id });
+              if (res.vision) renderVisionState(res.vision);
+            } catch (err) {
+              showStageError(err.message);
+            } finally {
+              b.disabled = false;
+              b.textContent = "Dive Z";
+            }
+          });
+          el.aiTargetsTbody.appendChild(row);
+        }
+      }
+    }
   }
 
   // =========================================================================
@@ -2923,6 +3213,131 @@
   }
   if (el.aiTakeoverBtn) {
     el.aiTakeoverBtn.addEventListener("click", takeManualControl);
+  }
+
+  // AI Control panel 3-tab switcher (Live & Z-Planes | AI Mission | Targets)
+  el.aiTabButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.aiTab;
+      el.aiTabButtons.forEach((b) => {
+        const on = b.dataset.aiTab === target;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-selected", on ? "true" : "false");
+      });
+      Object.entries(el.aiTabPanes).forEach(([key, pane]) => {
+        if (pane) pane.classList.toggle("hidden", key !== target);
+      });
+      if (target === "live" && latestVision) drawZColumnCanvas(latestVision);
+    });
+  });
+
+  // Click directly on Z-Column canvas to glide straight to that Z depth!
+  if (el.zColumnCanvas) {
+    el.zColumnCanvas.addEventListener("click", async (evt) => {
+      if (isReadOnlyViewer || !lastZColRange || !latestStage?.connected) return;
+      const rect = el.zColumnCanvas.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const cx = ((evt.clientX - rect.left) / rect.width) * lastZColRange.w;
+      const usable = Math.max(1, lastZColRange.w - lastZColRange.padL - lastZColRange.padR);
+      const frac = Math.max(0, Math.min(1, (cx - lastZColRange.padL) / usable));
+      const targetZ = lastZColRange.zLo + frac * (lastZColRange.zHi - lastZColRange.zLo);
+      showStageError(null);
+      try {
+        const res = await apiPost("/api/vision/z-jump", { target_z: Number(targetZ.toFixed(1)), polish: false });
+        if (res.vision) renderVisionState(res.vision);
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
+
+  if (el.zDiveStepBtn) {
+    el.zDiveStepBtn.addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/jog", { axis: "Z", delta_deg: -15.0 }));
+      } catch (err) { showStageError(err.message); }
+    });
+  }
+  if (el.zRiseStepBtn) {
+    el.zRiseStepBtn.addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/jog", { axis: "Z", delta_deg: 15.0 }));
+      } catch (err) { showStageError(err.message); }
+    });
+  }
+  if (el.zDiveOofBtn) {
+    el.zDiveOofBtn.addEventListener("click", async () => {
+      showStageError(null);
+      el.zDiveOofBtn.disabled = true;
+      el.zDiveOofBtn.textContent = "Diving…";
+      try {
+        const res = await apiPost("/api/vision/dive", {});
+        if (res.vision) renderVisionState(res.vision);
+      } catch (err) {
+        showStageError(err.message);
+      } finally {
+        el.zDiveOofBtn.textContent = "Dive to OOF";
+        el.zDiveOofBtn.disabled = false;
+      }
+    });
+  }
+  if (el.zScanLayersBtn) {
+    el.zScanLayersBtn.addEventListener("click", async () => {
+      showStageError(null);
+      el.zScanLayersBtn.disabled = true;
+      el.zScanLayersBtn.textContent = "Scanning…";
+      try {
+        const res = await apiPost("/api/vision/bio-plane", {});
+        if (res.vision) renderVisionState(res.vision);
+      } catch (err) {
+        showStageError(err.message);
+      } finally {
+        el.zScanLayersBtn.textContent = "Scan Z Layers";
+        el.zScanLayersBtn.disabled = false;
+      }
+    });
+  }
+
+  async function pushMissionUpdate(extra = {}) {
+    showStageError(null);
+    try {
+      const payload = {
+        target_pref: el.missionTargetSelect?.value || "balanced",
+        z_strategy: el.missionZstratSelect?.value || "dive_oof",
+        search_pace: el.missionPaceSelect?.value || "balanced",
+        min_size_um: Number(el.missionMinsizeSelect?.value || 10),
+        auto_record: Boolean(el.missionAutorecChk?.checked),
+        z_chase_enabled: Boolean(el.missionZchaseChk?.checked),
+        ...extra,
+      };
+      renderVisionState(await apiPost("/api/vision/mission", payload));
+    } catch (err) {
+      showStageError(err.message);
+    }
+  }
+
+  el.missionPresetBtns.forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderVisionState(await apiPost("/api/vision/mission", { preset: btn.dataset.missionPreset }));
+      } catch (err) { showStageError(err.message); }
+    });
+  });
+  [el.missionTargetSelect, el.missionZstratSelect, el.missionPaceSelect, el.missionMinsizeSelect, el.missionAutorecChk, el.missionZchaseChk]
+    .filter(Boolean)
+    .forEach((ctrl) => ctrl.addEventListener("change", () => pushMissionUpdate()));
+
+  if (el.missionObserveBtn) {
+    el.missionObserveBtn.addEventListener("click", () => pushMissionUpdate({ mode: "observe" }));
+  }
+  if (el.missionTrackBtn) {
+    el.missionTrackBtn.addEventListener("click", () => pushMissionUpdate({ mode: "track_live" }));
+  }
+  if (el.missionPatrolBtn) {
+    el.missionPatrolBtn.addEventListener("click", () => pushMissionUpdate({ mode: "autonomous" }));
   }
 
   if (el.spotLifeBtn) {

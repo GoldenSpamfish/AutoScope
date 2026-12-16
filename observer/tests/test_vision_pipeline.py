@@ -1239,6 +1239,48 @@ class TestVisionPipeline(unittest.TestCase):
         ov = draw_tracking_overlay(bg, tracks, None, "observe", "OBSERVE", "=", False, 0.65)
         self.assertEqual(ov.shape, bg.shape)
 
+    def test_mission_presets_z_profile_and_dive_boost(self) -> None:
+        """Verify AI Mission presets persist & update controller state, Z-profile preserves narrow peaks, and ZFocusChaser scales dive steps."""
+        from app.vision.autonomy import AutonomyController, MISSION_PRESETS
+
+        class _StubCam:
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": False}
+
+        class _StubSt:
+            def get_status(self):
+                return {
+                    "connected": False,
+                    "axes": [
+                        {"name": "X", "online": False, "min_deg": None, "max_deg": None},
+                        {"name": "Y", "online": False, "min_deg": None, "max_deg": None},
+                        {"name": "Z", "online": False, "min_deg": None, "max_deg": None},
+                    ],
+                    "calibration": {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65}}},
+                }
+            def get_calibration(self): return self.get_status()["calibration"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auto = AutonomyController(_StubCam(), _StubSt(), relay=None, catalog=EncounterCatalog(Path(tmp)))
+            st = auto.set_mission(preset="macro_hunter")
+            self.assertEqual(st["mission"]["preset"], "macro_hunter")
+            self.assertEqual(st["mission"]["target_pref"], "big_fast")
+            self.assertEqual(st["mission"]["z_strategy"], "dive_oof")
+            self.assertGreaterEqual(st["mission"]["min_size_um"], 20.0)
+            self.assertIn("z_layer_patrol", st["mission_presets"])
+
+            # Verify Z-profile downsampler preserves narrow peak maximum!
+            raw_samples = [(float(z), 2500.0 if abs(z - (-3420)) <= 2 else 30.0) for z in range(-3600, -3300, 1)]
+            prof = AutonomyController._downsample_z_profile(raw_samples, max_pts=60)
+            self.assertLessEqual(len(prof), 60)
+            self.assertGreaterEqual(max(p[1] for p in prof), 2499.0)
+
+            # Verify ZFocusChaser dive_boost scales soft acquisition step cleanly
+            ch = ZFocusChaser(probe_deg_10x=3.0, min_probe_interval_s=0.0)
+            for _ in range(3):
+                dz = ch.step(50.0, "10x", 0.05, signed_dir_hint=-1, target_sharp=700.0, dive_boost=2.5)
+            self.assertLess(dz, -8.0, f"Expected decisive downward dive step > 8 deg, got {dz}")
+
 
 if __name__ == "__main__":
     unittest.main()

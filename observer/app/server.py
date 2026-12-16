@@ -268,6 +268,27 @@ class VisionUserRoiLabelRequest(BaseModel):
     label: str = Field(..., min_length=1, max_length=48)
 
 
+class VisionMissionRequest(BaseModel):
+    preset: Optional[Literal["balanced", "macro_hunter", "group_action", "species_hunter", "z_layer_patrol"]] = None
+    target_pref: Optional[Literal["balanced", "big_fast", "groups", "diversity"]] = None
+    z_strategy: Optional[Literal["hold_plane", "dive_oof", "cycle_planes", "full_band"]] = None
+    search_pace: Optional[Literal["linger", "balanced", "rapid"]] = None
+    min_size_um: Optional[float] = Field(default=None, ge=4.0, le=150.0)
+    max_chase_s: Optional[float] = Field(default=None, ge=15.0, le=240.0)
+    mode: Optional[VisionMode] = None
+    auto_record: Optional[bool] = None
+    z_chase_enabled: Optional[bool] = None
+
+
+class VisionDiveRequest(BaseModel):
+    track_id: Optional[int] = None
+
+
+class VisionZJumpRequest(BaseModel):
+    target_z: float
+    polish: bool = False
+
+
 class EncounterAnnotateRequest(BaseModel):
     taxon_label: Optional[str] = None
     taxon_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -792,6 +813,38 @@ async def run_quick_focus(
 async def run_find_bio_plane() -> dict:
     try:
         return await asyncio.to_thread(autonomy.find_bio_plane, 38)
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/vision/mission")
+async def update_vision_mission(body: VisionMissionRequest) -> dict:
+    return await asyncio.to_thread(
+        autonomy.set_mission,
+        body.preset,
+        body.target_pref,
+        body.z_strategy,
+        body.search_pace,
+        body.min_size_um,
+        body.max_chase_s,
+        body.mode,
+        body.auto_record,
+        body.z_chase_enabled,
+    )
+
+
+@app.post("/api/vision/dive")
+async def dive_to_organism(body: VisionDiveRequest) -> dict:
+    try:
+        return await asyncio.to_thread(autonomy.dive_to_track, body.track_id)
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/vision/z-jump")
+async def jump_z_plane(body: VisionZJumpRequest) -> dict:
+    try:
+        return await asyncio.to_thread(autonomy.jump_to_z_plane, body.target_z, body.polish)
     except (RuntimeError, StageConnectionError, StageLimitError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

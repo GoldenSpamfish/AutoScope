@@ -188,21 +188,29 @@
         <div id="feed-height-splitter" class="feed-height-splitter control-only" role="separator" aria-orientation="horizontal" aria-label="Resize Optical Feed height" title="Drag to resize feed height · Double-click to reset auto aspect"></div>
       </section>
 
-      <!-- AI & Autonomy Control / Live Focus Telemetry Panel (under Optical Feed) -->
+      <!-- AI & Autonomy Control / Z-Depth Bio-Planes / Mission Setup Panel (under Optical Feed) -->
       <section id="ai-status-panel" class="dock-panel ai-panel" aria-label="AI and Autonomy Status">
         <div class="dock-header">
-          <div class="dock-tabs">
-            <span class="dock-tab active">
+          <div class="dock-tabs" role="tablist" aria-label="AI Control tabs">
+            <button type="button" class="dock-tab active" data-ai-tab="live" role="tab" aria-selected="true">
               <span id="ai-panel-lamp" class="ui-lamp lamp-idle" aria-hidden="true"></span>
-              <span>AI &amp; Autonomy Control</span>
-            </span>
+              <span>Live &amp; Z-Planes</span>
+            </button>
+            <button type="button" class="dock-tab" data-ai-tab="mission" role="tab" aria-selected="false">
+              <span>AI Mission</span>
+            </button>
+            <button type="button" class="dock-tab" data-ai-tab="targets" role="tab" aria-selected="false">
+              <span id="ai-targets-tab-label">Targets (0)</span>
+            </button>
           </div>
           <div class="dock-header-right">
             <span id="ai-panel-mode-badge" class="axis-badge">MANUAL</span>
             <button id="ai-takeover-btn" class="ml-btn btn-xs tool-btn-danger hidden" type="button" title="Immediately stop AI/autonomy and return to manual control">Take Control</button>
           </div>
         </div>
-        <div class="ai-panel-body">
+
+        <!-- TAB 1: Live Telemetry & Interactive Z-Column Bio-Plane Visualizer -->
+        <div id="ai-tab-live" class="ai-panel-body ai-tab-pane">
           <div class="ai-banner-row" id="ai-banner-row">
             <span id="ai-banner-dot" class="ai-banner-dot"></span>
             <span id="ai-banner-text" class="ai-banner-text">Manual control active &mdash; stage and focus await your commands</span>
@@ -213,7 +221,7 @@
               <span id="ai-metric-sharp" class="ai-metric-val mono-readout">&mdash;</span>
             </div>
             <div class="ai-metric-box">
-              <span class="ai-metric-label">VALID FOCUS BAND</span>
+              <span class="ai-metric-label">BIO Z BAND</span>
               <span id="ai-metric-band" class="ai-metric-val mono-readout">&mdash;</span>
             </div>
             <div class="ai-metric-box">
@@ -225,9 +233,27 @@
               <span id="ai-metric-zpred" class="ai-metric-val mono-readout">&mdash;</span>
             </div>
           </div>
+
+          <!-- Interactive 3D Water-Column Z-Planes Visualizer (Click anywhere to jump depth!) -->
+          <div class="z-col-card">
+            <div class="z-col-header">
+              <span class="z-col-title mono-readout">Z WATER COLUMN &amp; BIO PLANES <span class="z-col-hint">(click depth to jump)</span></span>
+              <div class="z-col-actions">
+                <button id="z-dive-step-btn" class="ml-btn btn-xs" type="button" title="Move Z down 15 deg (deeper below current plane)">Dive &minus;15&deg;</button>
+                <button id="z-rise-step-btn" class="ml-btn btn-xs" type="button" title="Move Z up 15 deg (higher above current plane)">Rise +15&deg;</button>
+                <button id="z-dive-oof-btn" class="ml-btn btn-xs primary-btn-sm" type="button" title="Automatically pull Z down/up onto the largest or fastest out-of-focus organism crossing the frame">Dive to OOF</button>
+                <button id="z-scan-layers-btn" class="ml-btn btn-xs btn-run-sm" type="button" title="Sweep safe Z range to map all active biological depth planes">Scan Z Layers</button>
+              </div>
+            </div>
+            <canvas id="z-column-canvas" width="640" height="58"></canvas>
+            <div id="z-plane-chips" class="z-plane-chips">
+              <span class="mono-readout muted-inline">Run <b>Scan Z Layers</b> or <b>Bio Plane</b> to map biological depth planes</span>
+            </div>
+          </div>
+
           <div class="ai-spark-wrap">
             <span class="ai-spark-label mono-readout">Live Focus Sharpness</span>
-            <canvas id="sharpness-sparkline" width="560" height="44"></canvas>
+            <canvas id="sharpness-sparkline" width="560" height="36"></canvas>
           </div>
           <div id="roi-control-bar" class="roi-control-bar">
             <span id="roi-status-text" class="mono-readout roi-status-text">Drag box on video to select / label an object (Right-click: clear)</span>
@@ -240,6 +266,87 @@
               <button id="roi-focus-btn" class="ml-btn btn-xs btn-run-sm" type="button" title="Pull focus using this box as reference">Focus ROI</button>
               <button id="roi-clear-btn" class="ml-btn btn-xs" type="button">Clear</button>
             </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: AI Mission Setup (Chase & Search Presets + Depth/Target Controls) -->
+        <div id="ai-tab-mission" class="ai-panel-body ai-tab-pane hidden">
+          <div class="mission-presets-row" role="group" aria-label="Mission presets">
+            <button type="button" class="ml-btn mission-preset-btn active" data-mission-preset="balanced" title="Balanced motility, sharpness &amp; adaptive Z-dive">Balanced</button>
+            <button type="button" class="ml-btn mission-preset-btn" data-mission-preset="macro_hunter" title="Prioritize large (&gt;=24 um) fast swimmers &amp; aggressively dive Z onto blurry movers passing below/above">Big &amp; Fast</button>
+            <button type="button" class="ml-btn mission-preset-btn" data-mission-preset="group_action" title="Hunt dense multi-microbe clusters &amp; feeding interactions, framing group centroids">Group Action</button>
+            <button type="button" class="ml-btn mission-preset-btn" data-mission-preset="species_hunter" title="Rapidly hunt rare/unfilmed morphotypes across XY and discovered bio planes">Species Hunter</button>
+            <button type="button" class="ml-btn mission-preset-btn" data-mission-preset="z_layer_patrol" title="Step cleanly through every discovered biological Z depth plane at each XY stop">Z-Layer Patrol</button>
+          </div>
+          <div class="mission-config-grid">
+            <label class="mission-field">
+              <span class="ai-metric-label">TARGET PRIORITY</span>
+              <select id="mission-target-select" class="ml-select">
+                <option value="balanced">Balanced (Sharp + Active)</option>
+                <option value="big_fast">Big &amp; Fast Organisms</option>
+                <option value="groups">Groups &amp; Interactions</option>
+                <option value="diversity">Rare / New Taxa</option>
+              </select>
+            </label>
+            <label class="mission-field">
+              <span class="ai-metric-label">Z DEPTH STRATEGY</span>
+              <select id="mission-zstrat-select" class="ml-select">
+                <option value="dive_oof">Dive to OOF Movers</option>
+                <option value="cycle_planes">Cycle Bio Planes</option>
+                <option value="hold_plane">Hold Current Plane</option>
+                <option value="full_band">Full Bio Band Sweep</option>
+              </select>
+            </label>
+            <label class="mission-field">
+              <span class="ai-metric-label">SEARCH PACE</span>
+              <select id="mission-pace-select" class="ml-select">
+                <option value="linger">Linger (Study)</option>
+                <option value="balanced" selected>Balanced</option>
+                <option value="rapid">Rapid Hunt</option>
+              </select>
+            </label>
+            <label class="mission-field">
+              <span class="ai-metric-label">MIN SIZE (&micro;m)</span>
+              <select id="mission-minsize-select" class="ml-select">
+                <option value="8">8 &micro;m (All Microbes)</option>
+                <option value="12">12 &micro;m (Small+)</option>
+                <option value="24">24 &micro;m (Medium/Large)</option>
+                <option value="40">40 &micro;m (Macro Only)</option>
+              </select>
+            </label>
+          </div>
+          <div class="mission-launch-bar">
+            <div class="mission-toggles">
+              <label class="inline-check"><input id="mission-autorec-chk" type="checkbox" checked /><span>Auto-Record</span></label>
+              <label class="inline-check"><input id="mission-zchase-chk" type="checkbox" checked /><span>Live Z-Chase</span></label>
+            </div>
+            <div class="mission-launch-btns">
+              <button id="mission-observe-btn" class="ml-btn btn-xs" type="button">Observe</button>
+              <button id="mission-track-btn" class="ml-btn btn-xs primary-btn-sm" type="button">Track Live (XYZ)</button>
+              <button id="mission-patrol-btn" class="ml-btn btn-xs btn-run-sm" type="button">Start Auto Patrol</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 3: Live Targets Table (One-Click Lock or Dive Z onto Any Creature!) -->
+        <div id="ai-tab-targets" class="ai-panel-body ai-tab-pane hidden">
+          <div class="ai-targets-wrap">
+            <table class="data-table ai-targets-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Taxon</th>
+                  <th>Size</th>
+                  <th>Speed</th>
+                  <th>Focus</th>
+                  <th>Conf</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="ai-targets-tbody">
+                <tr><td colspan="7" class="muted-cell">No active organisms</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>
