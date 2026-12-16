@@ -78,8 +78,8 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "full_vel": 46,
         "min_peak_sep_deg": 32.0,
         "band_margin_deg": 42.0,
-        "kp_xy": 0.62,
-        "max_step_deg": 2.4,
+        "kp_xy": 0.55,
+        "max_step_deg": 0.90,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
         "sharp_track_min": 700.0,
@@ -768,7 +768,7 @@ class AutonomyController:
                 self.tracker.reset()
                 self.z_chaser.reset()
             if pursuit_now != pursuit_prev and hasattr(self.stage, "set_pursuit_profiles"):
-                self.stage.set_pursuit_profiles(pursuit_now, vel_xy=65, acc_xy=34)
+                self.stage.set_pursuit_profiles(pursuit_now, vel_xy=16, acc_xy=18)
             if mode == "observe":
                 self._user_locked_id = None
             self._auto_state = "PATROL" if mode == "autonomous" else "OBSERVE"
@@ -2840,16 +2840,17 @@ class AutonomyController:
                 ey = aim_y - (fh * 0.5)
                 if math.hypot(ex, ey) > (45.0 * res_sc_c):
                     st_ax = {a["name"]: a for a in self.stage.get_status()["axes"]}
-                    d_slide = mat @ np.array([ex * 0.68, ey * 0.68], dtype=np.float64)
+                    d_slide = mat @ np.array([ex * 0.65, ey * 0.65], dtype=np.float64)
                     mx = float(pos_now.get("X") or 0.0)
                     my = float(pos_now.get("Y") or 0.0)
-                    ds_x = float(np.clip(d_slide[0], -2.8, 2.8)) if (st_ax["X"]["homed"] or st_ax["X"]["min_deg"] is not None) else 0.0
-                    ds_y = float(np.clip(d_slide[1], -2.8, 2.8)) if (st_ax["Y"]["homed"] or st_ax["Y"]["min_deg"] is not None) else 0.0
+                    # Cap initial click step to <= 1.15 deg slide (~350px) so smooth vel=16 glide never blurs!
+                    ds_x = float(np.clip(d_slide[0], -1.15, 1.15)) if (st_ax["X"]["homed"] or st_ax["X"]["min_deg"] is not None) else 0.0
+                    ds_y = float(np.clip(d_slide[1], -1.15, 1.15)) if (st_ax["Y"]["homed"] or st_ax["Y"]["min_deg"] is not None) else 0.0
                     dx = self._slide_delta_to_motor_delta("X", ds_x, mx, reverse_thresh=0.18) if abs(ds_x) >= 0.12 else 0.0
                     dy = self._slide_delta_to_motor_delta("Y", ds_y, my, reverse_thresh=0.18) if abs(ds_y) >= 0.12 else 0.0
                     if abs(dx) >= 0.12 or abs(dy) >= 0.12:
                         self._last_servo_mono = now_click
-                        self._xy_settle_after_move_mono = now_click + 0.22
+                        self._xy_settle_after_move_mono = now_click + 0.24
                         if abs(dx) >= 0.12 and self._xy_slide_pos.get("X") is not None:
                             self._committed_slide_target["X"] = float(self._xy_slide_pos["X"]) + ds_x
                         if abs(dy) >= 0.12 and self._xy_slide_pos.get("Y") is not None:
@@ -3645,9 +3646,10 @@ class AutonomyController:
 
                 # Keep existing lock if track is still alive; otherwise auto-pick best organism
                 locked: Optional[TrackedMicrobe] = None
+                settled_frames_now = int(metrics.get("settled_frames", 0))
                 if self._locked_id is not None:
                     locked = next((t for t in tracks if t.track_id == self._locked_id), None)
-                    max_lock_misses = 16 if self.recorder.is_recording else (7 if mode in ("track_live", "autonomous") else 8)
+                    max_lock_misses = 16 if self.recorder.is_recording else (10 if mode in ("track_live", "autonomous") else 8)
                     if locked is None or locked.misses >= max_lock_misses:
                         # Multi-microbe relay handoff: if we're actively recording and another sharp in-frame
                         # swimmer is visible, hand off lock seamlessly to keep the multi-organism scene rolling!
@@ -3735,70 +3737,44 @@ class AutonomyController:
                             self._finish_auto_recording()
                             locked = None
                     else:
-                        # Auto-drop OR preempt sluggish/static AUTO-locks (or fast-clicked targets that silently
-                        # collapsed onto <5 um/s stationary dirt!) so debris NEVER hijacks pursuit!
+                        # Strict Sticky Ownership: NEVER hijack a user-clicked target or an actively moving track!
+                        # Only auto-drop an auto-acquired track if settled optical velocity is truly static (<6 um/s for >=2.2s).
                         ld = locked.to_dict(um_per_px=um_per_px)
                         is_user_pin = (self._user_locked_id is not None and locked.track_id == self._user_locked_id)
                         cur_spd_l = float(ld.get("speed_um_s", 0.0))
                         cur_diam_l = float(ld.get("equiv_diam_um", 0.0))
-                        xy_settled_now = (not xy_moving) and ((now_mono - self._last_xy_moving_mono) >= 0.30)
-                        user_fast_hijacked = is_user_pin and (self._user_locked_init_spd_um >= 25.0) and xy_settled_now and (cur_spd_l < 5.0)
-                        is_static_dirt = (
-                            ((not is_user_pin) and (cur_spd_l < 10.0) and (cur_diam_l < 36.0))
-                            or user_fast_hijacked
-                        )
+                        xy_settled_now = (not xy_moving) and (settled_frames_now >= 5)
+                        is_static_dirt = (not is_user_pin) and xy_settled_now and (cur_spd_l < 6.0) and (cur_diam_l < 36.0)
                         if is_static_dirt and not self._agent_directive.get("hold_current_target"):
                             if self._sluggish_since_mono <= 0.0:
                                 self._sluggish_since_mono = now_mono
-                            swimmer = next(
-                                (
-                                    t for t in tracks
-                                    if t.track_id != locked.track_id
-                                    and t.hits >= 4
-                                    and t.misses == 0
-                                    and (t.speed_px_s * um_per_px) >= 16.0
-                                    and (t.net_disp_px * um_per_px) >= 20.0
-                                    and t.focus_score >= 140.0
-                                ),
-                                None,
-                            )
-                            drop_wait = 2.6 if user_fast_hijacked else 1.6
-                            if swimmer is not None and (not is_user_pin or (now_mono - self._sluggish_since_mono) >= 1.8):
-                                self._finish_auto_recording()
-                                self._locked_id = swimmer.track_id
-                                self._user_locked_id = None
-                                self._sluggish_since_mono = 0.0
-                                self._chase_started_mono = now_mono
-                                locked = swimmer
-                                self.z_chaser.reset()
-                                self._log("ok", f"Switched lock to active swimmer #{swimmer.track_id} ({swimmer.speed_px_s * um_per_px:.0f} um/s)")
-                            elif (now_mono - self._sluggish_since_mono) >= drop_wait and mode in ("track_live", "autonomous"):
+                            elif (now_mono - self._sluggish_since_mono) >= 2.2 and mode in ("track_live", "autonomous"):
                                 self._finish_auto_recording()
                                 self._log("info", f"Dropped static/stalled target #{locked.track_id} ({cur_spd_l:.1f} um/s)")
                                 self._locked_id = None
-                                self._user_locked_id = None
                                 self._sluggish_since_mono = 0.0
                                 self.z_chaser.reset()
                                 locked = None
                         else:
                             self._sluggish_since_mono = 0.0
 
-                stage_settled_for_acq = (not xy_moving) and ((now_mono - self._last_xy_moving_mono) >= 0.35)
+                stage_settled_for_acq = (not xy_moving) and (settled_frames_now >= 5) and ((now_mono - self._last_xy_moving_mono) >= 0.35)
                 if locked is None and tracks and stage_settled_for_acq and mode in ("track_dry_run", "track_live", "autonomous"):
-                    # Never auto-lock onto static 0-12 um/s slide specks or deceleration-artifact ghosts!
+                    # Strict settled auto-acquire: ban edge artifacts (110px margin) and require sustained real motion!
                     hint = self._exit_reacquire_hint
                     hint_active = hint is not None and (now_mono - float(hint.get("ts", 0.0))) < 2.5
-                    min_acq_hits = 3 if hint_active else 5
+                    min_acq_hits = 4 if hint_active else 6
+                    edge_pad = int(round(110.0 * res_scale))
                     cands = [
                         t for t in tracks
                         if t.hits >= min_acq_hits
                         and t.misses == 0
-                        and (t.speed_px_s * um_per_px) >= 14.0
-                        and (t.net_disp_px * um_per_px) >= 22.0
+                        and (t.speed_px_s * um_per_px) >= 20.0
+                        and (t.net_disp_px * um_per_px) >= 28.0
                         and not (
-                            t.bbox[0] <= 10 or t.bbox[1] <= 10
-                            or (t.bbox[0] + t.bbox[2]) >= (w - 10)
-                            or (t.bbox[1] + t.bbox[3]) >= (h - 10)
+                            t.bbox[0] <= edge_pad or t.bbox[1] <= edge_pad
+                            or (t.bbox[0] + t.bbox[2]) >= (w - edge_pad)
+                            or (t.bbox[1] + t.bbox[3]) >= (h - edge_pad)
                         )
                     ]
                     if cands:
@@ -4087,15 +4063,20 @@ class AutonomyController:
                     is_turbo_chase = spd_um_locked >= 65.0
                     is_user_pin = (self._user_locked_id is not None and locked.track_id == self._user_locked_id)
                     sup_now_str = str(metrics.get("suppressed") or "")
-                    xy_settled_cam = (not xy_moving) and (now_mono >= self._xy_settle_after_move_mono)
+                    # TRUE OPTICAL SETTLING GATE: only consider the previous move fully landed when
+                    # BOTH motor is idle AND measured camera frame shift < 2.5 px for >= 2 consecutive frames!
+                    xy_settled_cam = (
+                        (not xy_moving)
+                        and (now_mono >= self._xy_settle_after_move_mono)
+                        and (settled_frames_now >= 2)
+                    )
 
-                    # ONLY apply velocity feedforward when velocity is fresh, clean, and settled in water
-                    # (ZERO stale carryover after FOCUS/ZOOM or noisy XY pans -> kills opposite-sign slams!)
+                    # ONLY apply velocity feedforward when velocity is fresh, clean, and optically settled!
                     vel_clean = (
                         locked.misses == 0
                         and sup_now_str == ""
-                        and (not xy_moving)
-                        and ((now_mono - self._last_xy_moving_mono) >= 0.16)
+                        and xy_settled_cam
+                        and (settled_frames_now >= 3)
                         and spd_um_locked >= 20.0
                     )
                     ff_lead = (0.22 if is_turbo_chase else (0.18 if is_fast_chase else 0.12)) if vel_clean else 0.0

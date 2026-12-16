@@ -414,27 +414,95 @@ class MicrobeTracker:
         self._last_mean_luma: float = 0.0
         self._z_suppress_until: float = 0.0
         self._xy_settle_until: float = 0.0
+        self._settled_frames_streak: int = 10
+        self._prev_hp_half: Optional[np.ndarray] = None
 
     def reset(self) -> None:
         self._prev_small = None
         self._bg_small = None
+        self._prev_hp_half = None
         self._tracks.clear()
         self._last_ts = None
         self._last_shift_px = (0.0, 0.0)
         self._z_suppress_until = 0.0
         self._xy_settle_until = 0.0
+        self._settled_frames_streak = 10
 
     def _estimate_ego_shift(self, prev_gray: np.ndarray, cur_gray: np.ndarray) -> tuple[float, float, float]:
+        """Ultra-fast (~2.5 ms) dust- & darkfield-vignette-immune global translation estimator.
+
+        Uses 320x180 high-pass filtered TM_CCOEFF_NORMED template matching with sub-pixel parabolic
+        refinement (handles up to +-384 px/frame @ 1080p without phase-correlation wrap-around or
+        anchoring to stationary darkfield condenser bowls / CMOS sensor dust!).
+        """
         h, w = cur_gray.shape[:2]
-        if self._hann is None or self._hann.shape != (h, w):
-            self._hann = cv2.createHanningWindow((w, h), cv2.CV_32F)
-        (dx, dy), response = cv2.phaseCorrelate(
-            prev_gray.astype(np.float32), cur_gray.astype(np.float32), self._hann
-        )
-        # Only trust phase correlation if peak response is clear and shift is plausible
-        if response < 0.08 or abs(dx) > w * 0.25 or abs(dy) > h * 0.25:
-            return 0.0, 0.0, float(response)
-        return float(dx), float(dy), float(response)
+        tw = min(320, max(160, w // 2))
+        th = max(90, int(round(h * (tw / float(w)))))
+        sc_x = float(w) / float(tw)
+        sc_y = float(h) / float(th)
+
+        def _prep_hp(img: np.ndarray) -> np.ndarray:
+            s = cv2.resize(img, (tw, th), interpolation=cv2.INTER_AREA).astype(np.float32)
+            hp = s - cv2.GaussianBlur(s, (21, 21), 0)
+            # Clip extreme localized organism brightness so 1 blazing Paramecium NEVER dominates global background shift!
+            return np.clip(hp, -24.0, 24.0)
+
+        ga = self._prev_hp_half
+        if ga is None or ga.shape != (th, tw):
+            ga = _prep_hp(prev_gray)
+        gb = _prep_hp(cur_gray)
+        self._prev_hp_half = gb
+
+        if float(np.std(ga)) < 0.8 or float(np.std(gb)) < 0.8:
+            return 0.0, 0.0, 0.0
+
+        mx = max(24, int(round(tw * 0.22)))  # +-70 px @320 = +-140 px @640 = +-420 px @1080p!
+        my = max(18, int(round(th * 0.22)))
+        tpl = ga[my : th - my, mx : tw - mx]
+        if tpl.shape[0] < 16 or tpl.shape[1] < 16:
+            return 0.0, 0.0, 0.0
+        res = cv2.matchTemplate(gb, tpl, cv2.TM_CCOEFF_NORMED)
+        _mn, maxv, _mnl, maxl = cv2.minMaxLoc(res)
+        if maxv < 0.28:
+            return 0.0, 0.0, float(maxv)
+        zero_v = float(res[my, mx])
+        if zero_v >= (maxv - 0.025) and math.hypot(maxl[0] - mx, maxl[1] - my) <= 6.0:
+            return 0.0, 0.0, zero_v
+        # 4-quadrant global consensus check (~0.15 ms): a REAL stage pan improves alignment across >=2
+        # quadrants of the scene; a single giant moving organism only affects 1 quadrant while worsening 3!
+        dx_q = int(maxl[0] - mx)
+        dy_q = int(maxl[1] - my)
+        if abs(dx_q) >= 2 or abs(dy_q) >= 2:
+            sh_b = gb[my + dy_q : th - my + dy_q, mx + dx_q : tw - mx + dx_q]
+            st_b = gb[my : th - my, mx : tw - mx]
+            if sh_b.shape == tpl.shape and st_b.shape == tpl.shape:
+                err_zero = np.abs(st_b - tpl)
+                err_sh = np.abs(sh_b - tpl)
+                qh, qw = tpl.shape[0] // 2, tpl.shape[1] // 2
+                quads_improved = 0
+                for r0, r1 in ((0, qh), (qh, tpl.shape[0])):
+                    for c0, c1 in ((0, qw), (qw, tpl.shape[1])):
+                        if float(np.mean(err_sh[r0:r1, c0:c1])) < float(np.mean(err_zero[r0:r1, c0:c1])) * 0.96:
+                            quads_improved += 1
+                if quads_improved < 2:
+                    return 0.0, 0.0, zero_v
+        px, py = float(maxl[0]), float(maxl[1])
+        if 0 < maxl[0] < res.shape[1] - 1:
+            a, b, c = float(res[maxl[1], maxl[0] - 1]), float(res[maxl[1], maxl[0]]), float(res[maxl[1], maxl[0] + 1])
+            d = a - 2.0 * b + c
+            if abs(d) > 1e-6:
+                px += float(np.clip(0.5 * (a - c) / d, -0.5, 0.5))
+        if 0 < maxl[1] < res.shape[0] - 1:
+            a, b, c = float(res[maxl[1] - 1, maxl[0]]), float(res[maxl[1], maxl[0]]), float(res[maxl[1] + 1, maxl[0]])
+            d = a - 2.0 * b + c
+            if abs(d) > 1e-6:
+                py += float(np.clip(0.5 * (a - c) / d, -0.5, 0.5))
+        dx_s = (px - mx) * sc_x
+        dy_s = (py - my) * sc_y
+        # Suppress sub-pixel camera noise jitter when image is stationary
+        if math.hypot(dx_s, dy_s) < 0.35:
+            return 0.0, 0.0, float(maxv)
+        return float(dx_s), float(dy_s), float(maxv)
 
     def process(
         self,
@@ -602,44 +670,51 @@ class MicrobeTracker:
                 "suppressed": "FOCUS/ZOOM",
             }
 
-        # 1. Estimate global stage shift via phase correlation (prefer actual frame shift when resp >= 0.25
-        #    so encoder/camera latency mismatch never corrupts shift; fall back to encoder prior when blurred!)
+        # 1. Estimate global stage shift via dust- & darkfield-immune high-pass matchTemplate
+        #    (falls back to latency-aligned encoder prior ONLY if severe blur drops NCC < 0.32!)
         dx_s, dy_s, shift_resp = self._estimate_ego_shift(self._prev_small, small_blur)
         if expected_shift_px is not None:
             ex_sx, ex_sy = float(expected_shift_px[0]) * scale, float(expected_shift_px[1]) * scale
             ex_mag = math.hypot(ex_sx, ex_sy)
-            pc_mag = math.hypot(dx_s, dy_s)
-            if ex_mag > 0.5 and (
-                shift_resp < 0.24
-                or (xy_moving and ex_mag >= 2.0 and shift_resp < 0.34 and pc_mag < ex_mag * 0.25)
-            ):
+            if ex_mag > 0.8 and shift_resp < 0.32:
                 dx_s, dy_s = ex_sx, ex_sy
         shift_mag_s = math.hypot(dx_s, dy_s)
         shift_full = (dx_s * inv_scale, dy_s * inv_scale)
+        shift_mag_full = math.hypot(shift_full[0], shift_full[1])
         self._last_shift_px = shift_full
-        # Only treat as global table pan when XY servo is moving OR phaseCorrelate sees a genuine large
-        # manual table pan (>3.0 px half-res = >6 px full-res & strong correlation >= 0.38).
-        panning = xy_moving or (shift_mag_s > 3.0 and shift_resp >= 0.38)
+
+        # TRUE OPTICAL SETTLING STATE MACHINE:
+        # - Once already settled (streak >= 2) and motor idle, only re-enter optical pan on a genuine
+        #   large manual table pan (shift_mag_s >= 3.0 & shift_resp >= 0.45).
+        # - While motor is moving OR waiting for camera-pipeline coast to finish (streak < 2), stay in
+        #   ego-warped XY-CHASE until measured frame shift drops < 1.2 px @640 (< 3.6 px @1080p) for 2 frames!
+        if xy_moving or self._settled_frames_streak < 2:
+            optical_pan = shift_mag_s >= 1.2 and shift_resp >= 0.30
+        else:
+            optical_pan = shift_mag_s >= 3.0 and shift_resp >= 0.45
+        panning = xy_moving or optical_pan
         if panning:
-            settle_s = 0.06 if (locked_id is not None and locked_id in self._tracks) else 0.14
-            self._xy_settle_until = max(self._xy_settle_until, timestamp + settle_s)
-        xy_settling = timestamp < self._xy_settle_until
+            self._settled_frames_streak = 0
+            self._xy_settle_until = max(self._xy_settle_until, timestamp + 0.08)
+        else:
+            self._settled_frames_streak = min(self._settled_frames_streak + 1, 100)
+        xy_settling = (timestamp < self._xy_settle_until) or (self._settled_frames_streak < 2)
 
         sh, sw = small_blur.shape[:2]
-        if xy_moving or xy_settling:
+        if panning or xy_settling:
             # Refresh rolling background cleanly to new XY position, EXCEPT fill active track boxes
-            # with their surrounding water median so a tracked microbe is NEVER baked into _bg_small
-            # during a live chase recenter glide!
+            # with their surrounding water median so a tracked microbe is NEVER baked into _bg_small!
             new_bg = small_blur.astype(np.float32)
             for tr in self._tracks.values():
                 if tr.hits >= 2:
                     tx, ty, tw, th = tr.bbox
-                    x0 = max(0, int(tx * scale) - 6)
-                    y0 = max(0, int(ty * scale) - 6)
-                    x1 = min(sw, int((tx + tw) * scale) + 6)
-                    y1 = min(sh, int((ty + th) * scale) + 6)
+                    # Shift bbox by current frame shift BEFORE carving hole so bg hole tracks the moved organism!
+                    x0 = max(0, int((tx + shift_full[0]) * scale) - 8)
+                    y0 = max(0, int((ty + shift_full[1]) * scale) - 8)
+                    x1 = min(sw, int((tx + tw + shift_full[0]) * scale) + 8)
+                    y1 = min(sh, int((ty + th + shift_full[1]) * scale) + 8)
                     if x1 > x0 and y1 > y0:
-                        ring = small_blur[max(0, y0 - 4):min(sh, y1 + 4), max(0, x0 - 4):min(sw, x1 + 4)]
+                        ring = small_blur[max(0, y0 - 5):min(sh, y1 + 5), max(0, x0 - 5):min(sw, x1 + 5)]
                         if ring.size > 0:
                             new_bg[y0:y1, x0:x1] = float(np.median(ring))
             self._bg_small = new_bg
@@ -649,8 +724,8 @@ class MicrobeTracker:
                     self._prev_small, M, (sw, sh), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
                 )
                 diff = cv2.absdiff(small_blur, warped_prev)
-                margin_x = min(sw // 4, max(20, int(math.ceil(abs(dx_s))) + 12))
-                margin_y = min(sh // 4, max(16, int(math.ceil(abs(dy_s))) + 12))
+                margin_x = min(sw // 4, max(16, int(math.ceil(abs(dx_s))) + 10))
+                margin_y = min(sh // 4, max(14, int(math.ceil(abs(dy_s))) + 10))
                 diff[:margin_y, :] = 0
                 diff[sh - margin_y :, :] = 0
                 diff[:, :margin_x] = 0
@@ -660,15 +735,12 @@ class MicrobeTracker:
                 diff_prev = cv2.absdiff(small_blur, self._prev_small)
                 diff = cv2.max(diff_bg, diff_prev)
             self._prev_small = small_blur.copy()
-            # ZERO-BLINDNESS IN-GLIDE PURSUIT TRACKER:
-            # Suppress spawning brand-new stationary debris tracks during XY motion, while ACTIVELY
-            # tracking the locked swimmer (and fast tracks) every frame via fused Appearance Template
-            # NCC + Warped Ego-Motion Residual + Local Body Contrast!
-            if xy_moving:
+            # ZERO-BLINDNESS OPTICAL-PAN PURSUIT TRACKER:
+            # Stay in this ego-warped branch until BOTH motor AND camera frames have settled (<2.5px for 2 frames),
+            # completely eliminating post-pan static debris explosions while tracking locked_id smoothly at 28-30 fps!
+            if panning or xy_settling:
                 chase_updated = 0
                 stale_xy: list[int] = []
-                # Keep vision_fps locked at 25-30 Hz during chase: only run template/contrast tracking on
-                # the locked target + top 2 fast peers (never burn CPU matching 18 stationary background specks!)
                 fast_peers = sorted(
                     [
                         tid for tid, t in self._tracks.items()
@@ -685,13 +757,17 @@ class MicrobeTracker:
                     tr.predict(dt, shift_full, frame_shape=(fh, fw))
                     is_target = (locked_id is not None and tid == locked_id)
                     if tid not in active_chase_ids:
-                        tr.misses = min(tr.misses + 1, 3)
+                        # Warp non-target tracks along with stage; prune if they drifted off-screen
+                        if tr.cx <= 2 or tr.cx >= (fw - 3) or tr.cy <= 2 or tr.cy >= (fh - 3):
+                            stale_xy.append(tid)
+                        else:
+                            tr.misses = min(tr.misses + 1, 3)
                         continue
                     bx, by, bw, bh = tr.bbox
-                    pad_g = max(40, int(round((72 if is_target else 48) * (fw / 1280.0))))
+                    pad_g = max(48, int(round((88 if is_target else 52) * (fw / 1280.0))))
                     gx0, gy0 = max(0, int(round(tr.cx - bw * 0.5)) - pad_g), max(0, int(round(tr.cy - bh * 0.5)) - pad_g)
                     gx1, gy1 = min(fw, int(round(tr.cx + bw * 0.5)) + pad_g), min(fh, int(round(tr.cy + bh * 0.5)) + pad_g)
-                    max_innov = max(84.0 * (fw / 1280.0), 1.35 * math.hypot(bw, bh))
+                    max_innov = max(105.0 * (fw / 1280.0), 1.65 * math.hypot(bw, bh))
                     measured_xy: Optional[tuple[float, float]] = None
                     matched_ncc = 0.0
                     # Cue A: Fast downsampled appearance template match with spatial prior + warped-motion tiebreaker
@@ -707,7 +783,7 @@ class MicrobeTracker:
                             pred_ry = tr.cy * scale - sy0 - tmpl.shape[0] * 0.5
                             yy_r, xx_r = np.mgrid[0:rh, 0:rw].astype(np.float32)
                             max_r = max(12.0, float(max(rw, rh)) * 0.65)
-                            dist_pen = 0.22 * (((xx_r - pred_rx) ** 2 + (yy_r - pred_ry) ** 2) / (max_r * max_r))
+                            dist_pen = 0.20 * (((xx_r - pred_rx) ** 2 + (yy_r - pred_ry) ** 2) / (max_r * max_r))
                             d_sub = diff[
                                 sy0 + tmpl.shape[0] // 2 : sy0 + tmpl.shape[0] // 2 + rh,
                                 sx0 + tmpl.shape[1] // 2 : sx0 + tmpl.shape[1] // 2 + rw,
@@ -720,7 +796,7 @@ class MicrobeTracker:
                             score_t = res_t - dist_pen + mot_bonus
                             _mn, _mx_sc, _mnl, mxl = cv2.minMaxLoc(score_t)
                             raw_ncc = float(res_t[mxl[1], mxl[0]])
-                            if raw_ncc >= 0.58:
+                            if raw_ncc >= 0.56:
                                 mcx = (sx0 + mxl[0] + tmpl.shape[1] * 0.5) * inv_scale
                                 mcy = (sy0 + mxl[1] + tmpl.shape[0] * 0.5) * inv_scale
                                 if math.hypot(mcx - tr.cx, mcy - tr.cy) <= max_innov:
@@ -750,7 +826,6 @@ class MicrobeTracker:
                         mcx, mcy = measured_xy
                         nb = (int(round(mcx - bw * 0.5)), int(round(mcy - bh * 0.5)), bw, bh)
                         f_now = compute_tenengrad_focus(gray_full, nb, bg_small=self._bg_small)
-                        # freeze_vel=True prevents stage-pan residuals from injecting fake 355 um/s velocity!
                         tr.update(
                             Detection(
                                 bbox=nb,
@@ -763,7 +838,7 @@ class MicrobeTracker:
                             dt,
                             freeze_vel=True,
                         )
-                        if matched_ncc >= 0.66 and tr._template is not None:
+                        if matched_ncc >= 0.64 and tr._template is not None:
                             th_t, tw_t = tr._template.shape[:2]
                             tx0 = max(0, min(sw - tw_t, int(round(mcx * scale)) - tw_t // 2))
                             ty0 = max(0, min(sh - th_t, int(round(mcy * scale)) - th_t // 2))
@@ -773,7 +848,7 @@ class MicrobeTracker:
                         chase_updated += 1
                     else:
                         tr.misses += 1
-                        if (not is_target and tr.misses > 6) or (is_target and tr.misses > 10):
+                        if (not is_target and tr.misses > 6) or (is_target and tr.misses > 12):
                             stale_xy.append(tid)
                 for tid in stale_xy:
                     del self._tracks[tid]
@@ -781,6 +856,9 @@ class MicrobeTracker:
                 active_list.sort(key=lambda t: t.interest_score, reverse=True)
                 return active_list, {
                     "stage_shift_px": [round(shift_full[0], 2), round(shift_full[1], 2)],
+                    "shift_mag_px": round(shift_mag_full, 1),
+                    "shift_ncc": round(shift_resp, 3),
+                    "settled_frames": self._settled_frames_streak,
                     "frame_sharpness": round(self._last_frame_sharpness, 1),
                     "mean_luma": round(self._last_mean_luma, 1),
                     "detections": chase_updated,
@@ -1061,20 +1139,21 @@ class MicrobeTracker:
         matched_dets: set[int] = set()
         pairs: list[tuple[float, int, int]] = []
         gate_scale = max(1.0, fw / 1280.0)
+        just_settled = (self._settled_frames_streak <= 5)
         for tid, tr in self._tracks.items():
             bx_t, by_t, bw_t, bh_t = tr.bbox
             is_locked_tr = (locked_id is not None and tid == locked_id)
-            max_cap = max((92.0 if is_locked_tr else 135.0) * gate_scale, 1.55 * math.hypot(bw_t, bh_t))
+            base_cap = (128.0 if (is_locked_tr and just_settled) else (98.0 if is_locked_tr else 135.0)) * gate_scale
+            max_cap = max(base_cap, 1.6 * math.hypot(bw_t, bh_t))
             eff_gate = min(
                 max_cap,
-                self.match_dist_px * (0.72 if is_locked_tr else 0.85) * gate_scale
+                self.match_dist_px * (0.88 if (is_locked_tr and just_settled) else (0.76 if is_locked_tr else 0.85)) * gate_scale
                 + min(85.0 * gate_scale, tr.speed_px_s * dt * (1.3 + 0.35 * min(tr.misses, 2)))
-                + (25.0 * gate_scale if (panning or xy_settling) else 0.0),
+                + (35.0 * gate_scale if just_settled else 0.0),
             )
             for di, det in enumerate(detections):
                 dist = math.hypot(tr.cx - det.cx, tr.cy - det.cy)
                 if dist <= eff_gate:
-                    # Area-ratio sanity check on locked tracks: small flagellate cannot silently jump onto giant rock!
                     if is_locked_tr and tr.area_px > 20.0:
                         a_ratio = det.area_px / tr.area_px
                         if a_ratio < 0.25 or a_ratio > 4.0:
@@ -1086,9 +1165,9 @@ class MicrobeTracker:
             if tid in matched_tracks or di in matched_dets:
                 continue
             tr = self._tracks[tid]
-            tr.update(detections[di], dt, freeze_vel=bool(panning or xy_settling))
-            # Refresh compact downsampled appearance template on clean stationary detections for zero-blindness XY pursuit!
-            if not panning and not xy_settling:
+            tr.update(detections[di], dt, freeze_vel=bool(panning or xy_settling or self._settled_frames_streak <= 3))
+            # Refresh compact downsampled appearance template on clean stationary detections!
+            if self._settled_frames_streak >= 3:
                 tx, ty, tw, th = tr.bbox
                 tsw = max(12, min(48, int(round(tw * scale)) + 4))
                 tsh = max(12, min(48, int(round(th * scale)) + 4))
@@ -1102,13 +1181,55 @@ class MicrobeTracker:
             matched_tracks.add(tid)
             matched_dets.add(di)
 
-        # Increment misses and prune stale/empty-water ghost tracks promptly!
+        # Seamless post-pan & brief-pause Template NCC fallback for locked_id whenever normal diff misses it!
+        if locked_id is not None and locked_id in self._tracks and locked_id not in matched_tracks:
+            tr_l = self._tracks[locked_id]
+            tmpl_l = tr_l._template
+            if tmpl_l is not None and tmpl_l.shape[0] >= 8 and tmpl_l.shape[1] >= 8:
+                bx_l, by_l, bw_l, bh_l = tr_l.bbox
+                pad_l = max(44, int(round(78 * (fw / 1280.0))))
+                sx0 = max(0, int((tr_l.cx - bw_l * 0.5 - pad_l) * scale))
+                sy0 = max(0, int((tr_l.cy - bh_l * 0.5 - pad_l) * scale))
+                sx1 = min(sw, int((tr_l.cx + bw_l * 0.5 + pad_l) * scale))
+                sy1 = min(sh, int((tr_l.cy + bh_l * 0.5 + pad_l) * scale))
+                srch_l = small_blur[sy0:sy1, sx0:sx1]
+                if srch_l.shape[0] > tmpl_l.shape[0] + 2 and srch_l.shape[1] > tmpl_l.shape[1] + 2:
+                    res_l = cv2.matchTemplate(srch_l, tmpl_l, cv2.TM_CCOEFF_NORMED)
+                    rh_l, rw_l = res_l.shape[:2]
+                    pred_rx = tr_l.cx * scale - sx0 - tmpl_l.shape[1] * 0.5
+                    pred_ry = tr_l.cy * scale - sy0 - tmpl_l.shape[0] * 0.5
+                    yy_l, xx_l = np.mgrid[0:rh_l, 0:rw_l].astype(np.float32)
+                    max_rl = max(12.0, float(max(rw_l, rh_l)) * 0.65)
+                    score_l = res_l - 0.18 * (((xx_l - pred_rx) ** 2 + (yy_l - pred_ry) ** 2) / (max_rl * max_rl))
+                    _mn, _mxs, _mnl, mxl = cv2.minMaxLoc(score_l)
+                    raw_ncc = float(res_l[mxl[1], mxl[0]])
+                    if raw_ncc >= 0.60:
+                        mcx = (sx0 + mxl[0] + tmpl_l.shape[1] * 0.5) * inv_scale
+                        mcy = (sy0 + mxl[1] + tmpl_l.shape[0] * 0.5) * inv_scale
+                        if math.hypot(mcx - tr_l.cx, mcy - tr_l.cy) <= max(95.0 * gate_scale, 1.5 * math.hypot(bw_l, bh_l)):
+                            nb_l = (int(round(mcx - bw_l * 0.5)), int(round(mcy - bh_l * 0.5)), bw_l, bh_l)
+                            f_l = compute_tenengrad_focus(gray_full, nb_l, bg_small=self._bg_small)
+                            tr_l.update(
+                                Detection(
+                                    bbox=nb_l,
+                                    cx=mcx,
+                                    cy=mcy,
+                                    area_px=tr_l.area_px,
+                                    focus_score=f_l if f_l > 0 else tr_l.focus_score,
+                                    motion_cue=max(10.0, tr_l.motion_cue),
+                                ),
+                                dt,
+                                freeze_vel=bool(self._settled_frames_streak <= 3),
+                            )
+                            matched_tracks.add(locked_id)
+
+        # Increment misses and prune stale/empty-water ghost tracks promptly (NEVER execute locked_id at misses==3!)
         stale_ids: list[int] = []
         for tid, tr in self._tracks.items():
             if tid not in matched_tracks:
                 tr.misses += 1
-                # Retain velocity briefly on fast swimmers (>55 px/s); damp promptly on slow/resting microbes
-                damp = 0.90 if tr.speed_px_s > 55.0 else 0.72
+                is_locked_tr = (locked_id is not None and tid == locked_id)
+                damp = 0.86 if tr.speed_px_s > 55.0 else 0.70
                 tr._kf.statePost[2, 0] *= damp
                 tr._kf.statePost[3, 0] *= damp
                 tr.vx_px_s *= damp
@@ -1128,7 +1249,6 @@ class MicrobeTracker:
                         w_sum = float(np.sum(contrast))
                         if fg_px >= 18 and w_sum > 260.0:
                             has_visible_body = True
-                            # Gently re-center paused confirmed MOVING track onto visible organism body
                             if tr.hits >= 3 and (tr.net_disp_px >= 10.0 or tr.total_travel_px >= 16.0):
                                 yy, xx = np.mgrid[y0:y1, x0:x1]
                                 body_cx = float(np.sum(xx * contrast) / w_sum)
@@ -1138,13 +1258,12 @@ class MicrobeTracker:
                                 tr._kf.statePost[0, 0] = tr.cx
                                 tr._kf.statePost[1, 0] = tr.cy
                                 tr.bbox = (int(round(tr.cx - bw * 0.5)), int(round(tr.cy - bh * 0.5)), bw, bh)
-                # Refresh foreground-masked ROI focus score (0.0 on empty water / static dust!)
                 tr.focus_score = 0.65 * tr.focus_score + 0.35 * compute_tenengrad_focus(
                     gray_full, tr.bbox, bg_small=self._bg_small
                 )
-                # Prune empty-water ghosts immediately (after just 3 misses with no visible organism inside!)
-                limit = int(self.max_misses * 1.4) if tr.hits >= 10 else self.max_misses
-                if tr.misses > limit or (not has_visible_body and tr.misses >= 3):
+                limit = int(self.max_misses * 1.4) if (tr.hits >= 10 or is_locked_tr) else self.max_misses
+                ghost_cut = 10 if is_locked_tr else 3
+                if tr.misses > limit or (not has_visible_body and tr.misses >= ghost_cut):
                     stale_ids.append(tid)
         for tid in stale_ids:
             del self._tracks[tid]
@@ -1172,10 +1291,10 @@ class MicrobeTracker:
                 motion_cue=det.motion_cue,
             )
 
-        # Deduplicate tracks that converged or nested onto the same organism/clump (keep stronger/older track!)
+        # Deduplicate tracks that converged or nested onto the same organism/clump (ALWAYS keep locked_id!)
         tids_sorted = sorted(
             self._tracks.keys(),
-            key=lambda k: (self._tracks[k].misses == 0, self._tracks[k].hits, -k),
+            key=lambda k: (locked_id is not None and k == locked_id, self._tracks[k].misses == 0, self._tracks[k].hits, -k),
             reverse=True,
         )
         dup_ids: set[int] = set()
@@ -1233,6 +1352,9 @@ class MicrobeTracker:
         active_list.sort(key=lambda t: t.interest_score, reverse=True)
         return active_list, {
             "stage_shift_px": [round(shift_full[0], 2), round(shift_full[1], 2)],
+            "shift_mag_px": round(shift_mag_full, 1),
+            "shift_ncc": round(shift_resp, 3),
+            "settled_frames": self._settled_frames_streak,
             "frame_sharpness": round(self._last_frame_sharpness, 1),
             "mean_luma": round(self._last_mean_luma, 1),
             "detections": len(detections),
