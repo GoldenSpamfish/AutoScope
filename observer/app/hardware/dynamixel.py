@@ -1136,6 +1136,14 @@ class DynamixelStageController:
         elif ax.name == "Z":
             z_ceil = obj.get("z_ceiling_deg")
             z_floor = obj.get("z_floor_deg")
+            # Z-DOWN (away from objective) is a soft search-range bound only — never hard-block manual
+            # lowering so the user can always drop the stage freely to rotate objectives!
+            # Z-UP (toward objective) ALWAYS remains a hard crash stop.
+            if not enforce_z_channel:
+                if z_up_sign >= 0:
+                    eff_min = None
+                else:
+                    eff_max = None
             if z_ceil is not None:
                 ceil_ticks = ax.deg_to_logical_ticks(float(z_ceil))
                 if z_up_sign >= 0:
@@ -1211,6 +1219,11 @@ class DynamixelStageController:
             self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, cur_raw)
             self._write1_locked(ax.servo_id, ADDR_TORQUE_ENABLE, 1)
             ax.torque_enabled = True
+
+        if getattr(ax, "_fast_slew_active", False):
+            self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, ax.profile_acceleration))
+            self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, ax.profile_velocity))
+            ax._fast_slew_active = False
 
         self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, raw_goal)
         ax.goal_logical_ticks = target_logical
@@ -2213,10 +2226,16 @@ class DynamixelStageController:
                         f"Refused Swap Retract: clearance Z ({target_z_deg:+.1f}°) is ABOVE coverslip ceiling ({float(z_ceil):+.1f}°)."
                     )
             target_z_ticks = ax_z.deg_to_logical_ticks(target_z_deg)
-            # Bypass per-objective focus-band Z soft limits so Swap Retract can drop all the way to clearance height!
+            # Bypass per-objective focus-band Z soft limits so Swap Pos can drop all the way to clearance height!
             applied_z = self._command_logical_ticks_locked(
                 ax_z, target_z_ticks, clamp_limits=False, enforce_objective_limits=False, bypass_soft_limits=True
             )
+            # Boost Z slew speed for the big swap-retract travel (auto-restores on next normal move/halt)
+            swap_vel = max(int(ax_z.profile_velocity), 180)
+            swap_acc = max(int(ax_z.profile_acceleration), 45)
+            self._write4_locked(ax_z.servo_id, ADDR_PROFILE_ACCEL, swap_acc)
+            self._write4_locked(ax_z.servo_id, ADDR_PROFILE_VEL, swap_vel)
+            ax_z._fast_slew_active = True
             notes = [f"Z→{ax_z.logical_ticks_to_deg(applied_z):+.1f}°"]
 
             x_min_swap = self._calibration.get("x_swap_min_deg")

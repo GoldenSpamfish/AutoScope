@@ -781,8 +781,8 @@
 
     function rangeDegFromEvent(evt) {
       const ax = latestStage?.axes?.find((a) => a.name === axisName);
-      const effMin = ax?.effective_min_deg ?? ax?.min_deg;
-      const effMax = ax?.effective_max_deg ?? ax?.max_deg;
+      const effMin = axisName === "Z" ? ax?.min_deg : (ax?.effective_min_deg ?? ax?.min_deg);
+      const effMax = axisName === "Z" ? (ax?.effective_max_deg ?? ax?.max_deg) : (ax?.effective_max_deg ?? ax?.max_deg);
       if (!ax || !ax.online || effMin == null || effMax == null || effMax <= effMin) return null;
       const rect = rangeTrackEl.getBoundingClientRect();
       if (rect.width <= 0) return null;
@@ -1120,6 +1120,9 @@
       const clrXStr = cal.x_swap_min_deg != null ? ` · X≥${Number(cal.x_swap_min_deg).toFixed(1)}°` : "";
       el.objSpecStrip.textContent =
         `${label} · WD=${objCfg.working_distance_mm ?? "?"}mm · Focus: ${fmtOpt(objCfg.parfocal_z_deg)} · Swap: Z ${clrZStr}${clrXStr}`;
+      if (el.objRetractBtn) {
+        el.objRetractBtn.title = `Go to safe turret-swap position (Z → ${clrZStr}${clrXStr})`;
+      }
       if (el.watchObjVal) el.watchObjVal.textContent = label;
 
       el.homingObjTitle.textContent = `Objective ${label} Safety Envelope`;
@@ -1205,11 +1208,13 @@
       dom.torque.textContent = ax.torque_enabled ? "ON" : "OFF";
       dom.torque.classList.toggle("torque-on", Boolean(ax.torque_enabled));
 
-      const effMin = ax.effective_min_deg !== undefined && ax.effective_min_deg !== null ? ax.effective_min_deg : ax.min_deg;
+      const effMin = ax.name === "Z"
+        ? ax.min_deg
+        : (ax.effective_min_deg !== undefined && ax.effective_min_deg !== null ? ax.effective_min_deg : ax.min_deg);
       const effMax = ax.effective_max_deg !== undefined && ax.effective_max_deg !== null ? ax.effective_max_deg : ax.max_deg;
       const minStr = effMin !== null && effMin !== undefined ? `${effMin.toFixed(1)}°` : "−∞";
       const maxStr = effMax !== null && effMax !== undefined ? `${effMax.toFixed(1)}°` : "+∞";
-      const objTag = ax.objective_limited && state.calibration?.active_objective ? ` (${state.calibration.active_objective})` : "";
+      const objTag = ax.name !== "Z" && ax.objective_limited && state.calibration?.active_objective ? ` (${state.calibration.active_objective})` : "";
       const hasBothLimits =
         effMin !== null && effMin !== undefined &&
         effMax !== null && effMax !== undefined &&
@@ -1246,11 +1251,14 @@
         } else {
           dom.rangeBand.classList.add("hidden");
         }
-        dom.limits.textContent = `Lim [${minStr}, ${maxStr}]${objTag} · ${pct.toFixed(0)}%`;
+        const rangeLabel = ax.name === "Z" ? "Range" : "Lim";
+        const pctLabel = ax.name === "Z" && frac < 0 ? "Below (free)" : `${pct.toFixed(0)}%`;
+        dom.limits.textContent = `${rangeLabel} [${minStr}, ${maxStr}]${objTag} · ${pctLabel}`;
       } else {
         dom.rangeTrack.classList.add("hidden");
+        const rangeLabel = ax.name === "Z" ? "Range" : "Lim";
         dom.limits.textContent =
-          effMin !== null || effMax !== null ? `Lim [${minStr}, ${maxStr}]${objTag}` : "Limits: none";
+          effMin !== null || effMax !== null ? `${rangeLabel} [${minStr}, ${maxStr}]${objTag}` : "Limits: none";
       }
 
       dom.tele.textContent = ax.online

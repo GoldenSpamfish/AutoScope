@@ -459,6 +459,50 @@ class TestDynamixelStageController(unittest.TestCase):
             finally:
                 ctrl.shutdown()
 
+    def test_z_down_non_blocking_and_swap_pos_moves_z_and_x(self) -> None:
+        """Z-min (zoom out / lowering plate) must NOT hard-block manual lowering; Z-max still blocks; Swap Pos moves Z & X."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory.json"
+            s1 = FakeXL430(1, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s2 = FakeXL430(2, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s3 = FakeXL430(3, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            ctrl = self._make_controller({1: s1, 2: s2, 3: s3}, mem_path)
+            try:
+                ctrl.connect(port="COM9")
+                ctrl.set_zero("X")
+                ctrl.set_zero("Z")
+                ctrl.move_abs("Z", -600.0)
+                ctrl.set_limit("Z", "min")
+                ctrl.move_abs("Z", 400.0)
+                ctrl.set_limit("Z", "max")
+
+                # Z UP past max (+450 > +400) MUST still hard-block (lens crash protection!)
+                with self.assertRaises(StageLimitError):
+                    ctrl.move_abs("Z", 450.0)
+
+                # Z DOWN past min (-2000 < -600) MUST NOT block so user can lower stage freely!
+                ctrl.move_abs("Z", -2000.0)
+                with ctrl._lock:
+                    ctrl._read_axis_telemetry_locked(ctrl._axes["Z"])
+                self.assertAlmostEqual(ctrl._axes["Z"].position_deg, -2000.0, delta=1.0)
+
+                # Configure Swap Pos (Z=-11800, Min X=-82) with X currently at -98 -> Go Swap Pos moves BOTH!
+                ctrl.move_abs("X", -98.0)
+                ctrl.set_swap_clearance(z_swap_retract_deg=-11800.0, x_swap_min_deg=-82.0)
+                ctrl.retract_for_lens_swap()
+                with ctrl._lock:
+                    ctrl._read_axis_telemetry_locked(ctrl._axes["X"])
+                    ctrl._read_axis_telemetry_locked(ctrl._axes["Z"])
+                self.assertAlmostEqual(ctrl._axes["Z"].position_deg, -11800.0, delta=2.0)
+                self.assertAlmostEqual(ctrl._axes["X"].position_deg, -82.0, delta=1.0)
+                self.assertGreaterEqual(s3.regs[ADDR_PROFILE_VEL], 180)
+
+                # Next normal move restores Z normal profile_velocity automatically
+                ctrl.move_abs("Z", -11700.0)
+                self.assertEqual(s3.regs[ADDR_PROFILE_VEL], ctrl._axes["Z"].profile_velocity)
+            finally:
+                ctrl.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()
