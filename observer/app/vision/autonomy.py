@@ -71,10 +71,10 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "hold_excursion_deg": 55.0,
         "ramp_vel": 24,
         "micro_span_deg": 90.0,
-        "local_span_deg": 300.0,
-        "micro_vel": 36,
-        "band_vel": 48,
-        "full_vel": 75,
+        "local_span_deg": 240.0,
+        "micro_vel": 24,
+        "band_vel": 32,
+        "full_vel": 46,
         "min_peak_sep_deg": 32.0,
         "band_margin_deg": 42.0,
         "kp_xy": 0.22,
@@ -1496,22 +1496,28 @@ class AutonomyController:
         else:
             start_z, end_z = sweep_hi, sweep_lo
 
-        # Smooth move to start edge (strictly inside soft limits, Crash Guard active)
+        # Smooth move to start edge (strictly inside soft limits, gentle Z PWM cap + Crash Guard active)
+        start_stop_gen = self.stage.stop_generation
+        safe_z_pwm = min(400, int(self.stage._z_pwm_cap))
         self.stage.move_axis_and_wait(
             "Z",
             start_z,
-            profile_velocity=115,
-            profile_acceleration=36,
-            goal_pwm=520,
+            profile_velocity=52,
+            profile_acceleration=20,
+            goal_pwm=safe_z_pwm,
             timeout_s=10.0,
             tol_deg=2.5,
         )
+        if self.stage.stop_generation != start_stop_gen:
+            return []
 
-        eff_vel = min(int(sweep_vel), 22) if obj_name in ("40x", "100x") else int(sweep_vel)
+        eff_vel = min(int(sweep_vel), 22) if obj_name in ("40x", "100x") else min(int(sweep_vel), 48)
         frame_scores: list[tuple[float, float]] = []
         z_anchors: list[tuple[float, float]] = []
 
-        z0, _m0, _tr0 = self.stage.read_axis_live("Z")
+        z0, _m0, tr0 = self.stage.read_axis_live("Z")
+        if tr0:
+            return []
         z_anchors.append((time.monotonic(), z0))
 
         with self.stage._lock:
@@ -1519,9 +1525,9 @@ class AutonomyController:
             orig_vel = max(1, ax_z.profile_velocity)
             orig_acc = max(1, ax_z.profile_acceleration)
             orig_pwm = self.stage._z_pwm_cap
-            self.stage._write2_locked(ax_z.servo_id, 100, 560)  # ADDR_GOAL_PWM
-            self.stage._write4_locked(ax_z.servo_id, 108, 100)  # ADDR_PROFILE_ACCEL
-            self.stage._write4_locked(ax_z.servo_id, 112, max(14, eff_vel))  # ADDR_PROFILE_VEL
+            self.stage._write2_locked(ax_z.servo_id, 100, safe_z_pwm)  # Never exceed safe Z PWM cap!
+            self.stage._write4_locked(ax_z.servo_id, 108, 28)  # Smooth acceleration
+            self.stage._write4_locked(ax_z.servo_id, 112, max(12, eff_vel))  # Gentle non-blurring sweep speed
             target_ticks = ax_z.deg_to_logical_ticks(end_z)
             self.stage._command_logical_ticks_locked(ax_z, target_ticks, clamp_limits=True)
 
@@ -1529,10 +1535,12 @@ class AutonomyController:
         frame_i = 0
         run_peak = 0.0
         post_peak_drops = 0
-        est_s = abs(end_z - start_z) / max(12.0, eff_vel * 0.65)
+        est_s = abs(end_z - start_z) / max(10.0, eff_vel * 0.55)
         deadline = time.monotonic() + max(8.0, min(35.0, est_s + 5.0))
         try:
             while time.monotonic() < deadline:
+                if self.stage.stop_generation != start_stop_gen:
+                    break
                 seq, _ts, bgr = self.camera.wait_for_bgr_frame(last_seq, timeout_s=0.08)
                 now_f = time.monotonic()
                 if bgr is not None and seq != last_seq:
@@ -1544,23 +1552,23 @@ class AutonomyController:
                     else:
                         sc = compute_center_focus_score(bgr, objective=self.stage.get_calibration().get("active_objective", "10x"))
                     frame_scores.append((now_f, sc))
-                    if early_stop_peak and frame_i >= 10:
+                    if early_stop_peak and frame_i >= 6:
                         if sc > run_peak:
                             run_peak = sc
                             post_peak_drops = 0
-                        elif run_peak >= 170.0 and sc < run_peak * 0.58:
+                        elif run_peak >= 120.0 and sc < run_peak * 0.62:
                             post_peak_drops += 1
-                            if post_peak_drops >= 4:
-                                # Crisp peak passed -> brake right away instead of driving past it!
+                            if post_peak_drops >= 3:
+                                # Crisp peak passed -> brake right away instead of blowing past it!
                                 z_now, _m, _tr = self.stage.read_axis_live("Z")
                                 z_anchors.append((time.monotonic(), z_now))
                                 with self.stage._lock:
                                     self.stage._halt_axis_locked(ax_z)
                                 break
-                if (frame_i % 4) == 0:
+                if (frame_i % 3) == 0:
                     z_now, moving, tripped = self.stage.read_axis_live("Z")
                     z_anchors.append((time.monotonic(), z_now))
-                    if tripped:
+                    if tripped or self.stage.stop_generation != start_stop_gen:
                         break
                     if abs(z_now - end_z) <= 2.5 and not moving:
                         break
@@ -1606,10 +1614,19 @@ class AutonomyController:
             self.set_hold_focus(False)
 
         t0 = time.monotonic()
+        start_stop_gen = self.stage.stop_generation
         try:
             lo, hi, obj_name = self._resolve_z_sweep_bounds()
             prof = get_objective_vision_profile(obj_name)
             cur_z, _mov, _trip = self.stage.read_axis_live("Z")
+            # Safety interlock: NEVER launch a blind multi-thousand-degree climb if Z is way outside
+            # the active objective's saved limits (e.g. stale limits or just swapped from 4x/5x!)
+            far_out_margin = 350.0 if obj_name != "4x" else 800.0
+            if (cur_z < lo - far_out_margin) or (cur_z > hi + far_out_margin):
+                raise RuntimeError(
+                    f"Blocked Quick Focus: Z ({cur_z:+.0f}°) is far outside {obj_name} limits [{lo:+.0f}°, {hi:+.0f}°]. "
+                    f"Jog near focus (or click Focus / re-set {obj_name} Z limits) first!"
+                )
             min_sep = float(prof["min_peak_sep_deg"])
             subject_bbox = None if full_range else self._active_subject_bbox()
 
@@ -1682,6 +1699,8 @@ class AutonomyController:
             prev_span = (0.0, 0.0)
 
             for stage_name, st_span, st_vel in stages:
+                if self.stage.stop_generation != start_stop_gen:
+                    raise RuntimeError("Quick Focus cancelled by Stop.")
                 used_stage = stage_name
                 if st_span == "full":
                     s_lo, s_hi = lo, hi
@@ -1695,15 +1714,24 @@ class AutonomyController:
                 if (s_lo, s_hi) == prev_span:
                     continue
                 prev_span = (s_lo, s_hi)
-                cur_now, _m, _tr = self.stage.read_axis_live("Z")
-                samples = self._run_z_sweep_pass(s_lo, s_hi, cur_now, lo, hi, obj_name, st_vel)
+                cur_now, _m, trip_now = self.stage.read_axis_live("Z")
+                if trip_now or self.stage.stop_generation != start_stop_gen:
+                    raise RuntimeError("Quick Focus halted by Stop or Crash Guard.")
+                # Brake immediately as soon as a crisp peak is crossed on micro/local/band stages!
+                samples = self._run_z_sweep_pass(
+                    s_lo, s_hi, cur_now, lo, hi, obj_name, st_vel, early_stop_peak=(not full_range)
+                )
+                if self.stage.stop_generation != start_stop_gen:
+                    raise RuntimeError("Quick Focus cancelled by Stop.")
                 peaks = extract_focus_peaks(samples, min_sep_deg=min_sep, max_peaks=6)
-                if peaks and peaks[0]["sharpness"] >= 25.0:
+                if peaks and peaks[0]["sharpness"] >= 35.0:
                     break
 
             if not peaks:
                 raise RuntimeError("No focus samples captured during sweep.")
 
+            if self.stage.stop_generation != start_stop_gen:
+                raise RuntimeError("Quick Focus cancelled by Stop.")
             # Jump to sharpest specimen peak and polish; if Peak #1 collapses below Peak #2, switch!
             best_z, best_s = self._fine_polish_z(peaks[0]["z_deg"], obj_name, lo, hi)
             peaks[0]["z_deg"] = round(best_z, 2)

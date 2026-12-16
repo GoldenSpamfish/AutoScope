@@ -523,7 +523,8 @@ async def home_stage(body: StageAxisOptionalRequest) -> dict:
 
 @app.post("/api/stage/stop")
 async def stop_stage(body: StageStopRequest) -> dict:
-    # Safety interlock: E-Stop immediately disengages AI control, live servoing & hold-focus
+    # Safety interlock: E-Stop immediately disengages AI control, scans, live servoing & hold-focus
+    scanner.abort()
     autonomy.set_ai_control(False)
     if autonomy.get_status()["mode"] in ("track_live", "autonomous"):
         autonomy.set_mode("observe")

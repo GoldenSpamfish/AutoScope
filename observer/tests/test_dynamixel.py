@@ -345,11 +345,23 @@ class TestDynamixelStageController(unittest.TestCase):
                 ctrl.move_abs("X", 30.0)
                 ctrl.move_abs("Z", 15.0)
 
-                # Shift Master Zero on Z while at +15 deg -> 40x ceiling must shift from +10 to -5 deg!
+                # Shift Master Zero on Z while at +15 deg -> 40x ceiling, parfocal, AND z_min/z_max must shift by -15!
+                ctrl.switch_objective("40x")
+                ctrl.move_abs("Z", -50.0)
+                ctrl.set_limit("Z", "min")
+                ctrl.move_abs("Z", 10.0)
+                ctrl.set_limit("Z", "max")
+                ctrl.switch_objective("10x")
+                ctrl.move_abs("Z", 15.0)
                 ctrl.set_zero("Z")
                 cal = ctrl.get_calibration()
                 self.assertAlmostEqual(cal["objectives"]["40x"]["z_ceiling_deg"], -5.0, places=1)
                 self.assertAlmostEqual(cal["objectives"]["40x"]["parfocal_z_deg"], -5.0, places=1)
+                self.assertAlmostEqual(cal["objectives"]["40x"]["z_min_deg"], -65.0, places=1)
+                self.assertAlmostEqual(cal["objectives"]["40x"]["z_max_deg"], -5.0, places=1)
+                gen0 = ctrl.stop_generation
+                ctrl.stop_all()
+                self.assertEqual(ctrl.stop_generation, gen0 + 1)
             finally:
                 ctrl.shutdown()
 

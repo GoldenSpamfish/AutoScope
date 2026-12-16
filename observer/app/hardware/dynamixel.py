@@ -436,8 +436,13 @@ class DynamixelStageController:
         self._z_pwm_cap: int = DEFAULT_Z_PWM_CAP
         self._seeking_axis: Optional[str] = None
         self._cancel_seek = threading.Event()
+        self._stop_generation: int = 0
 
         self._load_memory()
+
+    @property
+    def stop_generation(self) -> int:
+        return self._stop_generation
 
     # ------------------------------------------------------------------
     # Subscriptions & logging
@@ -1670,6 +1675,7 @@ class DynamixelStageController:
         with self._lock:
             self._hold_jogs.clear()
             self._cancel_seek.set()
+            self._stop_generation += 1
             if not self._connected:
                 return self.get_status()
             stopped: list[str] = []
@@ -1732,7 +1738,7 @@ class DynamixelStageController:
                 if self._calibration.get("z_swap_retract_deg") is not None:
                     self._calibration["z_swap_retract_deg"] = round(self._calibration["z_swap_retract_deg"] - old_deg, 3)
                 for obj in self._calibration["objectives"].values():
-                    for key in ("parfocal_z_deg", "z_floor_deg", "z_ceiling_deg"):
+                    for key in ("parfocal_z_deg", "z_floor_deg", "z_ceiling_deg", "z_min_deg", "z_max_deg"):
                         if obj.get(key) is not None:
                             obj[key] = round(float(obj[key]) - old_deg, 3)
                     if isinstance(obj.get("focus_history_z_deg"), list):
@@ -2048,13 +2054,16 @@ class DynamixelStageController:
         goal_pwm: Optional[int] = None,
     ) -> float:
         """Move a single axis cleanly to target_deg with optional temporary vel/accel/PWM, waiting until arrival."""
+        start_stop_gen = self._stop_generation
         with self._lock:
             ax = self._require_axis_online_locked(axis_name)
             orig_vel = max(1, ax.profile_velocity)
             orig_acc = max(1, ax.profile_acceleration)
             orig_pwm = self._z_pwm_cap if ax.name == "Z" else self._normal_pwm_cap
             if goal_pwm is not None:
-                self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, max(120, min(885, int(goal_pwm))))
+                # Never allow temporary move PWM to exceed Z safety cap on Z axis!
+                cap_hi = self._z_pwm_cap if ax.name == "Z" else 885
+                self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, max(120, min(cap_hi, int(goal_pwm))))
             if profile_acceleration is not None:
                 self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, int(profile_acceleration)))
             if profile_velocity is not None:
@@ -2066,6 +2075,8 @@ class DynamixelStageController:
         deadline = time.monotonic() + max(0.5, float(timeout_s))
         try:
             while time.monotonic() < deadline:
+                if self._stop_generation != start_stop_gen:
+                    break
                 with self._lock:
                     if not self._connected or not ax.online:
                         break
