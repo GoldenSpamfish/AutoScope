@@ -736,6 +736,7 @@ class AutonomyController:
         self._last_dramatic_clip_mono: float = 0.0
         self._habitat_outro_until: float = 0.0
         self._camp_started_mono: float = 0.0
+        self._camp_cooldown_until: float = 0.0
         self._camp_plane_idx: int = 0
         self._camp_last_z_step_mono: float = 0.0
         self._camp_last_activity_mono: float = 0.0
@@ -879,7 +880,7 @@ class AutonomyController:
         # keeping sharp in-focus organisms around F=2,200-6,500 vs bokeh blur <1,400!
         min_peak_f = 2400.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
         min_med_f = 1350.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
-        min_dur_s = 3.2 if bool(self._mission.get("camp_xy", False)) else 4.5
+        min_dur_s = 2.6 if bool(self._mission.get("camp_xy", False)) else 4.5
         res = self.recorder.stop(
             discard_if_poor=True,
             min_duration_s=min_dur_s,
@@ -4957,7 +4958,7 @@ class AutonomyController:
         # ([0, +5, -5, +9] deg around the biological plane) to capture sharp, smooth cinema clips!
         camp_xy_mode = bool(self._mission.get("camp_xy", False))
         sup_now = self._frame_metrics.get("suppressed")
-        if camp_xy_mode and sup_now not in ("MENISCUS", "DIFFUSER"):
+        if camp_xy_mode and sup_now not in ("MENISCUS", "DIFFUSER") and now_mono >= self._camp_cooldown_until:
             aoi = self._aoi_info or {}
             # Once committed to camping on a rich AOI (`_camp_started_mono > 0`), STAY PARKED across all
             # fine Z-focus planes even if a +5/-5 deg Z slice temporarily softens the debris floc!
@@ -4997,8 +4998,9 @@ class AutonomyController:
                             self._log("info", f"Habitat fine-focus plane {self._camp_plane_idx % len(offsets) + 1}/4 -> Z={tz_camp:.1f} deg ({off_z:+.0f} deg)")
                             return (None, None, tz_camp)
                     return None
-                # Camp session complete -> advance cleanly to next AOI waypoint and reset camp state
+                # Camp session complete -> advance cleanly to next AOI waypoint and cool down until XY settles
                 self._camp_started_mono = 0.0
+                self._camp_cooldown_until = now_mono + 3.0
                 self._camp_plane_idx = 0
                 self._log("info", f"Habitat Camp complete ({camp_age:.0f}s) — scanning next Area of Interest")
             else:
