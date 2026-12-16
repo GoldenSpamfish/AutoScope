@@ -1419,6 +1419,46 @@ class TestVisionPipeline(unittest.TestCase):
             dm_mid = auto._slide_delta_to_motor_delta("X", -1.0, cur_motor=1.10, reverse_thresh=0.18)
             self.assertAlmostEqual(1.10 + dm_mid, goal_motor, places=3, msg="Mid-reversal goal drifted (double-backlash or pullback)!")
 
+    def test_xy_pan_blur_never_triggers_focus_zoom_and_missed_kalman_clamped(self) -> None:
+        """XY pan motion blur (>50% sharpness drop) MUST NOT latch FOCUS/ZOOM, and missed tracks MUST damp & clamp in-frame."""
+        from app.vision.tracker import MicrobeTracker, TrackedMicrobe
+
+        tr = MicrobeTracker(proc_width=640, min_area_px_full=40.0, diff_threshold=8)
+        h, w = 360, 640
+        bg = np.full((h, w, 3), 24, dtype=np.uint8)
+        rng = np.random.default_rng(77)
+        for _ in range(70):
+            cv2.circle(bg, (int(rng.integers(20, w - 20)), int(rng.integers(20, h - 20))), 3, (110, 110, 110), -1)
+
+        tr.process(bg, 0.0)
+        tracks = []
+        for k in range(1, 5):
+            f = bg.copy()
+            cv2.circle(f, (200 + k * 14, 180), 9, (250, 250, 250), -1)
+            tracks, _ = tr.process(f, k * 0.05)
+        self.assertGreaterEqual(len(tracks), 1)
+        tid = tracks[0].track_id
+
+        # Simulate sharp-to-blurry XY pan frame (>60% sharpness drop with z_moving=False, xy_moving=True!)
+        f_blur = bg.copy()
+        cv2.circle(f_blur, (200 + 5 * 14, 180), 9, (250, 250, 250), -1)
+        f_blur = cv2.GaussianBlur(f_blur, (7, 7), 2.5)
+        tracks_pan, m_pan = tr.process(f_blur, 0.25, xy_moving=True, z_moving=False, locked_id=tid, expected_shift_px=(-12.0, 0.0))
+        self.assertNotEqual(m_pan["suppressed"], "FOCUS/ZOOM", f"XY pan blur falsely latched FOCUS/ZOOM: {m_pan}")
+
+        # Verify missed-frame Kalman velocity damping + hard sensor-bound clamping (never coasts to cx=3882!)
+        tm = TrackedMicrobe(track_id=99, bbox=(600, 160, 30, 30), cx=615.0, cy=175.0, area_px=600.0, focus_score=500.0)
+        tm._kf.statePost[2, 0] = 1800.0
+        tm._kf.statePost[3, 0] = -1200.0
+        for step_m in range(1, 10):
+            tm.misses = step_m
+            tm.predict(0.08, (0.0, 0.0), frame_shape=(h, w))
+            self.assertGreaterEqual(tm.cx, 0.0)
+            self.assertLessEqual(tm.cx, w - 1)
+            self.assertGreaterEqual(tm.cy, 0.0)
+            self.assertLessEqual(tm.cy, h - 1)
+        self.assertLess(tm.speed_px_s, 20.0, f"Missed track velocity failed to damp: {tm.speed_px_s:.1f} px/s")
+
 
 if __name__ == "__main__":
     unittest.main()
