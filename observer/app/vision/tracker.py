@@ -137,6 +137,7 @@ class TrackedMicrobe:
     taxon_label: str = ""
     taxon_confidence: float = 0.0
     taxon_group: str = "microbe"
+    confidence: float = 0.0
     trail: deque = field(default_factory=lambda: deque(maxlen=22))
     _kf: cv2.KalmanFilter = field(repr=False, default=None)
 
@@ -234,6 +235,7 @@ class TrackedMicrobe:
             "taxon_label": self.taxon_label or None,
             "taxon_confidence": round(self.taxon_confidence, 2),
             "taxon_group": self.taxon_group,
+            "confidence": round(self.confidence, 2),
             "interest_score": round(self.interest_score, 2),
         }
 
@@ -510,11 +512,11 @@ class MicrobeTracker:
                     "suppressed": "XY-JOG",
                 }
         else:
-            # Stage stationary & settled: mask out active confirmed tracks when updating background so a
-            # grazing/paused microbe is NEVER absorbed into _bg_small and stays permanently locked!
+            # Stage stationary & settled: ONLY mask out genuinely confirmed MOVING tracks when updating
+            # background so stationary darkfield bokeh/bubbles/dust NEVER lock a permanent ghost box!
             bg_mask = np.full((sh, sw), 255, dtype=np.uint8)
             for tr in self._tracks.values():
-                if tr.hits >= 3:
+                if tr.hits >= 3 and (tr.net_disp_px >= 8.0 or tr.total_travel_px >= 14.0):
                     tx, ty, tw, th = tr.bbox
                     x0 = max(0, int(tx * scale) - 6)
                     y0 = max(0, int(ty * scale) - 6)
@@ -544,8 +546,8 @@ class MicrobeTracker:
             coarse_mad = float(np.median(coarse_diff))
             coarse_sigma = max(0.22, coarse_mad * 1.4826)
             # Noise-adaptive matched filter: catches real subtle blurry swimmers on clean brightfield
-            # while suppressing high-gain UVC CMOS / MJPEG blotches when camera gain climbs!
-            coarse_thr = max(2.6, 8.2 * coarse_sigma)
+            # while suppressing high-gain darkfield CMOS / MJPEG blotches!
+            coarse_thr = max(3.2, 9.2 * coarse_sigma)
             coarse_mask = (coarse_diff >= coarse_thr).astype(np.uint8) * 255
             # Guard against whole-frame LED/AGC flicker (only accept localized swimmers < 8% of FOV)
             if (float(np.count_nonzero(coarse_mask)) / float(coarse_mask.size)) < 0.08:
@@ -730,8 +732,9 @@ class MicrobeTracker:
                 tr._kf.statePost[3, 0] *= damp
                 tr.vx_px_s *= damp
                 tr.vy_px_s *= damp
-                # Gently re-center paused confirmed track onto the local dark/high-contrast organism body
-                if tr.hits >= 3 and not panning:
+                # Gently re-center paused confirmed MOVING track onto the local organism body
+                # (never latch onto static debris/bokeh that never actually moved!)
+                if tr.hits >= 3 and (tr.net_disp_px >= 8.0 or tr.total_travel_px >= 14.0) and not panning:
                     bx, by, bw, bh = tr.bbox
                     pad = 14
                     x0, y0 = max(0, bx - pad), max(0, by - pad)
@@ -795,18 +798,31 @@ class MicrobeTracker:
         for tid in dup_ids:
             del self._tracks[tid]
 
-        # 5. Score interest for autonomous target selection — strongly favor real swimming/moving
-        #    organisms over motionless dust specks so active ciliates NEVER lose to static debris!
+        # 5. Compute track confidence & interest score — strongly favor confirmed, sharp, moving
+        #    organisms over blurry out-of-focus blobs and reject stationary flickering noise!
         active_list: list[TrackedMicrobe] = []
         for tr in self._tracks.values():
             if tr.hits < 2:
                 continue
+            # Reject stationary darkfield shimmer/bokeh ghosts that never actually translate!
+            moved_enough = (tr.net_disp_px >= 5.0) or (tr.total_travel_px >= 9.0) or (tr.speed_px_s >= 10.0)
+            if not moved_enough and (tr.hits < 4 or tr.focus_score < 160.0):
+                tr.confidence = 0.12
+                continue
+            motion_conf = min(1.0, (tr.net_disp_px / 18.0) * 0.55 + (tr.speed_px_s / 24.0) * 0.45)
+            persist_conf = min(1.0, max(0.0, (tr.hits - 1) / 5.0))
+            focus_conf = min(1.0, tr.focus_score / 180.0)
+            tr.confidence = round(0.42 * motion_conf + 0.23 * persist_conf + 0.35 * focus_conf, 2)
+
             speed_term = min(5.5, tr.speed_px_s / 14.0)
             travel_term = min(2.8, tr.net_disp_px / 20.0)
             size_term = min(2.0, max(0.0, math.log10(max(10.0, tr.area_px)) - 1.7))
             stability_term = min(1.5, tr.hits / 18.0)
-            sharp_term = min(2.2, max(0.0, (tr.focus_score - 110.0) / 180.0))
+            sharp_term = min(3.4, max(0.0, (tr.focus_score - 80.0) / 140.0))
             raw_interest = speed_term + travel_term + size_term + stability_term + sharp_term
+            # Down-weight blurry out-of-focus tracks so sharp in-focus organisms always dominate!
+            if tr.focus_score < 120.0:
+                raw_interest *= (0.45 + 0.55 * (tr.focus_score / 120.0))
             # Heavily penalize motionless small specks (<1200 px^2 ~ 25um) so they never outrank swimmers!
             if tr.speed_px_s < 6.0 and tr.net_disp_px < 12.0 and tr.area_px < 1200.0:
                 raw_interest *= 0.22
@@ -841,9 +857,42 @@ def draw_tracking_overlay(
     out = bgr.copy()
     h, w = out.shape[:2]
 
+    soft_layer: Optional[np.ndarray] = None
+    has_soft = False
+
     for tr in tracks:
         x, y, bw, bh = tr.bbox
         is_locked = locked_id is not None and tr.track_id == locked_id
+        conf = float(getattr(tr, "confidence", 0.8))
+        # High confidence (sharp + confirmed moving) or locked target -> full-opacity crisp box!
+        # Medium confidence (e.g. out-of-focus real mover) -> subtle 28% translucent hint box!
+        # Low confidence (<0.36, unconfirmed noise/shimmer) -> hidden completely!
+        if not is_locked and conf < 0.36:
+            continue
+
+        is_high_conf = is_locked or (conf >= 0.62 and tr.focus_score >= 100.0)
+        if not is_high_conf:
+            if soft_layer is None:
+                soft_layer = out.copy()
+            has_soft = True
+            soft_col = (210, 175, 110)  # Muted translucent steel-blue for out-of-focus/low-conf movers
+            if len(tr.trail) >= 2:
+                pts = np.array([(int(round(px)), int(round(py))) for px, py in tr.trail], dtype=np.int32)
+                cv2.polylines(soft_layer, [pts], False, soft_col, 1, cv2.LINE_AA)
+            cv2.rectangle(soft_layer, (x, y), (x + bw, y + bh), soft_col, 1)
+            oof_tag = f"#{tr.track_id} OOF {int(round(conf * 100))}%"
+            cv2.putText(
+                soft_layer,
+                oof_tag,
+                (max(4, x), max(14, y - 4)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.36,
+                soft_col,
+                1,
+                cv2.LINE_AA,
+            )
+            continue
+
         color = (112, 225, 90) if is_locked else (255, 210, 65)  # BGR: bright green vs vivid cyan-gold
         thick = 2 if is_locked else 1
 
@@ -888,6 +937,9 @@ def draw_tracking_overlay(
             1,
             cv2.LINE_AA,
         )
+
+    if has_soft and soft_layer is not None:
+        out = cv2.addWeighted(soft_layer, 0.28, out, 0.72, 0)
 
     # Top-left compact HUD banner (strictly ASCII for cv2.putText)
     hud = f"AUTOSCOPE [{state_label or mode.upper()} | LIVE:{len(tracks)}]"
