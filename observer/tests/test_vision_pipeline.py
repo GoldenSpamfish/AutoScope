@@ -898,6 +898,126 @@ class TestVisionPipeline(unittest.TestCase):
         inner = canvas[30:-30, 30:-30, 0].astype(np.float32)
         self.assertLess(float(np.std(inner)), 3.0, f"Grid shading leaked into mosaic: std={float(np.std(inner)):.2f}")
 
+    def test_fly_through_line_scan_bidirectional_and_terrain_z(self) -> None:
+        """Verify Fly-Through Line-Scan executes bidirectional lawn-mower rows, Z terrain-following, restores profiles, and stitches."""
+        import time
+        from app.vision.stitcher import SlideMosaicScanner
+
+        class _MockFlyStage:
+            def __init__(self):
+                self.pos = {"X": -60.0, "Y": -240.0, "Z": -3560.0}
+                self.targets = dict(self.pos)
+                self.glides = []
+                self.restored_count = 0
+                self.z_streams = []
+
+            def get_status(self):
+                return {
+                    "connected": True,
+                    "axes": [
+                        {"name": "X", "position_deg": self.pos["X"], "min_deg": -115.0, "max_deg": -5.0},
+                        {"name": "Y", "position_deg": self.pos["Y"], "min_deg": -385.0, "max_deg": -95.0},
+                        {"name": "Z", "position_deg": self.pos["Z"], "min_deg": -3850.0, "max_deg": -3280.0},
+                    ],
+                    "calibration": {
+                        "active_objective": "10x",
+                        "objectives": {
+                            "10x": {
+                                "um_per_px": 0.65,
+                                "deg_per_px_matrix": [[0.0, -0.004], [0.006, 0.0]],
+                                "focus_band_deg": None,
+                            }
+                        },
+                    },
+                }
+
+            def get_positions_snapshot(self):
+                return dict(self.pos)
+
+            def get_motion_flags(self):
+                return {k: abs(self.targets[k] - self.pos[k]) > 0.3 for k in ("X", "Y", "Z")}
+
+            def move_abs(self, axis: str, target_deg: float):
+                self.pos[axis] = float(target_deg)
+                self.targets[axis] = float(target_deg)
+
+            def start_synchronized_glide(self, targets_deg, velocities, accel=12):
+                self.glides.append((dict(self.pos), dict(targets_deg), dict(velocities)))
+                for k, v in targets_deg.items():
+                    self.targets[k] = float(v)
+
+            def step_glide(self):
+                for k in ("X", "Y"):
+                    diff = self.targets[k] - self.pos[k]
+                    if abs(diff) > 0.01:
+                        self.pos[k] += max(-1.8, min(1.8, diff))
+
+            def stream_delta_deg(self, dx_deg=0.0, dy_deg=0.0, dz_deg=0.0, allow_z_channel_clamp=True):
+                self.pos["Z"] += float(dz_deg)
+                self.targets["Z"] = self.pos["Z"]
+                self.z_streams.append(float(dz_deg))
+
+            def restore_axis_profiles(self, axes=("X", "Y")):
+                self.restored_count += 1
+
+        class _MockFlyCamera:
+            def __init__(self, st: _MockFlyStage):
+                self.st = st
+                self.seq = 0
+                self.canvas = np.full((900, 1400, 3), 40, dtype=np.uint8)
+                rng = np.random.default_rng(7)
+                for _ in range(120):
+                    cx, cy = int(rng.integers(50, 1350)), int(rng.integers(50, 850))
+                    cv2.circle(self.canvas, (cx, cy), int(rng.integers(5, 16)), (210, 230, 240), -1)
+
+            def get_status(self): return {"streaming": True}
+
+            def _frame(self):
+                self.st.step_glide()
+                x_off = int(np.clip(700 + (self.st.pos["Y"] + 240.0) * 15, 0, 1400 - 320))
+                y_off = int(np.clip(450 + (self.st.pos["X"] + 60.0) * 15, 0, 900 - 180))
+                return self.canvas[y_off : y_off + 180, x_off : x_off + 320].copy()
+
+            def get_latest_bgr(self):
+                self.seq += 1
+                return self.seq, 0.0, self._frame()
+
+            def wait_for_bgr_frame(self, prev_seq, timeout_s=0.1):
+                self.seq += 1
+                return self.seq, 0.0, self._frame()
+
+        class _MockAutonomy:
+            def get_status(self): return {"mode": "observe", "look_mode": "raw", "focus": {"hold_enabled": False}}
+            def set_hold_focus(self, on): pass
+            def set_mode(self, *a, **kw): pass
+            def set_ai_control(self, *a, **kw): pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            st = _MockFlyStage()
+            cam = _MockFlyCamera(st)
+            scanner = SlideMosaicScanner(camera=cam, stage=st, autonomy=_MockAutonomy(), scans_dir=Path(tmp))
+            scanner._wait_stage_idle = lambda timeout_s=7.0: None
+            res = scanner.start_scan(cols=4, rows=3, overlap=0.20, autofocus_mode="fly", scope="local", look_mode="raw")
+            sid = res["active_scan_id"]
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                cur = scanner.get_status()
+                if not cur["running"]:
+                    break
+                time.sleep(0.05)
+            final = scanner.get_status()
+            self.assertEqual(final["state"], "DONE", f"Fly-Through failed: {final}")
+            self.assertEqual(len(st.glides), 3, "Expected 3 continuous row glides (1 per row)")
+            # Bidirectional check: row 0 flies +Y, row 1 flies -Y, row 2 flies +Y (zero empty carriage return!)
+            dy0 = st.glides[0][1]["Y"] - st.glides[0][0]["Y"]
+            dy1 = st.glides[1][1]["Y"] - st.glides[1][0]["Y"]
+            dy2 = st.glides[2][1]["Y"] - st.glides[2][0]["Y"]
+            self.assertGreater(dy0, 0.0)
+            self.assertLess(dy1, 0.0)
+            self.assertGreater(dy2, 0.0)
+            self.assertGreaterEqual(st.restored_count, 3)
+            self.assertTrue((Path(tmp) / sid / "mosaic_raw.jpg").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

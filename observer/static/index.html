@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=33" />
+  <link rel="stylesheet" href="/static/styles.css?v=34" />
 </head>
 <body>
   <div id="matlab-app" class="matlab-app app-view-home">
@@ -808,10 +808,12 @@
               <label class="scan-field">
                 <span>Focus Mode</span>
                 <select id="scan-af-select" class="ml-select">
-                  <option value="tilt3">3-Pt Tilt Plane (Fast Full Slide)</option>
+                  <option value="fly">Fly-Through Line-Scan (Smooth / Darkfield)</option>
+                  <option value="fly_fast">Fly-Through Fast (Brightfield)</option>
+                  <option value="tilt3">3-Pt / 9-Pt Tilt Plane (Stop &amp; Go)</option>
                   <option value="fast" selected>Fast Tile AF</option>
                   <option value="edf3">3-Plane EDF Focus Stack</option>
-                  <option value="off">Fixed Z (Fastest)</option>
+                  <option value="off">Fixed Z (Stop &amp; Go)</option>
                 </select>
               </label>
               <label class="scan-field">
@@ -906,6 +908,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=33"></script>
+  <script src="/static/app.js?v=34"></script>
 </body>
 </html>

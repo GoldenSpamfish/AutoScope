@@ -1297,6 +1297,38 @@ class DynamixelStageController:
         self._notify()
         return self.get_status()
 
+    def start_synchronized_glide(
+        self,
+        targets_deg: dict[str, float],
+        velocities: dict[str, int],
+        accel: int = 12,
+    ) -> None:
+        """Start a smooth, straight-line multi-axis continuous glide with custom per-axis profile velocities."""
+        with self._lock:
+            for name, target_deg in targets_deg.items():
+                ax = self._require_axis_online_locked(name)
+                vel = max(1, min(300, int(velocities.get(name, ax.profile_velocity))))
+                acc = max(1, min(80, int(accel)))
+                self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, acc)
+                self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, vel)
+                target_logical = ax.deg_to_logical_ticks(float(target_deg))
+                self._command_logical_ticks_locked(ax, target_logical, clamp_limits=True)
+
+    def restore_axis_profiles(self, axes: tuple[str, ...] = ("X", "Y")) -> None:
+        """Restore saved profile_velocity and profile_acceleration after a temporary continuous glide."""
+        with self._lock:
+            if not self._connected:
+                return
+            for name in axes:
+                ax = self._axes.get(name)
+                if ax is None or not ax.online:
+                    continue
+                try:
+                    self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, int(ax.profile_velocity)))
+                    self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, int(ax.profile_acceleration)))
+                except Exception:
+                    pass
+
     def jog(self, axis_name: str, delta_deg: float) -> dict:
         with self._lock:
             ax = self._require_axis_online_locked(axis_name)
