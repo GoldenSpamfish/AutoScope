@@ -1188,6 +1188,9 @@ class DynamixelStageController:
         clamp_limits: bool,
         enforce_objective_limits: bool = True,
         bypass_soft_limits: bool = False,
+        fast_vel: Optional[int] = None,
+        fast_acc: Optional[int] = None,
+        fast_pwm: Optional[int] = None,
     ) -> int:
         if bypass_soft_limits:
             eff_min, eff_max, min_reason, max_reason = None, None, "soft min", "soft max"
@@ -1232,7 +1235,17 @@ class DynamixelStageController:
             self._write1_locked(ax.servo_id, ADDR_TORQUE_ENABLE, 1)
             ax.torque_enabled = True
 
-        if getattr(ax, "_fast_slew_active", False):
+        if fast_vel is not None or fast_acc is not None or fast_pwm is not None:
+            if fast_pwm is not None:
+                self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, max(120, min(885, int(fast_pwm))))
+            if fast_acc is not None:
+                self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, int(fast_acc)))
+            if fast_vel is not None:
+                self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, int(fast_vel)))
+            ax._fast_slew_active = True
+        elif getattr(ax, "_fast_slew_active", False):
+            pwm_cap = self._z_pwm_cap if ax.name == "Z" else self._normal_pwm_cap
+            self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, pwm_cap)
             self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, ax.profile_acceleration))
             self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, ax.profile_velocity))
             ax._fast_slew_active = False
@@ -1326,6 +1339,10 @@ class DynamixelStageController:
 
             self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, ax.profile_acceleration))
             self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, ax.profile_velocity))
+            if getattr(ax, "_fast_slew_active", False):
+                pwm_cap = self._z_pwm_cap if ax.name == "Z" else self._normal_pwm_cap
+                self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, pwm_cap)
+                ax._fast_slew_active = False
             ax.moving = False
             ax.last_unwrapped_raw = ax.unwrapped_raw
             self._dirty_memory = True
@@ -2238,17 +2255,20 @@ class DynamixelStageController:
                         f"Refused Swap Retract: clearance Z ({target_z_deg:+.1f}°) is ABOVE coverslip ceiling ({float(z_ceil):+.1f}°)."
                     )
             target_z_ticks = ax_z.deg_to_logical_ticks(target_z_deg)
-            # Bypass per-objective focus-band Z soft limits so Swap Pos can drop all the way to clearance height!
+            # Boost Z slew speed BEFORE sending Goal Position (safe downward move away from lens; auto-restores!)
+            swap_vel = max(int(ax_z.profile_velocity), 240)
+            swap_acc = max(int(ax_z.profile_acceleration), 65)
             applied_z = self._command_logical_ticks_locked(
-                ax_z, target_z_ticks, clamp_limits=False, enforce_objective_limits=False, bypass_soft_limits=True
+                ax_z,
+                target_z_ticks,
+                clamp_limits=False,
+                enforce_objective_limits=False,
+                bypass_soft_limits=True,
+                fast_vel=swap_vel,
+                fast_acc=swap_acc,
+                fast_pwm=700,
             )
-            # Boost Z slew speed for the big swap-retract travel (auto-restores on next normal move/halt)
-            swap_vel = max(int(ax_z.profile_velocity), 180)
-            swap_acc = max(int(ax_z.profile_acceleration), 45)
-            self._write4_locked(ax_z.servo_id, ADDR_PROFILE_ACCEL, swap_acc)
-            self._write4_locked(ax_z.servo_id, ADDR_PROFILE_VEL, swap_vel)
-            ax_z._fast_slew_active = True
-            notes = [f"Z→{ax_z.logical_ticks_to_deg(applied_z):+.1f}°"]
+            notes = [f"Z→{ax_z.logical_ticks_to_deg(applied_z):+.1f}° (fast)"]
 
             x_min_swap = self._calibration.get("x_swap_min_deg")
             if x_min_swap is not None and self._axes["X"].online:
@@ -2258,7 +2278,12 @@ class DynamixelStageController:
                 if ax_x.position_deg < req_x - 0.15:
                     target_x_ticks = ax_x.deg_to_logical_ticks(req_x)
                     applied_x = self._command_logical_ticks_locked(
-                        ax_x, target_x_ticks, clamp_limits=True, enforce_objective_limits=False
+                        ax_x,
+                        target_x_ticks,
+                        clamp_limits=True,
+                        enforce_objective_limits=False,
+                        fast_vel=max(int(ax_x.profile_velocity), 36),
+                        fast_acc=max(int(ax_x.profile_acceleration), 18),
                     )
                     notes.append(f"X→{ax_x.logical_ticks_to_deg(applied_x):+.1f}° (inlet tube clear)")
                 else:
@@ -2411,9 +2436,17 @@ class DynamixelStageController:
                         f"Cannot auto-approach {target_objective} focus — no parfocal Z memorized yet (focus manually and click Memorize Focus first)."
                     )
                 ax_z = self._require_axis_online_locked("Z")
+                self._read_axis_telemetry_locked(ax_z)
                 target_ticks = ax_z.deg_to_logical_ticks(float(target_z))
-                applied = self._command_logical_ticks_locked(ax_z, target_ticks, clamp_limits=False)
-                note_parts.append(f"approaching Z={ax_z.logical_ticks_to_deg(applied):+.2f}°")
+                far_travel = abs(float(target_z) - ax_z.position_deg) > 250.0
+                applied = self._command_logical_ticks_locked(
+                    ax_z,
+                    target_ticks,
+                    clamp_limits=False,
+                    fast_vel=max(int(ax_z.profile_velocity), 180) if far_travel else None,
+                    fast_acc=max(int(ax_z.profile_acceleration), 45) if far_travel else None,
+                )
+                note_parts.append(f"approaching Z={ax_z.logical_ticks_to_deg(applied):+.2f}°{' (fast)' if far_travel else ''}")
 
             self._log("ok", " · ".join(note_parts))
             x_min_swap = self._calibration.get("x_swap_min_deg")
