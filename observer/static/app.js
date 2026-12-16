@@ -231,7 +231,8 @@
     enhanceToggle: document.getElementById("enhance-toggle"),
     lookSelect: document.getElementById("look-select"),
     zoomSelect: document.getElementById("zoom-select"),
-    scanPostLookSelect: document.getElementById("scan-post-look-select"),
+    scanLookPills: Array.from(document.querySelectorAll(".scan-look-pill")),
+    scanPostFilterStatus: document.getElementById("scan-post-filter-status"),
     reticleToggle: document.getElementById("reticle-toggle"),
     reticleOverlay: document.getElementById("reticle-overlay"),
     viewportAxes: document.getElementById("viewport-axes"),
@@ -3486,11 +3487,15 @@
 
   function applyScanMapLook(meta, lookMode, refitView = false) {
     if (!meta) return;
-    const look = (lookMode || meta.look_mode || "raw").toLowerCase();
+    const rawLook = (lookMode || meta.look_mode || "raw").toLowerCase();
+    const look = ["raw", "darkfield", "brightfield", "dic", "rheinberg"].includes(rawLook) ? rawLook : "raw";
     const qLook = encodeURIComponent(look);
-    if (el.scanPostLookSelect) {
-      el.scanPostLookSelect.disabled = false;
-      el.scanPostLookSelect.value = ["raw", "darkfield", "brightfield", "dic", "rheinberg"].includes(look) ? look : "raw";
+    el.scanLookPills.forEach((btn) => {
+      btn.disabled = false;
+      btn.classList.toggle("active", btn.dataset.look === look);
+    });
+    if (el.scanPostFilterStatus) {
+      el.scanPostFilterStatus.textContent = "Rendering…";
     }
     if (el.scanDownloadLink) {
       el.scanDownloadLink.href = `/api/scans/${encodeURIComponent(meta.id)}/image?look=${qLook}`;
@@ -3498,7 +3503,10 @@
       el.scanDownloadLink.classList.remove("disabled-link");
     }
     if (el.scanMapImg) {
-      el.scanMapImg.onload = refitView ? () => fitScanMapToViewport() : null;
+      el.scanMapImg.onload = () => {
+        if (el.scanPostFilterStatus) el.scanPostFilterStatus.textContent = `Showing ${look.toUpperCase()}`;
+        if (refitView) fitScanMapToViewport();
+      };
       el.scanMapImg.src = `/api/scans/${encodeURIComponent(meta.id)}/image?preview=1&look=${qLook}&t=${encodeURIComponent(meta.created_at || "")}`;
     }
   }
@@ -3512,7 +3520,8 @@
       if (el.scanMapMeta) el.scanMapMeta.textContent = "—";
       if (el.scanMapStage) el.scanMapStage.classList.add("hidden");
       if (el.scanMapEmpty) el.scanMapEmpty.classList.remove("hidden");
-      if (el.scanPostLookSelect) el.scanPostLookSelect.disabled = true;
+      el.scanLookPills.forEach((btn) => { btn.disabled = true; });
+      if (el.scanPostFilterStatus) el.scanPostFilterStatus.textContent = "";
       if (el.scanDownloadLink) {
         el.scanDownloadLink.href = "#";
         el.scanDownloadLink.classList.add("disabled-link");
@@ -3532,7 +3541,7 @@
     }
     if (el.scanMapEmpty) el.scanMapEmpty.classList.add("hidden");
     if (el.scanMapStage) el.scanMapStage.classList.remove("hidden");
-    const initLook = meta.raw_captured ? (meta.look_mode || "raw") : (meta.look_mode || "raw");
+    const initLook = meta.look_mode || "raw";
     applyScanMapLook(meta, initLook, true);
   }
 
@@ -3661,12 +3670,12 @@
     el.scanRefreshBtn.addEventListener("click", () => loadScanStatus());
   }
 
-  if (el.scanPostLookSelect) {
-    el.scanPostLookSelect.addEventListener("change", () => {
+  el.scanLookPills.forEach((btn) => {
+    btn.addEventListener("click", () => {
       const meta = allScans.find((s) => s.id === selectedScanId) || null;
-      if (meta) applyScanMapLook(meta, el.scanPostLookSelect.value, false);
+      if (meta && btn.dataset.look) applyScanMapLook(meta, btn.dataset.look, false);
     });
-  }
+  });
 
   if (el.scanGotoToggleBtn) {
     el.scanGotoToggleBtn.addEventListener("click", () => setScanGotoArmed(!scanGotoArmed));

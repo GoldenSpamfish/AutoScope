@@ -268,13 +268,16 @@ def stitch_grid_tiles(
     th_s = max(16, int(round(tile_h * scale)))
     feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.12, min(0.35, overlap_frac)))
 
-    # Empirical flat-field vignetting correction: when stitching >= 4 tiles with identical optics,
-    # the per-pixel median across tiles recovers the exact static condenser/darkfield shading gradient.
-    # Subtracting its zero-mean residual erases tile checkerboard seams in both raw brightfield & darkfield!
+    # 2-Stage Empirical Flat-Field & Exposure Equalizer:
+    #   Stage A: Per-pixel median across tiles recovers the exact static condenser/darkfield-puck/3-rib
+    #            shading gradient (even strongly off-center pucks!), erasing repeating tile checkerboard seams!
+    #   Stage B: Per-tile 30th-percentile background equalization removes auto-exposure brightness jumps
+    #            when bright bubbles enter individual frames!
     shade_delta: Optional[np.ndarray] = None
+    global_bg_bgr: Optional[np.ndarray] = None
     if len(tile_by_rc) >= 4 and tw_s >= 32 and th_s >= 32:
         tile_imgs = list(tile_by_rc.values())
-        stride = max(1, len(tile_imgs) // 48)
+        stride = max(1, len(tile_imgs) // 64)
         sw_m, sh_m = min(160, tw_s), min(90, th_s)
         small_stack = np.stack(
             [cv2.resize(t["image"], (sw_m, sh_m), interpolation=cv2.INTER_AREA).astype(np.float32) for t in tile_imgs[::stride]],
@@ -284,8 +287,11 @@ def stitch_grid_tiles(
         med_shade = cv2.GaussianBlur(med_shade, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
         chan_mean = np.mean(med_shade, axis=(0, 1), keepdims=True)
         delta_small = med_shade - chan_mean
-        if float(np.std(delta_small)) >= 1.5:
+        if float(np.std(delta_small)) >= 1.2:
             shade_delta = cv2.resize(delta_small, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
+        # Global target background pedestal (30th percentile across flattened stack)
+        flat_stack = small_stack - delta_small[None, :, :, :]
+        global_bg_bgr = np.percentile(flat_stack, 30, axis=(0, 1, 2)).astype(np.float32)
 
     accum = np.zeros((out_h, out_w, 3), dtype=np.float32)
     w_acc = np.zeros((out_h, out_w), dtype=np.float32)
@@ -300,7 +306,12 @@ def stitch_grid_tiles(
             img = cv2.resize(img, (tw_s, th_s), interpolation=cv2.INTER_AREA)
         img_f = img.astype(np.float32)
         if shade_delta is not None:
-            img_f = np.clip(img_f - shade_delta, 0.0, 255.0)
+            img_f = img_f - shade_delta
+        if global_bg_bgr is not None:
+            tile_q30 = np.percentile(img_f[::4, ::4, :], 30, axis=(0, 1)).astype(np.float32)
+            bg_shift = np.clip(global_bg_bgr - tile_q30, -24.0, 24.0)
+            img_f = img_f + bg_shift[None, None, :]
+        img_f = np.clip(img_f, 0.0, 255.0)
 
         # Clip safely inside canvas bounds
         x0 = max(0, dx)

@@ -2223,6 +2223,33 @@ button.dock-tab:hover:not(.active) {
   flex-direction: column;
   min-height: 0;
 }
+.scan-post-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #1a1a1a;
+  border-bottom: 1px solid #333333;
+}
+.scan-filter-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: #9aa0a8;
+  font-family: var(--font-mono);
+}
+.scan-filter-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.scan-look-pill.active {
+  background: #d95a11;
+  border-color: #f26c1d;
+  color: #ffffff;
+}
 .scan-controls-body {
   display: flex;
   flex-direction: column;

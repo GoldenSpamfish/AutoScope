@@ -872,6 +872,32 @@ class TestVisionPipeline(unittest.TestCase):
                     self.assertLess(bg_mean, 12.0)
                     self.assertGreater(org_max, 180.0)
 
+    def test_empirical_shading_flattener_erases_darkfield_puck_grid(self) -> None:
+        """2-stage empirical shading + exposure flattener must erase asymmetric off-center darkfield puck grid seams."""
+        from app.vision.stitcher import stitch_grid_tiles
+        tw, th = 320, 180
+        yy, xx = np.mgrid[0:th, 0:tw].astype(np.float32)
+        # Strong asymmetric darkfield puck illumination ramp (+40 brightness left-to-right + rib shadow)
+        puck_ramp = 95.0 + 28.0 * ((xx / tw) - 0.5) * 2.0 - 16.0 * ((yy / th) - 0.5) * 2.0
+        tiles = []
+        step_x = tw * 0.78
+        step_y = th * 0.78
+        for r in range(3):
+            for c in range(3):
+                # Add per-tile auto-exposure drift too (+6 / -6 brightness shift)
+                ae_drift = 7.0 if ((r + c) % 2 == 0) else -7.0
+                img = np.clip(puck_ramp + ae_drift, 0, 255).astype(np.uint8)
+                bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+                tiles.append({
+                    "image": bgr, "grid_r": r, "grid_c": c,
+                    "nom_px_x": c * step_x, "nom_px_y": r * step_y,
+                    "x_deg": float(c), "y_deg": float(r), "z_deg": 0.0, "sharpness": 50.0,
+                })
+        canvas, _meta = stitch_grid_tiles(tiles, tw, th, overlap_frac=0.22, refine_phase=False)
+        # Interior stitched canvas should be completely uniform (< 3.0 std vs ~18.0 raw ramp+drift std!)
+        inner = canvas[30:-30, 30:-30, 0].astype(np.float32)
+        self.assertLess(float(np.std(inner)), 3.0, f"Grid shading leaked into mosaic: std={float(np.std(inner)):.2f}")
+
 
 if __name__ == "__main__":
     unittest.main()

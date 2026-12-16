@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=32" />
+  <link rel="stylesheet" href="/static/styles.css?v=33" />
 </head>
 <body>
   <div id="matlab-app" class="matlab-app app-view-home">
@@ -865,18 +865,22 @@
             </div>
             <div class="dock-header-right">
               <span id="scan-map-meta" class="mono-readout">&mdash;</span>
-              <select id="scan-post-look-select" class="ml-select feed-mini-select" aria-label="Map Post-Filter" title="Switch optical post-filter on this stitched map (zero re-scan needed!)" disabled>
-                <option value="raw">Filter: Raw</option>
-                <option value="darkfield">Filter: Darkfield</option>
-                <option value="brightfield">Filter: Brightfield</option>
-                <option value="dic">Filter: DIC 3D</option>
-                <option value="rheinberg">Filter: Rheinberg</option>
-              </select>
               <button id="scan-goto-toggle-btn" class="ml-btn btn-xs" type="button" aria-pressed="false" title="When active, clicking any spot on the map moves X, Y, Z straight to that organism">Click-to-GoTo: OFF</button>
               <button id="scan-zoom-reset-btn" class="ml-btn btn-xs" type="button">Reset View</button>
               <a id="scan-download-link" class="ml-btn btn-xs disabled-link" href="#" download>Full-Res JPG</a>
               <button id="scan-delete-btn" class="ml-btn btn-xs tool-btn-danger" type="button" disabled>Delete</button>
             </div>
+          </div>
+          <div id="scan-post-filter-bar" class="scan-post-filter-bar">
+            <span class="scan-filter-label">POST-FILTER (NON-DESTRUCTIVE):</span>
+            <div class="scan-filter-pills" role="group" aria-label="Slide Map Post-Filter">
+              <button type="button" class="chip-btn scan-look-pill active" data-look="raw" disabled>Raw</button>
+              <button type="button" class="chip-btn scan-look-pill" data-look="darkfield" disabled>Darkfield</button>
+              <button type="button" class="chip-btn scan-look-pill" data-look="brightfield" disabled>Brightfield</button>
+              <button type="button" class="chip-btn scan-look-pill" data-look="dic" disabled>DIC 3D</button>
+              <button type="button" class="chip-btn scan-look-pill" data-look="rheinberg" disabled>Rheinberg</button>
+            </div>
+            <span id="scan-post-filter-status" class="mono-readout"></span>
           </div>
           <div id="scan-map-viewport" class="scan-map-viewport">
             <div id="scan-map-stage" class="scan-map-stage hidden">
@@ -902,6 +906,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=32"></script>
+  <script src="/static/app.js?v=33"></script>
 </body>
 </html>
