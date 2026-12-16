@@ -344,6 +344,7 @@ class SlideMosaicScanner:
         self.scans_dir.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.RLock()
+        self._render_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._running: bool = False
@@ -394,13 +395,75 @@ class SlideMosaicScanner:
         except Exception:
             return None
 
-    def get_scan_image_path(self, scan_id: str, preview: bool = False) -> Optional[Path]:
+    def get_scan_image_path(
+        self,
+        scan_id: str,
+        preview: bool = False,
+        look: Optional[str] = None,
+    ) -> Optional[Path]:
         d = self.scans_dir / scan_id
-        if preview and (d / "preview.jpg").exists():
-            return d / "preview.jpg"
-        if (d / "mosaic.jpg").exists():
-            return d / "mosaic.jpg"
-        return None
+        if not d.exists():
+            return None
+        valid_looks = ("raw", "brightfield", "darkfield", "dic", "rheinberg")
+        req_look = (look or "").strip().lower()
+        if req_look not in valid_looks:
+            if preview and (d / "preview.jpg").exists():
+                return d / "preview.jpg"
+            if (d / "mosaic.jpg").exists():
+                return d / "mosaic.jpg"
+            return None
+
+        # Serve raw master directly if requested and available
+        raw_full = d / "mosaic_raw.jpg"
+        raw_prev = d / "preview_raw.jpg"
+        if req_look == "raw":
+            if preview and raw_prev.exists():
+                return raw_prev
+            if not preview and raw_full.exists():
+                return raw_full
+            if raw_full.exists() and preview:
+                with self._render_lock:
+                    if not raw_prev.exists():
+                        img = cv2.imread(str(raw_full))
+                        if img is not None:
+                            ch, cw = img.shape[:2]
+                            if max(cw, ch) > 2048:
+                                sc_p = 2048.0 / float(max(cw, ch))
+                                img = cv2.resize(img, (int(round(cw * sc_p)), int(round(ch * sc_p))), interpolation=cv2.INTER_AREA)
+                            cv2.imwrite(str(raw_prev), img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+                return raw_prev if raw_prev.exists() else raw_full
+            # Legacy scans without mosaic_raw.jpg fall back cleanly to mosaic/preview
+            if preview and (d / "preview.jpg").exists():
+                return d / "preview.jpg"
+            return (d / "mosaic.jpg") if (d / "mosaic.jpg").exists() else None
+
+        # Post-filtered look variant (lazily rendered from mosaic_raw.jpg -> cached on disk!)
+        out_full = d / f"mosaic_{req_look}.jpg"
+        out_prev = d / f"preview_{req_look}.jpg"
+        target = out_prev if preview else out_full
+        if target.exists():
+            return target
+
+        src = raw_full if raw_full.exists() else (d / "mosaic.jpg")
+        if not src.exists():
+            return None
+
+        with self._render_lock:
+            if target.exists():
+                return target
+            base_img = cv2.imread(str(src))
+            if base_img is None:
+                return None
+            styled = AutonomyController._enhance_frame_bgr(base_img, clip_limit=1.70, look_mode=req_look)
+            cv2.imwrite(str(out_full), styled, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
+            ch, cw = styled.shape[:2]
+            if max(cw, ch) > 2048:
+                sc_p = 2048.0 / float(max(cw, ch))
+                prev_img = cv2.resize(styled, (int(round(cw * sc_p)), int(round(ch * sc_p))), interpolation=cv2.INTER_AREA)
+            else:
+                prev_img = styled
+            cv2.imwrite(str(out_prev), prev_img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        return target if target.exists() else None
 
     def delete_scan(self, scan_id: str) -> bool:
         with self._lock:
@@ -659,7 +722,12 @@ class SlideMosaicScanner:
         prev_vision = self.autonomy.get_status()
         prev_mode = prev_vision.get("mode", "observe")
         prev_hold = bool((prev_vision.get("focus") or {}).get("hold_enabled"))
-        look_mode = look_mode_arg or prev_vision.get("look_mode") or "brightfield"
+        # Always capture & stitch tiles in RAW so ANY optical filter (Raw, Darkfield, Clean BF, DIC 3D, Rheinberg)
+        # can be applied non-destructively AFTER stitching without re-scanning!
+        default_post_look = (look_mode_arg or prev_vision.get("look_mode") or "raw").strip().lower()
+        if default_post_look not in ("raw", "brightfield", "darkfield", "dic", "rheinberg"):
+            default_post_look = "raw"
+        look_mode = "raw"
         scan_dir = self.scans_dir / scan_id
         scan_dir.mkdir(parents=True, exist_ok=True)
 
@@ -893,19 +961,36 @@ class SlideMosaicScanner:
                 self._message = f"Registering & blending {len(tiles)} tiles..."
                 self._eta_s = 2.0
 
-            canvas, stitch_meta = stitch_grid_tiles(tiles, tile_w, tile_h, overlap_frac=overlap, refine_phase=True)
+            canvas_raw, stitch_meta = stitch_grid_tiles(tiles, tile_w, tile_h, overlap_frac=overlap, refine_phase=True)
+            raw_path = scan_dir / "mosaic_raw.jpg"
+            raw_prev_path = scan_dir / "preview_raw.jpg"
             mosaic_path = scan_dir / "mosaic.jpg"
             preview_path = scan_dir / "preview.jpg"
-            cv2.imwrite(str(mosaic_path), canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
+            cv2.imwrite(str(raw_path), canvas_raw, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
 
-            # Build lightweight web preview (max 2048 px wide) for snappy dashboard map browsing
-            ch, cw = canvas.shape[:2]
+            ch, cw = canvas_raw.shape[:2]
             if max(cw, ch) > 2048:
                 sc_p = 2048.0 / float(max(cw, ch))
-                prev_img = cv2.resize(canvas, (int(round(cw * sc_p)), int(round(ch * sc_p))), interpolation=cv2.INTER_AREA)
+                raw_prev = cv2.resize(canvas_raw, (int(round(cw * sc_p)), int(round(ch * sc_p))), interpolation=cv2.INTER_AREA)
             else:
-                prev_img = canvas
-            cv2.imwrite(str(preview_path), prev_img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+                raw_prev = canvas_raw
+            cv2.imwrite(str(raw_prev_path), raw_prev, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+
+            # Apply requested default post-filter to default mosaic.jpg/preview.jpg (while keeping raw master intact!)
+            if default_post_look != "raw":
+                canvas = AutonomyController._enhance_frame_bgr(canvas_raw, clip_limit=1.70, look_mode=default_post_look)
+                cv2.imwrite(str(mosaic_path), canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
+                cv2.imwrite(str(scan_dir / f"mosaic_{default_post_look}.jpg"), canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
+                prev_img = (
+                    cv2.resize(canvas, (int(round(cw * sc_p)), int(round(ch * sc_p))), interpolation=cv2.INTER_AREA)
+                    if max(cw, ch) > 2048
+                    else canvas
+                )
+                cv2.imwrite(str(preview_path), prev_img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+                cv2.imwrite(str(scan_dir / f"preview_{default_post_look}.jpg"), prev_img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+            else:
+                cv2.imwrite(str(mosaic_path), canvas_raw, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+                cv2.imwrite(str(preview_path), raw_prev, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
 
             elapsed_s = round(time.monotonic() - self._started_mono, 1)
             eff_um_px = um_per_px_tile / max(1e-4, float(stitch_meta["canvas_scale"]))
@@ -913,7 +998,8 @@ class SlideMosaicScanner:
                 "id": scan_id,
                 "created_at": datetime.now().isoformat(timespec="seconds"),
                 "objective": obj_name,
-                "look_mode": look_mode,
+                "look_mode": default_post_look,
+                "raw_captured": True,
                 "autofocus_mode": af_mode,
                 "scope": scope_mode,
                 "grid": [cols, rows],

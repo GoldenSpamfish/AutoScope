@@ -838,6 +838,40 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertFalse(res2["found"])
             self.assertAlmostEqual(stage2.z, -3557.0, delta=0.5)
 
+    def test_raw_map_post_filter_darkfield_and_lazy_cache(self) -> None:
+        """Verify SlideMosaicScanner serves raw master and lazily renders/caches darkfield, dic, brightfield, rheinberg."""
+        from app.vision.stitcher import SlideMosaicScanner
+        with tempfile.TemporaryDirectory() as tmp:
+            scans_dir = Path(tmp) / "scans"
+            sdir = scans_dir / "scan_df_test"
+            sdir.mkdir(parents=True)
+            # Synthetic physical darkfield mosaic: faint uneven dark background + bright glowing organisms
+            raw = np.full((360, 640, 3), (26, 22, 18), dtype=np.uint8)
+            cv2.circle(raw, (320, 180), 22, (175, 220, 240), 3)
+            cv2.circle(raw, (180, 120), 12, (120, 235, 145), -1)
+            cv2.imwrite(str(sdir / "mosaic_raw.jpg"), raw, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+            cv2.imwrite(str(sdir / "mosaic.jpg"), raw, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+            cv2.imwrite(str(sdir / "preview.jpg"), raw, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+
+            scanner = SlideMosaicScanner(camera=None, stage=None, autonomy=None, scans_dir=scans_dir)
+            p_raw = scanner.get_scan_image_path("scan_df_test", preview=False, look="raw")
+            self.assertEqual(p_raw.name, "mosaic_raw.jpg")
+
+            for look in ("darkfield", "brightfield", "dic", "rheinberg"):
+                p_prev = scanner.get_scan_image_path("scan_df_test", preview=True, look=look)
+                p_full = scanner.get_scan_image_path("scan_df_test", preview=False, look=look)
+                self.assertIsNotNone(p_prev)
+                self.assertTrue(p_prev.exists())
+                self.assertTrue(p_full.exists())
+                img_out = cv2.imread(str(p_full))
+                self.assertEqual(img_out.shape, raw.shape)
+                if look == "darkfield":
+                    # Background pedestal must be darker (jet-black) while organism stays bright!
+                    bg_mean = float(np.mean(img_out[10:40, 10:40]))
+                    org_max = float(np.max(img_out[105:135, 165:195]))
+                    self.assertLess(bg_mean, 12.0)
+                    self.assertGreater(org_max, 180.0)
+
 
 if __name__ == "__main__":
     unittest.main()

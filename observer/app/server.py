@@ -947,11 +947,16 @@ async def abort_slide_scan() -> dict:
 
 
 @app.get("/api/scans/{scan_id}/image")
-async def get_scan_image(scan_id: str, preview: bool = Query(default=False)) -> FileResponse:
-    p = scanner.get_scan_image_path(scan_id, preview=preview)
+async def get_scan_image(
+    scan_id: str,
+    preview: bool = Query(default=False),
+    look: Optional[str] = Query(default=None),
+) -> FileResponse:
+    p = await asyncio.to_thread(scanner.get_scan_image_path, scan_id, preview=preview, look=look)
     if p is None or not p.exists():
         raise HTTPException(status_code=404, detail="Scan image not found.")
-    return FileResponse(p, media_type="image/jpeg", filename=f"{scan_id}{'_preview' if preview else '_full'}.jpg")
+    look_tag = f"_{look.lower()}" if look else ""
+    return FileResponse(p, media_type="image/jpeg", filename=f"{scan_id}{look_tag}{'_preview' if preview else '_full'}.jpg")
 
 
 @app.post("/api/scans/{scan_id}/goto")

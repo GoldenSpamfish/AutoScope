@@ -231,6 +231,7 @@
     enhanceToggle: document.getElementById("enhance-toggle"),
     lookSelect: document.getElementById("look-select"),
     zoomSelect: document.getElementById("zoom-select"),
+    scanPostLookSelect: document.getElementById("scan-post-look-select"),
     reticleToggle: document.getElementById("reticle-toggle"),
     reticleOverlay: document.getElementById("reticle-overlay"),
     viewportAxes: document.getElementById("viewport-axes"),
@@ -3483,6 +3484,25 @@
     }
   }
 
+  function applyScanMapLook(meta, lookMode, refitView = false) {
+    if (!meta) return;
+    const look = (lookMode || meta.look_mode || "raw").toLowerCase();
+    const qLook = encodeURIComponent(look);
+    if (el.scanPostLookSelect) {
+      el.scanPostLookSelect.disabled = false;
+      el.scanPostLookSelect.value = ["raw", "darkfield", "brightfield", "dic", "rheinberg"].includes(look) ? look : "raw";
+    }
+    if (el.scanDownloadLink) {
+      el.scanDownloadLink.href = `/api/scans/${encodeURIComponent(meta.id)}/image?look=${qLook}`;
+      el.scanDownloadLink.setAttribute("download", `${meta.id}_${look}_full.jpg`);
+      el.scanDownloadLink.classList.remove("disabled-link");
+    }
+    if (el.scanMapImg) {
+      el.scanMapImg.onload = refitView ? () => fitScanMapToViewport() : null;
+      el.scanMapImg.src = `/api/scans/${encodeURIComponent(meta.id)}/image?preview=1&look=${qLook}&t=${encodeURIComponent(meta.created_at || "")}`;
+    }
+  }
+
   function selectScan(scanId) {
     const meta = allScans.find((s) => s.id === scanId) || null;
     selectedScanId = meta ? meta.id : null;
@@ -3492,6 +3512,7 @@
       if (el.scanMapMeta) el.scanMapMeta.textContent = "—";
       if (el.scanMapStage) el.scanMapStage.classList.add("hidden");
       if (el.scanMapEmpty) el.scanMapEmpty.classList.remove("hidden");
+      if (el.scanPostLookSelect) el.scanPostLookSelect.disabled = true;
       if (el.scanDownloadLink) {
         el.scanDownloadLink.href = "#";
         el.scanDownloadLink.classList.add("disabled-link");
@@ -3506,20 +3527,13 @@
     if (el.scanMapMeta) {
       el.scanMapMeta.textContent = `${meta.width_px}×${meta.height_px} (${meta.megapixels} MP) · ${mm} · ${grid} · ${(meta.autofocus_mode || "").toUpperCase()}`;
     }
-    if (el.scanDownloadLink) {
-      el.scanDownloadLink.href = `/api/scans/${encodeURIComponent(meta.id)}/image`;
-      el.scanDownloadLink.setAttribute("download", `${meta.id}_full.jpg`);
-      el.scanDownloadLink.classList.remove("disabled-link");
-    }
     if (el.scanDeleteBtn) {
       el.scanDeleteBtn.disabled = Boolean(latestScanStatus?.running && latestScanStatus.active_scan_id === meta.id);
     }
     if (el.scanMapEmpty) el.scanMapEmpty.classList.add("hidden");
     if (el.scanMapStage) el.scanMapStage.classList.remove("hidden");
-    if (el.scanMapImg) {
-      el.scanMapImg.onload = () => fitScanMapToViewport();
-      el.scanMapImg.src = `/api/scans/${encodeURIComponent(meta.id)}/image?preview=1&t=${encodeURIComponent(meta.created_at || "")}`;
-    }
+    const initLook = meta.raw_captured ? (meta.look_mode || "raw") : (meta.look_mode || "raw");
+    applyScanMapLook(meta, initLook, true);
   }
 
   function renderScanHistory() {
@@ -3645,6 +3659,13 @@
 
   if (el.scanRefreshBtn) {
     el.scanRefreshBtn.addEventListener("click", () => loadScanStatus());
+  }
+
+  if (el.scanPostLookSelect) {
+    el.scanPostLookSelect.addEventListener("change", () => {
+      const meta = allScans.find((s) => s.id === selectedScanId) || null;
+      if (meta) applyScanMapLook(meta, el.scanPostLookSelect.value, false);
+    });
   }
 
   if (el.scanGotoToggleBtn) {

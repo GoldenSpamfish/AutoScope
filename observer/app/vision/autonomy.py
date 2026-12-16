@@ -754,7 +754,7 @@ class AutonomyController:
                         self._contrast_enhance = bool(data["contrast_enhance"])
                     if "overlay_enabled" in data:
                         self._overlay_enabled = bool(data["overlay_enabled"])
-                    if data.get("look_mode") in ("raw", "brightfield", "dic", "rheinberg"):
+                    if data.get("look_mode") in ("raw", "brightfield", "darkfield", "dic", "rheinberg"):
                         self._look_mode = str(data["look_mode"])
                         self._contrast_enhance = self._look_mode != "raw"
                     if str(data.get("digital_zoom", "")) in ("1.0", "1.5", "2.0", "2.5", "auto"):
@@ -801,7 +801,7 @@ class AutonomyController:
         with self._lock:
             if look_mode is not None:
                 lm = str(look_mode).strip().lower()
-                if lm in ("raw", "brightfield", "dic", "rheinberg"):
+                if lm in ("raw", "brightfield", "darkfield", "dic", "rheinberg"):
                     self._look_mode = lm
                     self._contrast_enhance = lm != "raw"
             if digital_zoom is not None:
@@ -3360,6 +3360,42 @@ class AutonomyController:
         mode = (look_mode or "brightfield").lower()
         if mode == "raw":
             return bgr
+
+        if mode == "darkfield":
+            # Physical Darkfield polish: smooth background pedestal removal (kills uneven darkfield ring haze)
+            # + hot-pixel suppression + luminous highlight stretch + crisp edge micro-detail + vibrant color!
+            h_df, w_df = bgr.shape[:2]
+            sw_df, sh_df = max(24, w_df // 16), max(16, h_df // 16)
+            bgr_f = bgr.astype(np.float32)
+            bg_small = cv2.GaussianBlur(
+                cv2.resize(bgr_f, (sw_df, sh_df), interpolation=cv2.INTER_AREA),
+                (15, 15),
+                0,
+                borderType=cv2.BORDER_REFLECT_101,
+            )
+            bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR) * 0.88
+            sub = np.maximum(0.0, bgr_f - bg_floor)
+            # Suppress isolated 1-2px bright CMOS hot pixels without softening real cilia
+            sub_u8 = np.clip(sub, 0.0, 255.0).astype(np.uint8)
+            med3 = cv2.medianBlur(sub_u8, 3)
+            hot = (sub_u8.astype(np.int16) - med3.astype(np.int16)) > 26
+            if np.any(hot):
+                sub = np.where(hot, med3.astype(np.float32), sub)
+            # Robust highlight stretch anchored at 99.6th percentile (clamped gain so dark empty frames stay clean!)
+            luma_sub = 0.114 * sub[:, :, 0] + 0.587 * sub[:, :, 1] + 0.299 * sub[:, :, 2]
+            p_hi = float(np.percentile(luma_sub[::4, ::4], 99.6))
+            gain = min(2.6, 232.0 / max(p_hi, 75.0))
+            stretched = np.clip(sub * gain, 0.0, 255.0).astype(np.uint8)
+            # Gentle luminous gamma curve (0.86) + subtle unsharp for crisp glowing membranes
+            lut_df = np.clip(np.power(np.arange(256, dtype=np.float32) / 255.0, 0.86) * 255.0, 0.0, 255.0).astype(np.uint8)
+            g_img = cv2.LUT(stretched, lut_df)
+            blur_u = cv2.GaussianBlur(g_img, (0, 0), sigmaX=1.2)
+            sharp_df = cv2.addWeighted(g_img, 1.24, blur_u, -0.24, 0)
+            lab_df = cv2.cvtColor(sharp_df, cv2.COLOR_BGR2LAB)
+            dl, da, db = cv2.split(lab_df)
+            da = np.clip(128.0 + (da.astype(np.float32) - 128.0) * 1.22, 0.0, 255.0).astype(np.uint8)
+            db = np.clip(128.0 + (db.astype(np.float32) - 128.0) * 1.22, 0.0, 255.0).astype(np.uint8)
+            return cv2.cvtColor(cv2.merge((dl, da, db)), cv2.COLOR_LAB2BGR)
 
         lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
         l_ch, a_ch, b_ch = cv2.split(lab)

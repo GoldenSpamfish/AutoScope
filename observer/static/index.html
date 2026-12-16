@@ -140,6 +140,7 @@
             </label>
             <select id="look-select" class="ml-select feed-mini-select" aria-label="Optical Look" title="Optical contrast &amp; color look (applied live &amp; to saved clips)">
               <option value="brightfield">Brightfield</option>
+              <option value="darkfield">Darkfield</option>
               <option value="dic">DIC 3D</option>
               <option value="rheinberg">Rheinberg</option>
               <option value="raw">Raw</option>
@@ -814,13 +815,13 @@
                 </select>
               </label>
               <label class="scan-field">
-                <span>Optical Look</span>
+                <span>Default Look (Always Captures Raw)</span>
                 <select id="scan-look-select" class="ml-select">
-                  <option value="">Active Live Look</option>
+                  <option value="raw" selected>Raw (Filter After)</option>
+                  <option value="darkfield">Darkfield</option>
                   <option value="brightfield">Brightfield</option>
                   <option value="dic">DIC 3D</option>
                   <option value="rheinberg">Rheinberg</option>
-                  <option value="raw">Raw</option>
                 </select>
               </label>
             </div>
@@ -864,6 +865,13 @@
             </div>
             <div class="dock-header-right">
               <span id="scan-map-meta" class="mono-readout">&mdash;</span>
+              <select id="scan-post-look-select" class="ml-select feed-mini-select" aria-label="Map Post-Filter" title="Switch optical post-filter on this stitched map (zero re-scan needed!)" disabled>
+                <option value="raw">Filter: Raw</option>
+                <option value="darkfield">Filter: Darkfield</option>
+                <option value="brightfield">Filter: Brightfield</option>
+                <option value="dic">Filter: DIC 3D</option>
+                <option value="rheinberg">Filter: Rheinberg</option>
+              </select>
               <button id="scan-goto-toggle-btn" class="ml-btn btn-xs" type="button" aria-pressed="false" title="When active, clicking any spot on the map moves X, Y, Z straight to that organism">Click-to-GoTo: OFF</button>
               <button id="scan-zoom-reset-btn" class="ml-btn btn-xs" type="button">Reset View</button>
               <a id="scan-download-link" class="ml-btn btn-xs disabled-link" href="#" download>Full-Res JPG</a>
