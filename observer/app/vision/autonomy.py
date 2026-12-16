@@ -4970,19 +4970,26 @@ class AutonomyController:
         return z, x0, y0, cw, ch
 
     def _enhance_clip_still_bgr(self, bgr: np.ndarray) -> np.ndarray:
-        """Apply ONLY the active Optical Look (without digital-zoom cropping) for full-res best_frame & best_crop."""
-        with self._lock:
-            look_mode = self._look_mode if self._contrast_enhance else "raw"
+        """Apply ONLY the active Optical Look (without digital-zoom cropping) for full-res best_frame & best_crop.
+
+        LOCK-FREE by design (never acquires `self._lock`) so background recorder threads can NEVER deadlock
+        against `_vision_loop` calling `recorder.stop()` while holding `self._lock`!
+        """
+        look_mode = self._look_mode if self._contrast_enhance else "raw"
         if look_mode != "raw":
             return self._enhance_frame_bgr(bgr, clip_limit=1.75, look_mode=look_mode)
         return bgr
 
     def _render_clip_frame_bgr(self, bgr: np.ndarray) -> np.ndarray:
-        """Crop Digital Follow-Zoom out of native 1080p FIRST, downscale to 960x540, then apply Optical Look (~3ms!)."""
-        with self._lock:
-            look_mode = self._look_mode if self._contrast_enhance else "raw"
-            z = float(self._zoom_curr)
-            cx_n, cy_n = float(self._zoom_cx), float(self._zoom_cy)
+        """Crop Digital Follow-Zoom out of native 1080p FIRST, downscale to 960x540, then apply Optical Look (~3ms!).
+
+        LOCK-FREE by design (never acquires `self._lock`) — eliminates the AB-BA deadlock between
+        `_vision_loop` (`self._lock -> write_thread.join()`) and `_writer_loop` (`_render_clip_frame_bgr -> self._lock`)!
+        """
+        look_mode = self._look_mode if self._contrast_enhance else "raw"
+        z = float(self._zoom_curr)
+        cx_n = float(self._zoom_cx)
+        cy_n = float(self._zoom_cy)
         h, w = bgr.shape[:2]
         src = bgr
         if z > 1.02:

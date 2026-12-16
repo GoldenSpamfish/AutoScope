@@ -1650,6 +1650,58 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertIsNotNone(crop)
             self.assertGreater(int(np.max(crop)), 230)
 
+    def test_recorder_stop_under_autonomy_lock_zero_deadlock(self) -> None:
+        """Calling recorder.stop() while holding AutonomyController._lock MUST finish fast with valid WebM (no AB-BA deadlock!)."""
+        import time
+        from app.vision.autonomy import AutonomyController
+
+        class _StubCam:
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": False, "fps": 20.0}
+
+        class _StubStage:
+            def get_status(self):
+                return {"connected": False, "axes": [{"name": a, "online": False} for a in ("X", "Y", "Z")], "calibration": self.get_calibration()}
+            def get_calibration(self):
+                return {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65}}}
+            def get_positions_snapshot(self): return {"X": 0.0, "Y": 0.0, "Z": 0.0}
+
+        class _StubRelay:
+            def get_status(self): return {"connected": False, "running": False}
+
+        with tempfile.TemporaryDirectory() as td:
+            auto = AutonomyController(_StubCam(), _StubStage(), _StubRelay(), catalog=EncounterCatalog(Path(td)))
+            auto._look_mode = "darkfield"
+            auto._contrast_enhance = True
+            frame = np.full((360, 640, 3), 24, dtype=np.uint8)
+            cv2.circle(frame, (320, 180), 16, (250, 250, 250), -1)
+            with auto._lock:
+                auto.recorder.start(
+                    (360, 640),
+                    fps=20.0,
+                    objective="10x",
+                    track_id=12,
+                    enhance_fn=auto._render_clip_frame_bgr,
+                    enhance_still_fn=auto._enhance_clip_still_bgr,
+                )
+                for _ in range(18):
+                    auto.recorder.write_frame(
+                        frame,
+                        {"track_id": 12, "bbox": [304, 164, 32, 32], "focus_score": 4000.0, "speed_um_s": 50.0, "equiv_diam_um": 20.0, "net_disp_um": 60.0, "total_travel_um": 80.0, "misses": 0, "suppressed": False, "border_clipped": False},
+                        {"X": 0.0, "Y": 0.0, "Z": 0.0},
+                    )
+                t0 = time.monotonic()
+                res = auto.recorder.stop(discard_if_poor=False)
+                dt = time.monotonic() - t0
+            self.assertLess(dt, 4.0, f"Deadlock detected! recorder.stop() took {dt:.2f}s under autonomy._lock")
+            self.assertIsNotNone(res)
+            cap = cv2.VideoCapture(res["video_path"])
+            dec = 0
+            while cap.read()[0]:
+                dec += 1
+            cap.release()
+            self.assertEqual(dec, 18, f"WebM truncated! decoded {dec}/18 frames")
+
 
 if __name__ == "__main__":
     unittest.main()
