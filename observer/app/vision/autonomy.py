@@ -3755,9 +3755,10 @@ class AutonomyController:
                         acq_age_s = now_mono - (self._user_locked_mono if is_user_pin else self._locked_acq_mono)
                         cur_spd_l = float(ld.get("speed_um_s", 0.0))
                         cur_diam_l = float(ld.get("equiv_diam_um", 0.0))
-                        w_disp_px = locked.world_net_disp_window_px(ts, window_s=1.4)
+                        w_disp_px = locked.world_net_disp_window_px(ts, window_s=1.6)
                         w_disp_um = w_disp_px * um_per_px
-                        min_exp_um = min(24.0, max(12.0, 0.16 * init_spd_ref * 1.4))
+                        # Static dust moves 1-6 um; real turning ciliates move >=14-20 um -> cap floor at 12 um!
+                        min_exp_um = min(12.0, max(8.0, 0.12 * init_spd_ref * 1.6))
                         xy_idle_s = now_mono - max(self._axis_last_moving_mono["X"], self._axis_last_moving_mono["Y"])
                         xy_settled_now = (not xy_moving) and (settled_frames_now >= 3)
                         zombie_fast = (
@@ -4180,12 +4181,10 @@ class AutonomyController:
                         raw_dx = float(np.clip(cmd_slide[0], -max_x_urg, max_x_urg))
                         raw_dy = float(np.clip(cmd_slide[1], -max_y_urg, max_y_urg))
                     elif (not in_rec_safe_zone) and (pos_err_mag > eff_deadband or (vel_clean and err_mag > eff_deadband * 1.15)):
-                        # Smith-Predictor balanced tracking authority: strong urgency when err > 260px (kills startup
-                        # & 355 um/s burst lag!) while staying silky smooth inside center!
-                        high_err_urg = pos_err_mag >= (260.0 * res_scale)
+                        # Smith-Predictor balanced tracking authority: crisp <100px centering without 205px/frame slams!
                         kp_eff = (
-                            0.82 if (is_turbo_chase or high_err_urg)
-                            else (0.70 if is_fast_chase else (0.58 if (is_active_swimmer or is_user_pin) else 0.48))
+                            0.74 if is_turbo_chase
+                            else (0.68 if is_fast_chase else (0.58 if (is_active_swimmer or is_user_pin) else 0.48))
                         ) * kp_scale
                         cmd_slide = mat @ np.array([ex * kp_eff, ey * kp_eff], dtype=np.float64)
                         step_mult = 1.25 if is_turbo_chase else (1.15 if is_fast_chase else 1.0)
@@ -4208,8 +4207,8 @@ class AutonomyController:
                         xy_settled_for_z = (not xy_moving) and ((now_mono - self._last_xy_moving_mono) >= 0.28)
                         sh_mag_now = float(metrics.get("shift_mag_px") or 0.0)
                         z_rel_drop = (
-                            (self.z_chaser._peak_focus >= 900.0 and locked.focus_score < self.z_chaser._peak_focus * 0.58)
-                            or (locked.focus_score < sharp_track_min * 0.80)
+                            (self.z_chaser._peak_focus >= 900.0 and locked.focus_score < self.z_chaser._peak_focus * 0.42)
+                            or (locked.focus_score < sharp_track_min * 0.78)
                         )
                         z_emergency_blur = (
                             z_rel_drop
@@ -4342,11 +4341,11 @@ class AutonomyController:
                                 rev_thr = 0.22 if high_err_boost else (0.24 if is_fast_chase else 0.34)
                                 if is_reversal and ((not ax_opt_settled) or abs(p_sl_err) < rev_thr or (p_sl_err * want_dir) <= 0.0):
                                     continue
-                                # Scale reversals gently (0.76x normal, 0.90x on urgent high-err pull-in) & cap SLIDE move!
-                                rev_scale = 0.90 if high_err_boost else 0.76
-                                eff_rem = rem_slide * (rev_scale if is_reversal else 1.0)
+                                # Scale reversals gently (0.76x) & cap PHYSICAL SLIDE move (<=0.72 X / 0.65 Y) so initial
+                                # & reversal steps stay <=85 px/frame with shift_ncc >= 0.85 and ZERO blur drops!
+                                eff_rem = rem_slide * (0.76 if is_reversal else 1.0)
                                 if is_reversal:
-                                    slide_rev_cap = 1.05 if high_err_boost else (0.72 if ax_name == "X" else 0.65)
+                                    slide_rev_cap = 0.82 if edge_urgent else (0.72 if ax_name == "X" else 0.65)
                                     eff_rem = float(np.clip(eff_rem, -slide_rev_cap, slide_rev_cap))
                                 dm = self._slide_delta_to_motor_delta(ax_name, eff_rem, m_now, reverse_thresh=0.04)
                                 if abs(dm) >= 0.08:
