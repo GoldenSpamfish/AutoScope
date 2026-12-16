@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=29" />
+  <link rel="stylesheet" href="/static/styles.css?v=31" />
 </head>
 <body>
   <div id="matlab-app" class="matlab-app app-view-home">
@@ -21,6 +21,10 @@
           <button type="button" class="ribbon-tab" data-view="clips">CLIPS <span id="clips-count-badge" class="ribbon-count-badge">0</span></button>
           <button type="button" class="ribbon-tab" data-view="scan">SLIDE MAP <span id="scans-count-badge" class="ribbon-count-badge">0</span></button>
         </nav>
+        <div class="ribbon-right">
+          <span id="lan-share-pill" class="lan-share-pill hidden" title="Open this URL on any phone, tablet, or laptop on your Wi-Fi for live View-Only Watch, Clips &amp; Slide Map"></span>
+          <span id="readonly-badge" class="readonly-badge hidden">VIEW ONLY &middot; LAN</span>
+        </div>
       </div>
 
       <div class="toolbar-band">
@@ -774,11 +778,11 @@
             <div class="scan-form-grid">
               <label class="scan-field">
                 <span>Cols</span>
-                <input id="scan-cols-input" class="ml-input" type="number" min="1" max="10" value="4" />
+                <input id="scan-cols-input" class="ml-input" type="number" min="1" max="24" value="4" />
               </label>
               <label class="scan-field">
                 <span>Rows</span>
-                <input id="scan-rows-input" class="ml-input" type="number" min="1" max="10" value="3" />
+                <input id="scan-rows-input" class="ml-input" type="number" min="1" max="24" value="3" />
               </label>
               <label class="scan-field">
                 <span>Overlap</span>
@@ -792,12 +796,13 @@
                 <span>Region</span>
                 <select id="scan-scope-select" class="ml-select">
                   <option value="local" selected>Around Current XY</option>
-                  <option value="full_slide">Full Safe Slide</option>
+                  <option value="full_slide">Full Safe Slide (Auto-Fit)</option>
                 </select>
               </label>
               <label class="scan-field">
                 <span>Focus Mode</span>
                 <select id="scan-af-select" class="ml-select">
+                  <option value="tilt3">3-Pt Tilt Plane (Fast Full Slide)</option>
                   <option value="fast" selected>Fast Tile AF</option>
                   <option value="edf3">3-Plane EDF Focus Stack</option>
                   <option value="off">Fixed Z (Fastest)</option>
@@ -879,6 +884,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=30"></script>
+  <script src="/static/app.js?v=31"></script>
 </body>
 </html>

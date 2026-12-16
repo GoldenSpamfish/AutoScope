@@ -28,6 +28,50 @@ from app.vision.autonomy import AutonomyController, compute_focus_metrics, get_o
 DEFAULT_SCANS_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "scans"
 
 
+def fit_slide_tilt_plane(samples: list[tuple[float, float, float]]) -> Optional[tuple[float, float, float]]:
+    """Fit Z(X, Y) = a*X + b*Y + c across >=3 non-collinear (x_deg, y_deg, z_deg) focus points."""
+    if len(samples) < 3:
+        return None
+    A = np.array([[float(x), float(y), 1.0] for x, y, _z in samples], dtype=np.float64)
+    b = np.array([float(z) for _x, _y, z in samples], dtype=np.float64)
+    # Reject degenerate / collinear corner sets
+    if np.linalg.matrix_rank(A[:, :2] - A[:, :2].mean(axis=0)) < 2:
+        return None
+    coeffs, *_ = np.linalg.lstsq(A, b, rcond=None)
+    return float(coeffs[0]), float(coeffs[1]), float(coeffs[2])
+
+
+def compute_auto_full_slide_grid(
+    x_span_deg: float,
+    y_span_deg: float,
+    d_col: np.ndarray,
+    d_row: np.ndarray,
+    max_cols: int = 24,
+    max_rows: int = 24,
+    max_tiles: int = 144,
+) -> tuple[int, int]:
+    """Compute the largest (cols, rows) raster grid that fits cleanly inside the safe (x_span, y_span) XY limits."""
+    ax = abs(float(d_col[0]))
+    ay = abs(float(d_col[1]))
+    bx = abs(float(d_row[0]))
+    by = abs(float(d_row[1]))
+    # Pick dominant stage axis for cols vs rows so rotated cameras map accurately
+    if ay >= ax:
+        cols_est = int(math.floor(y_span_deg / max(0.5, ay))) + 1
+        rows_est = int(math.floor(x_span_deg / max(0.5, bx))) + 1
+    else:
+        cols_est = int(math.floor(x_span_deg / max(0.5, ax))) + 1
+        rows_est = int(math.floor(y_span_deg / max(0.5, by))) + 1
+    cols = max(2, min(max_cols, cols_est))
+    rows = max(2, min(max_rows, rows_est))
+    # Cap total tiles cleanly while preserving slide aspect ratio
+    if cols * rows > max_tiles:
+        sc = math.sqrt(float(max_tiles) / float(cols * rows))
+        cols = max(2, int(math.floor(cols * sc)))
+        rows = max(2, int(math.floor(rows * sc)))
+    return cols, rows
+
+
 def fuse_focus_stack_edf(frames_bgr: list[np.ndarray]) -> np.ndarray:
     """Extended Depth of Field (EDF) Laplacian-energy focus fusion across Z-stack slices.
 
@@ -484,8 +528,8 @@ class SlideMosaicScanner:
         cols: int = 4,
         rows: int = 3,
         overlap: float = 0.22,
-        autofocus_mode: str = "fast",  # off | fast | edf3
-        scope: str = "local",          # local (centered around current XY) | full_slide (safe 70% window)
+        autofocus_mode: str = "fast",  # off | tilt3 | fast | edf3
+        scope: str = "local",          # local (centered around current XY) | full_slide (auto-fit safe slide!)
         look_mode: Optional[str] = None,
     ) -> dict:
         if not self.camera.get_status().get("streaming"):
@@ -493,10 +537,10 @@ class SlideMosaicScanner:
         if not self.stage.get_status().get("connected"):
             raise RuntimeError("Connect the U2D2 stage controller before running a Whole-Slide Scan.")
 
-        cols = max(1, min(10, int(cols)))
-        rows = max(1, min(10, int(rows)))
+        cols = max(1, min(24, int(cols)))
+        rows = max(1, min(24, int(rows)))
         overlap = float(np.clip(overlap, 0.10, 0.40))
-        af_mode = autofocus_mode if autofocus_mode in ("off", "fast", "edf3") else "fast"
+        af_mode = autofocus_mode if autofocus_mode in ("off", "tilt3", "fast", "edf3") else "fast"
         scope_mode = scope if scope in ("local", "full_slide") else "local"
 
         with self._lock:
@@ -508,11 +552,12 @@ class SlideMosaicScanner:
             self._tile_idx = 0
             self._total_tiles = cols * rows
             self._started_mono = time.monotonic()
-            self._eta_s = float(cols * rows * (3.2 if af_mode == "fast" else (4.6 if af_mode == "edf3" else 1.4)))
+            sec_per_tile = 1.2 if af_mode in ("off", "tilt3") else (3.2 if af_mode == "fast" else 4.6)
+            self._eta_s = float(cols * rows * sec_per_tile)
             self._last_error = None
             scan_id = f"scan_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
             self._active_scan_id = scan_id
-            self._message = f"Initializing {cols}x{rows} scan ({af_mode.upper()})..."
+            self._message = f"Initializing {scope_mode} scan ({af_mode.upper()})..."
 
             t = threading.Thread(
                 target=self._run_scan_worker,
@@ -682,6 +727,13 @@ class SlideMosaicScanner:
             if scope_mode == "full_slide":
                 center_x = 0.5 * (x_lo + x_hi)
                 center_y = 0.5 * (y_lo + y_hi)
+                cols, rows = compute_auto_full_slide_grid(
+                    x_hi - x_lo, y_hi - y_lo, d_col, d_row, max_cols=20, max_rows=20, max_tiles=140
+                )
+                with self._lock:
+                    self._total_tiles = cols * rows
+                    self._message = f"Auto-sized Full Safe Slide -> {cols}x{rows} ({cols * rows} tiles)"
+                self.autonomy.set_ai_control(True, f"Full-Slide Map ({cols}x{rows} · {af_mode.upper()})")
             else:
                 center_x, center_y = cur_x, cur_y
 
@@ -703,13 +755,48 @@ class SlideMosaicScanner:
             origin_xy = None
             xy_bl_pad = 2.0 if obj_name in ("40x", "100x") else 2.5
 
+            # Optional 3-Point Slide-Tilt Plane Calibration (fast full-slide mode!)
+            tilt_plane: Optional[tuple[float, float, float]] = None
+            if af_mode == "tilt3" and len(grid_plan) >= 4:
+                corner_rcs = [
+                    (0, 0),
+                    (0, cols - 1),
+                    (rows - 1, cols // 2),
+                ]
+                plan_by_rc = {(r, c): (tx, ty) for (r, c, tx, ty) in grid_plan}
+                plane_pts: list[tuple[float, float, float]] = []
+                for ci, crc in enumerate(corner_rcs, 1):
+                    if self._stop_event.is_set() or crc not in plan_by_rc:
+                        break
+                    ctx, cty = plan_by_rc[crc]
+                    with self._lock:
+                        self._message = f"3-Pt Tilt Cal {ci}/3 -> ({ctx:+.1f}°, {cty:+.1f}°)"
+                    self.stage.move_abs("X", ctx)
+                    self.stage.move_abs("Y", cty)
+                    self._wait_stage_idle(6.0)
+                    _im_c, best_zc, sc_c = self._micro_focus_tile(
+                        z_running, z_lo, z_hi, obj_name, "fast", look_mode
+                    )
+                    if sc_c >= 40.0 or ci == 1:
+                        z_running = best_zc
+                        pos_c = self.stage.get_positions_snapshot()
+                        plane_pts.append((
+                            float(pos_c.get("X") if pos_c.get("X") is not None else ctx),
+                            float(pos_c.get("Y") if pos_c.get("Y") is not None else cty),
+                            float(best_zc),
+                        ))
+                tilt_plane = fit_slide_tilt_plane(plane_pts)
+                if tilt_plane is not None:
+                    with self._lock:
+                        self._message = f"Tilt plane locked ({len(plane_pts)} pts) — scanning {cols}x{rows}..."
+
             for idx, (r, c, tx, ty) in enumerate(grid_plan, 1):
                 if self._stop_event.is_set():
                     break
                 with self._lock:
                     self._tile_idx = idx - 1
                     elapsed = time.monotonic() - self._started_mono
-                    rate = elapsed / max(1, idx - 1) if idx > 1 else 2.5
+                    rate = elapsed / max(1, idx - 1) if idx > 1 else (1.3 if af_mode in ("off", "tilt3") else 2.8)
                     self._eta_s = max(0.0, rate * (len(grid_plan) - (idx - 1)))
                     self._message = f"Tile {idx}/{len(grid_plan)} (R{r + 1}·C{c + 1}) -> ({tx:+.1f}°, {ty:+.1f}°)"
 
@@ -717,6 +804,7 @@ class SlideMosaicScanner:
                 p_cur = self.stage.get_positions_snapshot()
                 pre_x = float(p_cur.get("X") if p_cur.get("X") is not None else tx)
                 pre_y = float(p_cur.get("Y") if p_cur.get("Y") is not None else ty)
+                pre_z = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
                 need_pre = False
                 if tx < pre_x - 0.15 and (tx - xy_bl_pad) >= x_lo:
                     self.stage.move_abs("X", tx - xy_bl_pad)
@@ -724,21 +812,41 @@ class SlideMosaicScanner:
                 if ty < pre_y - 0.15 and (ty - xy_bl_pad) >= y_lo:
                     self.stage.move_abs("Y", ty - xy_bl_pad)
                     need_pre = True
+                z_plane_target: Optional[float] = None
+                if af_mode == "tilt3":
+                    if tilt_plane is not None:
+                        z_plane_target = float(np.clip(tilt_plane[0] * tx + tilt_plane[1] * ty + tilt_plane[2], z_lo, z_hi))
+                    else:
+                        z_plane_target = z_running
+                    if z_plane_target < pre_z - 1.0:
+                        self.stage.move_abs("Z", z_plane_target - 7.0)
+                        need_pre = True
                 if need_pre:
                     self._wait_stage_idle(4.5)
 
                 self.stage.move_abs("X", tx)
                 self.stage.move_abs("Y", ty)
+                if z_plane_target is not None:
+                    self.stage.move_abs("Z", z_plane_target)
                 self._wait_stage_idle(6.0)
 
-                # Seed Z from nearest already-focused tile for smooth slide-tilt tracking!
-                if tiles:
-                    nearest_t = min(tiles, key=lambda t: math.hypot(tx - t["x_deg"], ty - t["y_deg"]))
-                    z_running = float(np.clip(nearest_t["z_deg"], z_lo, z_hi))
-
-                styled_full, best_z, sharp = self._micro_focus_tile(
-                    z_running, z_lo, z_hi, obj_name, af_mode, look_mode
-                )
+                if af_mode == "tilt3":
+                    styled_full, best_z, sharp = self._micro_focus_tile(
+                        z_plane_target if z_plane_target is not None else z_running,
+                        z_lo,
+                        z_hi,
+                        obj_name,
+                        "off",
+                        look_mode,
+                    )
+                else:
+                    # Seed Z from nearest already-focused tile for smooth slide-tilt tracking!
+                    if tiles:
+                        nearest_t = min(tiles, key=lambda t: math.hypot(tx - t["x_deg"], ty - t["y_deg"]))
+                        z_running = float(np.clip(nearest_t["z_deg"], z_lo, z_hi))
+                    styled_full, best_z, sharp = self._micro_focus_tile(
+                        z_running, z_lo, z_hi, obj_name, af_mode, look_mode
+                    )
                 z_running = best_z
                 tile_img = (
                     cv2.resize(styled_full, (tile_w, tile_h), interpolation=cv2.INTER_AREA)

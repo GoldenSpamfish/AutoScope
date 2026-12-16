@@ -2361,3 +2361,64 @@ button.dock-tab:hover:not(.active) {
   pointer-events: none;
   opacity: 0.45;
 }
+
+/* LAN Read-Only Viewer Mode (Watch, Clips & Slide Map only — zero hardware actuation!) */
+.ribbon-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 10px;
+}
+.ribbon-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lan-share-pill {
+  font-family: Consolas, monospace;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.88);
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 2px;
+  padding: 2px 7px;
+  user-select: all;
+}
+.readonly-badge {
+  font-family: Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #fff;
+  background: #d95a11;
+  border: 1px solid #f26c1d;
+  border-radius: 2px;
+  padding: 2px 7px;
+}
+
+body.viewer-readonly .ribbon-tab[data-view="home"],
+body.viewer-readonly .toolbar-band,
+body.viewer-readonly #watch-takeover-btn,
+body.viewer-readonly #watch-estop-btn,
+body.viewer-readonly .roi-bar,
+body.viewer-readonly #hud-toggle,
+body.viewer-readonly #enhance-toggle,
+body.viewer-readonly #look-select,
+body.viewer-readonly #zoom-select,
+body.viewer-readonly label:has(#hud-toggle),
+body.viewer-readonly label:has(#enhance-toggle),
+body.viewer-readonly #clip-star-btn,
+body.viewer-readonly #clip-delete-btn,
+body.viewer-readonly #clip-prune-btn,
+body.viewer-readonly .clip-annotate-row,
+body.viewer-readonly #clip-notes-input,
+body.viewer-readonly .scan-controls-body > .panel-hint,
+body.viewer-readonly .scan-form-grid,
+body.viewer-readonly .scan-preset-row,
+body.viewer-readonly .scan-action-row,
+body.viewer-readonly .scan-progress-box,
+body.viewer-readonly #scan-goto-toggle-btn,
+body.viewer-readonly #scan-delete-btn,
+body.viewer-readonly #lan-share-pill {
+  display: none !important;
+}

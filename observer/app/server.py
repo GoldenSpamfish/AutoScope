@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import atexit
 import json
+import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -236,10 +237,10 @@ class ObjectiveClearanceRequest(BaseModel):
 
 
 class SlideScanStartRequest(BaseModel):
-    cols: int = Field(default=4, ge=1, le=10)
-    rows: int = Field(default=3, ge=1, le=10)
+    cols: int = Field(default=4, ge=1, le=24)
+    rows: int = Field(default=3, ge=1, le=24)
     overlap: float = Field(default=0.22, ge=0.10, le=0.40)
-    autofocus_mode: Literal["off", "fast", "edf3"] = "fast"
+    autofocus_mode: Literal["off", "tilt3", "fast", "edf3"] = "fast"
     scope: Literal["local", "full_slide"] = "local"
     look_mode: Optional[Literal["raw", "brightfield", "dic", "rheinberg"]] = None
 
@@ -318,6 +319,51 @@ app = FastAPI(
     version="0.4.0",
     lifespan=lifespan,
 )
+
+LOCAL_CLIENT_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _detect_lan_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+
+
+def _is_local_client(request: Request) -> bool:
+    host = request.client.host if request.client else ""
+    if host in LOCAL_CLIENT_HOSTS:
+        return True
+    if host.startswith("::ffff:127."):
+        return True
+    return False
+
+
+@app.middleware("http")
+async def enforce_lan_readonly_middleware(request: Request, call_next):
+    """Allow full microscope control only from localhost; enforce strict read-only viewer for LAN clients."""
+    if not _is_local_client(request) and request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Read-only LAN viewer mode: hardware & editing commands are restricted to localhost."},
+        )
+    return await call_next(request)
+
+
+@app.get("/api/viewer/mode")
+async def get_viewer_mode(request: Request) -> dict:
+    is_local = _is_local_client(request)
+    lan_ip = _detect_lan_ip()
+    port = request.url.port or 8000
+    return {
+        "read_only": not is_local,
+        "is_local": is_local,
+        "client_host": request.client.host if request.client else "",
+        "lan_ip": lan_ip,
+        "lan_url": f"http://{lan_ip}:{port}/",
+    }
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 

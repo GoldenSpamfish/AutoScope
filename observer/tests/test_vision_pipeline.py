@@ -648,6 +648,41 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertAlmostEqual(pt3["y_deg"], -197.0, delta=0.2)
             self.assertAlmostEqual(pt3["z_deg"], -496.5, delta=0.2)
 
+    def test_tilt_plane_fit_auto_full_slide_grid_and_lan_readonly(self) -> None:
+        """Verify 3-point slide-tilt plane solver, auto-fit full-slide grid sizing, and LAN read-only guard."""
+        from app.vision.stitcher import compute_auto_full_slide_grid, fit_slide_tilt_plane
+        from app.server import _is_local_client
+
+        # 1) Exact 3D plane z = 0.5*x - 0.25*y - 100
+        pts = [(-80.0, -250.0, 0.5 * (-80.0) - 0.25 * (-250.0) - 100.0),
+               (-80.0, -150.0, 0.5 * (-80.0) - 0.25 * (-150.0) - 100.0),
+               (-30.0, -200.0, 0.5 * (-30.0) - 0.25 * (-200.0) - 100.0)]
+        plane = fit_slide_tilt_plane(pts)
+        self.assertIsNotNone(plane)
+        a, b, c = plane
+        self.assertAlmostEqual(a, 0.5, places=4)
+        self.assertAlmostEqual(b, -0.25, places=4)
+        self.assertAlmostEqual(c, -100.0, places=4)
+        # Collinear points must return None cleanly
+        self.assertIsNone(fit_slide_tilt_plane([(0, 0, 1), (1, 1, 2), (2, 2, 3)]))
+
+        # 2) Auto full-slide grid sizing on rotated camera (~4x/5x FOV steps)
+        cols, rows = compute_auto_full_slide_grid(
+            85.0, 225.0, np.array([-1.2, 16.0]), np.array([-7.5, -1.0]), max_cols=20, max_rows=20, max_tiles=140
+        )
+        self.assertGreaterEqual(cols, 10)
+        self.assertGreaterEqual(rows, 8)
+        self.assertLessEqual(cols * rows, 140)
+
+        # 3) LAN read-only client check
+        class _DummyClient:
+            def __init__(self, host): self.host = host
+        class _DummyReq:
+            def __init__(self, host): self.client = _DummyClient(host)
+        self.assertTrue(_is_local_client(_DummyReq("127.0.0.1")))
+        self.assertTrue(_is_local_client(_DummyReq("::1")))
+        self.assertFalse(_is_local_client(_DummyReq("192.168.50.88")))
+
 
 if __name__ == "__main__":
     unittest.main()

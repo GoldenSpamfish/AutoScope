@@ -17,6 +17,8 @@
     appRoot: document.getElementById("matlab-app"),
     workspace: document.getElementById("desktop-workspace"),
     ribbonTabs: Array.from(document.querySelectorAll(".ribbon-tab")),
+    lanSharePill: document.getElementById("lan-share-pill"),
+    readonlyBadge: document.getElementById("readonly-badge"),
     feedSplitter: document.getElementById("feed-splitter"),
     feedHeightSplitter: document.getElementById("feed-height-splitter"),
     feedExpandBtn: document.getElementById("feed-expand-btn"),
@@ -268,6 +270,7 @@
 
   // Workspace view & resizable Optical Feed state
   let currentView = "home";
+  let isReadOnlyViewer = false;
   let watchLogOpen = false;
   let sidebarWidthPx = SIDEBAR_DEFAULT_PX;
   let prevSidebarWidthPx = SIDEBAR_DEFAULT_PX;
@@ -1365,7 +1368,8 @@
   }
 
   function switchWorkspaceView(view) {
-    const v = view === "watch" || view === "clips" || view === "scan" ? view : "home";
+    let v = view === "watch" || view === "clips" || view === "scan" ? view : "home";
+    if (isReadOnlyViewer && v === "home") v = "watch";
     currentView = v;
     el.ribbonTabs.forEach((t) => t.classList.toggle("active", (t.dataset.view || "home") === v));
     if (el.appRoot) {
@@ -3294,6 +3298,7 @@
   }
 
   document.addEventListener("keydown", (evt) => {
+    if (isReadOnlyViewer) return;
     if (evt.key === "Escape") {
       stopAllHoldJogs();
       el.stopBtn.click();
@@ -3600,8 +3605,8 @@
     el.scanStartBtn.addEventListener("click", async () => {
       showScanError(null);
       const body = {
-        cols: Math.max(1, Math.min(10, parseInt(el.scanColsInput?.value || "4", 10) || 4)),
-        rows: Math.max(1, Math.min(10, parseInt(el.scanRowsInput?.value || "3", 10) || 3)),
+        cols: Math.max(1, Math.min(24, parseInt(el.scanColsInput?.value || "4", 10) || 4)),
+        rows: Math.max(1, Math.min(24, parseInt(el.scanRowsInput?.value || "3", 10) || 3)),
         overlap: parseFloat(el.scanOverlapSelect?.value || "0.22") || 0.22,
         scope: el.scanScopeSelect?.value || "local",
         autofocus_mode: el.scanAfSelect?.value || "fast",
@@ -3729,24 +3734,76 @@
     });
   }
 
-  // Initialize
-  syncDurationControls();
-  syncStepChips();
-  loadPorts();
-  loadEncounters();
-  loadScanStatus();
-  loadCameras().then(async () => {
-    if (el.cameraModeSelect.value === "server") {
-      try {
-        const res = await fetch("/api/camera/status");
-        const st = await res.json();
-        if (st.streaming) {
-          attachServerStream(st);
-          return;
+  // Initialize (detect LAN View-Only mode before attaching streams & views)
+  async function initApp() {
+    syncDurationControls();
+    syncStepChips();
+    const forceViewerParam = new URLSearchParams(window.location.search).get("viewer") === "1";
+    try {
+      const vmRes = await fetch("/api/viewer/mode");
+      if (vmRes.ok) {
+        const vm = await vmRes.json();
+        isReadOnlyViewer = Boolean(vm.read_only || forceViewerParam);
+        if (isReadOnlyViewer) {
+          document.body.classList.add("viewer-readonly");
+          if (el.readonlyBadge) el.readonlyBadge.classList.remove("hidden");
+          setScanGotoArmed(false);
+          switchWorkspaceView("watch");
+        } else if (el.lanSharePill && vm.lan_url && vm.lan_ip && vm.lan_ip !== "127.0.0.1") {
+          el.lanSharePill.textContent = `LAN View-Only: ${vm.lan_url}`;
+          el.lanSharePill.classList.remove("hidden");
         }
-      } catch (_) {}
+      }
+    } catch (_) {
+      if (forceViewerParam) {
+        isReadOnlyViewer = true;
+        document.body.classList.add("viewer-readonly");
+        if (el.readonlyBadge) el.readonlyBadge.classList.remove("hidden");
+        switchWorkspaceView("watch");
+      }
     }
-    startCamera();
-  });
-  connectEventStream();
+
+    if (!isReadOnlyViewer) {
+      loadPorts();
+    }
+    loadEncounters();
+    loadScanStatus();
+
+    if (isReadOnlyViewer) {
+      // Pure read-only stream attach (never POSTs /api/camera/start!)
+      const attachReadOnlyCamera = async () => {
+        try {
+          const res = await fetch("/api/camera/status");
+          const st = await res.json();
+          if (st.streaming) {
+            attachServerStream(st);
+            return true;
+          }
+        } catch (_) {}
+        return false;
+      };
+      if (!(await attachReadOnlyCamera())) {
+        const retryTimer = setInterval(async () => {
+          if (await attachReadOnlyCamera()) clearInterval(retryTimer);
+        }, 3000);
+      }
+    } else {
+      loadCameras().then(async () => {
+        if (el.cameraModeSelect.value === "server") {
+          try {
+            const res = await fetch("/api/camera/status");
+            const st = await res.json();
+            if (st.streaming) {
+              attachServerStream(st);
+              return;
+            }
+          } catch (_) {}
+        }
+        startCamera();
+      });
+    }
+    connectEventStream();
+  }
+
+  initApp();
 })();
