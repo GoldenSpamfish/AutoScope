@@ -1,0 +1,766 @@
+"""Whole-Slide Autofocused Photogrammetry / High-Res Tile Mosaic Scanner & Stitcher.
+
+Captures a calibrated serpentine XY grid across a slide region (or the full safe slide window),
+auto-focuses (with optional multi-plane Extended Depth of Field focus-stacking) at each tile,
+flat-field normalizes using the active Optical Look, refines tile alignment to sub-pixel accuracy
+via high-pass phase correlation, and blends seamlessly into a high-res composite map with full
+(px <-> stage X, Y, Z deg) click-to-navigate calibration metadata.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import shutil
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+import cv2
+import numpy as np
+
+from app.hardware.camera import CameraController
+from app.hardware.dynamixel import DynamixelStageController
+from app.vision.autonomy import AutonomyController, compute_focus_metrics, get_objective_vision_profile
+
+DEFAULT_SCANS_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "scans"
+
+
+def fuse_focus_stack_edf(frames_bgr: list[np.ndarray]) -> np.ndarray:
+    """Extended Depth of Field (EDF) Laplacian-energy focus fusion across Z-stack slices.
+
+    Combines multiple focal planes into one all-in-focus image so tall biofilm clumps,
+    floating organisms, and bottom-glass diatoms are all simultaneously sharp!
+    """
+    if not frames_bgr:
+        raise ValueError("No frames supplied to EDF focus stacker.")
+    if len(frames_bgr) == 1:
+        return frames_bgr[0]
+
+    weights: list[np.ndarray] = []
+    for img in frames_bgr:
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        lap = cv2.Laplacian(cv2.GaussianBlur(gray, (3, 3), 0), cv2.CV_32F, ksize=3)
+        energy = cv2.GaussianBlur(lap * lap, (15, 15), 0) + 1e-3
+        weights.append(energy)
+
+    w_stack = np.stack(weights, axis=0)
+    # Sharpen focus-selection exponent so in-focus plane dominates cleanly without ghosting
+    w_sharp = np.power(w_stack, 2.0)
+    w_sum = np.sum(w_sharp, axis=0, keepdims=True)
+    w_norm = w_sharp / np.maximum(w_sum, 1e-6)
+
+    acc = np.zeros_like(frames_bgr[0], dtype=np.float32)
+    for i, img in enumerate(frames_bgr):
+        acc += img.astype(np.float32) * w_norm[i, :, :, None]
+    return np.clip(acc, 0.0, 255.0).astype(np.uint8)
+
+
+def _highpass_gray(bgr: np.ndarray) -> np.ndarray:
+    """Illumination-invariant high-pass grayscale patch for robust microscopy phase correlation."""
+    g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return g - cv2.GaussianBlur(g, (31, 31), 0)
+
+
+def _make_feather_mask(h: int, w: int, margin_frac: float = 0.22) -> np.ndarray:
+    """Smooth 2D raised-cosine feather mask (1.0 in center, smoothly tapering to 0.02 at edges)."""
+    mx = max(8, int(round(w * margin_frac)))
+    my = max(8, int(round(h * margin_frac)))
+    wx = np.ones(w, dtype=np.float32)
+    wy = np.ones(h, dtype=np.float32)
+    ramp_x = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, mx, dtype=np.float32)))
+    ramp_y = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, my, dtype=np.float32)))
+    wx[:mx] = np.maximum(0.02, ramp_x)
+    wx[-mx:] = np.maximum(0.02, ramp_x[::-1])
+    wy[:my] = np.maximum(0.02, ramp_y)
+    wy[-my:] = np.maximum(0.02, ramp_y[::-1])
+    return np.outer(wy, wx)
+
+
+def stitch_grid_tiles(
+    tiles: list[dict],
+    tile_w: int,
+    tile_h: int,
+    overlap_frac: float = 0.22,
+    max_canvas_dim: int = 10000,
+    refine_phase: bool = True,
+) -> tuple[np.ndarray, dict]:
+    """Assemble positioned microscopy tiles into a seamless high-res composite.
+
+    Each tile dict must contain:
+      - "image": np.ndarray (BGR, tile_h x tile_w)
+      - "grid_c": int, "grid_r": int
+      - "nom_px_x": float, "nom_px_y": float  (kinematic prior position on canvas)
+      - "x_deg": float, "y_deg": float, "z_deg": float
+
+    Uses kinematic priors from the calibrated stage Jacobian, refines neighbor offsets via
+    high-pass phase correlation (rejecting outlier shifts > 35% of tile width), and blends
+    seamlessly using 2D raised-cosine feathering.
+    """
+    if not tiles:
+        raise ValueError("No tiles to stitch.")
+
+    # Start from kinematic prior pixel coordinates
+    pos_by_rc: dict[tuple[int, int], list[float]] = {
+        (int(t["grid_r"]), int(t["grid_c"])): [float(t["nom_px_x"]), float(t["nom_px_y"])]
+        for t in tiles
+    }
+    tile_by_rc: dict[tuple[int, int], dict] = {(int(t["grid_r"]), int(t["grid_c"])): t for t in tiles}
+
+    aligned_pairs = 0
+    if refine_phase and len(tiles) > 1:
+        max_shift = min(95.0, max(24.0, tile_w * 0.22))
+        # Refine row-by-row & column-by-column against already-placed left & top neighbors
+        ordered_rcs = sorted(tile_by_rc.keys())
+        hp_cache: dict[tuple[int, int], np.ndarray] = {}
+
+        def _get_hp(rc: tuple[int, int]) -> np.ndarray:
+            if rc not in hp_cache:
+                hp_cache[rc] = _highpass_gray(tile_by_rc[rc]["image"])
+            return hp_cache[rc]
+
+        for r, c in ordered_rcs:
+            cur_px, cur_py = pos_by_rc[(r, c)]
+            estimates: list[tuple[float, float, float]] = []
+            for nr, nc in ((r, c - 1), (r - 1, c)):
+                if (nr, nc) not in pos_by_rc:
+                    continue
+                npx, npy = pos_by_rc[(nr, nc)]
+                # Compute overlapping bounding box in nominal canvas coordinates
+                ox0 = max(cur_px, npx)
+                oy0 = max(cur_py, npy)
+                ox1 = min(cur_px + tile_w, npx + tile_w)
+                oy1 = min(cur_py + tile_h, npy + tile_h)
+                ow = int(round(ox1 - ox0))
+                oh = int(round(oy1 - oy0))
+                if ow < 48 or oh < 48:
+                    continue
+                # Extract corresponding strips from neighbor (ref) and current tile
+                ax0 = max(0, int(round(ox0 - npx)))
+                ay0 = max(0, int(round(oy0 - npy)))
+                bx0 = max(0, int(round(ox0 - cur_px)))
+                by0 = max(0, int(round(oy0 - cur_py)))
+                ew = min(ow, tile_w - ax0, tile_w - bx0)
+                eh = min(oh, tile_h - ay0, tile_h - by0)
+                if ew < 48 or eh < 48:
+                    continue
+                patch_ref = _get_hp((nr, nc))[ay0 : ay0 + eh, ax0 : ax0 + ew]
+                patch_cur = _get_hp((r, c))[by0 : by0 + eh, bx0 : bx0 + ew]
+                if float(np.std(patch_ref)) < 1.2 or float(np.std(patch_cur)) < 1.2:
+                    continue
+                hann = cv2.createHanningWindow((ew, eh), cv2.CV_32F)
+                (dx, dy), resp = cv2.phaseCorrelate(patch_ref, patch_cur, hann)
+                if resp >= 0.14 and math.hypot(dx, dy) <= max_shift:
+                    # phaseCorrelate(ref, cur) gives shift of cur relative to ref; subtract to align cur onto ref
+                    estimates.append((cur_px - dx, cur_py - dy, float(resp)))
+            if estimates:
+                w_tot = sum(e[2] for e in estimates)
+                pos_by_rc[(r, c)] = [
+                    sum(e[0] * e[2] for e in estimates) / w_tot,
+                    sum(e[1] * e[2] for e in estimates) / w_tot,
+                ]
+                aligned_pairs += 1
+
+    xs = [p[0] for p in pos_by_rc.values()]
+    ys = [p[1] for p in pos_by_rc.values()]
+    min_x = math.floor(min(xs))
+    min_y = math.floor(min(ys))
+    max_x = math.ceil(max(xs) + tile_w)
+    max_y = math.ceil(max(ys) + tile_h)
+    raw_w = max(tile_w, int(max_x - min_x))
+    raw_h = max(tile_h, int(max_y - min_y))
+
+    # Downscale gracefully only if huge scan exceeds memory-safe canvas ceiling
+    scale = 1.0
+    if max(raw_w, raw_h) > max_canvas_dim:
+        scale = float(max_canvas_dim) / float(max(raw_w, raw_h))
+    out_w = max(64, int(round(raw_w * scale)))
+    out_h = max(64, int(round(raw_h * scale)))
+
+    tw_s = max(16, int(round(tile_w * scale)))
+    th_s = max(16, int(round(tile_h * scale)))
+    feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.12, min(0.35, overlap_frac)))
+
+    accum = np.zeros((out_h, out_w, 3), dtype=np.float32)
+    w_acc = np.zeros((out_h, out_w), dtype=np.float32)
+
+    placed_tiles: list[dict] = []
+    for rc, tile in tile_by_rc.items():
+        px, py = pos_by_rc[rc]
+        dx = int(round((px - min_x) * scale))
+        dy = int(round((py - min_y) * scale))
+        img = tile["image"]
+        if img.shape[1] != tw_s or img.shape[0] != th_s:
+            img = cv2.resize(img, (tw_s, th_s), interpolation=cv2.INTER_AREA)
+
+        # Clip safely inside canvas bounds
+        x0 = max(0, dx)
+        y0 = max(0, dy)
+        x1 = min(out_w, dx + tw_s)
+        y1 = min(out_h, dy + th_s)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        sx0 = x0 - dx
+        sy0 = y0 - dy
+        sx1 = sx0 + (x1 - x0)
+        sy1 = sy0 + (y1 - y0)
+
+        w_sub = feather[sy0:sy1, sx0:sx1]
+        accum[y0:y1, x0:x1] += img[sy0:sy1, sx0:sx1].astype(np.float32) * w_sub[:, :, None]
+        w_acc[y0:y1, x0:x1] += w_sub
+
+        placed_tiles.append(
+            {
+                "r": int(rc[0]),
+                "c": int(rc[1]),
+                "cx_px": round(dx + tw_s * 0.5, 1),
+                "cy_px": round(dy + th_s * 0.5, 1),
+                "x_deg": round(float(tile["x_deg"]), 3),
+                "y_deg": round(float(tile["y_deg"]), 3),
+                "z_deg": round(float(tile["z_deg"]), 2),
+                "sharpness": round(float(tile.get("sharpness", 0.0)), 1),
+            }
+        )
+
+    valid = w_acc > 1e-4
+    canvas = np.full((out_h, out_w, 3), 24, dtype=np.uint8)
+    canvas[valid] = np.clip(accum[valid] / w_acc[valid, None], 0.0, 255.0).astype(np.uint8)
+
+    meta = {
+        "width_px": out_w,
+        "height_px": out_h,
+        "canvas_scale": round(scale, 5),
+        "tile_w_px": tile_w,
+        "tile_h_px": tile_h,
+        "origin_px": [int(min_x), int(min_y)],
+        "aligned_tiles": aligned_pairs,
+        "tile_count": len(placed_tiles),
+        "tiles": placed_tiles,
+    }
+    return canvas, meta
+
+
+class SlideMosaicScanner:
+    """Orchestrates whole-slide / local-area autofocused photogrammetry mosaic scans."""
+
+    def __init__(
+        self,
+        camera: CameraController,
+        stage: DynamixelStageController,
+        autonomy: AutonomyController,
+        scans_dir: Optional[Path] = None,
+    ) -> None:
+        self.camera = camera
+        self.stage = stage
+        self.autonomy = autonomy
+        self.scans_dir = Path(scans_dir) if scans_dir else DEFAULT_SCANS_DIR
+        self.scans_dir.mkdir(parents=True, exist_ok=True)
+
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._running: bool = False
+        self._state: str = "IDLE"  # IDLE | SCANNING | STITCHING | DONE | ABORTED | ERROR
+        self._active_scan_id: Optional[str] = None
+        self._tile_idx: int = 0
+        self._total_tiles: int = 0
+        self._started_mono: float = 0.0
+        self._eta_s: float = 0.0
+        self._message: str = ""
+        self._last_error: Optional[str] = None
+        self._latest_scan_id: Optional[str] = None
+        self._discover_latest_scan()
+
+    def _discover_latest_scan(self) -> None:
+        scans = self.list_scans(limit=1)
+        if scans:
+            self._latest_scan_id = scans[0]["id"]
+
+    def list_scans(self, limit: int = 30) -> list[dict]:
+        out: list[dict] = []
+        if not self.scans_dir.exists():
+            return out
+        for d in sorted(self.scans_dir.iterdir(), reverse=True):
+            if not d.is_dir():
+                continue
+            mp = d / "meta.json"
+            if not mp.exists():
+                continue
+            try:
+                data = json.loads(mp.read_text(encoding="utf-8"))
+                data["id"] = d.name
+                out.append(data)
+                if len(out) >= limit:
+                    break
+            except Exception:
+                continue
+        return out
+
+    def get_scan_meta(self, scan_id: str) -> Optional[dict]:
+        mp = self.scans_dir / scan_id / "meta.json"
+        if not mp.exists():
+            return None
+        try:
+            data = json.loads(mp.read_text(encoding="utf-8"))
+            data["id"] = scan_id
+            return data
+        except Exception:
+            return None
+
+    def get_scan_image_path(self, scan_id: str, preview: bool = False) -> Optional[Path]:
+        d = self.scans_dir / scan_id
+        if preview and (d / "preview.jpg").exists():
+            return d / "preview.jpg"
+        if (d / "mosaic.jpg").exists():
+            return d / "mosaic.jpg"
+        return None
+
+    def delete_scan(self, scan_id: str) -> bool:
+        with self._lock:
+            if self._running and self._active_scan_id == scan_id:
+                raise RuntimeError("Cannot delete a scan while it is actively running.")
+        d = (self.scans_dir / scan_id).resolve()
+        if d.parent != self.scans_dir.resolve() or not d.exists():
+            return False
+        shutil.rmtree(d, ignore_errors=True)
+        with self._lock:
+            if self._latest_scan_id == scan_id:
+                self._latest_scan_id = None
+                self._discover_latest_scan()
+        return True
+
+    def map_pixel_to_stage(self, scan_id: str, norm_x: float, norm_y: float) -> dict:
+        """Convert a normalized click (0..1, 0..1) on a stitched slide map into exact (X, Y, Z) stage degrees."""
+        meta = self.get_scan_meta(scan_id)
+        if not meta:
+            raise RuntimeError(f"Scan {scan_id!r} not found.")
+        tiles = meta.get("tiles") or []
+        if not tiles:
+            raise RuntimeError("Scan has no positioned tiles.")
+        w_px = float(meta["width_px"])
+        h_px = float(meta["height_px"])
+        px = float(np.clip(norm_x, 0.0, 1.0)) * w_px
+        py = float(np.clip(norm_y, 0.0, 1.0)) * h_px
+
+        # Inverse-distance weighted interpolation across nearest 4 tiles (smoothly tracks slide tilt & alignment!)
+        dists = []
+        for t in tiles:
+            d = math.hypot(px - float(t["cx_px"]), py - float(t["cy_px"]))
+            dists.append((d, t))
+        dists.sort(key=lambda pair: pair[0])
+        nearest = dists[: min(4, len(dists))]
+        if nearest[0][0] < 2.0:
+            t0 = nearest[0][1]
+            tx, ty, tz = float(t0["x_deg"]), float(t0["y_deg"]), float(t0["z_deg"])
+        else:
+            # Exact local affine offset from nearest tile via calibrated deg_per_px_matrix + IDW Z-plane
+            t0 = nearest[0][1]
+            mat = meta.get("deg_per_px_matrix_effective")
+            c_scale = max(1e-4, float(meta.get("canvas_scale", 1.0)))
+            if isinstance(mat, list) and len(mat) == 2:
+                m = np.array(mat, dtype=np.float64)
+                dpx = (px - float(t0["cx_px"])) / c_scale
+                dpy = (py - float(t0["cy_px"])) / c_scale
+                d_xy = m @ np.array([dpx, dpy], dtype=np.float64)
+                tx = float(t0["x_deg"]) + float(d_xy[0])
+                ty = float(t0["y_deg"]) + float(d_xy[1])
+            else:
+                ws = [1.0 / max(1.0, d * d) for d, _ in nearest]
+                wsum = sum(ws)
+                tx = sum(w * float(t["x_deg"]) for w, (_, t) in zip(ws, nearest)) / wsum
+                ty = sum(w * float(t["y_deg"]) for w, (_, t) in zip(ws, nearest)) / wsum
+            ws = [1.0 / max(1.0, d * d) for d, _ in nearest]
+            wsum = sum(ws)
+            tz = sum(w * float(t["z_deg"]) for w, (_, t) in zip(ws, nearest)) / wsum
+
+        return {
+            "scan_id": scan_id,
+            "x_deg": round(tx, 2),
+            "y_deg": round(ty, 2),
+            "z_deg": round(tz, 2),
+        }
+
+    def goto_map_point(self, scan_id: str, norm_x: float, norm_y: float, move_z: bool = True) -> dict:
+        """Drive the microscope straight to a clicked point on a stitched whole-slide mosaic."""
+        if not self.stage.get_status().get("connected"):
+            raise RuntimeError("Stage is not connected.")
+        pt = self.map_pixel_to_stage(scan_id, norm_x, norm_y)
+        self.stage.move_abs("X", pt["x_deg"])
+        self.stage.move_abs("Y", pt["y_deg"])
+        if move_z:
+            self.stage.move_abs("Z", pt["z_deg"])
+        return pt
+
+    def get_status(self) -> dict:
+        with self._lock:
+            return {
+                "running": self._running,
+                "state": self._state,
+                "active_scan_id": self._active_scan_id,
+                "latest_scan_id": self._latest_scan_id,
+                "tile_idx": self._tile_idx,
+                "total_tiles": self._total_tiles,
+                "progress_pct": round((100.0 * self._tile_idx / max(1, self._total_tiles)), 1) if self._total_tiles else 0.0,
+                "eta_s": round(self._eta_s, 1),
+                "message": self._message,
+                "last_error": self._last_error,
+                "scans": self.list_scans(limit=15),
+            }
+
+    def abort(self) -> dict:
+        self._stop_event.set()
+        with self._lock:
+            if self._running:
+                self._message = "Aborting scan safely..."
+        return self.get_status()
+
+    def start_scan(
+        self,
+        cols: int = 4,
+        rows: int = 3,
+        overlap: float = 0.22,
+        autofocus_mode: str = "fast",  # off | fast | edf3
+        scope: str = "local",          # local (centered around current XY) | full_slide (safe 70% window)
+        look_mode: Optional[str] = None,
+    ) -> dict:
+        if not self.camera.get_status().get("streaming"):
+            raise RuntimeError("Start the OpenCV camera feed before running a Whole-Slide Scan.")
+        if not self.stage.get_status().get("connected"):
+            raise RuntimeError("Connect the U2D2 stage controller before running a Whole-Slide Scan.")
+
+        cols = max(1, min(10, int(cols)))
+        rows = max(1, min(10, int(rows)))
+        overlap = float(np.clip(overlap, 0.10, 0.40))
+        af_mode = autofocus_mode if autofocus_mode in ("off", "fast", "edf3") else "fast"
+        scope_mode = scope if scope in ("local", "full_slide") else "local"
+
+        with self._lock:
+            if self._running:
+                raise RuntimeError("A whole-slide scan is already running.")
+            self._running = True
+            self._state = "SCANNING"
+            self._stop_event.clear()
+            self._tile_idx = 0
+            self._total_tiles = cols * rows
+            self._started_mono = time.monotonic()
+            self._eta_s = float(cols * rows * (3.2 if af_mode == "fast" else (4.6 if af_mode == "edf3" else 1.4)))
+            self._last_error = None
+            scan_id = f"scan_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            self._active_scan_id = scan_id
+            self._message = f"Initializing {cols}x{rows} scan ({af_mode.upper()})..."
+
+            t = threading.Thread(
+                target=self._run_scan_worker,
+                args=(scan_id, cols, rows, overlap, af_mode, scope_mode, look_mode),
+                name=f"autoscope-scan-{scan_id}",
+                daemon=True,
+            )
+            self._thread = t
+            t.start()
+        return self.get_status()
+
+    def _wait_stage_idle(self, timeout_s: float = 7.0) -> None:
+        t0 = time.monotonic()
+        while (time.monotonic() - t0) < timeout_s and not self._stop_event.is_set():
+            flags = self.stage.get_motion_flags()
+            if not any(flags.values()):
+                return
+            time.sleep(0.08)
+
+    def _grab_clean_frame(self, settle_s: float = 0.22) -> np.ndarray:
+        if settle_s > 0:
+            time.sleep(settle_s)
+        seq0, _ts0, _ = self.camera.get_latest_bgr()
+        _seq1, _ts1, bgr = self.camera.wait_for_bgr_frame(seq0, timeout_s=1.0)
+        if bgr is None:
+            _s, _t, bgr = self.camera.get_latest_bgr()
+        if bgr is None:
+            raise RuntimeError("Camera stopped producing frames during scan.")
+        return bgr.copy()
+
+    def _micro_focus_tile(
+        self,
+        z_seed: float,
+        z_lo: float,
+        z_hi: float,
+        obj_name: str,
+        af_mode: str,
+        look_mode: str,
+    ) -> tuple[np.ndarray, float, float]:
+        """Acquire a crisp focused (or 3-plane EDF focus-stacked) tile at current XY."""
+        prof = get_objective_vision_profile(obj_name)
+        step_deg = float(prof.get("med_step_deg", 14.0)) * (0.75 if obj_name == "10x" else 0.85)
+        z_bl = 11.0 if obj_name != "40x" else 6.0
+
+        def _style(raw_bgr: np.ndarray) -> np.ndarray:
+            if look_mode == "raw":
+                return raw_bgr
+            return AutonomyController._enhance_frame_bgr(raw_bgr, clip_limit=1.70, look_mode=look_mode)
+
+        if af_mode == "off":
+            raw = self._grab_clean_frame(0.25)
+            sc, _t4, _bg = compute_focus_metrics(raw, objective=obj_name)
+            return _style(raw), z_seed, float(sc)
+
+        # Unidirectional +Z 3-point local bracket around z_seed (pre-loaded against Z backlash!)
+        z_pts = [
+            float(np.clip(z_seed - step_deg, z_lo, z_hi)),
+            float(np.clip(z_seed, z_lo, z_hi)),
+            float(np.clip(z_seed + step_deg, z_lo, z_hi)),
+        ]
+        # Pre-load +Z gear flank cleanly
+        z_pre = float(np.clip(z_pts[0] - z_bl, z_lo, z_hi))
+        self.stage.move_abs("Z", z_pre)
+        self._wait_stage_idle(3.5)
+
+        captured: list[tuple[float, float, np.ndarray]] = []
+        for zp in z_pts:
+            if self._stop_event.is_set():
+                break
+            self.stage.move_abs("Z", zp)
+            self._wait_stage_idle(3.0)
+            raw = self._grab_clean_frame(0.24)
+            sc, _t4, _bg = compute_focus_metrics(raw, objective=obj_name)
+            captured.append((zp, float(sc), raw))
+
+        if not captured:
+            raw = self._grab_clean_frame(0.15)
+            return _style(raw), z_seed, 0.0
+
+        best_z, best_sc, best_raw = max(captured, key=lambda item: item[1])
+        if af_mode == "edf3" and len(captured) >= 2:
+            styled_stack = [_style(item[2]) for item in captured]
+            fused = fuse_focus_stack_edf(styled_stack)
+            return fused, best_z, best_sc
+        return _style(best_raw), best_z, best_sc
+
+    def _run_scan_worker(
+        self,
+        scan_id: str,
+        cols: int,
+        rows: int,
+        overlap: float,
+        af_mode: str,
+        scope_mode: str,
+        look_mode_arg: Optional[str],
+    ) -> None:
+        prev_vision = self.autonomy.get_status()
+        prev_mode = prev_vision.get("mode", "observe")
+        prev_hold = bool((prev_vision.get("focus") or {}).get("hold_enabled"))
+        look_mode = look_mode_arg or prev_vision.get("look_mode") or "brightfield"
+        scan_dir = self.scans_dir / scan_id
+        scan_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            if prev_hold:
+                self.autonomy.set_hold_focus(False)
+            self.autonomy.set_mode("observe", auto_record=False, z_chase_enabled=False)
+            self.autonomy.set_ai_control(True, f"Whole-Slide Scan ({cols}x{rows} · {af_mode.upper()})")
+
+            st = self.stage.get_status()
+            ax_map = {a["name"]: a for a in st["axes"]}
+            cal = st["calibration"]
+            obj_name = cal["active_objective"]
+            obj_cfg = cal["objectives"][obj_name]
+
+            # Probe native frame dimensions & compute exact physical tile step in (X, Y) stage degrees!
+            probe = self._grab_clean_frame(0.10)
+            orig_h, orig_w = probe.shape[:2]
+            # Tile size for crisp high-res mosaic (1280x720 per tile -> 5x4 scan = ~5000x2600 = 13 MP!)
+            tile_w = min(orig_w, 1280)
+            tile_h = max(90, int(round(tile_w * orig_h / float(orig_w))) & ~1)
+            res_scale_tile = float(tile_w) / 1280.0
+            um_per_px_tile = float(obj_cfg.get("um_per_px", 0.65)) / res_scale_tile
+
+            mat_base = np.array(obj_cfg.get("deg_per_px_matrix", [[0.012, 0.0], [0.0, 0.012]]), dtype=np.float64)
+            # Effective deg_per_px matrix for tile_w x tile_h pixels
+            mat_tile = mat_base / res_scale_tile
+            det = float(np.linalg.det(mat_tile))
+            if abs(det) < 1e-12:
+                mat_tile = np.array([[0.005, 0.0], [0.0, 0.005]], dtype=np.float64)
+            px_per_deg = np.linalg.inv(mat_tile)
+
+            step_px_x = tile_w * (1.0 - overlap)
+            step_px_y = tile_h * (1.0 - overlap)
+            # Stage (dX, dY) for +1 column right and +1 row down on screen!
+            d_col = mat_tile @ np.array([step_px_x, 0.0], dtype=np.float64)
+            d_row = mat_tile @ np.array([0.0, step_px_y], dtype=np.float64)
+
+            cur_x = float(ax_map["X"]["position_deg"] or 0.0)
+            cur_y = float(ax_map["Y"]["position_deg"] or 0.0)
+            cur_z = float(ax_map["Z"]["position_deg"] or 0.0)
+
+            # Enforce safe 12% inset inside effective X/Y limits (global soft limits ∩ active objective XY bounds!)
+            def _safe_bounds(ax_d: dict, fallback_c: float, span_fb: float = 40.0) -> tuple[float, float]:
+                mn = ax_d.get("effective_min_deg") if ax_d.get("effective_min_deg") is not None else ax_d.get("min_deg")
+                mx = ax_d.get("effective_max_deg") if ax_d.get("effective_max_deg") is not None else ax_d.get("max_deg")
+                if mn is not None and mx is not None and mx > mn + 4.0:
+                    pad = max(3.0, (mx - mn) * 0.12)
+                    return float(mn + pad), float(mx - pad)
+                return fallback_c - span_fb, fallback_c + span_fb
+
+            x_lo, x_hi = _safe_bounds(ax_map["X"], cur_x)
+            y_lo, y_hi = _safe_bounds(ax_map["Y"], cur_y)
+            z_mn = ax_map["Z"].get("min_deg")
+            z_mx = ax_map["Z"].get("max_deg")
+            band = obj_cfg.get("focus_band_deg")
+            if isinstance(band, list) and len(band) == 2 and band[1] > band[0] + 10.0:
+                z_lo = max(float(z_mn) if z_mn is not None else -1e9, float(band[0]) - 25.0)
+                z_hi = min(float(z_mx) if z_mx is not None else 1e9, float(band[1]) + 25.0)
+            else:
+                z_lo = float(z_mn) if z_mn is not None else (cur_z - 120.0)
+                z_hi = float(z_mx) if z_mx is not None else (cur_z + 120.0)
+
+            if scope_mode == "full_slide":
+                center_x = 0.5 * (x_lo + x_hi)
+                center_y = 0.5 * (y_lo + y_hi)
+            else:
+                center_x, center_y = cur_x, cur_y
+
+            # Build serpentine grid coordinates (r, c)
+            grid_plan: list[tuple[int, int, float, float]] = []
+            c_mid = (cols - 1) * 0.5
+            r_mid = (rows - 1) * 0.5
+            for r in range(rows):
+                c_iter = range(cols) if (r % 2 == 0) else range(cols - 1, -1, -1)
+                for c in c_iter:
+                    dc = c - c_mid
+                    dr = r - r_mid
+                    tx = float(np.clip(center_x + dc * d_col[0] + dr * d_row[0], x_lo, x_hi))
+                    ty = float(np.clip(center_y + dc * d_col[1] + dr * d_row[1], y_lo, y_hi))
+                    grid_plan.append((r, c, tx, ty))
+
+            tiles: list[dict] = []
+            z_running = float(np.clip(cur_z, z_lo, z_hi))
+            origin_xy = None
+
+            for idx, (r, c, tx, ty) in enumerate(grid_plan, 1):
+                if self._stop_event.is_set():
+                    break
+                with self._lock:
+                    self._tile_idx = idx - 1
+                    elapsed = time.monotonic() - self._started_mono
+                    rate = elapsed / max(1, idx - 1) if idx > 1 else 2.5
+                    self._eta_s = max(0.0, rate * (len(grid_plan) - (idx - 1)))
+                    self._message = f"Tile {idx}/{len(grid_plan)} (R{r + 1}·C{c + 1}) -> ({tx:+.1f}°, {ty:+.1f}°)"
+
+                self.stage.move_abs("X", tx)
+                self.stage.move_abs("Y", ty)
+                self._wait_stage_idle(6.0)
+
+                # Seed Z from nearest already-focused tile for smooth slide-tilt tracking!
+                if tiles:
+                    nearest_t = min(tiles, key=lambda t: math.hypot(tx - t["x_deg"], ty - t["y_deg"]))
+                    z_running = float(np.clip(nearest_t["z_deg"], z_lo, z_hi))
+
+                styled_full, best_z, sharp = self._micro_focus_tile(
+                    z_running, z_lo, z_hi, obj_name, af_mode, look_mode
+                )
+                z_running = best_z
+                tile_img = (
+                    cv2.resize(styled_full, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
+                    if (styled_full.shape[1] != tile_w or styled_full.shape[0] != tile_h)
+                    else styled_full
+                )
+
+                # Read ACTUAL settled stage encoders for accurate kinematic prior placement
+                pos_now = self.stage.get_positions_snapshot()
+                ax_x = float(pos_now.get("X") if pos_now.get("X") is not None else tx)
+                ax_y = float(pos_now.get("Y") if pos_now.get("Y") is not None else ty)
+                ax_z = float(pos_now.get("Z") if pos_now.get("Z") is not None else best_z)
+
+                if origin_xy is None:
+                    origin_xy = (ax_x, ax_y)
+                # Kinematic prior canvas pixel position relative to first tile
+                d_px = px_per_deg @ np.array([ax_x - origin_xy[0], ax_y - origin_xy[1]], dtype=np.float64)
+                tiles.append(
+                    {
+                        "image": tile_img,
+                        "grid_r": r,
+                        "grid_c": c,
+                        "nom_px_x": float(d_px[0]),
+                        "nom_px_y": float(d_px[1]),
+                        "x_deg": ax_x,
+                        "y_deg": ax_y,
+                        "z_deg": ax_z,
+                        "sharpness": sharp,
+                    }
+                )
+                with self._lock:
+                    self._tile_idx = idx
+
+            if self._stop_event.is_set() and len(tiles) < 2:
+                shutil.rmtree(scan_dir, ignore_errors=True)
+                with self._lock:
+                    self._state = "ABORTED"
+                    self._message = "Scan aborted."
+                    self._eta_s = 0.0
+                return
+
+            with self._lock:
+                self._state = "STITCHING"
+                self._message = f"Registering & blending {len(tiles)} tiles..."
+                self._eta_s = 2.0
+
+            canvas, stitch_meta = stitch_grid_tiles(tiles, tile_w, tile_h, overlap_frac=overlap, refine_phase=True)
+            mosaic_path = scan_dir / "mosaic.jpg"
+            preview_path = scan_dir / "preview.jpg"
+            cv2.imwrite(str(mosaic_path), canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
+
+            # Build lightweight web preview (max 2048 px wide) for snappy dashboard map browsing
+            ch, cw = canvas.shape[:2]
+            if max(cw, ch) > 2048:
+                sc_p = 2048.0 / float(max(cw, ch))
+                prev_img = cv2.resize(canvas, (int(round(cw * sc_p)), int(round(ch * sc_p))), interpolation=cv2.INTER_AREA)
+            else:
+                prev_img = canvas
+            cv2.imwrite(str(preview_path), prev_img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+
+            elapsed_s = round(time.monotonic() - self._started_mono, 1)
+            eff_um_px = um_per_px_tile / max(1e-4, float(stitch_meta["canvas_scale"]))
+            full_meta = {
+                "id": scan_id,
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+                "objective": obj_name,
+                "look_mode": look_mode,
+                "autofocus_mode": af_mode,
+                "scope": scope_mode,
+                "grid": [cols, rows],
+                "overlap": overlap,
+                "elapsed_s": elapsed_s,
+                "megapixels": round((cw * ch) / 1e6, 2),
+                "um_per_px": round(eff_um_px, 4),
+                "physical_mm": [round((cw * eff_um_px) / 1000.0, 2), round((ch * eff_um_px) / 1000.0, 2)],
+                "deg_per_px_matrix_effective": [[round(float(mat_tile[0, 0]), 6), round(float(mat_tile[0, 1]), 6)], [round(float(mat_tile[1, 0]), 6), round(float(mat_tile[1, 1]), 6)]],
+                **stitch_meta,
+            }
+            (scan_dir / "meta.json").write_text(json.dumps(full_meta, indent=2), encoding="utf-8")
+
+            with self._lock:
+                self._latest_scan_id = scan_id
+                self._state = "ABORTED" if self._stop_event.is_set() else "DONE"
+                self._eta_s = 0.0
+                self._message = (
+                    f"Stitched {full_meta['width_px']}x{full_meta['height_px']} ({full_meta['megapixels']} MP, "
+                    f"{full_meta['physical_mm'][0]}x{full_meta['physical_mm'][1]} mm) in {elapsed_s}s"
+                )
+        except Exception as exc:
+            with self._lock:
+                self._state = "ERROR"
+                self._last_error = str(exc)
+                self._message = f"Scan failed: {exc}"
+                self._eta_s = 0.0
+        finally:
+            try:
+                self.autonomy.set_ai_control(False, "")
+                if prev_mode != "off":
+                    self.autonomy.set_mode(prev_mode)
+                if prev_hold:
+                    self.autonomy.set_hold_focus(True)
+            except Exception:
+                pass
+            with self._lock:
+                self._running = False
+                self._active_scan_id = None

@@ -512,6 +512,142 @@ class TestVisionPipeline(unittest.TestCase):
         self.assertLess(bg_bgr[2], 40.0, f"Rheinberg water red channel too bright: {bg_bgr}")
         self.assertGreater(float(org_bgr[2]), 140.0, f"Rheinberg organism did not glow warm gold: {org_bgr}")
 
+    def test_swap_clearance_z_x_and_objective_xy_effective_limits(self) -> None:
+        """Verify rotation clearance Z/X/delta persistence and per-objective 40x XY effective limit tightening."""
+        from app.hardware.dynamixel import DynamixelStageController
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mem = Path(tmp) / "stage_memory.json"
+            ctrl = DynamixelStageController(memory_path=mem)
+            st = ctrl.set_swap_clearance(
+                z_swap_retract_deg=-11800.0,
+                swap_drop_delta_deg=6000.0,
+                x_swap_min_deg=-82.0,
+            )
+            cal = st["calibration"]
+            self.assertAlmostEqual(cal["z_swap_retract_deg"], -11800.0, places=1)
+            self.assertAlmostEqual(cal["swap_drop_delta_deg"], 6000.0, places=1)
+            self.assertAlmostEqual(cal["x_swap_min_deg"], -82.0, places=1)
+
+            # Set global X soft limits and narrower 40x XY envelope
+            ax_x = ctrl._axes["X"]
+            ax_x.min_pos_ticks = ax_x.deg_to_logical_ticks(-117.6)
+            ax_x.max_pos_ticks = ax_x.deg_to_logical_ticks(13.1)
+            ctrl._calibration["objectives"]["40x"]["xy_bounds_deg"]["x_min"] = -82.0
+            ctrl._dirty_memory = True
+            ctrl._save_memory_locked(force=True)
+
+            # Reload from disk into a fresh controller and verify persistence + effective limits
+            ctrl2 = DynamixelStageController(memory_path=mem)
+            st10 = ctrl2.get_status()
+            self.assertAlmostEqual(st10["calibration"]["z_swap_retract_deg"], -11800.0, places=1)
+            self.assertAlmostEqual(st10["calibration"]["x_swap_min_deg"], -82.0, places=1)
+            x10 = next(a for a in st10["axes"] if a["name"] == "X")
+            self.assertAlmostEqual(x10["effective_min_deg"], -117.6, delta=0.2)
+            self.assertFalse(x10["objective_limited"])
+
+            # Switch to 40x -> effective X min must tighten immediately to -82.0 deg!
+            st40 = ctrl2.switch_objective("40x")
+            x40 = next(a for a in st40["axes"] if a["name"] == "X")
+            self.assertAlmostEqual(x40["effective_min_deg"], -82.0, delta=0.2)
+            self.assertAlmostEqual(x40["effective_max_deg"], 13.1, delta=0.2)
+            self.assertTrue(x40["objective_limited"])
+
+            # Clear absolute Z & min X
+            st_clr = ctrl2.set_swap_clearance(clear_absolute=True, clear_x_min=True)
+            self.assertIsNone(st_clr["calibration"]["z_swap_retract_deg"])
+            self.assertIsNone(st_clr["calibration"]["x_swap_min_deg"])
+
+    def test_edf_focus_stack_and_tile_stitcher_and_click_goto(self) -> None:
+        """Verify EDF focus stacking, phase-correlated mosaic stitching, and Click-to-GoTo mapping."""
+        import json
+        from app.vision.stitcher import SlideMosaicScanner, fuse_focus_stack_edf, stitch_grid_tiles
+
+        # 1) EDF focus stack: plane A sharp on left, plane B sharp on right -> fused sharp everywhere
+        h, w = 180, 320
+        base = np.full((h, w, 3), 180, dtype=np.uint8)
+        for y in range(20, h - 20, 14):
+            cv2.circle(base, (70, y), 4, (40, 60, 80), -1)
+            cv2.circle(base, (250, y), 4, (50, 90, 40), -1)
+        plane_a = base.copy()
+        plane_a[:, w // 2 :] = cv2.GaussianBlur(plane_a[:, w // 2 :], (17, 17), 5.0)
+        plane_b = base.copy()
+        plane_b[:, : w // 2] = cv2.GaussianBlur(plane_b[:, : w // 2], (17, 17), 5.0)
+
+        fused = fuse_focus_stack_edf([plane_a, plane_b])
+        self.assertEqual(fused.shape, base.shape)
+        fg = cv2.cvtColor(fused, cv2.COLOR_BGR2GRAY)
+        lap_left = float(cv2.Laplacian(fg[:, : w // 2], cv2.CV_64F).var())
+        lap_right = float(cv2.Laplacian(fg[:, w // 2 :], cv2.CV_64F).var())
+        blur_ref = float(cv2.Laplacian(cv2.cvtColor(plane_a[:, w // 2 :], cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
+        self.assertGreater(lap_left, blur_ref * 4.0)
+        self.assertGreater(lap_right, blur_ref * 4.0)
+
+        # 2) Stitch a 2x2 overlapping grid with synthetic stage jitter (+5/-4 px)
+        rng = np.random.default_rng(42)
+        world = np.full((460, 620, 3), 205, dtype=np.uint8)
+        for _ in range(95):
+            cx, cy = int(rng.integers(20, 600)), int(rng.integers(20, 440))
+            rad = int(rng.integers(4, 16))
+            col = tuple(int(v) for v in rng.integers(35, 130, size=3))
+            cv2.circle(world, (cx, cy), rad, col, -1)
+            cv2.circle(world, (cx, cy), max(2, rad // 2), (235, 235, 225), 1)
+
+        tw, th = 300, 220
+        step_x, step_y = int(round(tw * 0.78)), int(round(th * 0.78))
+        jitter = {(0, 0): (0, 0), (0, 1): (5, -3), (1, 0): (-4, 4), (1, 1): (3, 5)}
+        tiles = []
+        for r in range(2):
+            for c in range(2):
+                jx, jy = jitter[(r, c)]
+                x0 = 20 + c * step_x + jx
+                y0 = 20 + r * step_y + jy
+                crop = world[y0 : y0 + th, x0 : x0 + tw].copy()
+                tiles.append(
+                    {
+                        "grid_r": r,
+                        "grid_c": c,
+                        "x_deg": -80.0 + c * 4.0,
+                        "y_deg": -200.0 + r * 3.0,
+                        "z_deg": -500.0 + c * 2.0 + r * 1.5,
+                        "sharpness": 1200.0,
+                        "nom_px_x": float(c * step_x),
+                        "nom_px_y": float(r * step_y),
+                        "image": crop,
+                    }
+                )
+
+        canvas, meta = stitch_grid_tiles(tiles, tw, th, overlap_frac=0.22, refine_phase=True)
+        self.assertGreater(canvas.shape[1], tw + 150)
+        self.assertGreater(canvas.shape[0], th + 100)
+        self.assertEqual(meta["tile_count"], 4)
+        self.assertGreaterEqual(meta["aligned_tiles"], 2)
+
+        # 3) Verify Click-to-GoTo mapping recovers stage (X, Y, Z) accurately
+        with tempfile.TemporaryDirectory() as tmp:
+            scans_dir = Path(tmp)
+            sid = "scan_test_01"
+            (scans_dir / sid).mkdir(parents=True, exist_ok=True)
+            full_meta = {
+                "id": sid,
+                "deg_per_px_matrix_effective": [[4.0 / step_x, 0.0], [0.0, 3.0 / step_y]],
+                **meta,
+            }
+            (scans_dir / sid / "meta.json").write_text(json.dumps(full_meta), encoding="utf-8")
+            scanner = SlideMosaicScanner(camera=None, stage=None, autonomy=None, scans_dir=scans_dir)
+            # Click right at tile (0, 0) center -> should recover (-80.0, -200.0, -500.0)
+            t0 = meta["tiles"][0]
+            pt0 = scanner.map_pixel_to_stage(sid, t0["cx_px"] / meta["width_px"], t0["cy_px"] / meta["height_px"])
+            self.assertAlmostEqual(pt0["x_deg"], -80.0, delta=0.2)
+            self.assertAlmostEqual(pt0["y_deg"], -200.0, delta=0.2)
+            self.assertAlmostEqual(pt0["z_deg"], -500.0, delta=0.2)
+            # Click right at tile (1, 1) center -> should recover (-76.0, -197.0, -496.5)
+            t3 = meta["tiles"][-1]
+            pt3 = scanner.map_pixel_to_stage(sid, t3["cx_px"] / meta["width_px"], t3["cy_px"] / meta["height_px"])
+            self.assertAlmostEqual(pt3["x_deg"], -76.0, delta=0.2)
+            self.assertAlmostEqual(pt3["y_deg"], -197.0, delta=0.2)
+            self.assertAlmostEqual(pt3["z_deg"], -496.5, delta=0.2)
+
 
 if __name__ == "__main__":
     unittest.main()

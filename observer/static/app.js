@@ -84,8 +84,47 @@
     homingXyBoundBtns: Array.from(document.querySelectorAll("[data-xy-bound]")),
     homingXySummary: document.getElementById("homing-xy-summary"),
     homingSwapzReadout: document.getElementById("homing-swapz-readout"),
+    clearanceZInput: document.getElementById("clearance-z-input"),
+    clearanceZSaveBtn: document.getElementById("clearance-z-save-btn"),
+    clearanceZAutoBtn: document.getElementById("clearance-z-auto-btn"),
+    clearanceXInput: document.getElementById("clearance-x-input"),
+    clearanceXSaveBtn: document.getElementById("clearance-x-save-btn"),
+    clearanceXHereBtn: document.getElementById("clearance-x-here-btn"),
+    clearanceXClearBtn: document.getElementById("clearance-x-clear-btn"),
+    clearanceDeltaInput: document.getElementById("clearance-delta-input"),
+    clearanceDeltaSaveBtn: document.getElementById("clearance-delta-save-btn"),
     crashGuardToggle: document.getElementById("crash-guard-toggle"),
     crashGuardMeta: document.getElementById("crash-guard-meta"),
+
+    // Whole-Slide Photogrammetry / Slide Map elements
+    scansCountBadge: document.getElementById("scans-count-badge"),
+    scanLamp: document.getElementById("scan-lamp"),
+    scanStateBadge: document.getElementById("scan-state-badge"),
+    scanColsInput: document.getElementById("scan-cols-input"),
+    scanRowsInput: document.getElementById("scan-rows-input"),
+    scanOverlapSelect: document.getElementById("scan-overlap-select"),
+    scanScopeSelect: document.getElementById("scan-scope-select"),
+    scanAfSelect: document.getElementById("scan-af-select"),
+    scanLookSelect: document.getElementById("scan-look-select"),
+    scanPresetBtns: Array.from(document.querySelectorAll(".scan-preset-btn")),
+    scanStartBtn: document.getElementById("scan-start-btn"),
+    scanAbortBtn: document.getElementById("scan-abort-btn"),
+    scanProgressMsg: document.getElementById("scan-progress-msg"),
+    scanProgressPct: document.getElementById("scan-progress-pct"),
+    scanProgressFill: document.getElementById("scan-progress-fill"),
+    scanErrorBanner: document.getElementById("scan-error-banner"),
+    scanRefreshBtn: document.getElementById("scan-refresh-btn"),
+    scanHistoryList: document.getElementById("scan-history-list"),
+    scanMapTitle: document.getElementById("scan-map-title"),
+    scanMapMeta: document.getElementById("scan-map-meta"),
+    scanGotoToggleBtn: document.getElementById("scan-goto-toggle-btn"),
+    scanZoomResetBtn: document.getElementById("scan-zoom-reset-btn"),
+    scanDownloadLink: document.getElementById("scan-download-link"),
+    scanDeleteBtn: document.getElementById("scan-delete-btn"),
+    scanMapViewport: document.getElementById("scan-map-viewport"),
+    scanMapStage: document.getElementById("scan-map-stage"),
+    scanMapImg: document.getElementById("scan-map-img"),
+    scanMapEmpty: document.getElementById("scan-map-empty"),
 
     // Vision / Autonomy elements
     visionLamp: document.getElementById("vision-lamp"),
@@ -742,12 +781,14 @@
 
     function rangeDegFromEvent(evt) {
       const ax = latestStage?.axes?.find((a) => a.name === axisName);
-      if (!ax || !ax.online || ax.min_deg == null || ax.max_deg == null || ax.max_deg <= ax.min_deg) return null;
+      const effMin = ax?.effective_min_deg ?? ax?.min_deg;
+      const effMax = ax?.effective_max_deg ?? ax?.max_deg;
+      if (!ax || !ax.online || effMin == null || effMax == null || effMax <= effMin) return null;
       const rect = rangeTrackEl.getBoundingClientRect();
       if (rect.width <= 0) return null;
       const frac = Math.max(0, Math.min(1, (evt.clientX - rect.left) / rect.width));
       return {
-        deg: ax.min_deg + frac * (ax.max_deg - ax.min_deg),
+        deg: effMin + frac * (effMax - effMin),
         pct: frac * 100,
       };
     }
@@ -1073,8 +1114,12 @@
 
       const hasFocus = objCfg.parfocal_z_deg !== null && objCfg.parfocal_z_deg !== undefined;
       el.objApproachBtn.disabled = !(someOnline && hasFocus);
+      const clrZStr = cal.z_swap_retract_deg != null
+        ? `${Number(cal.z_swap_retract_deg).toFixed(0)}°`
+        : `−${Math.round(cal.swap_drop_delta_deg || 4500)}°`;
+      const clrXStr = cal.x_swap_min_deg != null ? ` · X≥${Number(cal.x_swap_min_deg).toFixed(1)}°` : "";
       el.objSpecStrip.textContent =
-        `${label} · L=${objCfg.barrel_length_mm ?? "?"}mm · WD=${objCfg.working_distance_mm ?? "?"}mm · Focus: ${fmtOpt(objCfg.parfocal_z_deg)} · Z Ceil: ${fmtOpt(objCfg.z_ceiling_deg)}`;
+        `${label} · WD=${objCfg.working_distance_mm ?? "?"}mm · Focus: ${fmtOpt(objCfg.parfocal_z_deg)} · Swap: Z ${clrZStr}${clrXStr}`;
       if (el.watchObjVal) el.watchObjVal.textContent = label;
 
       el.homingObjTitle.textContent = `Objective ${label} Safety Envelope`;
@@ -1084,17 +1129,38 @@
       const xyb = objCfg.xy_bounds_deg || {};
       const hasXy = xyb.x_min != null || xyb.x_max != null || xyb.y_min != null || xyb.y_max != null;
       el.homingXySummary.firstElementChild.textContent = hasXy
-        ? `Funnel X[${fmtOpt(xyb.x_min)}..${fmtOpt(xyb.x_max)}] Y[${fmtOpt(xyb.y_min)}..${fmtOpt(xyb.y_max)}]`
-        : "Funnel XY: unrestricted";
+        ? `${label} XY: X[${fmtOpt(xyb.x_min)}..${fmtOpt(xyb.x_max)}] Y[${fmtOpt(xyb.y_min)}..${fmtOpt(xyb.y_max)}]`
+        : `${label} XY: uses global stage limits`;
       el.homingSwapzReadout.textContent =
-        cal.z_swap_retract_deg != null ? `Swap Z: ${fmtOpt(cal.z_swap_retract_deg)}` : "Swap Z: auto (−2.5mm)";
+        `Swap Z: ${cal.z_swap_retract_deg != null ? fmtOpt(cal.z_swap_retract_deg) : `auto (−${Math.round(cal.swap_drop_delta_deg || 4500)}°)`}${clrXStr}`;
+
+      if (el.clearanceZInput && document.activeElement !== el.clearanceZInput) {
+        el.clearanceZInput.value = cal.z_swap_retract_deg != null ? String(cal.z_swap_retract_deg) : "";
+      }
+      if (el.clearanceXInput && document.activeElement !== el.clearanceXInput) {
+        el.clearanceXInput.value = cal.x_swap_min_deg != null ? String(cal.x_swap_min_deg) : "";
+      }
+      if (el.clearanceXHereBtn) {
+        el.clearanceXHereBtn.disabled = !someOnline;
+      }
+      if (el.clearanceDeltaInput && document.activeElement !== el.clearanceDeltaInput) {
+        el.clearanceDeltaInput.value = String(Math.round(cal.swap_drop_delta_deg || 4500));
+      }
 
       el.homingMemFocusBtn.disabled = !someOnline;
       el.homingMemFocusXyBtn.disabled = !someOnline;
       el.homingZfloorBtn.disabled = !someOnline;
       el.homingZceilBtn.disabled = !someOnline;
       el.homingSwapzBtn.disabled = !someOnline;
+      const xyLabelMap = {
+        x_min: `${label} X Min`,
+        x_max: `${label} X Max`,
+        y_min: `${label} Y Min`,
+        y_max: `${label} Y Max`,
+        clear: `Clear ${label} XY`,
+      };
       el.homingXyBoundBtns.forEach((b) => {
+        if (xyLabelMap[b.dataset.xyBound]) b.textContent = xyLabelMap[b.dataset.xyBound];
         b.disabled = b.dataset.xyBound === "clear" ? !hasXy : !someOnline;
       });
 
@@ -1139,16 +1205,19 @@
       dom.torque.textContent = ax.torque_enabled ? "ON" : "OFF";
       dom.torque.classList.toggle("torque-on", Boolean(ax.torque_enabled));
 
-      const minStr = ax.min_deg !== null && ax.min_deg !== undefined ? `${ax.min_deg.toFixed(1)}°` : "−∞";
-      const maxStr = ax.max_deg !== null && ax.max_deg !== undefined ? `${ax.max_deg.toFixed(1)}°` : "+∞";
+      const effMin = ax.effective_min_deg !== undefined && ax.effective_min_deg !== null ? ax.effective_min_deg : ax.min_deg;
+      const effMax = ax.effective_max_deg !== undefined && ax.effective_max_deg !== null ? ax.effective_max_deg : ax.max_deg;
+      const minStr = effMin !== null && effMin !== undefined ? `${effMin.toFixed(1)}°` : "−∞";
+      const maxStr = effMax !== null && effMax !== undefined ? `${effMax.toFixed(1)}°` : "+∞";
+      const objTag = ax.objective_limited && state.calibration?.active_objective ? ` (${state.calibration.active_objective})` : "";
       const hasBothLimits =
-        ax.min_deg !== null && ax.min_deg !== undefined &&
-        ax.max_deg !== null && ax.max_deg !== undefined &&
-        ax.max_deg > ax.min_deg;
+        effMin !== null && effMin !== undefined &&
+        effMax !== null && effMax !== undefined &&
+        effMax > effMin;
 
       if (hasBothLimits && ax.online && ax.position_deg !== null && ax.position_deg !== undefined) {
-        const span = ax.max_deg - ax.min_deg;
-        const frac = (ax.position_deg - ax.min_deg) / span;
+        const span = effMax - effMin;
+        const frac = (ax.position_deg - effMin) / span;
         const pct = Math.max(0, Math.min(100, frac * 100));
         dom.rangeTrack.classList.remove("hidden");
         if (!dom.rangeTrack.classList.contains("is-dragging")) {
@@ -1157,9 +1226,9 @@
         }
         dom.rangeMarker.classList.toggle("at-limit", frac <= 0.015 || frac >= 0.985);
         dom.rangeMarker.classList.toggle("near-limit", (frac > 0.015 && frac < 0.07) || (frac > 0.93 && frac < 0.985));
-        dom.rangeTrack.title = `${ax.name}: ${pct.toFixed(0)}% of [${minStr}, ${maxStr}]`;
-        if (ax.min_deg < 0 && ax.max_deg > 0) {
-          const zPct = ((0 - ax.min_deg) / span) * 100;
+        dom.rangeTrack.title = `${ax.name}: ${pct.toFixed(0)}% of [${minStr}, ${maxStr}]${objTag}`;
+        if (effMin < 0 && effMax > 0) {
+          const zPct = ((0 - effMin) / span) * 100;
           dom.rangeZero.classList.remove("hidden");
           dom.rangeZero.style.left = `${zPct.toFixed(1)}%`;
         } else {
@@ -1168,8 +1237,8 @@
         // Highlight learned valid focus band directly on Z's travel-limit bar!
         const objBand = ax.name === "Z" && state.calibration?.objectives?.[state.calibration.active_objective]?.focus_band_deg;
         if (Array.isArray(objBand) && objBand.length === 2 && objBand[1] > objBand[0]) {
-          const b0 = Math.max(0, Math.min(100, ((objBand[0] - ax.min_deg) / span) * 100));
-          const b1 = Math.max(b0 + 1, Math.min(100, ((objBand[1] - ax.min_deg) / span) * 100));
+          const b0 = Math.max(0, Math.min(100, ((objBand[0] - effMin) / span) * 100));
+          const b1 = Math.max(b0 + 1, Math.min(100, ((objBand[1] - effMin) / span) * 100));
           dom.rangeBand.classList.remove("hidden");
           dom.rangeBand.style.left = `${b0.toFixed(1)}%`;
           dom.rangeBand.style.width = `${(b1 - b0).toFixed(1)}%`;
@@ -1177,11 +1246,11 @@
         } else {
           dom.rangeBand.classList.add("hidden");
         }
-        dom.limits.textContent = `Lim [${minStr}, ${maxStr}] · ${pct.toFixed(0)}%`;
+        dom.limits.textContent = `Lim [${minStr}, ${maxStr}]${objTag} · ${pct.toFixed(0)}%`;
       } else {
         dom.rangeTrack.classList.add("hidden");
         dom.limits.textContent =
-          ax.min_deg !== null || ax.max_deg !== null ? `Lim [${minStr}, ${maxStr}]` : "Limits: none";
+          effMin !== null || effMax !== null ? `Lim [${minStr}, ${maxStr}]${objTag}` : "Limits: none";
       }
 
       dom.tele.textContent = ax.online
@@ -1288,7 +1357,7 @@
   }
 
   function switchWorkspaceView(view) {
-    const v = view === "watch" || view === "clips" ? view : "home";
+    const v = view === "watch" || view === "clips" || view === "scan" ? view : "home";
     currentView = v;
     el.ribbonTabs.forEach((t) => t.classList.toggle("active", (t.dataset.view || "home") === v));
     if (el.appRoot) {
@@ -1303,6 +1372,9 @@
       loadEncounters(selectedClipId);
     } else if (el.clipVideo && !el.clipVideo.paused) {
       el.clipVideo.pause();
+    }
+    if (v === "scan") {
+      loadScanStatus();
     }
   }
 
@@ -3226,7 +3298,7 @@
     }
 
     const mapping = KEY_TO_JOG[evt.key];
-    if (!mapping || currentView === "clips" || isTypingTarget(evt.target) || !latestStage?.connected) return;
+    if (!mapping || currentView === "clips" || currentView === "scan" || isTypingTarget(evt.target) || !latestStage?.connected) return;
     evt.preventDefault();
     if (evt.repeat) return;
     const [axisName, dir] = mapping;
@@ -3260,11 +3332,401 @@
     applyFeedHeight(savedFeedH, false);
   }
 
+  // =========================================================================
+  // Objective Rotation Clearance Controls (Z Height, Fallback Delta & Min X)
+  // =========================================================================
+  if (el.clearanceZSaveBtn && el.clearanceZInput) {
+    el.clearanceZSaveBtn.addEventListener("click", async () => {
+      const val = parseFloat(el.clearanceZInput.value);
+      if (Number.isNaN(val)) return;
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/objective/clearance", { z_swap_retract_deg: val }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
+  if (el.clearanceZAutoBtn) {
+    el.clearanceZAutoBtn.addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/objective/clearance", { clear_absolute: true }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
+  if (el.clearanceXSaveBtn && el.clearanceXInput) {
+    el.clearanceXSaveBtn.addEventListener("click", async () => {
+      const val = parseFloat(el.clearanceXInput.value);
+      if (Number.isNaN(val)) return;
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/objective/clearance", { x_swap_min_deg: val }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
+  if (el.clearanceXHereBtn) {
+    el.clearanceXHereBtn.addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/objective/clearance", { use_current_x: true }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
+  if (el.clearanceXClearBtn) {
+    el.clearanceXClearBtn.addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/objective/clearance", { clear_x_min: true }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
+  if (el.clearanceDeltaSaveBtn && el.clearanceDeltaInput) {
+    el.clearanceDeltaSaveBtn.addEventListener("click", async () => {
+      const val = parseFloat(el.clearanceDeltaInput.value);
+      if (Number.isNaN(val) || val <= 0) return;
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/objective/clearance", { swap_drop_delta_deg: val }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
+
+  // =========================================================================
+  // Whole-Slide Autofocused Photogrammetry / Stitched Slide Map
+  // =========================================================================
+  let latestScanStatus = null;
+  let allScans = [];
+  let selectedScanId = null;
+  let scanPollTimer = null;
+  let scanGotoArmed = false;
+  let mapTransform = { tx: 0, ty: 0, scale: 1 };
+  let mapDragging = false;
+  let mapDragMoved = false;
+  let mapDragStart = { x: 0, y: 0, tx: 0, ty: 0 };
+
+  function showScanError(msg) {
+    if (!el.scanErrorBanner) return;
+    if (msg) {
+      el.scanErrorBanner.textContent = msg;
+      el.scanErrorBanner.classList.remove("hidden");
+    } else {
+      el.scanErrorBanner.textContent = "";
+      el.scanErrorBanner.classList.add("hidden");
+    }
+  }
+
+  function applyMapTransform() {
+    if (!el.scanMapStage) return;
+    el.scanMapStage.style.transform = `translate(${mapTransform.tx.toFixed(1)}px, ${mapTransform.ty.toFixed(1)}px) scale(${mapTransform.scale.toFixed(4)})`;
+  }
+
+  function fitScanMapToViewport() {
+    if (!el.scanMapViewport || !el.scanMapImg) return;
+    const vw = el.scanMapViewport.clientWidth;
+    const vh = el.scanMapViewport.clientHeight;
+    const iw = el.scanMapImg.naturalWidth;
+    const ih = el.scanMapImg.naturalHeight;
+    if (!vw || !vh || !iw || !ih) return;
+    const sc = Math.min((vw - 24) / iw, (vh - 24) / ih, 1.0);
+    mapTransform.scale = Math.max(0.08, sc);
+    mapTransform.tx = (vw - iw * mapTransform.scale) * 0.5;
+    mapTransform.ty = (vh - ih * mapTransform.scale) * 0.5;
+    applyMapTransform();
+  }
+
+  function setScanGotoArmed(armed) {
+    scanGotoArmed = Boolean(armed);
+    if (el.scanGotoToggleBtn) {
+      el.scanGotoToggleBtn.textContent = scanGotoArmed ? "Click-to-GoTo: ON" : "Click-to-GoTo: OFF";
+      el.scanGotoToggleBtn.classList.toggle("btn-active-pill", scanGotoArmed);
+      el.scanGotoToggleBtn.setAttribute("aria-pressed", String(scanGotoArmed));
+    }
+    if (el.scanMapViewport) {
+      el.scanMapViewport.classList.toggle("goto-armed", scanGotoArmed);
+    }
+  }
+
+  function selectScan(scanId) {
+    const meta = allScans.find((s) => s.id === scanId) || null;
+    selectedScanId = meta ? meta.id : null;
+    renderScanHistory();
+    if (!meta) {
+      if (el.scanMapTitle) el.scanMapTitle.textContent = "Interactive High-Res Slide Map";
+      if (el.scanMapMeta) el.scanMapMeta.textContent = "—";
+      if (el.scanMapStage) el.scanMapStage.classList.add("hidden");
+      if (el.scanMapEmpty) el.scanMapEmpty.classList.remove("hidden");
+      if (el.scanDownloadLink) {
+        el.scanDownloadLink.href = "#";
+        el.scanDownloadLink.classList.add("disabled-link");
+      }
+      if (el.scanDeleteBtn) el.scanDeleteBtn.disabled = true;
+      return;
+    }
+
+    const mm = Array.isArray(meta.physical_mm) ? `${meta.physical_mm[0]}×${meta.physical_mm[1]} mm` : "";
+    const grid = Array.isArray(meta.grid) ? `${meta.grid[0]}×${meta.grid[1]}` : "";
+    if (el.scanMapTitle) el.scanMapTitle.textContent = `${meta.id} (${meta.objective || "?"})`;
+    if (el.scanMapMeta) {
+      el.scanMapMeta.textContent = `${meta.width_px}×${meta.height_px} (${meta.megapixels} MP) · ${mm} · ${grid} · ${(meta.autofocus_mode || "").toUpperCase()}`;
+    }
+    if (el.scanDownloadLink) {
+      el.scanDownloadLink.href = `/api/scans/${encodeURIComponent(meta.id)}/image`;
+      el.scanDownloadLink.setAttribute("download", `${meta.id}_full.jpg`);
+      el.scanDownloadLink.classList.remove("disabled-link");
+    }
+    if (el.scanDeleteBtn) {
+      el.scanDeleteBtn.disabled = Boolean(latestScanStatus?.running && latestScanStatus.active_scan_id === meta.id);
+    }
+    if (el.scanMapEmpty) el.scanMapEmpty.classList.add("hidden");
+    if (el.scanMapStage) el.scanMapStage.classList.remove("hidden");
+    if (el.scanMapImg) {
+      el.scanMapImg.onload = () => fitScanMapToViewport();
+      el.scanMapImg.src = `/api/scans/${encodeURIComponent(meta.id)}/image?preview=1&t=${encodeURIComponent(meta.created_at || "")}`;
+    }
+  }
+
+  function renderScanHistory() {
+    if (!el.scanHistoryList) return;
+    if (el.scansCountBadge) el.scansCountBadge.textContent = String(allScans.length);
+    if (!allScans.length) {
+      el.scanHistoryList.innerHTML = `<div class="muted-cell" style="padding:14px;text-align:center;">No slide maps captured yet</div>`;
+      return;
+    }
+    el.scanHistoryList.innerHTML = "";
+    for (const sc of allScans) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = `scan-item-card${sc.id === selectedScanId ? " active" : ""}`;
+      const grid = Array.isArray(sc.grid) ? `${sc.grid[0]}×${sc.grid[1]}` : "";
+      const mm = Array.isArray(sc.physical_mm) ? `${sc.physical_mm[0]}×${sc.physical_mm[1]}mm` : "";
+      card.innerHTML = `
+        <div class="scan-item-top">
+          <strong>${sc.id.replace(/^scan_/, "")}</strong>
+          <span class="mono-readout">${sc.objective || "?"} · ${sc.megapixels || "?"} MP</span>
+        </div>
+        <div class="scan-item-sub">
+          <span>${grid} · ${(sc.autofocus_mode || "").toUpperCase()} · ${sc.look_mode || ""}</span>
+          <span>${mm}</span>
+        </div>
+      `;
+      card.addEventListener("click", () => selectScan(sc.id));
+      el.scanHistoryList.appendChild(card);
+    }
+  }
+
+  function renderScanStatus(st) {
+    if (!st) return;
+    const prevRunning = Boolean(latestScanStatus?.running);
+    latestScanStatus = st;
+    allScans = Array.isArray(st.scans) ? st.scans : [];
+    if (el.scansCountBadge) el.scansCountBadge.textContent = String(allScans.length);
+
+    const running = Boolean(st.running);
+    const stateTxt = st.state || "IDLE";
+    if (el.scanStateBadge) {
+      el.scanStateBadge.textContent = stateTxt;
+      el.scanStateBadge.className = `axis-badge ${
+        running ? "badge-homed" : stateTxt === "ERROR" ? "badge-error" : stateTxt === "DONE" ? "badge-restored" : ""
+      }`;
+    }
+    if (el.scanLamp) {
+      el.scanLamp.className = `ui-lamp ${
+        running ? "lamp-active" : stateTxt === "ERROR" ? "lamp-error" : "lamp-idle"
+      }`;
+    }
+    if (el.scanStartBtn) el.scanStartBtn.disabled = running;
+    if (el.scanAbortBtn) el.scanAbortBtn.disabled = !running;
+
+    const pct = Number(st.progress_pct || 0);
+    const etaStr = running && st.eta_s > 0 ? ` · ETA ~${Math.round(st.eta_s)}s` : "";
+    if (el.scanProgressMsg) el.scanProgressMsg.textContent = (st.message || "Ready to scan") + etaStr;
+    if (el.scanProgressPct) el.scanProgressPct.textContent = `${pct.toFixed(0)}%`;
+    if (el.scanProgressFill) el.scanProgressFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    showScanError(st.last_error);
+
+    renderScanHistory();
+
+    // Auto-select newly completed scan or latest available scan
+    if ((prevRunning && !running && st.latest_scan_id) || (!selectedScanId && allScans.length > 0)) {
+      selectScan(st.latest_scan_id || allScans[0].id);
+    } else if (selectedScanId && !allScans.some((s) => s.id === selectedScanId)) {
+      selectScan(allScans[0]?.id || null);
+    }
+
+    if (running && !scanPollTimer) {
+      scanPollTimer = setInterval(() => loadScanStatus(), 1200);
+    } else if (!running && scanPollTimer) {
+      clearInterval(scanPollTimer);
+      scanPollTimer = null;
+    }
+  }
+
+  async function loadScanStatus() {
+    try {
+      const res = await fetch("/api/scans/status");
+      if (!res.ok) return;
+      renderScanStatus(await res.json());
+    } catch (_) {}
+  }
+
+  el.scanPresetBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      el.scanPresetBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      if (el.scanColsInput) el.scanColsInput.value = btn.dataset.cols || "4";
+      if (el.scanRowsInput) el.scanRowsInput.value = btn.dataset.rows || "3";
+    });
+  });
+
+  if (el.scanStartBtn) {
+    el.scanStartBtn.addEventListener("click", async () => {
+      showScanError(null);
+      const body = {
+        cols: Math.max(1, Math.min(10, parseInt(el.scanColsInput?.value || "4", 10) || 4)),
+        rows: Math.max(1, Math.min(10, parseInt(el.scanRowsInput?.value || "3", 10) || 3)),
+        overlap: parseFloat(el.scanOverlapSelect?.value || "0.22") || 0.22,
+        scope: el.scanScopeSelect?.value || "local",
+        autofocus_mode: el.scanAfSelect?.value || "fast",
+        look_mode: el.scanLookSelect?.value || null,
+      };
+      try {
+        renderScanStatus(await apiPost("/api/scans/start", body));
+      } catch (err) {
+        showScanError(err.message);
+      }
+    });
+  }
+
+  if (el.scanAbortBtn) {
+    el.scanAbortBtn.addEventListener("click", async () => {
+      try {
+        renderScanStatus(await apiPost("/api/scans/abort", {}));
+      } catch (err) {
+        showScanError(err.message);
+      }
+    });
+  }
+
+  if (el.scanRefreshBtn) {
+    el.scanRefreshBtn.addEventListener("click", () => loadScanStatus());
+  }
+
+  if (el.scanGotoToggleBtn) {
+    el.scanGotoToggleBtn.addEventListener("click", () => setScanGotoArmed(!scanGotoArmed));
+  }
+
+  if (el.scanZoomResetBtn) {
+    el.scanZoomResetBtn.addEventListener("click", () => fitScanMapToViewport());
+  }
+
+  if (el.scanDeleteBtn) {
+    el.scanDeleteBtn.addEventListener("click", async () => {
+      if (!selectedScanId) return;
+      if (!window.confirm(`Delete slide map ${selectedScanId} from disk?`)) return;
+      showScanError(null);
+      try {
+        const res = await fetch(`/api/scans/${encodeURIComponent(selectedScanId)}`, { method: "DELETE" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        selectedScanId = null;
+        await loadScanStatus();
+      } catch (err) {
+        showScanError(err.message);
+      }
+    });
+  }
+
+  if (el.scanMapViewport) {
+    el.scanMapViewport.addEventListener(
+      "wheel",
+      (evt) => {
+        if (!selectedScanId || !el.scanMapImg || !el.scanMapImg.naturalWidth) return;
+        evt.preventDefault();
+        const rect = el.scanMapViewport.getBoundingClientRect();
+        const mx = evt.clientX - rect.left;
+        const my = evt.clientY - rect.top;
+        const factor = evt.deltaY < 0 ? 1.18 : 1 / 1.18;
+        const nextScale = Math.max(0.08, Math.min(8.0, mapTransform.scale * factor));
+        const ratio = nextScale / mapTransform.scale;
+        mapTransform.tx = mx - (mx - mapTransform.tx) * ratio;
+        mapTransform.ty = my - (my - mapTransform.ty) * ratio;
+        mapTransform.scale = nextScale;
+        applyMapTransform();
+      },
+      { passive: false }
+    );
+
+    el.scanMapViewport.addEventListener("pointerdown", (evt) => {
+      if (evt.button !== 0 || !selectedScanId) return;
+      mapDragging = true;
+      mapDragMoved = false;
+      mapDragStart = { x: evt.clientX, y: evt.clientY, tx: mapTransform.tx, ty: mapTransform.ty };
+      try {
+        el.scanMapViewport.setPointerCapture(evt.pointerId);
+      } catch (_) {}
+    });
+
+    el.scanMapViewport.addEventListener("pointermove", (evt) => {
+      if (!mapDragging) return;
+      const dx = evt.clientX - mapDragStart.x;
+      const dy = evt.clientY - mapDragStart.y;
+      if (Math.hypot(dx, dy) > 4) mapDragMoved = true;
+      mapTransform.tx = mapDragStart.tx + dx;
+      mapTransform.ty = mapDragStart.ty + dy;
+      applyMapTransform();
+    });
+
+    el.scanMapViewport.addEventListener("pointerup", async (evt) => {
+      if (!mapDragging) return;
+      mapDragging = false;
+      try {
+        el.scanMapViewport.releasePointerCapture(evt.pointerId);
+      } catch (_) {}
+      if (!mapDragMoved && scanGotoArmed && selectedScanId && el.scanMapImg && el.scanMapImg.naturalWidth > 0) {
+        const rect = el.scanMapViewport.getBoundingClientRect();
+        const vx = evt.clientX - rect.left;
+        const vy = evt.clientY - rect.top;
+        const ix = (vx - mapTransform.tx) / mapTransform.scale;
+        const iy = (vy - mapTransform.ty) / mapTransform.scale;
+        const normX = ix / el.scanMapImg.naturalWidth;
+        const normY = iy / el.scanMapImg.naturalHeight;
+        if (normX >= 0 && normX <= 1 && normY >= 0 && normY <= 1) {
+          showScanError(null);
+          try {
+            const res = await apiPost(`/api/scans/${encodeURIComponent(selectedScanId)}/goto`, {
+              norm_x: normX,
+              norm_y: normY,
+              move_z: true,
+            });
+            if (res.stage) renderStageState(res.stage);
+            if (el.footerStatus && res.target) {
+              el.footerStatus.textContent = `Slide Map GoTo -> X=${res.target.x_deg}°, Y=${res.target.y_deg}°, Z=${res.target.z_deg}°`;
+            }
+            setScanGotoArmed(false);
+            switchWorkspaceView("home");
+          } catch (err) {
+            showScanError(err.message);
+          }
+        }
+      }
+    });
+  }
+
   // Initialize
   syncDurationControls();
   syncStepChips();
   loadPorts();
   loadEncounters();
+  loadScanStatus();
   loadCameras().then(async () => {
     if (el.cameraModeSelect.value === "server") {
       try {

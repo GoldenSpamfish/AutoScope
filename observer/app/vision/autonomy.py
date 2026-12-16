@@ -2137,24 +2137,28 @@ class AutonomyController:
         st = self.stage.get_status()
         ax_map = {a["name"]: a for a in st["axes"]}
         x_ax, y_ax = ax_map["X"], ax_map["Y"]
-        x_ready = bool(x_ax["online"] and x_ax["min_deg"] is not None and x_ax["max_deg"] is not None)
-        y_ready = bool(y_ax["online"] and y_ax["min_deg"] is not None and y_ax["max_deg"] is not None)
+        x_min = x_ax.get("effective_min_deg") if x_ax.get("effective_min_deg") is not None else x_ax.get("min_deg")
+        x_max = x_ax.get("effective_max_deg") if x_ax.get("effective_max_deg") is not None else x_ax.get("max_deg")
+        y_min = y_ax.get("effective_min_deg") if y_ax.get("effective_min_deg") is not None else y_ax.get("min_deg")
+        y_max = y_ax.get("effective_max_deg") if y_ax.get("effective_max_deg") is not None else y_ax.get("max_deg")
+        x_ready = bool(x_ax["online"] and x_min is not None and x_max is not None and x_max > x_min)
+        y_ready = bool(y_ax["online"] and y_min is not None and y_max is not None and y_max > y_min)
 
-        # Keep autonomous patrol safely inset by 15% from physical axis stops so minor coupler slip
-        # can never drive the slide holder into an objective barrel!
-        x_span = (x_ax["max_deg"] - x_ax["min_deg"]) if x_ready else 0.0
-        y_span = (y_ax["max_deg"] - y_ax["min_deg"]) if y_ready else 0.0
+        # Keep autonomous patrol safely inset by 15% from physical/objective limits so minor coupler slip
+        # can never drive the slide holder or inlet tube into an objective barrel!
+        x_span = (x_max - x_min) if x_ready else 0.0
+        y_span = (y_max - y_min) if y_ready else 0.0
         x_pad = max(4.0, x_span * 0.15)
         y_pad = max(6.0, y_span * 0.15)
         xs: list[Optional[float]] = (
-            [round(float(v), 2) for v in np.linspace(x_ax["min_deg"] + x_pad, x_ax["max_deg"] - x_pad, 5)]
+            [round(float(v), 2) for v in np.linspace(x_min + x_pad, x_max - x_pad, 5)]
             if x_ready and x_span > (2.0 * x_pad + 4.0)
-            else ([round(float(0.5 * (x_ax["min_deg"] + x_ax["max_deg"])), 2)] if x_ready else [None])
+            else ([round(float(0.5 * (x_min + x_max)), 2)] if x_ready else [None])
         )
         ys: list[Optional[float]] = (
-            [round(float(v), 2) for v in np.linspace(y_ax["min_deg"] + y_pad, y_ax["max_deg"] - y_pad, 4)]
+            [round(float(v), 2) for v in np.linspace(y_min + y_pad, y_max - y_pad, 4)]
             if y_ready and y_span > (2.0 * y_pad + 4.0)
-            else ([round(float(0.5 * (y_ax["min_deg"] + y_ax["max_deg"])), 2)] if y_ready else [None])
+            else ([round(float(0.5 * (y_min + y_max)), 2)] if y_ready else [None])
         )
 
         pts: list[tuple[Optional[float], Optional[float]]] = []

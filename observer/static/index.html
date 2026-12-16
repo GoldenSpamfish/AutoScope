@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=28" />
+  <link rel="stylesheet" href="/static/styles.css?v=29" />
 </head>
 <body>
   <div id="matlab-app" class="matlab-app app-view-home">
@@ -19,6 +19,7 @@
           <button type="button" class="ribbon-tab active" data-view="home">CONTROL</button>
           <button type="button" class="ribbon-tab" data-view="watch">WATCH</button>
           <button type="button" class="ribbon-tab" data-view="clips">CLIPS <span id="clips-count-badge" class="ribbon-count-badge">0</span></button>
+          <button type="button" class="ribbon-tab" data-view="scan">SLIDE MAP <span id="scans-count-badge" class="ribbon-count-badge">0</span></button>
         </nav>
       </div>
 
@@ -452,7 +453,27 @@
               </div>
               <div id="homing-xy-summary" class="axis-subline">
                 <span>Funnel XY: unrestricted</span>
-                <span id="homing-swapz-readout">Swap Z: auto (&minus;2.5mm)</span>
+                <span id="homing-swapz-readout">Swap Z: auto (&minus;4500&deg;)</span>
+              </div>
+              <div class="clearance-editor">
+                <div class="clearance-row">
+                  <span class="clearance-lbl">Rotation Clearance Z</span>
+                  <input id="clearance-z-input" class="ml-input clearance-input" type="number" step="10" placeholder="abs deg" title="Absolute Z position (deg) to retract to before rotating objective turret" />
+                  <button id="clearance-z-save-btn" class="ml-btn btn-xs primary-btn-sm" type="button">Set Z</button>
+                  <button id="clearance-z-auto-btn" class="ml-btn btn-xs" type="button" title="Clear absolute Z and use relative drop delta below">Auto</button>
+                </div>
+                <div class="clearance-row">
+                  <span class="clearance-lbl">Rotation Min X (40&times; tube)</span>
+                  <input id="clearance-x-input" class="ml-input clearance-input" type="number" step="1" placeholder="min deg" title="Minimum X (deg) required during Swap Retract so the 40x objective clears the slide inlet tube" />
+                  <button id="clearance-x-save-btn" class="ml-btn btn-xs primary-btn-sm" type="button">Set X</button>
+                  <button id="clearance-x-here-btn" class="ml-btn btn-xs" type="button" title="Memorize current X position as minimum rotation X">Here</button>
+                  <button id="clearance-x-clear-btn" class="ml-btn btn-xs" type="button" title="Disable X swap clearance check">&times;</button>
+                </div>
+                <div class="clearance-row">
+                  <span class="clearance-lbl">Fallback Z Drop &Delta;</span>
+                  <input id="clearance-delta-input" class="ml-input clearance-input" type="number" min="100" max="30000" step="100" value="4500" title="Relative Z retract distance (deg) away from lens when absolute Clearance Z is not set" />
+                  <button id="clearance-delta-save-btn" class="ml-btn btn-xs" type="button">Save &Delta;</button>
+                </div>
               </div>
             </div>
 
@@ -731,6 +752,124 @@
           </div>
         </aside>
       </section>
+
+      <!-- Whole-Slide Photogrammetry / High-Res Mosaic Map View -->
+      <section id="scan-view" class="scan-view" aria-label="Whole-Slide Stitched Map">
+        <aside class="dock-panel scan-sidebar-panel">
+          <div class="dock-header">
+            <div class="dock-tabs">
+              <span class="dock-tab active">
+                <span id="scan-lamp" class="ui-lamp lamp-idle" aria-hidden="true"></span>
+                <span>Whole-Slide Scan</span>
+              </span>
+            </div>
+            <div class="dock-header-right">
+              <span id="scan-state-badge" class="axis-badge">IDLE</span>
+            </div>
+          </div>
+          <div class="dock-content scan-controls-body">
+            <div class="panel-hint">
+              Captures an autofocused serpentine grid using calibrated XY kinematics, aligns overlaps via sub-pixel phase correlation, and blends a seamless high-res slide map.
+            </div>
+            <div class="scan-form-grid">
+              <label class="scan-field">
+                <span>Cols</span>
+                <input id="scan-cols-input" class="ml-input" type="number" min="1" max="10" value="4" />
+              </label>
+              <label class="scan-field">
+                <span>Rows</span>
+                <input id="scan-rows-input" class="ml-input" type="number" min="1" max="10" value="3" />
+              </label>
+              <label class="scan-field">
+                <span>Overlap</span>
+                <select id="scan-overlap-select" class="ml-select">
+                  <option value="0.18">18%</option>
+                  <option value="0.22" selected>22%</option>
+                  <option value="0.28">28%</option>
+                </select>
+              </label>
+              <label class="scan-field">
+                <span>Region</span>
+                <select id="scan-scope-select" class="ml-select">
+                  <option value="local" selected>Around Current XY</option>
+                  <option value="full_slide">Full Safe Slide</option>
+                </select>
+              </label>
+              <label class="scan-field">
+                <span>Focus Mode</span>
+                <select id="scan-af-select" class="ml-select">
+                  <option value="fast" selected>Fast Tile AF</option>
+                  <option value="edf3">3-Plane EDF Focus Stack</option>
+                  <option value="off">Fixed Z (Fastest)</option>
+                </select>
+              </label>
+              <label class="scan-field">
+                <span>Optical Look</span>
+                <select id="scan-look-select" class="ml-select">
+                  <option value="">Active Live Look</option>
+                  <option value="brightfield">Brightfield</option>
+                  <option value="dic">DIC 3D</option>
+                  <option value="rheinberg">Rheinberg</option>
+                  <option value="raw">Raw</option>
+                </select>
+              </label>
+            </div>
+            <div class="scan-preset-row">
+              <button type="button" class="chip-btn scan-preset-btn" data-cols="3" data-rows="2">3&times;2 Quick</button>
+              <button type="button" class="chip-btn scan-preset-btn active" data-cols="4" data-rows="3">4&times;3 Medium</button>
+              <button type="button" class="chip-btn scan-preset-btn" data-cols="5" data-rows="4">5&times;4 Wide</button>
+              <button type="button" class="chip-btn scan-preset-btn" data-cols="7" data-rows="5">7&times;5 Giga</button>
+            </div>
+            <div class="scan-action-row">
+              <button id="scan-start-btn" class="ml-btn btn-run-sm" type="button">Start Slide Scan</button>
+              <button id="scan-abort-btn" class="ml-btn tool-btn-danger" type="button" disabled>Abort</button>
+            </div>
+            <div class="scan-progress-box">
+              <div class="scan-progress-top">
+                <span id="scan-progress-msg" class="mono-readout">Ready to scan</span>
+                <span id="scan-progress-pct" class="mono-readout">0%</span>
+              </div>
+              <div class="scan-progress-track">
+                <div id="scan-progress-fill" class="scan-progress-fill" style="width:0%"></div>
+              </div>
+            </div>
+            <div id="scan-error-banner" class="error-banner hidden" role="alert"></div>
+
+            <div class="scan-list-header">
+              <span>Saved Slide Maps</span>
+              <button id="scan-refresh-btn" class="ml-btn btn-xs" type="button">Refresh</button>
+            </div>
+            <div id="scan-history-list" class="scan-history-list">
+              <div class="muted-cell" style="padding:14px;text-align:center;">No slide maps captured yet</div>
+            </div>
+          </div>
+        </aside>
+
+        <div class="dock-panel scan-map-panel">
+          <div class="dock-header">
+            <div class="dock-tabs">
+              <span class="dock-tab active">
+                <span id="scan-map-title">Interactive High-Res Slide Map</span>
+              </span>
+            </div>
+            <div class="dock-header-right">
+              <span id="scan-map-meta" class="mono-readout">&mdash;</span>
+              <button id="scan-goto-toggle-btn" class="ml-btn btn-xs" type="button" aria-pressed="false" title="When active, clicking any spot on the map moves X, Y, Z straight to that organism">Click-to-GoTo: OFF</button>
+              <button id="scan-zoom-reset-btn" class="ml-btn btn-xs" type="button">Reset View</button>
+              <a id="scan-download-link" class="ml-btn btn-xs disabled-link" href="#" download>Full-Res JPG</a>
+              <button id="scan-delete-btn" class="ml-btn btn-xs tool-btn-danger" type="button" disabled>Delete</button>
+            </div>
+          </div>
+          <div id="scan-map-viewport" class="scan-map-viewport">
+            <div id="scan-map-stage" class="scan-map-stage hidden">
+              <img id="scan-map-img" class="scan-map-img" alt="Stitched whole-slide microscope mosaic" draggable="false" />
+            </div>
+            <div id="scan-map-empty" class="clip-empty-state">
+              <span>Run a Whole-Slide Scan (or select a saved map) &middot; Scroll to zoom, drag to pan, toggle <strong>Click-to-GoTo</strong> to navigate directly to any organism</span>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- Bottom Status Strip -->
@@ -740,6 +879,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=28"></script>
+  <script src="/static/app.js?v=29"></script>
 </body>
 </html>

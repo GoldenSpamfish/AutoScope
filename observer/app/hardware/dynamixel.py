@@ -79,8 +79,9 @@ def _default_objective_entry(
 DEFAULT_OPTICAL_CALIBRATION = {
     "active_objective": "10x",
     "z_up_sign": 1,  # +1: +Z deg moves stage UP toward objective; -1: -Z moves stage UP
-    "z_swap_retract_deg": None,  # Memorized safe Z drop for turret spin (~2.5 mm clear of 2x2 funnel)
-    "swap_drop_delta_deg": 4500.0,  # ~12.5 fine-focus knob turns (~2.5 mm) fallback retract distance
+    "z_swap_retract_deg": None,  # Memorized safe Z height for turret rotation
+    "swap_drop_delta_deg": 4500.0,  # Fallback relative Z retract distance when z_swap_retract_deg is unset
+    "x_swap_min_deg": None,  # Minimum safe X (deg) so the 40x objective clears the slide inlet tube during rotation
     "objectives": {
         "4x": _default_objective_entry("4x", 31.0, 18.0, 1.62, 0.030),
         "10x": _default_objective_entry("10x", 38.0, 6.0, 0.65, 0.012, parfocal_z=0.0),
@@ -516,6 +517,8 @@ class DynamixelStageController:
                 self._calibration["z_swap_retract_deg"] = float(saved_cal["z_swap_retract_deg"])
             if isinstance(saved_cal.get("swap_drop_delta_deg"), (int, float)) and saved_cal["swap_drop_delta_deg"] > 0:
                 self._calibration["swap_drop_delta_deg"] = float(saved_cal["swap_drop_delta_deg"])
+            if isinstance(saved_cal.get("x_swap_min_deg"), (int, float)):
+                self._calibration["x_swap_min_deg"] = float(saved_cal["x_swap_min_deg"])
             objs = saved_cal.get("objectives")
             if isinstance(objs, dict):
                 for obj_key, obj_val in objs.items():
@@ -1164,8 +1167,11 @@ class DynamixelStageController:
         target_logical: int,
         clamp_limits: bool,
         enforce_objective_limits: bool = True,
+        bypass_soft_limits: bool = False,
     ) -> int:
-        if enforce_objective_limits:
+        if bypass_soft_limits:
+            eff_min, eff_max, min_reason, max_reason = None, None, "soft min", "soft max"
+        elif enforce_objective_limits:
             eff_min, eff_max, min_reason, max_reason = self._effective_limits_locked(ax, enforce_z_channel=False)
         else:
             eff_min, eff_max, min_reason, max_reason = ax.min_pos_ticks, ax.max_pos_ticks, "soft min", "soft max"
@@ -2143,26 +2149,91 @@ class DynamixelStageController:
         self._notify()
         return self.get_status()
 
-    def retract_for_lens_swap(self) -> dict:
-        """Drop Z away from the objectives (safe direction) so the 22.5 deg turret clears the 2x2 funnel."""
+    def set_swap_clearance(
+        self,
+        z_swap_retract_deg: Optional[float] = None,
+        swap_drop_delta_deg: Optional[float] = None,
+        clear_absolute: bool = False,
+        x_swap_min_deg: Optional[float] = None,
+        clear_x_min: bool = False,
+        use_current_x: bool = False,
+    ) -> dict:
+        """Explicitly set Z clearance height, fallback Z drop delta, and minimum X clearance (for 40x inlet-tube clearance) during objective rotation."""
         with self._lock:
-            ax = self._require_axis_online_locked("Z")
-            self._read_axis_telemetry_locked(ax)
+            if clear_absolute:
+                self._calibration["z_swap_retract_deg"] = None
+            elif z_swap_retract_deg is not None:
+                self._calibration["z_swap_retract_deg"] = round(float(z_swap_retract_deg), 2)
+            if swap_drop_delta_deg is not None:
+                delta = float(swap_drop_delta_deg)
+                if delta <= 0.0 or delta > 30000.0:
+                    raise StageConfigError("swap_drop_delta_deg must be between 1 and 30000 deg.")
+                self._calibration["swap_drop_delta_deg"] = round(delta, 1)
+            if clear_x_min:
+                self._calibration["x_swap_min_deg"] = None
+            elif use_current_x:
+                ax_x = self._require_axis_online_locked("X")
+                self._read_axis_telemetry_locked(ax_x)
+                self._calibration["x_swap_min_deg"] = round(ax_x.position_deg, 2)
+            elif x_swap_min_deg is not None:
+                self._calibration["x_swap_min_deg"] = round(float(x_swap_min_deg), 2)
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            abs_z = self._calibration.get("z_swap_retract_deg")
+            dlt = self._calibration.get("swap_drop_delta_deg", 4500.0)
+            min_x = self._calibration.get("x_swap_min_deg")
+            z_part = f"Z={abs_z:+.1f}°" if abs_z is not None else f"Z=auto(Δ{dlt:.0f}°)"
+            x_part = f" · Min X≥{min_x:+.1f}°" if min_x is not None else " · Min X=off"
+            self._log("ok", f"Rotation clearance updated: {z_part}{x_part}")
+        self._notify()
+        return self.get_status()
+
+    def retract_for_lens_swap(self) -> dict:
+        """Move Z to safe rotation clearance height and slide X >= x_swap_min_deg so the 40x objective clears the inlet tube."""
+        with self._lock:
+            ax_z = self._require_axis_online_locked("Z")
+            self._read_axis_telemetry_locked(ax_z)
             z_up_sign = int(self._calibration.get("z_up_sign", 1))
             saved_retract = self._calibration.get("z_swap_retract_deg")
             if saved_retract is not None:
-                target_deg = float(saved_retract)
+                target_z_deg = float(saved_retract)
             else:
                 drop_deg = float(self._calibration.get("swap_drop_delta_deg", 4500.0))
-                target_deg = ax.position_deg - z_up_sign * drop_deg
-            target_ticks = ax.deg_to_logical_ticks(target_deg)
-            applied = self._command_logical_ticks_locked(
-                ax, target_ticks, clamp_limits=True, enforce_objective_limits=False
+                target_z_deg = ax_z.position_deg - z_up_sign * drop_deg
+            # Safety guard: never allow retract target to move past the active coverslip ceiling toward the lens
+            obj_cfg = self._calibration["objectives"][self._calibration["active_objective"]]
+            z_ceil = obj_cfg.get("z_ceiling_deg")
+            if z_ceil is not None:
+                if z_up_sign >= 0 and target_z_deg > float(z_ceil):
+                    raise StageLimitError(
+                        f"Refused Swap Retract: clearance Z ({target_z_deg:+.1f}°) is ABOVE coverslip ceiling ({float(z_ceil):+.1f}°)."
+                    )
+                if z_up_sign < 0 and target_z_deg < float(z_ceil):
+                    raise StageLimitError(
+                        f"Refused Swap Retract: clearance Z ({target_z_deg:+.1f}°) is ABOVE coverslip ceiling ({float(z_ceil):+.1f}°)."
+                    )
+            target_z_ticks = ax_z.deg_to_logical_ticks(target_z_deg)
+            # Bypass per-objective focus-band Z soft limits so Swap Retract can drop all the way to clearance height!
+            applied_z = self._command_logical_ticks_locked(
+                ax_z, target_z_ticks, clamp_limits=False, enforce_objective_limits=False, bypass_soft_limits=True
             )
-            self._log(
-                "ok",
-                f"Retracting Z to safe lens-swap height ({ax.logical_ticks_to_deg(applied):+.1f}°)",
-            )
+            notes = [f"Z→{ax_z.logical_ticks_to_deg(applied_z):+.1f}°"]
+
+            x_min_swap = self._calibration.get("x_swap_min_deg")
+            if x_min_swap is not None and self._axes["X"].online:
+                ax_x = self._axes["X"]
+                self._read_axis_telemetry_locked(ax_x)
+                req_x = float(x_min_swap)
+                if ax_x.position_deg < req_x - 0.15:
+                    target_x_ticks = ax_x.deg_to_logical_ticks(req_x)
+                    applied_x = self._command_logical_ticks_locked(
+                        ax_x, target_x_ticks, clamp_limits=True, enforce_objective_limits=False
+                    )
+                    notes.append(f"X→{ax_x.logical_ticks_to_deg(applied_x):+.1f}° (inlet tube clear)")
+                else:
+                    notes.append(f"X={ax_x.position_deg:+.1f}° ≥ {req_x:+.1f}° (clear)")
+
+            self._log("ok", f"Swap Retract: {', '.join(notes)}")
         self._notify()
         return self.get_status()
 
@@ -2314,6 +2385,18 @@ class DynamixelStageController:
                 note_parts.append(f"approaching Z={ax_z.logical_ticks_to_deg(applied):+.2f}°")
 
             self._log("ok", " · ".join(note_parts))
+            x_min_swap = self._calibration.get("x_swap_min_deg")
+            if (
+                target_objective in ("40x", "100x")
+                and x_min_swap is not None
+                and self._connected
+                and self._axes["X"].online
+                and self._axes["X"].position_deg < float(x_min_swap) - 0.5
+            ):
+                self._log(
+                    "warn",
+                    f"X={self._axes['X'].position_deg:+.1f}° is below {target_objective} rotation min X ({float(x_min_swap):+.1f}°) — click Swap Retract before spinning turret!",
+                )
         self._notify()
         return self.get_status()
 
@@ -2406,7 +2489,15 @@ class DynamixelStageController:
     # ------------------------------------------------------------------
     def get_status(self) -> dict:
         with self._lock:
-            axes_list = [self._axes[name].to_status_dict() for name in AXIS_ORDER]
+            axes_list = []
+            for name in AXIS_ORDER:
+                ax = self._axes[name]
+                d = ax.to_status_dict()
+                eff_min, eff_max, r_min, r_max = self._effective_limits_locked(ax, enforce_z_channel=False)
+                d["effective_min_deg"] = ax.logical_ticks_to_deg(eff_min) if eff_min is not None else None
+                d["effective_max_deg"] = ax.logical_ticks_to_deg(eff_max) if eff_max is not None else None
+                d["objective_limited"] = bool(r_min != "soft min" or r_max != "soft max")
+                axes_list.append(d)
             online_count = sum(1 for a in axes_list if a["online"])
             any_moving = any(a["moving"] for a in axes_list)
             any_torque = any(a["torque_enabled"] for a in axes_list)

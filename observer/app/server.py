@@ -30,6 +30,7 @@ from app.hardware.relay import (
     list_serial_ports,
 )
 from app.vision.autonomy import AutonomyController, VisionMode
+from app.vision.stitcher import SlideMosaicScanner
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
@@ -37,9 +38,11 @@ relay = SHUR01AController()
 stage = DynamixelStageController()
 camera = CameraController()
 autonomy = AutonomyController(camera=camera, stage=stage, relay=relay)
+scanner = SlideMosaicScanner(camera=camera, stage=stage, autonomy=autonomy)
 
 
 def _shutdown_all() -> None:
+    scanner.abort()
     autonomy.shutdown()
     relay.shutdown()
     stage.shutdown()
@@ -221,6 +224,30 @@ class VisionEnhanceRequest(BaseModel):
 class VisionOpticsRequest(BaseModel):
     look_mode: Optional[Literal["raw", "brightfield", "dic", "rheinberg"]] = None
     digital_zoom: Optional[Literal["1.0", "1.5", "2.0", "2.5", "auto"]] = None
+
+
+class ObjectiveClearanceRequest(BaseModel):
+    z_swap_retract_deg: Optional[float] = Field(default=None, ge=-100000.0, le=100000.0)
+    swap_drop_delta_deg: Optional[float] = Field(default=None, gt=0.0, le=30000.0)
+    clear_absolute: bool = False
+    x_swap_min_deg: Optional[float] = Field(default=None, ge=-100000.0, le=100000.0)
+    clear_x_min: bool = False
+    use_current_x: bool = False
+
+
+class SlideScanStartRequest(BaseModel):
+    cols: int = Field(default=4, ge=1, le=10)
+    rows: int = Field(default=3, ge=1, le=10)
+    overlap: float = Field(default=0.22, ge=0.10, le=0.40)
+    autofocus_mode: Literal["off", "fast", "edf3"] = "fast"
+    scope: Literal["local", "full_slide"] = "local"
+    look_mode: Optional[Literal["raw", "brightfield", "dic", "rheinberg"]] = None
+
+
+class SlideScanGotoRequest(BaseModel):
+    norm_x: float = Field(..., ge=0.0, le=1.0)
+    norm_y: float = Field(..., ge=0.0, le=1.0)
+    move_z: bool = True
 
 
 class VisionUserRoiRequest(BaseModel):
@@ -600,6 +627,24 @@ async def set_stage_swap_height() -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@app.post("/api/stage/objective/clearance")
+async def set_stage_swap_clearance(body: ObjectiveClearanceRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            stage.set_swap_clearance,
+            body.z_swap_retract_deg,
+            body.swap_drop_delta_deg,
+            body.clear_absolute,
+            body.x_swap_min_deg,
+            body.clear_x_min,
+            body.use_current_x,
+        )
+    except StageConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @app.post("/api/stage/objective/z-sign")
 async def set_stage_z_sign(body: ObjectiveZSignRequest) -> dict:
     try:
@@ -823,6 +868,63 @@ async def delete_encounter(enc_id: str) -> dict:
     if not ok:
         raise HTTPException(status_code=404, detail="Encounter not found.")
     return {"deleted": True, "id": enc_id}
+
+
+# ------------------------------------------------------------------
+# Whole-Slide Autofocused Photogrammetry / Mosaic Scanner
+# ------------------------------------------------------------------
+@app.get("/api/scans/status")
+async def get_scans_status() -> dict:
+    return scanner.get_status()
+
+
+@app.post("/api/scans/start")
+async def start_slide_scan(body: SlideScanStartRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            scanner.start_scan,
+            body.cols,
+            body.rows,
+            body.overlap,
+            body.autofocus_mode,
+            body.scope,
+            body.look_mode,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/scans/abort")
+async def abort_slide_scan() -> dict:
+    return await asyncio.to_thread(scanner.abort)
+
+
+@app.get("/api/scans/{scan_id}/image")
+async def get_scan_image(scan_id: str, preview: bool = Query(default=False)) -> FileResponse:
+    p = scanner.get_scan_image_path(scan_id, preview=preview)
+    if p is None or not p.exists():
+        raise HTTPException(status_code=404, detail="Scan image not found.")
+    return FileResponse(p, media_type="image/jpeg", filename=f"{scan_id}{'_preview' if preview else '_full'}.jpg")
+
+
+@app.post("/api/scans/{scan_id}/goto")
+async def goto_scan_point(scan_id: str, body: SlideScanGotoRequest) -> dict:
+    try:
+        pt = await asyncio.to_thread(scanner.goto_map_point, scan_id, body.norm_x, body.norm_y, body.move_z)
+        return {"target": pt, "stage": stage.get_status()}
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.delete("/api/scans/{scan_id}")
+async def delete_slide_scan(scan_id: str) -> dict:
+    try:
+        ok = await asyncio.to_thread(scanner.delete_scan, scan_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not ok:
+        raise HTTPException(status_code=404, detail="Scan not found.")
+    return {"deleted": True, "id": scan_id}
 
 
 # ------------------------------------------------------------------
