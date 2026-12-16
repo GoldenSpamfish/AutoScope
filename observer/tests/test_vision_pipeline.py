@@ -1196,6 +1196,49 @@ class TestVisionPipeline(unittest.TestCase):
             cap = auto._user_roi["capture_bgr"]
             self.assertGreater(int(np.max(cap[486:594, 912:1008])), 240)
 
+    def test_empty_water_ghost_pruned_and_clump_rim_consolidated(self) -> None:
+        """Missed empty-water ghost tracks must vanish within 3 misses, and static debris rim shimmer must not spawn 5 boxes."""
+        from app.vision.tracker import MicrobeTracker, _confidence_color_bgr, _short_taxon_label, draw_tracking_overlay
+
+        tr = MicrobeTracker(proc_width=640, min_area_px_full=40.0, diff_threshold=8)
+        h, w = 360, 640
+        bg = np.full((h, w, 3), 130, dtype=np.uint8)
+        # Put a large static bright algal clump at (480, 220)
+        cv2.circle(bg, (480, 220), 42, (245, 245, 245), -1)
+        tr.process(bg, 0.0)
+
+        # Swim a real organism cleanly across open water for 6 frames
+        tracks = []
+        for k in range(1, 7):
+            f = bg.copy()
+            cv2.circle(f, (120 + k * 14, 150), 9, (250, 250, 250), -1)
+            tracks, _ = tr.process(f, k * 0.06)
+        self.assertGreaterEqual(len(tracks), 1)
+        self.assertGreaterEqual(tracks[0].confidence, 0.65)
+
+        # Now organism vanishes -> empty water for 4 frames -> ghost box MUST be pruned!
+        for k in range(7, 11):
+            tracks, _ = tr.process(bg.copy(), k * 0.06)
+        self.assertEqual(len(tracks), 0, f"Empty-water ghost track lingered: {tracks}")
+
+        # Now shimmer 4 spots around the rim of the SAME large static clump -> at most 1 consolidated track!
+        for k in range(11, 17):
+            f = bg.copy()
+            off = 1 if (k % 2 == 0) else -1
+            for dx, dy in [(-38, 0), (38, 0), (0, -38), (0, 38)]:
+                cv2.circle(f, (480 + dx, 220 + dy), 7, (250 if off > 0 else 190,) * 3, -1)
+            tracks, _ = tr.process(f, k * 0.06)
+        self.assertLessEqual(len(tracks), 1, f"Single static debris clump spawned {len(tracks)} boxes!")
+
+        # Verify confidence gradient & compact labels + clean overlay render
+        c_low = _confidence_color_bgr(0.38)
+        c_high = _confidence_color_bgr(0.98)
+        self.assertGreater(c_low[2], c_low[0], "Low confidence should be warm amber (R > B)")
+        self.assertGreater(c_high[1], c_high[2], "High confidence should be emerald green (G > R)")
+        self.assertEqual(_short_taxon_label("Amoeba / Crawler"), "Amoeba")
+        ov = draw_tracking_overlay(bg, tracks, None, "observe", "OBSERVE", "=", False, 0.65)
+        self.assertEqual(ov.shape, bg.shape)
+
 
 if __name__ == "__main__":
     unittest.main()

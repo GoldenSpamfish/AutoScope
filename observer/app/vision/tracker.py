@@ -113,6 +113,90 @@ class Detection:
     area_px: float
     focus_score: float
     motion_cue: float
+    clump_id: int = 0
+
+
+def _bbox_overlap_ratio(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    """Intersection area divided by the SMALLER box area (catches nested sub-boxes & heavy overlap!)."""
+    ax0, ay0, aw, ah = a
+    bx0, by0, bw, bh = b
+    ix0 = max(ax0, bx0)
+    iy0 = max(ay0, by0)
+    ix1 = min(ax0 + aw, bx0 + bw)
+    iy1 = min(ay0 + ah, by0 + bh)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = float((ix1 - ix0) * (iy1 - iy0))
+    min_area = float(max(1, min(aw * ah, bw * bh)))
+    return inter / min_area
+
+
+def _confidence_color_bgr(conf: float) -> tuple[int, int, int]:
+    """Smooth perceptual confidence gradient (BGR):
+    0.35 (dubious) -> warm coral-amber, 0.62 -> gold, 0.82 -> vivid cyan, 1.00 -> luminous emerald.
+    """
+    c = max(0.35, min(1.0, float(conf)))
+    stops = (
+        (0.35, (92, 132, 224)),   # Muted warm coral-amber
+        (0.62, (72, 206, 242)),   # Warm gold
+        (0.82, (232, 218, 68)),   # Vivid cyan-turquoise
+        (1.00, (112, 238, 104)),  # Luminous emerald-green
+    )
+    for i in range(len(stops) - 1):
+        c0, col0 = stops[i]
+        c1, col1 = stops[i + 1]
+        if c <= c1:
+            t = (c - c0) / max(1e-6, c1 - c0)
+            return (
+                int(round(col0[0] + t * (col1[0] - col0[0]))),
+                int(round(col0[1] + t * (col1[1] - col0[1]))),
+                int(round(col0[2] + t * (col1[2] - col0[2]))),
+            )
+    return stops[-1][1]
+
+
+def _short_taxon_label(label: str) -> str:
+    """Compact non-obstructive 1-word HUD taxon label."""
+    if not label:
+        return ""
+    mapping = {
+        "Amoeba / Crawler": "Amoeba",
+        "Amoeba / Grazer": "Grazer",
+        "Oval Ciliate": "Ciliate",
+        "Fast Ciliate": "Ciliate",
+        "Micro-Flagellate": "Flagel",
+        "Rotifer / Grazer": "Rotifer",
+        "Micro-Organism": "Microbe",
+    }
+    if label in mapping:
+        return mapping[label]
+    return label.split("/")[0].strip()[:10]
+
+
+def _draw_corner_brackets(
+    img: np.ndarray,
+    x: int,
+    y: int,
+    bw: int,
+    bh: int,
+    color: tuple[int, int, int],
+    thick: int = 1,
+) -> None:
+    """Draw sleek L-shaped corner brackets instead of a heavy closed rectangle so organisms stay unobstructed."""
+    cl = max(4, min(15, int(round(min(bw, bh) * 0.28))))
+    x1, y1 = x + bw, y + bh
+    # Top-left
+    cv2.line(img, (x, y), (x + cl, y), color, thick, cv2.LINE_AA)
+    cv2.line(img, (x, y), (x, y + cl), color, thick, cv2.LINE_AA)
+    # Top-right
+    cv2.line(img, (x1, y), (x1 - cl, y), color, thick, cv2.LINE_AA)
+    cv2.line(img, (x1, y), (x1, y + cl), color, thick, cv2.LINE_AA)
+    # Bottom-left
+    cv2.line(img, (x, y1), (x + cl, y1), color, thick, cv2.LINE_AA)
+    cv2.line(img, (x, y1), (x, y1 - cl), color, thick, cv2.LINE_AA)
+    # Bottom-right
+    cv2.line(img, (x1, y1), (x1 - cl, y1), color, thick, cv2.LINE_AA)
+    cv2.line(img, (x1, y1), (x1, y1 - cl), color, thick, cv2.LINE_AA)
 
 
 @dataclass
@@ -187,11 +271,11 @@ class TrackedMicrobe:
         self.cy = float(est[1, 0])
         self.vx_px_s = float(est[2, 0])
         self.vy_px_s = float(est[3, 0])
-        # Smooth bbox width/height via EMA & anchor on Kalman center to eliminate box flutter!
+        # Smooth bbox width/height via EMA & anchor on Kalman center (shrinks quickly off wakes!)
         _ox, _oy, old_w, old_h = self.bbox
         _nx, _ny, new_w, new_h = det.bbox
-        sm_w = max(12, int(round(0.72 * old_w + 0.28 * new_w)))
-        sm_h = max(12, int(round(0.72 * old_h + 0.28 * new_h)))
+        sm_w = max(12, int(round(0.55 * old_w + 0.45 * new_w)))
+        sm_h = max(12, int(round(0.55 * old_h + 0.45 * new_h)))
         self.bbox = (int(round(self.cx - sm_w * 0.5)), int(round(self.cy - sm_h * 0.5)), sm_w, sm_h)
         self.area_px = 0.7 * self.area_px + 0.3 * det.area_px if self.area_px > 0 else det.area_px
         self.focus_score = 0.6 * self.focus_score + 0.4 * det.focus_score if self.focus_score > 0 else det.focus_score
@@ -249,7 +333,7 @@ class MicrobeTracker:
         min_area_px_full: float = 36.0,
         max_area_px_full: float = 160000.0,
         diff_threshold: int = 7,
-        max_misses: int = 45,
+        max_misses: int = 12,
         match_dist_px: float = 105.0,
     ) -> None:
         self.proc_width = proc_width
@@ -630,12 +714,71 @@ class MicrobeTracker:
         min_area_s = self.min_area_px_full * (scale * scale)
         max_area_s = self.max_area_px_full * (scale * scale)
 
+        # Static debris/colony clump map from rolling background model: prevents ONE large bright/dark
+        # debris piece or algal colony from spawning 5-6 overlapping shimmer boxes around its rim!
+        clump_labels = None
+        if self._bg_small is not None:
+            static_resid = np.abs(self._bg_small - bg_illum)
+            static_bin = (static_resid >= 24.0).astype(np.uint8) * 255
+            if int(np.count_nonzero(static_bin)) >= 250:
+                static_bin = cv2.dilate(static_bin, np.ones((7, 7), np.uint8))
+                n_cl, lbl_map, cl_stats, _ = cv2.connectedComponentsWithStats(static_bin, connectivity=8)
+                clump_labels = np.zeros_like(lbl_map)
+                next_cl = 1
+                min_clump_s = max(220, int(round(1400.0 * scale * scale)))
+                for cl_i in range(1, n_cl):
+                    if int(cl_stats[cl_i, cv2.CC_STAT_AREA]) >= min_clump_s:
+                        clump_labels[lbl_map == cl_i] = next_cl
+                        next_cl += 1
+
         detections: list[Detection] = []
         for cnt in contours:
             area_s = cv2.contourArea(cnt)
             if area_s < min_area_s or area_s > max_area_s:
                 continue
             x_s, y_s, w_s, h_s = cv2.boundingRect(cnt)
+            roi_diff = diff[y_s : y_s + h_s, x_s : x_s + w_s]
+            local_body = dog_resid[y_s : y_s + h_s, x_s : x_s + w_s]
+            motion_cue = float(np.mean(roi_diff)) if roi_diff.size else 0.0
+            peak_diff = float(np.max(roi_diff)) if roi_diff.size else 0.0
+            peak_body = float(np.max(local_body)) if local_body.size else 0.0
+
+            # Reject empty-water wake holes where the organism already left (no visible contrast in CURRENT frame!)
+            if peak_body < 2.2:
+                continue
+
+            # Tighten wake-bloated motion contours onto the ACTUAL visible organism body in the current frame!
+            # Prevents fast swimmers from generating giant 70um empty-water rectangles AND snaps boxes onto the
+            # organism's current head rather than lagging behind on its vacated wake!
+            body_cx_s = x_s + w_s * 0.5
+            body_cy_s = y_s + h_s * 0.5
+            eff_area_s = float(area_s)
+            if peak_body >= 10.0:
+                body_thr = max(6.5, peak_body * 0.28)
+                core_mask = (local_body >= body_thr) & (roi_diff >= max(3.0, eff_thresh * 0.40))
+                core_pts = np.argwhere(core_mask)
+                if len(core_pts) >= max(4, int(min_area_s * 0.35)):
+                    cy_min, cx_min = int(core_pts[:, 0].min()), int(core_pts[:, 1].min())
+                    cy_max, cx_max = int(core_pts[:, 0].max()), int(core_pts[:, 1].max())
+                    orig_x_s, orig_y_s = x_s, y_s
+                    pad_s = 2
+                    nx_s = max(0, orig_x_s + cx_min - pad_s)
+                    ny_s = max(0, orig_y_s + cy_min - pad_s)
+                    nx1_s = min(sw, orig_x_s + cx_max + 1 + pad_s)
+                    ny1_s = min(sh, orig_y_s + cy_max + 1 + pad_s)
+                    x_s, y_s = nx_s, ny_s
+                    w_s, h_s = max(4, nx1_s - nx_s), max(4, ny1_s - ny_s)
+                    # Contrast-weighted body centroid snaps right onto the visible organism!
+                    weights = local_body[core_pts[:, 0], core_pts[:, 1]]
+                    w_tot = float(np.sum(weights))
+                    if w_tot > 1e-3:
+                        body_cy_s = orig_y_s + float(np.sum(core_pts[:, 0] * weights) / w_tot)
+                        body_cx_s = orig_x_s + float(np.sum(core_pts[:, 1] * weights) / w_tot)
+                    else:
+                        body_cx_s = x_s + w_s * 0.5
+                        body_cy_s = y_s + h_s * 0.5
+                    eff_area_s = max(min_area_s, float(len(core_pts)))
+
             x = int(round(x_s * inv_scale))
             y = int(round(y_s * inv_scale))
             w = max(8, int(round(w_s * inv_scale)))
@@ -644,33 +787,52 @@ class MicrobeTracker:
             # while still rejecting full-frame optical boundary artifacts!
             if w > int(fw * 0.55) or h > int(fh * 0.55):
                 continue
-            cx = x + w * 0.5
-            cy = y + h * 0.5
+            cx = float(body_cx_s * inv_scale)
+            cy = float(body_cy_s * inv_scale)
             focus = compute_tenengrad_focus(gray_full, (x, y, w, h), bg_small=self._bg_small)
-            roi_diff = diff[y_s : y_s + h_s, x_s : x_s + w_s]
-            motion_cue = float(np.mean(roi_diff)) if roi_diff.size else 0.0
-            peak_diff = float(np.max(roi_diff)) if roi_diff.size else 0.0
             # Reject ultra-weak AGC / compression blotches while keeping real subtle blurry swimmers
             if peak_diff < max(4.5, 4.2 * noise_sigma) and focus < 60.0:
                 continue
+
+            det_clump_id = 0
+            if clump_labels is not None:
+                c_patch = clump_labels[y_s : y_s + h_s, x_s : x_s + w_s]
+                nz = c_patch[c_patch > 0]
+                if nz.size > 0 and (nz.size / max(1, c_patch.size)) >= 0.25:
+                    vals, cnts_c = np.unique(nz, return_counts=True)
+                    det_clump_id = int(vals[int(np.argmax(cnts_c))])
+
             detections.append(
                 Detection(
                     bbox=(x, y, w, h),
                     cx=cx,
                     cy=cy,
-                    area_px=float(area_s * inv_scale * inv_scale),
+                    area_px=float(eff_area_s * inv_scale * inv_scale),
                     focus_score=focus,
                     motion_cue=motion_cue,
+                    clump_id=det_clump_id,
                 )
             )
 
-        # Keep top 20 largest/strongest detections and merge nearby head/wake pairs from the same organism
-        detections.sort(key=lambda d: d.area_px * max(1.0, d.motion_cue), reverse=True)
+        # Keep top detections and consolidate nearby wake pairs, overlapping boxes, AND rim fragments
+        # sitting on the exact same static debris clump (never spawn 6 boxes on 1 debris piece!)
+        detections.sort(key=lambda d: d.motion_cue * math.sqrt(max(1.0, d.area_px)), reverse=True)
         merged_dets: list[Detection] = []
         for det in detections[:24]:
             merged = False
             for i, ex in enumerate(merged_dets):
-                if math.hypot(det.cx - ex.cx, det.cy - ex.cy) <= 42.0:
+                same_clump = det.clump_id > 0 and ex.clump_id == det.clump_id
+                near_or_overlap = (
+                    math.hypot(det.cx - ex.cx, det.cy - ex.cy) <= 42.0
+                    or _bbox_overlap_ratio(det.bbox, ex.bbox) >= 0.35
+                )
+                if same_clump:
+                    # Keep ONLY the strongest single moving candidate on a static debris clump (don't balloon box!)
+                    if det.motion_cue > ex.motion_cue * 1.15:
+                        merged_dets[i] = det
+                    merged = True
+                    break
+                if near_or_overlap:
                     # Merge into union bbox & keep stronger focus/motion signal (prevents double wake+body boxes!)
                     x0 = min(ex.bbox[0], det.bbox[0])
                     y0 = min(ex.bbox[1], det.bbox[1])
@@ -679,13 +841,17 @@ class MicrobeTracker:
                     if (x1 - x0) > int(fw * 0.55) or (y1 - y0) > int(fh * 0.55):
                         continue
                     nb = (x0, y0, x1 - x0, y1 - y0)
+                    # Anchor center toward the stronger/sharper body rather than averaging with a wake
+                    w_ex = max(1.0, ex.motion_cue)
+                    w_dt = max(1.0, det.motion_cue)
                     merged_dets[i] = Detection(
                         bbox=nb,
-                        cx=x0 + (x1 - x0) * 0.5,
-                        cy=y0 + (y1 - y0) * 0.5,
-                        area_px=ex.area_px + det.area_px,
+                        cx=(ex.cx * w_ex + det.cx * w_dt) / (w_ex + w_dt),
+                        cy=(ex.cy * w_ex + det.cy * w_dt) / (w_ex + w_dt),
+                        area_px=max(ex.area_px, det.area_px),
                         focus_score=max(ex.focus_score, det.focus_score),
                         motion_cue=max(ex.motion_cue, det.motion_cue),
+                        clump_id=ex.clump_id or det.clump_id,
                     )
                     merged = True
                     break
@@ -721,57 +887,62 @@ class MicrobeTracker:
             matched_tracks.add(tid)
             matched_dets.add(di)
 
-        # Increment misses and prune stale tracks (confirmed tracks get extra permanence through pauses)
+        # Increment misses and prune stale/empty-water ghost tracks promptly!
         stale_ids: list[int] = []
         for tid, tr in self._tracks.items():
             if tid not in matched_tracks:
                 tr.misses += 1
-                # Retain velocity on fast swimmers (>55 px/s) so Kalman coasts cleanly across 1-3 missed frames;
-                # damp gently on slow/paused microbes so box doesn't drift off a resting organism!
-                damp = 0.93 if tr.speed_px_s > 55.0 else 0.80
+                # Retain velocity briefly on fast swimmers (>55 px/s); damp promptly on slow/resting microbes
+                damp = 0.90 if tr.speed_px_s > 55.0 else 0.72
                 tr._kf.statePost[2, 0] *= damp
                 tr._kf.statePost[3, 0] *= damp
                 tr.vx_px_s *= damp
                 tr.vy_px_s *= damp
-                # Gently re-center paused confirmed MOVING track onto the local organism body
-                # (never latch onto static debris/bokeh that never actually moved!)
-                if tr.hits >= 3 and (tr.net_disp_px >= 8.0 or tr.total_travel_px >= 14.0) and not panning:
+                has_visible_body = False
+                if not panning:
                     bx, by, bw, bh = tr.bbox
-                    pad = 14
+                    pad = 12
                     x0, y0 = max(0, bx - pad), max(0, by - pad)
                     x1, y1 = min(fw, bx + bw + pad), min(fh, by + bh + pad)
                     if (x1 - x0) >= 12 and (y1 - y0) >= 12:
-                        patch = gray_full[y0:y1, x0:x1].astype(np.float32)
-                        # Local brightfield background from patch border median
+                        patch = cv2.GaussianBlur(gray_full[y0:y1, x0:x1], (5, 5), 0).astype(np.float32)
                         border = np.concatenate([patch[0, :], patch[-1, :], patch[:, 0], patch[:, -1]])
                         bg_med = float(np.median(border))
-                        contrast = np.maximum(0.0, np.abs(patch - bg_med) - 12.0)
+                        contrast = np.maximum(0.0, np.abs(patch - bg_med) - 15.0)
+                        fg_px = int(np.count_nonzero(contrast > 0.0))
                         w_sum = float(np.sum(contrast))
-                        if w_sum > 200.0:
-                            yy, xx = np.mgrid[y0:y1, x0:x1]
-                            body_cx = float(np.sum(xx * contrast) / w_sum)
-                            body_cy = float(np.sum(yy * contrast) / w_sum)
-                            # Blend smoothly toward true organism body centroid
-                            tr.cx = 0.72 * tr.cx + 0.28 * body_cx
-                            tr.cy = 0.72 * tr.cy + 0.28 * body_cy
-                            tr._kf.statePost[0, 0] = tr.cx
-                            tr._kf.statePost[1, 0] = tr.cy
-                            tr.bbox = (int(round(tr.cx - bw * 0.5)), int(round(tr.cy - bh * 0.5)), bw, bh)
+                        if fg_px >= 18 and w_sum > 260.0:
+                            has_visible_body = True
+                            # Gently re-center paused confirmed MOVING track onto visible organism body
+                            if tr.hits >= 3 and (tr.net_disp_px >= 10.0 or tr.total_travel_px >= 16.0):
+                                yy, xx = np.mgrid[y0:y1, x0:x1]
+                                body_cx = float(np.sum(xx * contrast) / w_sum)
+                                body_cy = float(np.sum(yy * contrast) / w_sum)
+                                tr.cx = 0.72 * tr.cx + 0.28 * body_cx
+                                tr.cy = 0.72 * tr.cy + 0.28 * body_cy
+                                tr._kf.statePost[0, 0] = tr.cx
+                                tr._kf.statePost[1, 0] = tr.cy
+                                tr.bbox = (int(round(tr.cx - bw * 0.5)), int(round(tr.cy - bh * 0.5)), bw, bh)
                 # Refresh foreground-masked ROI focus score (0.0 on empty water / static dust!)
                 tr.focus_score = 0.65 * tr.focus_score + 0.35 * compute_tenengrad_focus(
                     gray_full, tr.bbox, bg_small=self._bg_small
                 )
-                limit = int(self.max_misses * 1.8) if tr.hits >= 10 else self.max_misses
-                if tr.misses > limit:
+                # Prune empty-water ghosts immediately (after just 3 misses with no visible organism inside!)
+                limit = int(self.max_misses * 1.4) if tr.hits >= 10 else self.max_misses
+                if tr.misses > limit or (not has_visible_body and tr.misses >= 3):
                     stale_ids.append(tid)
         for tid in stale_ids:
             del self._tracks[tid]
 
-        # Spawn new tracks for unmatched detections (skip duplicates right on top of an existing track!)
+        # Spawn new tracks for unmatched detections (skip duplicates overlapping an existing track!)
         for di, det in enumerate(detections):
             if di in matched_dets:
                 continue
-            if any(math.hypot(tr.cx - det.cx, tr.cy - det.cy) <= 48.0 for tr in self._tracks.values()):
+            if any(
+                math.hypot(tr.cx - det.cx, tr.cy - det.cy) <= 44.0
+                or _bbox_overlap_ratio(tr.bbox, det.bbox) >= 0.35
+                for tr in self._tracks.values()
+            ):
                 continue
             tid = self._next_id
             self._next_id += 1
@@ -786,34 +957,48 @@ class MicrobeTracker:
                 motion_cue=det.motion_cue,
             )
 
-        # Deduplicate any two tracks that converged onto the same organism (keep older/higher-hits track)
-        tids_sorted = sorted(self._tracks.keys(), key=lambda k: (self._tracks[k].hits, -k), reverse=True)
+        # Deduplicate tracks that converged or nested onto the same organism/clump (keep stronger/older track!)
+        tids_sorted = sorted(
+            self._tracks.keys(),
+            key=lambda k: (self._tracks[k].misses == 0, self._tracks[k].hits, -k),
+            reverse=True,
+        )
         dup_ids: set[int] = set()
         kept_ids: list[int] = []
         for tid in tids_sorted:
             tr = self._tracks[tid]
-            if any(math.hypot(tr.cx - self._tracks[kt].cx, tr.cy - self._tracks[kt].cy) <= 36.0 for kt in kept_ids):
+            if any(
+                math.hypot(tr.cx - self._tracks[kt].cx, tr.cy - self._tracks[kt].cy) <= 38.0
+                or _bbox_overlap_ratio(tr.bbox, self._tracks[kt].bbox) >= 0.35
+                for kt in kept_ids
+            ):
                 dup_ids.add(tid)
             else:
                 kept_ids.append(tid)
         for tid in dup_ids:
             del self._tracks[tid]
 
-        # 5. Compute track confidence & interest score — strongly favor confirmed, sharp, moving
-        #    organisms over blurry out-of-focus blobs and reject stationary flickering noise!
+        # 5. Compute track confidence & interest score — freshness-decayed so empty/missed boxes vanish
+        #    immediately, stationary specks cap out at low/medium amber confidence, and confirmed sharp
+        #    living swimmers glow vivid cyan -> emerald!
         active_list: list[TrackedMicrobe] = []
         for tr in self._tracks.values():
             if tr.hits < 2:
                 continue
             # Reject stationary darkfield shimmer/bokeh ghosts that never actually translate!
-            moved_enough = (tr.net_disp_px >= 5.0) or (tr.total_travel_px >= 9.0) or (tr.speed_px_s >= 10.0)
+            moved_enough = (tr.net_disp_px >= 6.0) or (tr.total_travel_px >= 10.0) or (tr.speed_px_s >= 10.0)
             if not moved_enough and (tr.hits < 4 or tr.focus_score < 160.0):
                 tr.confidence = 0.12
                 continue
-            motion_conf = min(1.0, (tr.net_disp_px / 18.0) * 0.55 + (tr.speed_px_s / 24.0) * 0.45)
-            persist_conf = min(1.0, max(0.0, (tr.hits - 1) / 5.0))
-            focus_conf = min(1.0, tr.focus_score / 180.0)
-            tr.confidence = round(0.42 * motion_conf + 0.23 * persist_conf + 0.35 * focus_conf, 2)
+            fresh_factor = max(0.0, 1.0 - tr.misses * 0.28)
+            motion_conf = min(1.0, (tr.net_disp_px / 24.0) * 0.55 + (tr.speed_px_s / 28.0) * 0.45)
+            persist_conf = min(1.0, max(0.0, (tr.hits - 1) / 6.0))
+            focus_conf = min(1.0, tr.focus_score / 220.0)
+            base_conf = 0.48 * motion_conf + 0.20 * persist_conf + 0.32 * focus_conf
+            # Stationary 0-2 um/s specks cap out in low/medium confidence (muted amber) instead of high-conf cyan/green
+            if tr.speed_px_s < 4.5 and tr.net_disp_px < 14.0:
+                base_conf = min(base_conf, 0.54)
+            tr.confidence = round(base_conf * fresh_factor, 2)
 
             speed_term = min(5.5, tr.speed_px_s / 14.0)
             travel_term = min(2.8, tr.net_disp_px / 20.0)
@@ -854,113 +1039,176 @@ def draw_tracking_overlay(
     suppressed: Optional[str] = None,
     species_summary: Optional[list[tuple[str, int, int]]] = None,
 ) -> np.ndarray:
-    """Render clean MATLAB-dark-compatible HUD overlay onto a copy of the frame."""
+    """Render sleek, non-obstructive HUD overlay with continuous confidence color gradient (Amber -> Gold -> Cyan -> Emerald)."""
     out = bgr.copy()
     h, w = out.shape[:2]
 
-    soft_layer: Optional[np.ndarray] = None
+    # Separate layers for translucent low/med-confidence boxes & semi-transparent label pills (zero opaque slabs!)
+    soft_layer = out.copy()
+    pill_layer = out.copy()
     has_soft = False
+    has_pills = False
+    placed_labels: list[tuple[int, int, int, int]] = []
+    visible_count = 0
 
-    for tr in tracks:
+    def _place_label_rect(x_pref: int, y_top: int, y_bot: int, lw: int, lh: int) -> tuple[int, int]:
+        lx = max(6, min(w - lw - 8, x_pref))
+        # Try above box first, then below box, then nudge cleanly above colliding labels
+        candidates = [
+            max(lh + 34, y_top - 4),
+            min(h - 36, y_bot + lh + 6),
+            max(lh + 34, y_top - lh - 10),
+        ]
+        for cy in candidates:
+            rect = (lx - 3, cy - lh - 2, lx + lw + 3, cy + 3)
+            if not any(
+                not (rect[2] < p[0] or rect[0] > p[2] or rect[3] < p[1] or rect[1] > p[3])
+                for p in placed_labels
+            ):
+                placed_labels.append(rect)
+                return lx, cy
+        cy = candidates[0]
+        placed_labels.append((lx - 3, cy - lh - 2, lx + lw + 3, cy + 3))
+        return lx, cy
+
+    # Render lower-confidence tracks first so vivid high-confidence & locked organisms sit cleanly on top
+    ordered_tracks = sorted(
+        tracks,
+        key=lambda t: (1 if (locked_id is not None and t.track_id == locked_id) else 0, float(getattr(t, "confidence", 0.8))),
+    )
+
+    for tr in ordered_tracks:
         x, y, bw, bh = tr.bbox
         is_locked = locked_id is not None and tr.track_id == locked_id
         conf = float(getattr(tr, "confidence", 0.8))
-        # High confidence (sharp + confirmed moving) or locked target -> full-opacity crisp box!
-        # Medium confidence (e.g. out-of-focus real mover) -> subtle 28% translucent hint box!
-        # Low confidence (<0.36, unconfirmed noise/shimmer) -> hidden completely!
-        if not is_locked and conf < 0.36:
+        # Hide low-confidence noise/missed ghosts completely
+        if not is_locked and conf < 0.38:
             continue
+        visible_count += 1
 
-        is_high_conf = is_locked or (conf >= 0.62 and tr.focus_score >= 100.0)
+        color = (112, 240, 100) if is_locked else _confidence_color_bgr(conf)
+        is_high_conf = is_locked or (conf >= 0.66 and tr.focus_score >= 100.0)
+
         if not is_high_conf:
-            if soft_layer is None:
-                soft_layer = out.copy()
+            # Medium/dubious confidence (0.38..0.65 or OOF): subtle translucent corner brackets + tiny label, ZERO black slab!
             has_soft = True
-            soft_col = (210, 175, 110)  # Muted translucent steel-blue for out-of-focus/low-conf movers
             if len(tr.trail) >= 2:
                 pts = np.array([(int(round(px)), int(round(py))) for px, py in tr.trail], dtype=np.int32)
-                cv2.polylines(soft_layer, [pts], False, soft_col, 1, cv2.LINE_AA)
-            cv2.rectangle(soft_layer, (x, y), (x + bw, y + bh), soft_col, 1)
-            oof_tag = f"#{tr.track_id} OOF {int(round(conf * 100))}%"
-            cv2.putText(
-                soft_layer,
-                oof_tag,
-                (max(4, x), max(14, y - 4)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.36,
-                soft_col,
-                1,
-                cv2.LINE_AA,
-            )
+                cv2.polylines(soft_layer, [pts], False, color, 1, cv2.LINE_AA)
+            _draw_corner_brackets(soft_layer, x, y, bw, bh, color, thick=1)
+            tag = f"#{tr.track_id} {'OOF ' if tr.focus_score < 100.0 else ''}{int(round(conf * 100))}%"
+            (lw, lh), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.34, 1)
+            lx, ly = _place_label_rect(x, y, y + bh, lw, lh)
+            cv2.putText(soft_layer, tag, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.34, color, 1, cv2.LINE_AA)
             continue
 
-        color = (112, 225, 90) if is_locked else (255, 210, 65)  # BGR: bright green vs vivid cyan-gold
-        thick = 2 if is_locked else 1
-
-        # Draw faint motion trail pinned to water coordinates so live microbes pop instantly to the eye
+        # High confidence: sleek corner brackets (+ subtle hairline perimeter on soft_layer) so specimen stays unobstructed!
+        has_soft = True
         if len(tr.trail) >= 2:
             pts = np.array([(int(round(px)), int(round(py))) for px, py in tr.trail], dtype=np.int32)
-            cv2.polylines(out, [pts], False, color, 1, cv2.LINE_AA)
+            cv2.polylines(soft_layer, [pts], False, color, 1, cv2.LINE_AA)
 
-        cv2.rectangle(out, (x, y), (x + bw, y + bh), color, thick)
+        if is_locked:
+            cv2.rectangle(out, (x, y), (x + bw, y + bh), color, 2)
+            cv2.line(soft_layer, (w // 2, h // 2), (int(round(tr.cx)), int(round(tr.cy))), color, 1, cv2.LINE_AA)
+        else:
+            cv2.rectangle(soft_layer, (x, y), (x + bw, y + bh), color, 1)
+            _draw_corner_brackets(out, x, y, bw, bh, color, thick=2 if conf >= 0.86 else 1)
 
-        # Velocity vector arrow
-        if tr.speed_px_s > 4.0:
+        # Compact velocity vector arrow for active swimmers
+        if tr.speed_px_s > 6.0:
             p0 = (int(round(tr.cx)), int(round(tr.cy)))
             p1 = (
-                int(round(tr.cx + np.clip(tr.vx_px_s * 0.25, -80, 80))),
-                int(round(tr.cy + np.clip(tr.vy_px_s * 0.25, -80, 80))),
+                int(round(tr.cx + np.clip(tr.vx_px_s * 0.22, -65, 65))),
+                int(round(tr.cy + np.clip(tr.vy_px_s * 0.22, -65, 65))),
             )
             cv2.arrowedLine(out, p0, p1, color, 1, tipLength=0.25)
 
-        taxon_txt = f" {tr.taxon_label}" if tr.taxon_label else ""
+        short_tx = _short_taxon_label(tr.taxon_label)
+        spd_um = tr.speed_px_s * um_per_px
+        diam_um = 2.0 * math.sqrt(max(1.0, tr.area_px) / math.pi) * um_per_px
         if is_locked:
-            # Target error line to optical center
-            cv2.line(out, (w // 2, h // 2), (int(round(tr.cx)), int(round(tr.cy))), color, 1)
             z_ascii = {"▲": "^", "▼": "v", "●": "="}.get(z_trend, z_trend)
-            conf_txt = f" ({int(round(tr.taxon_confidence * 100))}%)" if tr.taxon_label and tr.taxon_confidence > 0 else ""
-            label = f"LOCK #{tr.track_id}{taxon_txt}{conf_txt} | {tr.speed_px_s * um_per_px:.0f} um/s | F:{tr.focus_score:.0f} Z:{z_ascii}"
+            tx_part = f" {short_tx}" if short_tx else ""
+            label = f"LOCK #{tr.track_id}{tx_part} {spd_um:.0f}u/s F:{tr.focus_score:.0f} Z:{z_ascii}"
         else:
-            diam_um = 2.0 * math.sqrt(max(1.0, tr.area_px) / math.pi) * um_per_px
-            label = f"#{tr.track_id}{taxon_txt} | {diam_um:.0f} um | {tr.speed_px_s * um_per_px:.0f} um/s"
-        font_sc = 0.45 if is_locked else 0.41
+            tx_part = f" {short_tx}" if short_tx else ""
+            metric_part = f" {spd_um:.0f}u/s" if spd_um >= 3.0 else f" {diam_um:.0f}um"
+            label = f"#{tr.track_id}{tx_part}{metric_part}"
+
+        font_sc = 0.40 if is_locked else 0.36
         (lw, lh), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_sc, 1)
-        lx = max(4, min(w - lw - 8, x))
-        ly = max(lh + 8, y - 6)
-        cv2.rectangle(out, (lx - 3, ly - lh - 3), (lx + lw + 4, ly + 4), (20, 22, 26), -1)
-        cv2.putText(
-            out,
-            label,
-            (lx, ly),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            font_sc,
-            color,
-            1,
-            cv2.LINE_AA,
-        )
+        lx, ly = _place_label_rect(x, y, y + bh, lw, lh)
+        # Semi-transparent dark backing (50% alpha) instead of opaque black slab
+        has_pills = True
+        cv2.rectangle(pill_layer, (lx - 3, ly - lh - 2), (lx + lw + 3, ly + 3), (14, 16, 20), -1)
 
-    if has_soft and soft_layer is not None:
-        out = cv2.addWeighted(soft_layer, 0.28, out, 0.72, 0)
+    # Blend translucent overlays cleanly before drawing crisp foreground label text
+    if has_soft:
+        out = cv2.addWeighted(soft_layer, 0.36, out, 0.64, 0)
+    if has_pills:
+        out = cv2.addWeighted(pill_layer, 0.48, out, 0.52, 0)
 
-    # Top-left compact HUD banner (strictly ASCII for cv2.putText)
-    hud = f"AUTOSCOPE [{state_label or mode.upper()} | LIVE:{len(tracks)}]"
+    # Second pass: draw crisp high-conf label text directly on top of the semi-transparent pills
+    placed_labels.clear()
+    for tr in ordered_tracks:
+        x, y, bw, bh = tr.bbox
+        is_locked = locked_id is not None and tr.track_id == locked_id
+        conf = float(getattr(tr, "confidence", 0.8))
+        if not is_locked and conf < 0.38:
+            continue
+        is_high_conf = is_locked or (conf >= 0.66 and tr.focus_score >= 100.0)
+        if not is_high_conf:
+            # Reserve slot to keep exact layout parity with pass 1
+            tag = f"#{tr.track_id} {'OOF ' if tr.focus_score < 100.0 else ''}{int(round(conf * 100))}%"
+            (lw, lh), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.34, 1)
+            _place_label_rect(x, y, y + bh, lw, lh)
+            continue
+        color = (112, 240, 100) if is_locked else _confidence_color_bgr(conf)
+        short_tx = _short_taxon_label(tr.taxon_label)
+        spd_um = tr.speed_px_s * um_per_px
+        diam_um = 2.0 * math.sqrt(max(1.0, tr.area_px) / math.pi) * um_per_px
+        if is_locked:
+            z_ascii = {"▲": "^", "▼": "v", "●": "="}.get(z_trend, z_trend)
+            tx_part = f" {short_tx}" if short_tx else ""
+            label = f"LOCK #{tr.track_id}{tx_part} {spd_um:.0f}u/s F:{tr.focus_score:.0f} Z:{z_ascii}"
+        else:
+            tx_part = f" {short_tx}" if short_tx else ""
+            metric_part = f" {spd_um:.0f}u/s" if spd_um >= 3.0 else f" {diam_um:.0f}um"
+            label = f"#{tr.track_id}{tx_part}{metric_part}"
+        font_sc = 0.40 if is_locked else 0.36
+        (lw, lh), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_sc, 1)
+        lx, ly = _place_label_rect(x, y, y + bh, lw, lh)
+        cv2.putText(out, label, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, font_sc, color, 1, cv2.LINE_AA)
+
+    # Top-left compact HUD banner + subtle inline confidence gradient legend
+    hud = f"AUTOSCOPE [{state_label or mode.upper()} | LIVE:{visible_count}]"
     if suppressed:
         hud += f" | GATE:{suppressed}"
     if recording:
         hud += " | REC"
-    (hw, hh), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.46, 1)
-    cv2.rectangle(out, (8, 8), (22 + hw, 30), (24, 24, 24), -1)
-    cv2.rectangle(out, (8, 8), (22 + hw, 30), (80, 80, 80), 1)
+    (hw, hh), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
+    bar_w = 56
+    total_w = hw + 22 + (bar_w + 46)
+    cv2.rectangle(out, (8, 8), (8 + total_w, 28), (20, 22, 26), -1)
+    cv2.rectangle(out, (8, 8), (8 + total_w, 28), (70, 74, 80), 1)
     cv2.putText(
         out,
         hud,
-        (14, 23),
+        (14, 22),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.46,
+        0.44,
         (90, 90, 245) if recording else (230, 230, 230),
         1,
         cv2.LINE_AA,
     )
+    # Tiny confidence color gradient ramp inside top-left HUD bar (Amber -> Gold -> Cyan -> Emerald)
+    gx0 = 14 + hw + 12
+    cv2.putText(out, "CONF", (gx0, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.32, (165, 170, 178), 1, cv2.LINE_AA)
+    rx0 = gx0 + 30
+    for px_i in range(bar_w):
+        c_val = 0.35 + (px_i / max(1, bar_w - 1)) * 0.65
+        cv2.line(out, (rx0 + px_i, 14), (rx0 + px_i, 22), _confidence_color_bgr(c_val), 1)
 
     # Bottom-right Species Diversity HUD strip (shows live classified morphotypes seen & filmed!)
     if species_summary:
