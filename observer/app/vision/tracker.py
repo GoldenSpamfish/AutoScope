@@ -924,7 +924,10 @@ class MicrobeTracker:
                                 f_thr = max(5.0, float(np.max(fused)) * 0.40)
                                 f_mask = np.where(fused >= f_thr, fused, 0.0)
                                 w_sum = float(np.sum(f_mask))
-                                if w_sum > 24.0:
+                                fg_area_full = float(np.count_nonzero(f_mask > 0.0)) * (inv_scale * inv_scale)
+                                ref_a = tr._lock_area_px if (is_target and tr._lock_area_px > 20.0) else tr.area_px
+                                area_ok_b = (not is_target) or (ref_a <= 20.0) or (0.25 <= (fg_area_full / ref_a) <= 3.2)
+                                if w_sum > 24.0 and area_ok_b:
                                     yy, xx = np.mgrid[sy0:sy1, sx0:sx1]
                                     mcx = float(np.sum(xx * f_mask) / w_sum) * inv_scale
                                     mcy = float(np.sum(yy * f_mask) / w_sum) * inv_scale

@@ -528,9 +528,9 @@ class ZFocusChaser:
             self.trend_symbol = "●"
             return 0.0
 
-        # Trigger seek whenever organism softens noticeably below its crisp peak (<55% peak or <80% target),
-        # while skipping unnecessary probes when already blazingly crisp (>=3000 AND >=55% of rolling peak)!
-        already_razor_sharp = (focus_score >= max(target_sharp * 4.0, 3000.0)) and (focus_score >= self._peak_focus * 0.55)
+        # Trigger seek ONLY when organism genuinely softens (never chase normal +-40% darkfield cilia flicker
+        # on an already crisp F=2,000-6,000 swimmer, which caused wrong-way Z jumps & FOCUS/ZOOM hijacks!)
+        already_razor_sharp = (focus_score >= max(target_sharp * 2.4, 1650.0)) and (focus_score >= self._peak_focus * 0.28)
         needs_focus = (not already_razor_sharp) and (
             (focus_score < self._peak_focus * self.drop_ratio) or (focus_score < target_sharp * 0.80)
         )
@@ -632,13 +632,13 @@ class AutonomyController:
         self.catalog = catalog or EncounterCatalog()
         self.recorder = EncounterRecorder(self.catalog)
         self.tracker = MicrobeTracker()
-        # Hardware Z backlash was mechanically eliminated -> small 0.8 deg take-up & gentle 1.6 deg probes
-        # prevent catastrophic -8.78 deg blind Z plunges during high-speed pursuit!
+        # Hardware Z backlash was mechanically eliminated -> gentle 0.85 deg micro-dither (<=1/4 DOF!)
+        # with 0.0 deg extra backlash kick & exact 1-step rollback prevents Z from EVER blinding a sharp chase!
         self.z_chaser = ZFocusChaser(
-            probe_deg_10x=1.6,
-            z_backlash_deg=0.8,
+            probe_deg_10x=0.85,
+            z_backlash_deg=0.0,
             min_probe_interval_s=0.35,
-            settle_hold_s=1.4,
+            settle_hold_s=1.8,
         )
         self.diversity = SpeciesDiversityTracker()
 
@@ -3782,10 +3782,11 @@ class AutonomyController:
                         xy_settled_now = (not xy_moving) and (settled_frames_now >= 3)
                         zombie_fast = (
                             (init_spd_ref >= 25.0)
-                            and (acq_age_s >= 1.5)
+                            and (acq_age_s >= 1.4)
                             and (
                                 (len(locked.world_hist) >= 6 and w_disp_um < min_exp_um)
-                                or (xy_idle_s >= 1.5 and w_disp_um < max(14.0, min_exp_um))
+                                or (xy_idle_s >= 1.4 and w_disp_um < max(14.0, min_exp_um))
+                                or (xy_settled_now and cur_spd_l < 7.0)
                             )
                         )
                         blur_zombie = (
@@ -4238,8 +4239,8 @@ class AutonomyController:
                         xy_settled_for_z = (not xy_moving) and ((now_mono - self._last_xy_moving_mono) >= 0.28)
                         sh_mag_now = float(metrics.get("shift_mag_px") or 0.0)
                         z_rel_drop = (
-                            (self.z_chaser._peak_focus >= 900.0 and locked.focus_score < self.z_chaser._peak_focus * 0.42)
-                            or (locked.focus_score < sharp_track_min * 0.78)
+                            (locked.focus_score < 950.0 and self.z_chaser._peak_focus >= 900.0 and locked.focus_score < self.z_chaser._peak_focus * 0.30)
+                            or (locked.focus_score < sharp_track_min * 0.75)
                         )
                         z_emergency_blur = (
                             z_rel_drop
@@ -4282,8 +4283,8 @@ class AutonomyController:
                                 target_sharp=sharp_track_min,
                                 dive_boost=d_boost,
                             )
-                            # Hard-cap ANY single chase Z micro-step to +-2.5 deg (eliminates -8.78 deg blind plunges!)
-                            raw_dz = float(np.clip(raw_dz, -2.5, 2.5))
+                            # Hard-cap ANY single chase Z micro-dither to +-1.25 deg (<=1/3 DOF -> NEVER blinds a sharp track!)
+                            raw_dz = float(np.clip(raw_dz, -1.25, 1.25))
                         # Enforce >=0.45 deg minimum Z motor step deadband so sub-encoder 0.059 deg ticks
                         # NEVER fire empty stream_delta_deg calls or useless FOCUS/ZOOM suppression!
                         if abs(raw_dz) < 0.45:
