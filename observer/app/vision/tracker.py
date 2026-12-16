@@ -703,9 +703,7 @@ class MicrobeTracker:
                         inst_vy = float(np.clip((tr.cy - prev_z_cy) / max(0.02, dt), -600.0, 600.0))
                         tr._kf.statePost[2, 0] = 0.78 * tr._kf.statePost[2, 0] + 0.22 * inst_vx
                         tr._kf.statePost[3, 0] = 0.78 * tr._kf.statePost[3, 0] + 0.22 * inst_vy
-                        tr.world_x += (tr.cx - prev_z_cx)
-                        tr.world_y += (tr.cy - prev_z_cy)
-                        tr.world_hist.append((timestamp, tr.world_x, tr.world_y))
+                        tr.world_hist.append((timestamp, tr.cx, tr.cy))
                         tr.bbox = (int(round(tr.cx - bw * 0.5)), int(round(tr.cy - bh * 0.5)), bw, bh)
                         tr.trail.append((tr.cx, tr.cy))
                         found_body = True
@@ -715,7 +713,6 @@ class MicrobeTracker:
                     tr._kf.statePost[3, 0] *= 0.82
                 tr.vx_px_s = float(tr._kf.statePost[2, 0])
                 tr.vy_px_s = float(tr._kf.statePost[3, 0])
-                tr.speed_px_s = math.hypot(tr.vx_px_s, tr.vy_px_s)
                 tr.focus_score = compute_tenengrad_focus(gray_full, tr.bbox, bg_small=self._bg_small)
                 if tr.misses > 12:
                     stale_z.append(tid)
@@ -895,7 +892,8 @@ class MicrobeTracker:
                             raw_ncc = float(res_t[mxl[1], mxl[0]])
                             static_speck_reject = (
                                 is_target
-                                and tr.speed_px_s >= 45.0
+                                and tr.speed_px_s >= 60.0
+                                and raw_ncc < 0.78
                                 and shift_resp >= 0.65
                                 and not used_encoder_shift
                                 and d_max_map is not None

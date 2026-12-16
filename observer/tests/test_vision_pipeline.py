@@ -1485,6 +1485,22 @@ class TestVisionPipeline(unittest.TestCase):
         for _ in range(6):
             self.assertEqual(ch.step(2635.0, "10x", 0.05, target_sharp=700.0), 0.0)
 
+        # Active track MUST update position, velocity, and world_hist cleanly during FOCUS/ZOOM without crashing!
+        tr2 = MicrobeTracker(proc_width=640, min_area_px_full=40.0, diff_threshold=8)
+        tr2.process(bg, 0.0)
+        for k in range(1, 5):
+            f = bg.copy()
+            cv2.circle(f, (200 + k * 14, 180), 9, (250, 250, 250), -1)
+            tracks_z, _ = tr2.process(f, k * 0.05)
+        self.assertGreaterEqual(len(tracks_z), 1)
+        f_z = bg.copy()
+        cv2.circle(f_z, (200 + 5 * 14, 180), 9, (240, 240, 240), -1)
+        tracks_after_z, m_fz = tr2.process(f_z, 0.25, xy_moving=False, z_moving=True, locked_id=tracks_z[0].track_id)
+        self.assertEqual(m_fz["suppressed"], "FOCUS/ZOOM")
+        self.assertGreaterEqual(len(tracks_after_z), 1)
+        self.assertGreater(tracks_after_z[0].speed_px_s, 10.0)
+        self.assertGreaterEqual(len(tracks_after_z[0].world_hist), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

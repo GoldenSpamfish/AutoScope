@@ -3681,8 +3681,7 @@ class AutonomyController:
                 settled_frames_now = int(metrics.get("settled_frames", 0))
                 if self._locked_id is not None:
                     locked = next((t for t in tracks if t.track_id == self._locked_id), None)
-                    fast_init = max(self._user_locked_init_spd_um, self._locked_init_spd_um) >= 35.0
-                    max_lock_misses = 16 if self.recorder.is_recording else (6 if (fast_init and mode == "track_live") else (10 if mode in ("track_live", "autonomous") else 8))
+                    max_lock_misses = 16 if self.recorder.is_recording else (10 if mode in ("track_live", "autonomous") else 8)
                     if locked is None or locked.misses >= max_lock_misses:
                         # Multi-microbe relay handoff: if we're actively recording and another sharp in-frame
                         # swimmer is visible, hand off lock seamlessly to keep the multi-organism scene rolling!
