@@ -941,23 +941,26 @@ class EncounterRecorder:
                     (avg_diam < 12.0 and self._peak_diam_um < 15.0)
                     or (avg_diam < 15.0 and self._peak_diam_um < 20.0 and avg_speed < 25.0)
                 )
+                # Body-diameter-scaled net-displacement gate: kills shimmering large debris flocs (where a 45um
+                # clump wobbles 20-35um on its own rim = <0.8x diameter) while preserving real swimmers (>=1.15x)!
+                min_body_disp_um = max(24.0, avg_diam * 1.15)
                 has_swim_motion = (
                     self._active_frames >= 12
                     and avg_speed >= 7.5
-                    and (self._max_net_disp_um >= 20.0 or self._max_travel_um >= 38.0 or self._stage_travel_deg >= 1.0)
+                    and (self._max_net_disp_um >= min_body_disp_um or self._stage_travel_deg >= 1.2)
                 )
                 has_amoeba_motion = (
                     avg_diam >= 36.0
                     and med_focus >= (eff_med_min * 1.15)
                     and self._sharp_frames >= 25
-                    and self._active_frames >= 8
-                    and self._max_net_disp_um >= 18.0
+                    and self._active_frames >= 10
+                    and self._max_net_disp_um >= max(28.0, avg_diam * 1.15)
                 )
                 has_multi_scene = (
                     self._max_sharp_microbes >= 2
                     and self._multi_frames >= 14
                     and avg_speed >= 6.0
-                    and (self._max_net_disp_um >= 18.0 or self._interaction_events >= 1)
+                    and (self._max_net_disp_um >= max(20.0, avg_diam * 1.20) or self._interaction_events >= 1)
                 )
                 has_dramatic_arrival = (
                     self._dramatic_frames >= 6

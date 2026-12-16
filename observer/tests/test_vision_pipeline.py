@@ -2005,6 +2005,47 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertGreaterEqual(ev_beast["max_blob_pct"], 1.8)
             self.assertIsNotNone(ev_beast["bbox"])
 
+    def test_body_diameter_displacement_gate_rejects_shimmering_static_floc(self) -> None:
+        """A 45um static debris floc wobbling 35um (<1.65x body diameter) MUST be auto-discarded, while a real 22um swimmer moving 55um saves."""
+        from app.vision.recorder import EncounterCatalog, EncounterRecorder
+
+        with tempfile.TemporaryDirectory() as td:
+            cat = EncounterCatalog(data_dir=Path(td))
+            frame = np.full((360, 640, 3), 24, dtype=np.uint8)
+            cv2.circle(frame, (320, 180), 22, (210, 215, 220), -1)
+
+            # 1) Shimmering 45um static floc: net_disp=35um (< 1.65*45 = 74.25um) -> MUST DISCARD!
+            rec1 = EncounterRecorder(cat)
+            rec1.start((360, 640), fps=20.0, objective="10x", track_id=175, sharp_frame_thresh=700.0)
+            for _ in range(28):
+                rec1.write_frame(
+                    frame,
+                    {
+                        "track_id": 175, "bbox": [298, 158, 44, 44], "focus_score": 25000.0,
+                        "speed_um_s": 55.0, "equiv_diam_um": 45.0, "net_disp_um": 35.0,
+                        "total_travel_um": 140.0, "misses": 0, "suppressed": False, "border_clipped": False,
+                    },
+                    {"X": -60.5, "Y": -206.1, "Z": -3426.0},
+                )
+            res1 = rec1.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=950.0, min_med_focus=540.0)
+            self.assertTrue(res1.get("discarded"), f"Shimmering 45um floc (disp=35um) MUST be discarded! got {res1}")
+
+            # 2) Genuine 22um swimmer: net_disp=55um (>= 1.65*22 = 36.3um) -> MUST SAVE!
+            rec2 = EncounterRecorder(cat)
+            rec2.start((360, 640), fps=20.0, objective="10x", track_id=78, sharp_frame_thresh=700.0)
+            for _ in range(28):
+                rec2.write_frame(
+                    frame,
+                    {
+                        "track_id": 78, "bbox": [309, 169, 22, 22], "focus_score": 12000.0,
+                        "speed_um_s": 42.0, "equiv_diam_um": 22.0, "net_disp_um": 55.0,
+                        "total_travel_um": 85.0, "misses": 0, "suppressed": False, "border_clipped": False,
+                    },
+                    {"X": -60.5, "Y": -206.1, "Z": -3426.0},
+                )
+            res2 = rec2.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=950.0, min_med_focus=540.0)
+            self.assertFalse(res2.get("discarded"), f"Genuine 22um swimmer (disp=55um) MUST save! got {res2}")
+
 
 if __name__ == "__main__":
     unittest.main()

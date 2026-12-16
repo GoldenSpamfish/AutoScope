@@ -4313,14 +4313,15 @@ class AutonomyController:
                             (locked.area_px >= min_vis_area)
                             and (diam_um >= min_clip_diam)
                         )
+                        min_body_start_um = max(20.0, diam_um * 1.15)
                         is_motile = (
                             bool(getattr(locked, "rel_disp_valid", False))
                             and (not getattr(locked, "is_static_bg", False))
-                            and w_disp_clip_um >= 18.0
+                            and w_disp_clip_um >= min_body_start_um
                             and (
-                                (disp_um >= 18.0 and spd_um >= 8.0 and (spd_um >= 10.0 or trav_um >= 28.0))
-                                or (diam_um >= 34.0 and disp_um >= 14.0 and spd_um >= 5.0 and trav_um >= 22.0)
-                                or (len(sharp_live_tracks) >= 2 and disp_um >= 16.0 and spd_um >= 8.0)
+                                (disp_um >= min_body_start_um and spd_um >= 8.0 and (spd_um >= 10.0 or trav_um >= 28.0))
+                                or (diam_um >= 34.0 and disp_um >= max(28.0, diam_um * 1.15) and spd_um >= 5.0 and trav_um >= 30.0)
+                                or (len(sharp_live_tracks) >= 2 and disp_um >= max(20.0, diam_um * 1.15) and spd_um >= 8.0)
                             )
                         )
                         # Objective-calibrated foreground sharpness start gate!
