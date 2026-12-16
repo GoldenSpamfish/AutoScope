@@ -1093,7 +1093,7 @@ class DynamixelStageController:
 
             if changed:
                 self._notify()
-            self._stop_poll.wait(0.04 if hold_active else (0.08 if any_moving else 0.25))
+            self._stop_poll.wait(0.032 if (hold_active or any_moving) else 0.12)
 
     # ------------------------------------------------------------------
     # Motion, Torque & Emergency Stop
@@ -1326,6 +1326,26 @@ class DynamixelStageController:
                 try:
                     self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, int(ax.profile_velocity)))
                     self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, int(ax.profile_acceleration)))
+                except Exception:
+                    pass
+
+    def set_pursuit_profiles(self, enabled: bool, vel_xy: int = 58, acc_xy: int = 30) -> None:
+        """Temporarily boost X & Y servo velocity/acceleration during live microbe pursuit, restoring user profiles on exit."""
+        if not enabled:
+            self.restore_axis_profiles(("X", "Y"))
+            return
+        with self._lock:
+            if not self._connected:
+                return
+            for name in ("X", "Y"):
+                ax = self._axes.get(name)
+                if ax is None or not ax.online:
+                    continue
+                try:
+                    eff_v = max(int(ax.profile_velocity), int(vel_xy))
+                    eff_a = max(int(ax.profile_acceleration), int(acc_xy))
+                    self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, eff_a)
+                    self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, eff_v)
                 except Exception:
                     pass
 

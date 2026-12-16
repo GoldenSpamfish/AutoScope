@@ -1319,6 +1319,106 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertEqual(res["track_id"], 17)
             self.assertEqual(auto._locked_id, 17)
 
+    def test_zero_blindness_in_glide_pursuit_and_agile_kalman(self) -> None:
+        """During xy_moving=True stage pans, locked fast swimmer must retain its track ID and stay locked within <15px."""
+        import math
+        from app.vision.tracker import MicrobeTracker
+
+        tr = MicrobeTracker(proc_width=640, min_area_px_full=40.0, diff_threshold=8)
+        h, w = 360, 640
+        rng = np.random.default_rng(123)
+        # Textured darkfield world larger than FOV so stage panning shifts background realistically
+        world = np.full((h + 240, w + 240, 3), 24, dtype=np.uint8)
+        for _ in range(90):
+            wx, wy = int(rng.integers(20, w + 220)), int(rng.integers(20, h + 220))
+            cv2.circle(world, (wx, wy), int(rng.integers(2, 5)), (95, 100, 105), -1)
+
+        def _render(cam_x: float, cam_y: float, org_wx: float, org_wy: float) -> np.ndarray:
+            ix, iy = int(round(cam_x)), int(round(cam_y))
+            img = world[iy : iy + h, ix : ix + w].copy()
+            ox = int(round(org_wx - cam_x))
+            oy = int(round(org_wy - cam_y))
+            cv2.ellipse(img, (ox, oy), (14, 7), 12.0, 0, 360, (245, 250, 255), -1)
+            return img
+
+        cam_x, cam_y = 100.0, 100.0
+        org_x, org_y = 260.0, 260.0
+        dt = 0.05  # 20 fps
+        vx, vy = 220.0, 80.0  # fast swimmer (~234 px/s!)
+        # 1) Stationary acquisition (5 frames) -> verify agile Kalman spins up velocity fast!
+        tr.process(_render(cam_x, cam_y, org_x, org_y), 0.0)
+        locked_id = None
+        tracks = []
+        for k in range(1, 6):
+            org_x += vx * dt
+            org_y += vy * dt
+            tracks, _ = tr.process(_render(cam_x, cam_y, org_x, org_y), k * dt)
+        self.assertGreaterEqual(len(tracks), 1)
+        locked_id = tracks[0].track_id
+        self.assertGreater(tracks[0].vx_px_s, 140.0, f"Agile Kalman velocity lagged: vx={tracks[0].vx_px_s:.1f}")
+
+        # 2) Active high-speed stage pan chasing the swimmer (6 frames with xy_moving=True!)
+        pan_vx, pan_vy = 200.0, 75.0
+        for k in range(6, 12):
+            cam_x += pan_vx * dt
+            cam_y += pan_vy * dt
+            org_x += vx * dt
+            org_y += vy * dt
+            # Stage moves (+pan_vx*dt, +pan_vy*dt) -> image background shifts (-pan_vx*dt, -pan_vy*dt)
+            exp_shift = (-pan_vx * dt, -pan_vy * dt)
+            tracks, m = tr.process(
+                _render(cam_x, cam_y, org_x, org_y),
+                k * dt,
+                xy_moving=True,
+                locked_id=locked_id,
+                expected_shift_px=exp_shift,
+            )
+            self.assertEqual(m["suppressed"], "XY-CHASE", f"Expected XY-CHASE on frame {k}, got {m}")
+            lt = next((t for t in tracks if t.track_id == locked_id), None)
+            self.assertIsNotNone(lt, f"Lost locked track #{locked_id} during XY glide on frame {k}!")
+            gt_x, gt_y = org_x - cam_x, org_y - cam_y
+            err = math.hypot(lt.cx - gt_x, lt.cy - gt_y)
+            self.assertLess(err, 15.0, f"In-glide tracking error too large on frame {k}: {err:.1f}px")
+
+    def test_backlash_state_observer_streaming_and_hysteresis(self) -> None:
+        """Backlash State Observer must add exact take-up on reversal, zero double-backlash while mid-deadband, and ignore sub-threshold noise."""
+        from app.vision.autonomy import AutonomyController
+
+        class _Cam:
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": False}
+
+        class _St:
+            def get_status(self): return {"connected": False, "axes": [], "calibration": {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65}}}}
+            def get_calibration(self): return self.get_status()["calibration"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auto = AutonomyController(_Cam(), _St(), relay=None, catalog=EncounterCatalog(Path(tmp)))
+            auto._xy_backlash_deg = {"X": 1.40, "Y": 1.00}
+            # Engage + flank cleanly: motor moves 0 -> +2.0 -> slide = +1.30
+            auto._sync_xy_slide_observer({"X": 0.0, "Y": 0.0}, 0.0)
+            auto._sync_xy_slide_observer({"X": 2.0, "Y": 0.0}, 0.1)
+            self.assertAlmostEqual(auto._xy_slide_pos["X"], 1.30, places=3)
+
+            # 1) Same direction (+1.0 slide) -> exact +1.0 motor (zero extra backlash)
+            dm_same = auto._slide_delta_to_motor_delta("X", 1.0, cur_motor=2.0, reverse_thresh=0.18)
+            self.assertAlmostEqual(dm_same, 1.0, places=3)
+
+            # 2) Tiny opposite noise (-0.10 < 0.18) -> 0.0 (no backlash chatter!)
+            dm_noise = auto._slide_delta_to_motor_delta("X", -0.10, cur_motor=2.0, reverse_thresh=0.18)
+            self.assertEqual(dm_noise, 0.0)
+
+            # 3) Real reversal (-1.0 slide) -> motor must cross full 1.40 backlash + 1.0 = -2.40 -> goal = -0.40!
+            dm_rev = auto._slide_delta_to_motor_delta("X", -1.0, cur_motor=2.0, reverse_thresh=0.18)
+            self.assertAlmostEqual(dm_rev, -2.40, places=3)
+            goal_motor = 2.0 + dm_rev  # -0.40
+
+            # 4) 80ms later: motor moved halfway across deadband to +1.10 (slide still +1.30!), controller STILL asks for -1.0 slide!
+            auto._sync_xy_slide_observer({"X": 1.10, "Y": 0.0}, 0.18)
+            self.assertAlmostEqual(auto._xy_slide_pos["X"], 1.30, places=3)  # Slide didn't move inside deadband!
+            dm_mid = auto._slide_delta_to_motor_delta("X", -1.0, cur_motor=1.10, reverse_thresh=0.18)
+            self.assertAlmostEqual(1.10 + dm_mid, goal_motor, places=3, msg="Mid-reversal goal drifted (double-backlash or pullback)!")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -47,8 +47,8 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "full_vel": 150,
         "min_peak_sep_deg": 75.0,
         "band_margin_deg": 120.0,
-        "kp_xy": 0.36,
-        "max_step_deg": 1.6,
+        "kp_xy": 0.55,
+        "max_step_deg": 3.5,
         "bg_clean_ceil": 140.0,
         "frosted_bg_med": 215.0,
         "sharp_track_min": 480.0,
@@ -78,8 +78,8 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "full_vel": 46,
         "min_peak_sep_deg": 32.0,
         "band_margin_deg": 42.0,
-        "kp_xy": 0.22,
-        "max_step_deg": 0.8,
+        "kp_xy": 0.62,
+        "max_step_deg": 2.4,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
         "sharp_track_min": 700.0,
@@ -109,8 +109,8 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "full_vel": 40,
         "min_peak_sep_deg": 12.0,
         "band_margin_deg": 16.0,
-        "kp_xy": 0.14,
-        "max_step_deg": 0.35,
+        "kp_xy": 0.48,
+        "max_step_deg": 0.85,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
         "sharp_track_min": 950.0,
@@ -140,8 +140,8 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "full_vel": 28,
         "min_peak_sep_deg": 8.0,
         "band_margin_deg": 10.0,
-        "kp_xy": 0.10,
-        "max_step_deg": 0.20,
+        "kp_xy": 0.42,
+        "max_step_deg": 0.45,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
         "sharp_track_min": 950.0,
@@ -639,21 +639,26 @@ class AutonomyController:
         self._load_vision_prefs()
         self._z_chase_enabled: bool = True
 
-        # Smooth dual-zone cinema + predictive fast-swimmer lead-pursuit visual servoing
-        # Empirically measured on 10x: X ~225 px/deg (0.75 deg backlash), Y ~220 px/deg (0.65 deg backlash)
-        self._kp_xy: float = 0.28
-        self._kd_xy: float = 0.06
+        # Smooth dual-zone cinema + high-rate predictive fast-swimmer pursuit visual servoing
+        # Empirically measured on 10x: X ~246 px/deg @1080p (1.42° backlash), Y ~232 px/deg @1080p (1.11° backlash)
+        self._kp_xy: float = 0.62
+        self._kd_xy: float = 0.04
         self._ff_vel_s: float = 0.18
-        self._deadband_px: float = 140.0
-        self._max_step_deg: float = 2.2
-        self._y_gear_scale: float = 1.0  # Empirically 1:1 matched with X (~225 vs 220 px/deg) after Y re-home
-        self._xy_backlash_deg: dict[str, float] = {"X": 0.75, "Y": 0.65}
+        self._deadband_px: float = 110.0
+        self._max_step_deg: float = 2.4
+        self._y_gear_scale: float = 1.0  # Empirically 1:1 matched with X (~246 vs 232 px/deg)
+        self._xy_backlash_deg: dict[str, float] = {"X": 1.38, "Y": 1.08}
+        self._xy_slide_pos: dict[str, Optional[float]] = {"X": None, "Y": None}
+        self._xy_pos_history: deque[tuple[float, float, float, float, float]] = deque(maxlen=24)  # (mono, mx, my, sx, sy)
         self._last_xy_dir: dict[str, int] = {"X": 0, "Y": 0}
-        self._servo_interval_s: float = 0.65
+        self._servo_interval_s: float = 0.45
         self._smooth_cmd: dict[str, float] = {"X": 0.0, "Y": 0.0, "Z": 0.0}
         self._prev_err_xy: tuple[float, float] = (0.0, 0.0)
         self._last_locked_snapshot: Optional[dict] = None
         self._exit_reacquire_until: float = 0.0
+        self._exit_reacquire_hint: Optional[dict] = None
+        self._user_locked_id: Optional[int] = None
+        self._user_locked_mono: float = 0.0
 
         # Patrol / post-pump rapid re-search / replenish settings
         self._max_chase_s: float = 90.0
@@ -740,18 +745,27 @@ class AutonomyController:
 
             prev = self._mode
             self._mode = mode
+            pursuit_now = mode in ("track_live", "autonomous")
+            pursuit_prev = prev in ("track_live", "autonomous")
             if mode == "off":
                 self._auto_state = "IDLE"
                 self._locked_id = None
+                self._user_locked_id = None
                 self._tracks = []
                 self._finish_auto_recording()
                 self._stop_worker_locked()
+                if pursuit_prev and hasattr(self.stage, "set_pursuit_profiles"):
+                    self.stage.set_pursuit_profiles(False)
                 self._log("info", "Vision engine stopped")
                 return self.get_status()
 
             if prev == "off":
                 self.tracker.reset()
                 self.z_chaser.reset()
+            if pursuit_now != pursuit_prev and hasattr(self.stage, "set_pursuit_profiles"):
+                self.stage.set_pursuit_profiles(pursuit_now, vel_xy=65, acc_xy=34)
+            if mode == "observe":
+                self._user_locked_id = None
             self._auto_state = "PATROL" if mode == "autonomous" else "OBSERVE"
             self._last_target_seen_mono = time.monotonic()
             self._build_patrol_grid_locked()
@@ -798,12 +812,15 @@ class AutonomyController:
         with self._lock:
             if track_id is None:
                 self._locked_id = None
+                self._user_locked_id = None
                 self.z_chaser.reset()
                 self._finish_auto_recording()
                 self._log("info", "Unlocked target")
             else:
                 self._locked_id = int(track_id)
-                self._chase_started_mono = time.monotonic()
+                self._user_locked_id = int(track_id)
+                self._user_locked_mono = time.monotonic()
+                self._chase_started_mono = self._user_locked_mono
                 self.z_chaser.reset()
                 self._log("ok", f"Locked onto microbe track #{track_id}")
         return self.get_status()
@@ -2782,36 +2799,70 @@ class AutonomyController:
         if hits:
             chosen = hits[0][2]
             tid = chosen.track_id
-            # Clear any pinned User ROI so live tracking & Z-dive prioritize this clicked organism!
+            now_click = time.monotonic()
+            # Clear any pinned User ROI so live tracking & Z-chase prioritize this clicked organism immediately!
             with self._lock:
                 self._user_roi = None
                 self._locked_id = tid
-                self._chase_started_mono = time.monotonic()
+                self._user_locked_id = tid
+                self._user_locked_mono = now_click
+                self._chase_started_mono = now_click
+                self._exit_reacquire_hint = None
             self.z_chaser.reset()
 
-            # Optional 1-click live XYZ tracking: engage track_live + gently center if near border before Z dive!
+            # Non-blocking 1-click high-speed XYZ pursuit:
+            # NEVER block on a multi-second dive_to_track when track_xy=True (which previously froze
+            # XY servoing & tracker updates for 5-25s and let fast swimmers escape!). Engage boosted
+            # track_live immediately, fire ONE backlash-compensated intercept step, and let concurrent
+            # ZFocusChaser pull Z while XY tracks at 12-15 Hz!
             stage_connected = bool(self.stage.get_status().get("connected"))
             if track_xy and stage_connected:
-                self.set_mode("track_live", z_chase_enabled=True)
+                self.set_mode("track_live", z_chase_enabled=bool(auto_focus))
                 cal = self.stage.get_calibration()
                 obj_name = cal["active_objective"]
                 obj_cfg = cal["objectives"][obj_name]
                 res_scale = max(0.25, float(fw) / 1280.0)
                 mat = np.array(obj_cfg.get("deg_per_px_matrix", [[0.012, 0.0], [0.0, 0.012]]), dtype=np.float64) / res_scale
-                ex = chosen.cx - (fw * 0.5)
-                ey = chosen.cy - (fh * 0.5)
-                if math.hypot(ex, ey) > (fw * 0.16):
+                pos_now = self.stage.get_positions_snapshot()
+                self._sync_xy_slide_observer(pos_now, now_click)
+                aim_x = chosen.cx + chosen.vx_px_s * 0.25
+                aim_y = chosen.cy + chosen.vy_px_s * 0.25
+                ex = aim_x - (fw * 0.5)
+                ey = aim_y - (fh * 0.5)
+                if math.hypot(ex, ey) > (35.0 * res_scale):
                     st_ax = {a["name"]: a for a in self.stage.get_status()["axes"]}
-                    d_xy = mat @ np.array([ex * 0.65, ey * 0.65], dtype=np.float64)
-                    dx = float(np.clip(d_xy[0], -2.8, 2.8)) if (st_ax["X"]["homed"] or st_ax["X"]["min_deg"] is not None) else 0.0
-                    dy = float(np.clip(d_xy[1], -2.8, 2.8)) if (st_ax["Y"]["homed"] or st_ax["Y"]["min_deg"] is not None) else 0.0
-                    if abs(dx) >= 0.35 or abs(dy) >= 0.35:
+                    d_slide = mat @ np.array([ex * 0.78, ey * 0.78], dtype=np.float64)
+                    mx = float(pos_now.get("X") or 0.0)
+                    my = float(pos_now.get("Y") or 0.0)
+                    dx = (
+                        self._slide_delta_to_motor_delta("X", float(np.clip(d_slide[0], -3.6, 3.6)), mx)
+                        if (st_ax["X"]["homed"] or st_ax["X"]["min_deg"] is not None)
+                        else 0.0
+                    )
+                    dy = (
+                        self._slide_delta_to_motor_delta("Y", float(np.clip(d_slide[1], -3.6, 3.6)), my)
+                        if (st_ax["Y"]["homed"] or st_ax["Y"]["min_deg"] is not None)
+                        else 0.0
+                    )
+                    if abs(dx) >= 0.12 or abs(dy) >= 0.12:
+                        self._last_servo_mono = now_click
                         self.stage.stream_delta_deg(dx, dy, 0.0, allow_z_channel_clamp=True)
-                        time.sleep(0.22)
+
+                self._log(
+                    "ok",
+                    f"Clicked #{tid} ({chosen.taxon_label or 'Microbe'}) -> Instant High-Speed XYZ Pursuit",
+                )
+                return {
+                    "hit": "track",
+                    "track_id": tid,
+                    "tracking_xy": True,
+                    "dive_result": None,
+                    "vision": self.get_status(),
+                }
 
             self._log(
                 "ok",
-                f"Clicked detection #{tid} ({chosen.taxon_label or 'Microbe'}) -> {'Track Live + Z-Dive' if (track_xy and auto_focus) else ('Lock + Z-Dive' if auto_focus else 'Locked')}",
+                f"Clicked detection #{tid} ({chosen.taxon_label or 'Microbe'}) -> {'Lock + Z-Dive' if auto_focus else 'Locked'}",
             )
             dive_res = None
             if auto_focus and stage_connected:
@@ -2822,7 +2873,7 @@ class AutonomyController:
             return {
                 "hit": "track",
                 "track_id": tid,
-                "tracking_xy": bool(track_xy and stage_connected),
+                "tracking_xy": False,
                 "dive_result": dive_res,
                 "vision": self.get_status(),
             }
@@ -3421,6 +3472,7 @@ class AutonomyController:
         rec_soft_streak = 0
         recent_recorded_tracks: dict[int, float] = {}  # track_id -> mono_ts cooldown (prevents duplicate fragments!)
         prev_headings: dict[int, tuple[float, float]] = {}  # track_id -> (heading_rad, last_turn_mono)
+        prev_slide_exp: Optional[tuple[float, float]] = None
 
         while not self._stop_event.is_set():
             if not self.camera.get_status()["streaming"]:
@@ -3476,8 +3528,35 @@ class AutonomyController:
             # blocks uniform frosted condenser glass grain while NEVER suppressing teeming biological planes!
             _fm = analyze_focus_frame(bgr, objective=obj_name)
             on_frosted_diffuser = bool(_fm["is_diffuser"])
+
+            # Update backlash-aware physical slide observer & compute latency-aligned expected image shift
+            pos_now = self.stage.get_positions_snapshot()
+            self._sync_xy_slide_observer(pos_now, now_mono)
+            sx_exp, sy_exp = self._slide_at_time(now_mono - 0.042)
+            expected_shift_px: Optional[tuple[float, float]] = None
+            if prev_slide_exp is not None and sx_exp is not None and sy_exp is not None:
+                dsx = sx_exp - prev_slide_exp[0]
+                dsy = sy_exp - prev_slide_exp[1]
+                if abs(dsx) > 1e-4 or abs(dsy) > 1e-4:
+                    try:
+                        # mat maps [ex, ey] -> d_deg that cancels [ex, ey], so J = -inv(mat) maps d_deg -> shift_px!
+                        sh_v = (-np.linalg.inv(mat)) @ np.array([dsx, dsy], dtype=np.float64)
+                        expected_shift_px = (float(sh_v[0]), float(sh_v[1]))
+                    except Exception:
+                        expected_shift_px = None
+            if sx_exp is not None and sy_exp is not None:
+                prev_slide_exp = (sx_exp, sy_exp)
+
+            with self._lock:
+                cur_locked_id = self._locked_id
             tracks, metrics = self.tracker.process(
-                bgr, ts, xy_moving=xy_moving, z_moving=z_moving, diffuser_blocked=on_frosted_diffuser
+                bgr,
+                ts,
+                xy_moving=xy_moving,
+                z_moving=z_moving,
+                diffuser_blocked=on_frosted_diffuser,
+                locked_id=cur_locked_id,
+                expected_shift_px=expected_shift_px,
             )
 
             # Classify every confirmed track's morphotype in real time (<0.2 ms/track) for live HUD & diversity scoring
@@ -3555,7 +3634,7 @@ class AutonomyController:
                 locked: Optional[TrackedMicrobe] = None
                 if self._locked_id is not None:
                     locked = next((t for t in tracks if t.track_id == self._locked_id), None)
-                    max_lock_misses = 18 if self.recorder.is_recording else 10
+                    max_lock_misses = 20 if self.recorder.is_recording else (16 if mode in ("track_live", "autonomous") else 10)
                     if locked is None or locked.misses >= max_lock_misses:
                         # Multi-microbe relay handoff: if we're actively recording and another sharp in-frame
                         # swimmer is visible, hand off lock seamlessly to keep the multi-organism scene rolling!
@@ -3580,6 +3659,7 @@ class AutonomyController:
                             )
                         if relay_peer is not None:
                             self._locked_id = relay_peer.track_id
+                            self._user_locked_id = None
                             locked = relay_peer
                             border_clip_streak = 0
                             self._log("ok", f"Relay handoff -> #{relay_peer.track_id} ({relay_peer.taxon_label or 'Microbe'})")
@@ -3592,25 +3672,40 @@ class AutonomyController:
                                 mode in ("track_live", "autonomous")
                                 and last_snap is not None
                                 and last_snap.get("track_id") == self._locked_id
-                                and float(last_snap.get("speed_um_s", 0.0)) >= 35.0
+                                and float(last_snap.get("speed_um_s", 0.0)) >= 28.0
                                 and (now_mono - float(last_snap.get("ts", 0.0))) < 1.2
                                 and now_mono >= self._exit_reacquire_until
                             ):
                                 lcx, lcy = float(last_snap["cx"]), float(last_snap["cy"])
                                 lvx, lvy = float(last_snap["vx"]), float(last_snap["vy"])
-                                near_edge = (lcx <= 110.0) or (lcx >= (w - 110.0)) or (lcy <= 90.0) or (lcy >= (h - 90.0))
-                                if near_edge and math.hypot(lvx, lvy) >= 25.0:
-                                    # Lead ~0.32 * FOV along the swimmer's exit vector!
+                                near_edge = (
+                                    lcx <= (140.0 * res_scale)
+                                    or lcx >= (w - 140.0 * res_scale)
+                                    or lcy <= (110.0 * res_scale)
+                                    or lcy >= (h - 110.0 * res_scale)
+                                )
+                                if near_edge and math.hypot(lvx, lvy) >= 20.0:
+                                    # Lead ~0.35 * FOV along the swimmer's exit vector!
                                     v_mag = math.hypot(lvx, lvy)
-                                    lead_px = min(w * 0.36, max(180.0, v_mag * 0.65))
+                                    lead_px = min(w * 0.38, max(200.0 * res_scale, v_mag * 0.65))
                                     ex_lead = (lvx / v_mag) * lead_px
                                     ey_lead = (lvy / v_mag) * lead_px
-                                    d_xy = mat @ np.array([ex_lead, ey_lead], dtype=np.float64)
-                                    dx_l = float(np.clip(d_xy[0], -self._max_step_deg * 2.2, self._max_step_deg * 2.2))
-                                    dy_l = float(np.clip(d_xy[1], -self._max_step_deg * 2.2, self._max_step_deg * 2.2))
-                                    dx_l = self._apply_xy_backlash("X", dx_l)
-                                    dy_l = self._apply_xy_backlash("Y", dy_l)
-                                    self._exit_reacquire_until = now_mono + 2.2
+                                    d_slide = mat @ np.array([ex_lead, ey_lead], dtype=np.float64)
+                                    mx_now = float(pos_now.get("X") or 0.0)
+                                    my_now = float(pos_now.get("Y") or 0.0)
+                                    dx_l = self._slide_delta_to_motor_delta(
+                                        "X", float(np.clip(d_slide[0], -4.5, 4.5)), mx_now, reverse_thresh=0.14
+                                    )
+                                    dy_l = self._slide_delta_to_motor_delta(
+                                        "Y", float(np.clip(d_slide[1], -4.5, 4.5)), my_now, reverse_thresh=0.14
+                                    )
+                                    self._exit_reacquire_until = now_mono + 2.0
+                                    self._exit_reacquire_hint = {
+                                        "ts": now_mono,
+                                        "vx": lvx,
+                                        "vy": lvy,
+                                        "speed_um_s": float(last_snap.get("speed_um_s", 0.0)),
+                                    }
                                     self._auto_state = "EXIT-CHASE"
                                     self._log(
                                         "ok",
@@ -3618,16 +3713,20 @@ class AutonomyController:
                                     )
                                     self.stage.stream_delta_deg(dx_l, dy_l, 0.0, allow_z_channel_clamp=True)
                             self._locked_id = None
+                            self._user_locked_id = None
                             self._last_locked_snapshot = None
                             border_clip_streak = 0
                             self.z_chaser.reset()
                             self._finish_auto_recording()
                             locked = None
                     else:
-                        # Preempt sluggish/static locks if a real fast-swimming microbe enters the FOV!
+                        # Preempt sluggish/static AUTO-locks if a real fast-swimming microbe enters the FOV
+                        # (NEVER preempt a target the user explicitly clicked!).
                         ld = locked.to_dict(um_per_px=um_per_px)
+                        is_user_pin = (self._user_locked_id is not None and locked.track_id == self._user_locked_id)
                         is_sluggish = (
-                            float(ld.get("speed_um_s", 0.0)) < 4.0
+                            not is_user_pin
+                            and float(ld.get("speed_um_s", 0.0)) < 4.0
                             and float(ld.get("net_disp_um", 0.0)) < 12.0
                             and float(ld.get("equiv_diam_um", 0.0)) < 32.0
                         )
@@ -3636,7 +3735,7 @@ class AutonomyController:
                                 (
                                     t for t in tracks
                                     if t.track_id != locked.track_id
-                                    and t.hits >= 5
+                                    and t.hits >= 4
                                     and t.misses == 0
                                     and (t.speed_px_s * um_per_px) >= 14.0
                                     and t.focus_score >= 165.0
@@ -3652,11 +3751,15 @@ class AutonomyController:
                                 self._log("ok", f"Switched lock to active swimmer #{swimmer.track_id} ({swimmer.speed_px_s * um_per_px:.0f} um/s)")
 
                 if locked is None and tracks and mode in ("track_dry_run", "track_live", "autonomous"):
-                    # Never auto-lock onto a border-clipped edge object while in-frame swimmers exist!
+                    # Never auto-lock onto static 0-3 um/s specks or border-clipped edge objects!
+                    hint = self._exit_reacquire_hint
+                    hint_active = hint is not None and (now_mono - float(hint.get("ts", 0.0))) < 2.5
+                    min_acq_hits = 2 if hint_active else 4
                     cands = [
                         t for t in tracks
-                        if t.hits >= 4
+                        if t.hits >= min_acq_hits
                         and t.misses == 0
+                        and ((t.speed_px_s * um_per_px) >= 6.0 or (t.net_disp_px * um_per_px) >= 14.0)
                         and not (
                             t.bbox[0] <= 10 or t.bbox[1] <= 10
                             or (t.bbox[0] + t.bbox[2]) >= (w - 10)
@@ -3679,6 +3782,15 @@ class AutonomyController:
                             c_disp = cand.net_disp_px * um_per_px
                             c_diam = 2.0 * math.sqrt(max(1.0, cand.area_px) / math.pi) * um_per_px
                             motile_bonus = 140.0 if (c_spd >= 7.0 or c_disp >= 16.0) else (-80.0 if (c_spd < 3.0 and c_disp < 10.0) else 0.0)
+                            hint_bonus = 0.0
+                            if hint_active and hint is not None and c_spd >= 18.0:
+                                hvx, hvy = float(hint.get("vx", 0.0)), float(hint.get("vy", 0.0))
+                                hmag = math.hypot(hvx, hvy)
+                                cmag = math.hypot(cand.vx_px_s, cand.vy_px_s)
+                                if hmag > 5.0 and cmag > 5.0:
+                                    cos_sim = (hvx * cand.vx_px_s + hvy * cand.vy_px_s) / (hmag * cmag)
+                                    if cos_sim > 0.25:
+                                        hint_bonus = 240.0 * cos_sim
                             novelty_pts = 0.0
                             if cand.taxon_label and (c_spd >= 6.0 or c_disp >= 14.0):
                                 from app.vision.classifier import TaxonGuess
@@ -3698,16 +3810,18 @@ class AutonomyController:
                                 size_boost = c_diam * 4.2
                                 spd_boost = min(260.0, c_spd * 2.2)
                                 oof_ok = 40.0 if (m_zstrat == "dive_oof" and c_diam >= 22.0 and c_spd >= 15.0) else 0.0
-                                return cand.interest_score + motile_bonus + size_boost + spd_boost + oof_ok + sharp_bonus
+                                return cand.interest_score + motile_bonus + hint_bonus + size_boost + spd_boost + oof_ok + sharp_bonus
                             if m_pref == "groups":
-                                return cand.interest_score + motile_bonus + sharp_bonus + peers * 85.0 + novelty_pts * 0.6
+                                return cand.interest_score + motile_bonus + hint_bonus + sharp_bonus + peers * 85.0 + novelty_pts * 0.6
                             if m_pref == "diversity":
-                                return cand.interest_score + motile_bonus + novelty_pts * 2.4 + sharp_bonus + peers * 20.0
-                            return cand.interest_score + motile_bonus + novelty_pts + sharp_bonus + peers * 35.0
+                                return cand.interest_score + motile_bonus + hint_bonus + novelty_pts * 2.4 + sharp_bonus + peers * 20.0
+                            return cand.interest_score + motile_bonus + hint_bonus + novelty_pts + sharp_bonus + peers * 35.0
 
                         best = max(rank_pool, key=_group_rank)
                         self._locked_id = best.track_id
                         self._chase_started_mono = now_mono
+                        if hint_active:
+                            self._exit_reacquire_hint = None
                         locked = best
                         self.z_chaser.reset()
                         self._log("ok", f"Acquired target #{best.track_id} ({best.speed_px_s * um_per_px:.0f} um/s)")
@@ -3922,24 +4036,25 @@ class AutonomyController:
                     border_clip_streak = 0
                     self._finish_auto_recording()
 
-                # Speed-Adaptive Critically-Damped PD Visual Servoing & Z-Focus Chasing
-                # Automatically shifts into high-rate (6-7 Hz) zero-lag predictive pursuit for fast
-                # swimmers (>=35 um/s, up to 300+ um/s!) while staying tripod-steady on calm organisms!
+                # Speed-Adaptive Backlash-Observer Smith-Predictor Visual Servoing & Z-Focus Chasing
+                # Automatically shifts into high-rate (10-13 Hz) latency-aligned dead-beat pursuit for fast
+                # swimmers (>=28 um/s, up to 350+ um/s!) while staying tripod-steady on calm organisms!
                 dx_deg = dy_deg = dz_deg = 0.0
                 if locked is not None and mode in ("track_dry_run", "track_live", "autonomous"):
                     spd_um_locked = locked.speed_px_s * um_per_px
-                    is_fast_chase = spd_um_locked >= 32.0
-                    is_turbo_chase = spd_um_locked >= 75.0
-                    ff_lead = 0.40 if is_turbo_chase else (0.28 if is_fast_chase else self._ff_vel_s)
+                    is_active_swimmer = spd_um_locked >= 16.0
+                    is_fast_chase = spd_um_locked >= 28.0
+                    is_turbo_chase = spd_um_locked >= 62.0
+                    is_user_pin = (self._user_locked_id is not None and locked.track_id == self._user_locked_id)
+                    ff_lead = 0.28 if is_turbo_chase else (0.22 if is_fast_chase else (0.16 if is_active_swimmer else 0.10))
                     aim_x = locked.cx + locked.vx_px_s * ff_lead
                     aim_y = locked.cy + locked.vy_px_s * ff_lead
-                    if group_peers and not is_turbo_chase:
+                    if group_peers and not is_fast_chase and not is_user_pin:
                         grp_x = float(np.mean([p.cx for p in group_peers]))
                         grp_y = float(np.mean([p.cy for p in group_peers]))
                         w_grp = 0.45 if len(group_peers) >= 2 else 0.38
                         aim_x = (1.0 - w_grp) * aim_x + w_grp * grp_x
                         aim_y = (1.0 - w_grp) * aim_y + w_grp * grp_y
-                        # Never let group framing push the primary locked subject out of the central 70% frame
                         aim_x = float(np.clip(aim_x, locked.cx - w * 0.25, locked.cx + w * 0.25))
                         aim_y = float(np.clip(aim_y, locked.cy - h * 0.25, locked.cy + h * 0.25))
                     ex = aim_x - cx0
@@ -3951,7 +4066,7 @@ class AutonomyController:
 
                     # Predictive Edge-Escape Guard for fast moving microbes
                     t_border = 99.0
-                    margin_b = 65.0 * res_scale
+                    margin_b = 75.0 * res_scale
                     if locked.vx_px_s > 12.0:
                         t_border = min(t_border, max(0.0, (w - margin_b - locked.cx) / locked.vx_px_s))
                     elif locked.vx_px_s < -12.0:
@@ -3960,40 +4075,60 @@ class AutonomyController:
                         t_border = min(t_border, max(0.0, (h - margin_b - locked.cy) / locked.vy_px_s))
                     elif locked.vy_px_s < -12.0:
                         t_border = min(t_border, max(0.0, (locked.cy - margin_b) / (-locked.vy_px_s)))
-                    edge_urgent = (spd_um_locked >= 28.0) and (t_border < 1.50)
+                    edge_urgent = (spd_um_locked >= 24.0) and (t_border < 1.35)
 
-                    # During an active recording, keep tripod-steady ONLY for calm organisms (<48 um/s);
-                    # rocket swimmers (>=48 um/s) stay actively centered so they never escape the frame!
+                    # During an active recording, keep tripod-steady ONLY for calm organisms (<28 um/s);
+                    # active/fast swimmers stay actively centered so they never escape the frame!
                     in_rec_safe_zone = (
                         self.recorder.is_recording
-                        and spd_um_locked < 48.0
-                        and (160.0 * res_scale <= locked.cx <= (w - 160.0 * res_scale))
-                        and (110.0 * res_scale <= locked.cy <= (h - 110.0 * res_scale))
+                        and (not is_fast_chase)
+                        and (not is_user_pin)
+                        and (180.0 * res_scale <= locked.cx <= (w - 180.0 * res_scale))
+                        and (120.0 * res_scale <= locked.cy <= (h - 120.0 * res_scale))
                     )
-                    eff_deadband = (36.0 if is_turbo_chase else (65.0 if is_fast_chase else self._deadband_px)) * res_scale
+                    eff_deadband = (
+                        22.0 if is_turbo_chase
+                        else (34.0 if (is_fast_chase or is_user_pin) else (58.0 if is_active_swimmer else self._deadband_px))
+                    ) * res_scale
+
+                    # Scale objective base kp (0.62 at 10x) cleanly across speed regimes
+                    kp_scale = max(0.45, self._kp_xy / 0.62)
                     if edge_urgent:
-                        # Lead +0.58s ahead of velocity so stage intercepts & gives huge runway!
-                        lead_x = locked.cx + locked.vx_px_s * 0.58 - cx0
-                        lead_y = locked.cy + locked.vy_px_s * 0.58 - cy0
-                        cmd_xy = mat @ np.array([lead_x * 0.72, lead_y * 0.72], dtype=np.float64)
-                        step_mult = 2.8 if is_turbo_chase else 2.2
+                        # Lead +0.42s ahead of velocity so stage intercepts cleanly with big runway!
+                        lead_x = locked.cx + locked.vx_px_s * 0.42 - cx0
+                        lead_y = locked.cy + locked.vy_px_s * 0.42 - cy0
+                        cmd_slide = mat @ np.array([lead_x * 0.88 * kp_scale, lead_y * 0.88 * kp_scale], dtype=np.float64)
+                        step_mult = 2.0 if is_turbo_chase else 1.65
                         max_x_urg = self._max_step_deg * step_mult
                         max_y_urg = self._max_step_deg * self._y_gear_scale * step_mult
-                        raw_dx = float(np.clip(cmd_xy[0], -max_x_urg, max_x_urg))
-                        raw_dy = float(np.clip(cmd_xy[1], -max_y_urg, max_y_urg))
+                        raw_dx = float(np.clip(cmd_slide[0], -max_x_urg, max_x_urg))
+                        raw_dy = float(np.clip(cmd_slide[1], -max_y_urg, max_y_urg))
                     elif (not in_rec_safe_zone) and err_mag > eff_deadband:
-                        ramp = 1.0 if is_turbo_chase else min(1.0, (err_mag - eff_deadband) / (45.0 * res_scale))
-                        kp_eff = self._kp_xy * (1.75 if is_turbo_chase else (1.38 if is_fast_chase else 1.0))
-                        kd_eff = self._kd_xy * (1.30 if is_fast_chase else 1.0)
+                        ramp = 1.0 if (is_fast_chase or is_user_pin) else min(1.0, (err_mag - eff_deadband) / (45.0 * res_scale))
+                        kp_eff = (
+                            0.85 if is_turbo_chase
+                            else (0.76 if is_fast_chase else (0.62 if (is_active_swimmer or is_user_pin) else 0.40))
+                        ) * kp_scale
+                        kd_eff = (0.03 if is_fast_chase else self._kd_xy) * kp_scale
                         ux = ramp * (ex * kp_eff + dex * kd_eff)
                         uy = ramp * (ey * kp_eff + dey * kd_eff)
-                        cmd_xy = mat @ np.array([ux, uy], dtype=np.float64)
-                        step_mult = 2.4 if is_turbo_chase else (1.75 if is_fast_chase else 1.0)
-                        raw_dx = float(np.clip(cmd_xy[0], -self._max_step_deg * step_mult, self._max_step_deg * step_mult))
+                        cmd_slide = mat @ np.array([ux, uy], dtype=np.float64)
+                        step_mult = 1.85 if is_turbo_chase else (1.45 if is_fast_chase else 1.0)
+                        raw_dx = float(np.clip(cmd_slide[0], -self._max_step_deg * step_mult, self._max_step_deg * step_mult))
                         max_y_step = self._max_step_deg * self._y_gear_scale * step_mult
-                        raw_dy = float(np.clip(cmd_xy[1], -max_y_step, max_y_step))
+                        raw_dy = float(np.clip(cmd_slide[1], -max_y_step, max_y_step))
                     else:
                         raw_dx = raw_dy = 0.0
+
+                    # Smith-Predictor Camera-Latency Compensation: subtract physical slide motion that ALREADY
+                    # happened between frame exposure (t_now - 42ms) and now so high-rate 10-13 Hz streaming
+                    # NEVER over-commands or oscillates!
+                    sx_now = self._xy_slide_pos.get("X")
+                    sy_now = self._xy_slide_pos.get("Y")
+                    if sx_now is not None and sx_exp is not None and abs(raw_dx) > 1e-4:
+                        raw_dx = raw_dx - (sx_now - sx_exp)
+                    if sy_now is not None and sy_exp is not None and abs(raw_dy) > 1e-4:
+                        raw_dy = raw_dy - (sy_now - sy_exp)
 
                     raw_dz = 0.0
                     if z_chase:
@@ -4013,11 +4148,10 @@ class AutonomyController:
                             signed_hint = self._predict_z_direction(bgr, bbox=locked.bbox)
                             m_zstrat = str(self._mission.get("z_strategy", "dive_oof"))
                             if m_zstrat == "dive_oof" and locked.focus_score < 220.0:
-                                # Adaptive decisive Z-dive step to drop down / rise up onto blurry swimmers!
                                 d_boost = 2.6
                                 if signed_hint == 0:
                                     band_z = obj_cfg.get("focus_band_deg")
-                                    z_now_val = self.stage.get_positions_snapshot().get("Z")
+                                    z_now_val = pos_now.get("Z")
                                     if isinstance(band_z, list) and len(band_z) == 2 and z_now_val is not None:
                                         signed_hint = -1 if float(z_now_val) >= 0.5 * (band_z[0] + band_z[1]) else 1
                             elif m_zstrat == "hold_plane":
@@ -4033,45 +4167,59 @@ class AutonomyController:
                                 dive_boost=d_boost,
                             )
 
-                    # Zero-lag direct pursuit for fast swimmers & urgent edge-escape!
-                    if edge_urgent or is_fast_chase:
+                    # Zero-lag direct pursuit for active/fast swimmers & user-clicked targets!
+                    if edge_urgent or is_fast_chase or is_active_swimmer or is_user_pin:
                         self._smooth_cmd["X"] = raw_dx
                         self._smooth_cmd["Y"] = raw_dy
                     else:
                         self._smooth_cmd["X"] = 0.55 * self._smooth_cmd["X"] + 0.45 * raw_dx
                         self._smooth_cmd["Y"] = 0.55 * self._smooth_cmd["Y"] + 0.45 * raw_dy
-                    # Never smooth backlash-compensated Z steps (pass crisp step directly!)
                     self._smooth_cmd["Z"] = raw_dz
-                    dx_deg = self._smooth_cmd["X"]
-                    dy_deg = self._smooth_cmd["Y"]
+                    dx_slide = self._smooth_cmd["X"]
+                    dy_slide = self._smooth_cmd["Y"]
                     dz_deg = self._smooth_cmd["Z"]
-                    self._last_cmd_deg = {"X": round(dx_deg, 3), "Y": round(dy_deg, 3), "Z": round(dz_deg, 3)}
+                    self._last_cmd_deg = {"X": round(dx_slide, 3), "Y": round(dy_slide, 3), "Z": round(dz_deg, 3)}
 
-                    eff_interval = 0.14 if is_turbo_chase else (0.20 if (is_fast_chase or edge_urgent) else self._servo_interval_s)
+                    eff_interval = (
+                        0.075 if (is_turbo_chase or edge_urgent)
+                        else (0.10 if (is_fast_chase or is_user_pin) else (0.16 if is_active_swimmer else self._servo_interval_s))
+                    )
                     if (
                         mode in ("track_live", "autonomous")
                         and ((now_mono - self._last_servo_mono) >= eff_interval or abs(dz_deg) > 0.5)
-                        and (abs(dx_deg) > 0.02 or abs(dy_deg) > 0.02 or abs(dz_deg) > 0.02)
+                        and (abs(dx_slide) > 0.02 or abs(dy_slide) > 0.02 or abs(dz_deg) > 0.02)
                     ):
                         # Never servo unhomed/unbounded axes (e.g. unmounted Y on bench)
                         st_ax = {a["name"]: a for a in self.stage.get_status()["axes"]}
                         if not (st_ax["X"]["homed"] or st_ax["X"]["min_deg"] is not None):
-                            dx_deg = 0.0
+                            dx_slide = 0.0
                         if not (st_ax["Y"]["homed"] or st_ax["Y"]["min_deg"] is not None):
-                            dy_deg = 0.0
-                        # Tighter step floor during fast pursuit so stage tracks smoothly without deadzone lag
-                        min_xy_cmd = 0.20 if (is_fast_chase or edge_urgent) else 0.40
-                        if abs(dx_deg) < min_xy_cmd:
-                            dx_deg = 0.0
-                        else:
-                            dx_deg = self._apply_xy_backlash("X", dx_deg)
-                        if abs(dy_deg) < min_xy_cmd:
-                            dy_deg = 0.0
-                        else:
-                            dy_deg = self._apply_xy_backlash("Y", dy_deg)
-                        if abs(dx_deg) >= min_xy_cmd or abs(dy_deg) >= min_xy_cmd or abs(dz_deg) > 0.02:
+                            dy_slide = 0.0
+                        min_slide_cmd = 0.09 if (is_fast_chase or edge_urgent or is_user_pin) else 0.16
+                        rev_thresh = 0.16 if (is_fast_chase or edge_urgent or is_user_pin) else 0.24
+                        mx_now = float(pos_now.get("X") or 0.0)
+                        my_now = float(pos_now.get("Y") or 0.0)
+                        dx_motor = (
+                            self._slide_delta_to_motor_delta("X", dx_slide, mx_now, reverse_thresh=rev_thresh)
+                            if abs(dx_slide) >= min_slide_cmd
+                            else 0.0
+                        )
+                        dy_motor = (
+                            self._slide_delta_to_motor_delta("Y", dy_slide, my_now, reverse_thresh=rev_thresh)
+                            if abs(dy_slide) >= min_slide_cmd
+                            else 0.0
+                        )
+                        # Skip redundant serial writes if motor target barely changed while already moving!
+                        gx_cur = st_ax["X"].get("goal_deg")
+                        gy_cur = st_ax["Y"].get("goal_deg")
+                        if gx_cur is not None and st_ax["X"].get("moving") and abs((mx_now + dx_motor) - float(gx_cur)) < 0.10:
+                            dx_motor = 0.0
+                        if gy_cur is not None and st_ax["Y"].get("moving") and abs((my_now + dy_motor) - float(gy_cur)) < 0.10:
+                            dy_motor = 0.0
+                        if abs(dx_motor) >= 0.08 or abs(dy_motor) >= 0.08 or abs(dz_deg) > 0.02:
                             self._last_servo_mono = now_mono
-                            self.stage.stream_delta_deg(dx_deg, dy_deg, dz_deg, allow_z_channel_clamp=True)
+                            self._last_cmd_deg = {"X": round(dx_motor, 3), "Y": round(dy_motor, 3), "Z": round(dz_deg, 3)}
+                            self.stage.stream_delta_deg(dx_motor, dy_motor, dz_deg, allow_z_channel_clamp=True)
                 else:
                     self._last_cmd_deg = {"X": 0.0, "Y": 0.0, "Z": 0.0}
                     if mode == "autonomous":
@@ -4079,8 +4227,83 @@ class AutonomyController:
                     elif mode != "off":
                         self._auto_state = "OBSERVE"
 
+    def _sync_xy_slide_observer(self, pos_now: dict[str, Optional[float]], mono_ts: float) -> None:
+        """Maintain backlash-aware physical slide position estimate from live X/Y motor encoders.
+
+        Motor position `m` always sits within `[slide - B/2, slide + B/2]`. When `m` exceeds the
+        engaged flank, the rack-and-pinion pushes `slide` directly; inside the deadband, `slide`
+        stays stationary (preventing double-backlash commands and false encoder ego-shift priors).
+        """
+        for ax in ("X", "Y"):
+            val = pos_now.get(ax)
+            if val is None:
+                continue
+            m = float(val)
+            half_b = 0.5 * float(self._xy_backlash_deg.get(ax, 0.0))
+            prev = self._xy_slide_pos.get(ax)
+            if prev is None:
+                self._xy_slide_pos[ax] = m
+            elif m > prev + half_b:
+                self._xy_slide_pos[ax] = m - half_b
+                self._last_xy_dir[ax] = 1
+            elif m < prev - half_b:
+                self._xy_slide_pos[ax] = m + half_b
+                self._last_xy_dir[ax] = -1
+        mx, my = pos_now.get("X"), pos_now.get("Y")
+        sx, sy = self._xy_slide_pos.get("X"), self._xy_slide_pos.get("Y")
+        if mx is not None and my is not None and sx is not None and sy is not None:
+            self._xy_pos_history.append((mono_ts, float(mx), float(my), float(sx), float(sy)))
+
+    def _slide_at_time(self, target_mono: float) -> tuple[Optional[float], Optional[float]]:
+        """Linearly interpolate physical slide (sx, sy) at a past camera exposure timestamp."""
+        hist = self._xy_pos_history
+        if not hist:
+            return self._xy_slide_pos.get("X"), self._xy_slide_pos.get("Y")
+        if target_mono <= hist[0][0]:
+            return hist[0][3], hist[0][4]
+        if target_mono >= hist[-1][0]:
+            return hist[-1][3], hist[-1][4]
+        for i in range(len(hist) - 1, 0, -1):
+            t1, _mx1, _my1, sx1, sy1 = hist[i]
+            t0, _mx0, _my0, sx0, sy0 = hist[i - 1]
+            if t0 <= target_mono <= t1:
+                span = max(1e-5, t1 - t0)
+                a = (target_mono - t0) / span
+                return sx0 + a * (sx1 - sx0), sy0 + a * (sy1 - sy0)
+        return hist[-1][3], hist[-1][4]
+
+    def _slide_delta_to_motor_delta(
+        self,
+        axis: str,
+        delta_slide: float,
+        cur_motor: float,
+        reverse_thresh: float = 0.18,
+    ) -> float:
+        """Convert desired physical slide move `delta_slide` into exact motor delta with backlash state.
+
+        - Same direction as current engaged flank -> zero extra backlash.
+        - Opposite direction >= `reverse_thresh` -> exact remaining deadband take-up + `delta_slide`
+          (immune to double-backlash or premature pullback during 15 Hz streaming!).
+        - Tiny opposite-direction noise < `reverse_thresh` -> returns 0.0 (no backlash chatter).
+        """
+        if abs(delta_slide) < 0.02:
+            return 0.0
+        half_b = 0.5 * float(self._xy_backlash_deg.get(axis, 0.0))
+        slide = self._xy_slide_pos.get(axis)
+        if slide is None:
+            slide = cur_motor
+            self._xy_slide_pos[axis] = slide
+        want_dir = 1 if delta_slide > 0 else -1
+        # Check if we would be reversing off the currently engaged flank on tiny sub-threshold noise
+        flank_offset = cur_motor - slide  # +half_b when engaged +, -half_b when engaged -
+        if (want_dir * flank_offset) < -(half_b * 0.25) and abs(delta_slide) < reverse_thresh:
+            return 0.0
+        target_motor = (slide + delta_slide) + want_dir * half_b
+        self._last_xy_dir[axis] = want_dir
+        return float(target_motor - cur_motor)
+
     def _apply_xy_backlash(self, axis: str, delta_deg: float) -> float:
-        """Add calibrated mechanical reversal backlash take-up on X or Y when direction flips."""
+        """Legacy helper retained for compatibility — adds reversal backlash take-up when direction flips."""
         if abs(delta_deg) < 0.02:
             return delta_deg
         new_dir = 1 if delta_deg > 0 else -1
