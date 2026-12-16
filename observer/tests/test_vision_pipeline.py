@@ -1281,6 +1281,44 @@ class TestVisionPipeline(unittest.TestCase):
                 dz = ch.step(50.0, "10x", 0.05, signed_dir_hint=-1, target_sharp=700.0, dive_boost=2.5)
             self.assertLess(dz, -8.0, f"Expected decisive downward dive step > 8 deg, got {dz}")
 
+    def test_click_focus_detection_hits_box_and_locks_across_1080p_zoom(self) -> None:
+        """Clicking inside a detected microbe's HUD box (including 1080p/Digital Zoom) must hit & lock that exact track."""
+        from app.vision.autonomy import AutonomyController
+        from app.vision.tracker import TrackedMicrobe
+
+        class _ClickCam:
+            def __init__(self):
+                self.frame = np.full((1080, 1920, 3), 120, dtype=np.uint8)
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": True}
+            def get_latest_bgr(self): return 1, 0.0, self.frame
+
+        class _ClickStage:
+            def get_status(self):
+                return {
+                    "connected": False,
+                    "axes": [
+                        {"name": "X", "online": False, "homed": False, "min_deg": None, "max_deg": None},
+                        {"name": "Y", "online": False, "homed": False, "min_deg": None, "max_deg": None},
+                        {"name": "Z", "online": False, "homed": False, "min_deg": None, "max_deg": None},
+                    ],
+                    "calibration": {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65}}},
+                }
+            def get_calibration(self): return self.get_status()["calibration"]
+            def get_positions_snapshot(self): return {"X": 0.0, "Y": 0.0, "Z": 0.0}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auto = AutonomyController(_ClickCam(), _ClickStage(), relay=None, catalog=EncounterCatalog(Path(tmp)))
+            auto._last_view_rect = (0, 0, 1920, 1080)
+            t1 = TrackedMicrobe(track_id=17, bbox=(900, 500, 120, 80), cx=960.0, cy=540.0, area_px=4200.0, focus_score=180.0, confidence=0.88)
+            t2 = TrackedMicrobe(track_id=42, bbox=(200, 180, 60, 60), cx=230.0, cy=210.0, area_px=1200.0, focus_score=400.0, confidence=0.92)
+            auto._tracks = [t1, t2]
+            # Click dead-center of t1 (0.50, 0.50) -> must select track #17!
+            res = auto.click_focus_detection(0.50, 0.50, auto_focus=False, track_xy=False)
+            self.assertEqual(res["hit"], "track")
+            self.assertEqual(res["track_id"], 17)
+            self.assertEqual(auto._locked_id, 17)
+
 
 if __name__ == "__main__":
     unittest.main()

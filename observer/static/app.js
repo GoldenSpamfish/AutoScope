@@ -1834,7 +1834,7 @@
           : `ROI Ref ${rw}×${rh}px @ (${rx},${ry}) · F:${Math.round(uroi.sharpness || 0)}`;
         el.roiActions.classList.remove("hidden");
       } else {
-        el.roiStatusText.textContent = "Drag box on video to select / label an object (Right-click: clear)";
+        el.roiStatusText.textContent = "Click any box to lock, focus & track XYZ (Shift+Click: focus Z only) · Drag to label · Right-click: clear";
         el.roiActions.classList.add("hidden");
       }
     }
@@ -3621,9 +3621,8 @@
       const bw = Math.abs(cx - dragStart.x);
       const bh = Math.abs(cy - dragStart.y);
       dragStart = null;
-      if (bw < 12 || bh < 12) return;
 
-      // Map CSS viewport box -> exact live frame pixel coordinates (accounting for object-fit: contain letterboxing)
+      // Map CSS viewport point/box -> exact live frame coordinates (accounting for object-fit: contain letterboxing)
       const natW = activeMode === "browser"
         ? (el.cameraVideo.videoWidth || 1280)
         : (el.cameraMjpeg.naturalWidth || 1280);
@@ -3635,6 +3634,35 @@
       const dispH = natH * scale;
       const offX = (rect.width - dispW) / 2;
       const offY = (rect.height - dispH) / 2;
+
+      // Single Click (not a box drag!) -> select clicked detection box, pull Z focus & track XYZ!
+      // (Hold Shift+Click to lock & focus Z only without enabling live XY tracking)
+      if (bw < 12 && bh < 12) {
+        const pxRel = cx - offX;
+        const pyRel = cy - offY;
+        if (pxRel < 0 || pyRel < 0 || pxRel > dispW || pyRel > dispH) return;
+        const ring = document.createElement("div");
+        ring.className = "click-focus-ripple";
+        ring.style.left = `${cx}px`;
+        ring.style.top = `${cy}px`;
+        el.viewportAxes.appendChild(ring);
+        setTimeout(() => ring.remove(), 550);
+        showStageError(null);
+        try {
+          const res = await apiPost("/api/vision/click-focus", {
+            norm_x: Number((pxRel / dispW).toFixed(5)),
+            norm_y: Number((pyRel / dispH).toFixed(5)),
+            auto_focus: true,
+            track_xy: !dragShift,
+          });
+          if (res.vision) renderVisionState(res.vision);
+        } catch (err) {
+          showStageError(err.message);
+        }
+        return;
+      }
+
+      if (bw < 12 || bh < 12) return;
       const rx0 = Math.max(0, Math.min(dispW, x0 - offX));
       const ry0 = Math.max(0, Math.min(dispH, y0 - offY));
       const rx1 = Math.max(0, Math.min(dispW, x0 + bw - offX));

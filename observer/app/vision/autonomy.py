@@ -678,6 +678,7 @@ class AutonomyController:
         self._vision_fps: float = 0.0
         self._calibrating: bool = False
         self._focus_busy: bool = False
+        self._dive_track_id: Optional[int] = None
         self._focus_peaks: list[dict] = []
         self._focus_peak_idx: int = -1
         self._z_profile: list[list[float]] = []  # Downsampled [[z_deg, sharpness], ...] for interactive Z-Column UI
@@ -1551,16 +1552,26 @@ class AutonomyController:
 
     def _score_frame_or_subject(self, bgr: np.ndarray, bbox: Optional[tuple[int, int, int, int]]) -> float:
         """Score sharpness on a specific ROI using Gaussian(5x5)-denoised top-2% gradient energy
-        while STILL rejecting uniform frosted back-pane texture (darkfield-safe!), or fall back to full-frame specimen score."""
+        while STILL rejecting uniform frosted back-pane texture (darkfield-safe!), or fall back to full-frame specimen score.
+        When `_dive_track_id` is active, dynamically tracks that organism's live moving bounding box!"""
         stage_obj = getattr(self, "stage", None)
         obj_name = stage_obj.get_calibration().get("active_objective", "10x") if stage_obj is not None else "10x"
-        if bbox is not None:
+        eff_bbox = bbox
+        lock = getattr(self, "_lock", None)
+        if lock is not None and getattr(self, "_dive_track_id", None) is not None:
+            with lock:
+                dive_tid = self._dive_track_id
+                if dive_tid is not None:
+                    live_tr = next((t for t in self._tracks if t.track_id == dive_tid and t.misses <= 4), None)
+                    if live_tr is not None:
+                        eff_bbox = tuple(int(v) for v in live_tr.bbox)
+        if eff_bbox is not None:
             # Unified darkfield-safe frosted diffuser check (NEVER zeros out teeming biological planes!)
             fm = analyze_focus_frame(bgr, objective=obj_name)
             if fm["is_diffuser"]:
                 return 0.0
             fh, fw = bgr.shape[:2]
-            x, y, bw, bh = bbox
+            x, y, bw, bh = eff_bbox
             pad = 16
             x0, y0 = max(0, x - pad), max(0, y - pad)
             x1, y1 = min(fw, x + bw + pad), min(fh, y + bh + pad)
@@ -2652,6 +2663,7 @@ class AutonomyController:
             tid = target_tr.track_id
             bbox = tuple(int(v) for v in target_tr.bbox)
             self._locked_id = tid
+            self._dive_track_id = tid
             self._focus_busy = True
             was_hold = self._hold_focus_enabled
         if was_hold:
@@ -2723,9 +2735,113 @@ class AutonomyController:
             }
         finally:
             with self._lock:
+                self._dive_track_id = None
                 self._focus_busy = False
             if was_hold:
                 self.set_hold_focus(True)
+
+    def click_focus_detection(
+        self,
+        norm_x: float,
+        norm_y: float,
+        auto_focus: bool = True,
+        track_xy: bool = True,
+    ) -> dict:
+        """Click directly on a detected microbe box on the video feed to select it, pull Z focus
+        onto its depth plane, and optionally engage live XYZ tracking (`track_live`) to follow it!
+
+        If no active detection box is near the click point, focuses on a local 160x160 ROI centered
+        at the click spot so clicking any untracked blurry swimmer still works seamlessly.
+        """
+        _seq, _ts, bgr = self.camera.get_latest_bgr()
+        if bgr is None:
+            raise RuntimeError("No live camera frame available.")
+        fh, fw = bgr.shape[:2]
+        with self._lock:
+            vx0, vy0, vw, vh = self._last_view_rect
+            tracks_snap = list(self._tracks)
+            locked_now = self._locked_id
+        if vw <= 0 or vh <= 0 or (vx0 + vw) > fw or (vy0 + vh) > fh:
+            vx0, vy0, vw, vh = 0, 0, fw, fh
+
+        px = float(vx0 + max(0.0, min(1.0, float(norm_x))) * vw)
+        py = float(vy0 + max(0.0, min(1.0, float(norm_y))) * vh)
+        pad = max(24.0, 36.0 * (fw / 1280.0))
+
+        # Hit-test visible tracks (generous click pad; smallest enclosing box wins if overlapping!)
+        hits: list[tuple[float, float, TrackedMicrobe]] = []
+        for tr in tracks_snap:
+            if tr.track_id != locked_now and tr.confidence < 0.36 and tr.misses > 2:
+                continue
+            bx, by, bw, bh = tr.bbox
+            if (bx - pad) <= px <= (bx + bw + pad) and (by - pad) <= py <= (by + bh + pad):
+                dist = math.hypot(px - tr.cx, py - tr.cy)
+                hits.append((float(bw * bh), dist, tr))
+        hits.sort(key=lambda item: (item[0], item[1]))
+
+        if hits:
+            chosen = hits[0][2]
+            tid = chosen.track_id
+            # Clear any pinned User ROI so live tracking & Z-dive prioritize this clicked organism!
+            with self._lock:
+                self._user_roi = None
+                self._locked_id = tid
+                self._chase_started_mono = time.monotonic()
+            self.z_chaser.reset()
+
+            # Optional 1-click live XYZ tracking: engage track_live + gently center if near border before Z dive!
+            stage_connected = bool(self.stage.get_status().get("connected"))
+            if track_xy and stage_connected:
+                self.set_mode("track_live", z_chase_enabled=True)
+                cal = self.stage.get_calibration()
+                obj_name = cal["active_objective"]
+                obj_cfg = cal["objectives"][obj_name]
+                res_scale = max(0.25, float(fw) / 1280.0)
+                mat = np.array(obj_cfg.get("deg_per_px_matrix", [[0.012, 0.0], [0.0, 0.012]]), dtype=np.float64) / res_scale
+                ex = chosen.cx - (fw * 0.5)
+                ey = chosen.cy - (fh * 0.5)
+                if math.hypot(ex, ey) > (fw * 0.16):
+                    st_ax = {a["name"]: a for a in self.stage.get_status()["axes"]}
+                    d_xy = mat @ np.array([ex * 0.65, ey * 0.65], dtype=np.float64)
+                    dx = float(np.clip(d_xy[0], -2.8, 2.8)) if (st_ax["X"]["homed"] or st_ax["X"]["min_deg"] is not None) else 0.0
+                    dy = float(np.clip(d_xy[1], -2.8, 2.8)) if (st_ax["Y"]["homed"] or st_ax["Y"]["min_deg"] is not None) else 0.0
+                    if abs(dx) >= 0.35 or abs(dy) >= 0.35:
+                        self.stage.stream_delta_deg(dx, dy, 0.0, allow_z_channel_clamp=True)
+                        time.sleep(0.22)
+
+            self._log(
+                "ok",
+                f"Clicked detection #{tid} ({chosen.taxon_label or 'Microbe'}) -> {'Track Live + Z-Dive' if (track_xy and auto_focus) else ('Lock + Z-Dive' if auto_focus else 'Locked')}",
+            )
+            dive_res = None
+            if auto_focus and stage_connected:
+                try:
+                    dive_res = self.dive_to_track(tid)
+                except Exception as exc:
+                    self._log("warn", f"Click Z-dive on #{tid} skipped: {exc}")
+            return {
+                "hit": "track",
+                "track_id": tid,
+                "tracking_xy": bool(track_xy and stage_connected),
+                "dive_result": dive_res,
+                "vision": self.get_status(),
+            }
+
+        # No tracked box under cursor -> focus a local spot right where the user clicked!
+        if not auto_focus:
+            return {"hit": "none", "track_id": None, "tracking_xy": False, "vision": self.get_status()}
+        box_sz = max(96, int(round(140 * (fw / 1280.0))))
+        rx = max(0, min(fw - box_sz, int(round(px - box_sz * 0.5))))
+        ry = max(0, min(fh - box_sz, int(round(py - box_sz * 0.5))))
+        self._log("info", f"Clicked untracked spot ({int(px)},{int(py)}) -> focusing local {box_sz}px ROI")
+        roi_res = self.set_user_roi(rx, ry, box_sz, box_sz, label="", auto_focus=True)
+        return {
+            "hit": "spot",
+            "track_id": None,
+            "tracking_xy": False,
+            "focus_result": roi_res.get("focus_result"),
+            "vision": self.get_status(),
+        }
 
     def next_focus_plane(self) -> dict:
         """Hop to the next discovered focal plane (e.g. off top/bottom glass onto specimen plane)."""
@@ -3806,13 +3922,18 @@ class AutonomyController:
                     border_clip_streak = 0
                     self._finish_auto_recording()
 
-                # Smooth Critically-Damped PD Visual Servoing & Z-Focus Chasing
-                # When sharp peers are swimming near the locked subject, smoothly frame the active group centroid!
+                # Speed-Adaptive Critically-Damped PD Visual Servoing & Z-Focus Chasing
+                # Automatically shifts into high-rate (6-7 Hz) zero-lag predictive pursuit for fast
+                # swimmers (>=35 um/s, up to 300+ um/s!) while staying tripod-steady on calm organisms!
                 dx_deg = dy_deg = dz_deg = 0.0
                 if locked is not None and mode in ("track_dry_run", "track_live", "autonomous"):
-                    aim_x = locked.cx + locked.vx_px_s * self._ff_vel_s
-                    aim_y = locked.cy + locked.vy_px_s * self._ff_vel_s
-                    if group_peers:
+                    spd_um_locked = locked.speed_px_s * um_per_px
+                    is_fast_chase = spd_um_locked >= 32.0
+                    is_turbo_chase = spd_um_locked >= 75.0
+                    ff_lead = 0.40 if is_turbo_chase else (0.28 if is_fast_chase else self._ff_vel_s)
+                    aim_x = locked.cx + locked.vx_px_s * ff_lead
+                    aim_y = locked.cy + locked.vy_px_s * ff_lead
+                    if group_peers and not is_turbo_chase:
                         grp_x = float(np.mean([p.cx for p in group_peers]))
                         grp_y = float(np.mean([p.cy for p in group_peers]))
                         w_grp = 0.45 if len(group_peers) >= 2 else 0.38
@@ -3828,13 +3949,9 @@ class AutonomyController:
                     dey = (ey - self._prev_err_xy[1]) / max(0.02, dt)
                     self._prev_err_xy = (ex, ey)
 
-                    # Predictive Edge-Escape Guard for fast moving microbes:
-                    # Compute exact time-to-border along (vx, vy); if a fast swimmer (>=30 um/s) will hit any
-                    # edge within 1.35s, fire a lead-pursuit glide placing it AHEAD of center so it swims back
-                    # across 70%+ of the viewport on tripod-steady video!
-                    spd_um_locked = locked.speed_px_s * um_per_px
+                    # Predictive Edge-Escape Guard for fast moving microbes
                     t_border = 99.0
-                    margin_b = 55.0
+                    margin_b = 65.0 * res_scale
                     if locked.vx_px_s > 12.0:
                         t_border = min(t_border, max(0.0, (w - margin_b - locked.cx) / locked.vx_px_s))
                     elif locked.vx_px_s < -12.0:
@@ -3843,32 +3960,37 @@ class AutonomyController:
                         t_border = min(t_border, max(0.0, (h - margin_b - locked.cy) / locked.vy_px_s))
                     elif locked.vy_px_s < -12.0:
                         t_border = min(t_border, max(0.0, (locked.cy - margin_b) / (-locked.vy_px_s)))
-                    edge_urgent = (spd_um_locked >= 30.0) and (t_border < 1.35)
+                    edge_urgent = (spd_um_locked >= 28.0) and (t_border < 1.50)
 
-                    # During an active recording, keep the stage 100% tripod-steady while the organism swims
-                    # freely inside the central 75% safe zone (160..1120 x 110..610). Only fire a decisive
-                    # XY pursuit glide when a fast swimmer triggers `edge_urgent` OR leaves the safe zone!
+                    # During an active recording, keep tripod-steady ONLY for calm organisms (<48 um/s);
+                    # rocket swimmers (>=48 um/s) stay actively centered so they never escape the frame!
                     in_rec_safe_zone = (
                         self.recorder.is_recording
-                        and (160.0 <= locked.cx <= (w - 160.0))
-                        and (110.0 <= locked.cy <= (h - 110.0))
+                        and spd_um_locked < 48.0
+                        and (160.0 * res_scale <= locked.cx <= (w - 160.0 * res_scale))
+                        and (110.0 * res_scale <= locked.cy <= (h - 110.0 * res_scale))
                     )
+                    eff_deadband = (36.0 if is_turbo_chase else (65.0 if is_fast_chase else self._deadband_px)) * res_scale
                     if edge_urgent:
-                        # Lead +0.55s ahead of velocity so stage catches up and gives huge runway!
-                        lead_x = locked.cx + locked.vx_px_s * 0.55 - cx0
-                        lead_y = locked.cy + locked.vy_px_s * 0.55 - cy0
-                        cmd_xy = mat @ np.array([lead_x * 0.65, lead_y * 0.65], dtype=np.float64)
-                        max_x_urg = self._max_step_deg * 1.9
-                        max_y_urg = self._max_step_deg * self._y_gear_scale * 1.9
+                        # Lead +0.58s ahead of velocity so stage intercepts & gives huge runway!
+                        lead_x = locked.cx + locked.vx_px_s * 0.58 - cx0
+                        lead_y = locked.cy + locked.vy_px_s * 0.58 - cy0
+                        cmd_xy = mat @ np.array([lead_x * 0.72, lead_y * 0.72], dtype=np.float64)
+                        step_mult = 2.8 if is_turbo_chase else 2.2
+                        max_x_urg = self._max_step_deg * step_mult
+                        max_y_urg = self._max_step_deg * self._y_gear_scale * step_mult
                         raw_dx = float(np.clip(cmd_xy[0], -max_x_urg, max_x_urg))
                         raw_dy = float(np.clip(cmd_xy[1], -max_y_urg, max_y_urg))
-                    elif (not in_rec_safe_zone) and err_mag > self._deadband_px:
-                        ramp = min(1.0, (err_mag - self._deadband_px) / 60.0)
-                        ux = ramp * (ex * self._kp_xy + dex * self._kd_xy)
-                        uy = ramp * (ey * self._kp_xy + dey * self._kd_xy)
+                    elif (not in_rec_safe_zone) and err_mag > eff_deadband:
+                        ramp = 1.0 if is_turbo_chase else min(1.0, (err_mag - eff_deadband) / (45.0 * res_scale))
+                        kp_eff = self._kp_xy * (1.75 if is_turbo_chase else (1.38 if is_fast_chase else 1.0))
+                        kd_eff = self._kd_xy * (1.30 if is_fast_chase else 1.0)
+                        ux = ramp * (ex * kp_eff + dex * kd_eff)
+                        uy = ramp * (ey * kp_eff + dey * kd_eff)
                         cmd_xy = mat @ np.array([ux, uy], dtype=np.float64)
-                        raw_dx = float(np.clip(cmd_xy[0], -self._max_step_deg, self._max_step_deg))
-                        max_y_step = self._max_step_deg * self._y_gear_scale
+                        step_mult = 2.4 if is_turbo_chase else (1.75 if is_fast_chase else 1.0)
+                        raw_dx = float(np.clip(cmd_xy[0], -self._max_step_deg * step_mult, self._max_step_deg * step_mult))
+                        max_y_step = self._max_step_deg * self._y_gear_scale * step_mult
                         raw_dy = float(np.clip(cmd_xy[1], -max_y_step, max_y_step))
                     else:
                         raw_dx = raw_dy = 0.0
@@ -3911,8 +4033,8 @@ class AutonomyController:
                                 dive_boost=d_boost,
                             )
 
-                    # Fast swimmers bypass slow smoothing on urgent edge-escape so they don't exit first!
-                    if edge_urgent:
+                    # Zero-lag direct pursuit for fast swimmers & urgent edge-escape!
+                    if edge_urgent or is_fast_chase:
                         self._smooth_cmd["X"] = raw_dx
                         self._smooth_cmd["Y"] = raw_dy
                     else:
@@ -3925,7 +4047,7 @@ class AutonomyController:
                     dz_deg = self._smooth_cmd["Z"]
                     self._last_cmd_deg = {"X": round(dx_deg, 3), "Y": round(dy_deg, 3), "Z": round(dz_deg, 3)}
 
-                    eff_interval = 0.30 if edge_urgent else self._servo_interval_s
+                    eff_interval = 0.14 if is_turbo_chase else (0.20 if (is_fast_chase or edge_urgent) else self._servo_interval_s)
                     if (
                         mode in ("track_live", "autonomous")
                         and ((now_mono - self._last_servo_mono) >= eff_interval or abs(dz_deg) > 0.5)
@@ -3937,9 +4059,8 @@ class AutonomyController:
                             dx_deg = 0.0
                         if not (st_ax["Y"]["homed"] or st_ax["Y"]["min_deg"] is not None):
                             dy_deg = 0.0
-                        # Suppress small XY stiction chatter (<0.38 deg) so servos only fire decisive glides
-                        # and NEVER trigger repeated phantom XY-JOG / xy_settling dropouts!
-                        min_xy_cmd = 0.32 if edge_urgent else 0.42
+                        # Tighter step floor during fast pursuit so stage tracks smoothly without deadzone lag
+                        min_xy_cmd = 0.20 if (is_fast_chase or edge_urgent) else 0.40
                         if abs(dx_deg) < min_xy_cmd:
                             dx_deg = 0.0
                         else:

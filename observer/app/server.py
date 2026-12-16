@@ -289,6 +289,13 @@ class VisionZJumpRequest(BaseModel):
     polish: bool = False
 
 
+class VisionClickFocusRequest(BaseModel):
+    norm_x: float = Field(..., ge=0.0, le=1.0)
+    norm_y: float = Field(..., ge=0.0, le=1.0)
+    auto_focus: bool = True
+    track_xy: bool = True
+
+
 class EncounterAnnotateRequest(BaseModel):
     taxon_label: Optional[str] = None
     taxon_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -845,6 +852,20 @@ async def dive_to_organism(body: VisionDiveRequest) -> dict:
 async def jump_z_plane(body: VisionZJumpRequest) -> dict:
     try:
         return await asyncio.to_thread(autonomy.jump_to_z_plane, body.target_z, body.polish)
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/vision/click-focus")
+async def click_focus_on_detection(body: VisionClickFocusRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            autonomy.click_focus_detection,
+            body.norm_x,
+            body.norm_y,
+            body.auto_focus,
+            body.track_xy,
+        )
     except (RuntimeError, StageConnectionError, StageLimitError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

@@ -540,7 +540,7 @@ class MicrobeTracker:
         # Prevents a single moving microbe in clean brightfield water from spoofing phantom XY-JOG!
         panning = xy_moving or (shift_mag_s > 3.0 and shift_resp >= 0.38)
         if panning:
-            self._xy_settle_until = max(self._xy_settle_until, timestamp + 0.25)
+            self._xy_settle_until = max(self._xy_settle_until, timestamp + 0.11)
         xy_settling = timestamp < self._xy_settle_until
 
         sh, sw = small_blur.shape[:2]
@@ -578,12 +578,34 @@ class MicrobeTracker:
                 diff_prev = cv2.absdiff(small_blur, self._prev_small)
                 diff = cv2.max(diff_bg, diff_prev)
             self._prev_small = small_blur.copy()
-            # During active XY servo jog (when hardware reports XY moving), suppress spawning false debris tracks
-            # while preserving active track locks cleanly across the glide!
+            # During active XY servo jog, suppress spawning false debris tracks while actively
+            # keeping confirmed moving tracks locked onto their visible body across the glide!
             if xy_moving:
                 for tr in self._tracks.values():
                     tr.predict(dt, shift_full)
-                    tr.misses = min(tr.misses, 2)
+                    tr.misses = min(tr.misses, 1)
+                    if tr.hits >= 3 and (tr.speed_px_s >= 25.0 or tr.net_disp_px >= 14.0):
+                        bx, by, bw, bh = tr.bbox
+                        pad_g = max(28, int(round(48 * (fw / 1280.0))))
+                        gx0, gy0 = max(0, bx - pad_g), max(0, by - pad_g)
+                        gx1, gy1 = min(fw, bx + bw + pad_g), min(fh, by + bh + pad_g)
+                        if (gx1 - gx0) >= 16 and (gy1 - gy0) >= 16:
+                            patch = cv2.GaussianBlur(gray_full[gy0:gy1, gx0:gx1], (5, 5), 0).astype(np.float32)
+                            border = np.concatenate([patch[0, :], patch[-1, :], patch[:, 0], patch[:, -1]])
+                            bg_m = float(np.median(border))
+                            c_map = np.maximum(0.0, np.abs(patch - bg_m) - 16.0)
+                            if int(np.count_nonzero(c_map > 0)) >= 16:
+                                w_s_g = float(np.sum(c_map))
+                                if w_s_g > 300.0:
+                                    yy, xx = np.mgrid[gy0:gy1, gx0:gx1]
+                                    bcx = float(np.sum(xx * c_map) / w_s_g)
+                                    bcy = float(np.sum(yy * c_map) / w_s_g)
+                                    tr.cx = 0.50 * tr.cx + 0.50 * bcx
+                                    tr.cy = 0.50 * tr.cy + 0.50 * bcy
+                                    tr._kf.statePost[0, 0] = tr.cx
+                                    tr._kf.statePost[1, 0] = tr.cy
+                                    tr.bbox = (int(round(tr.cx - bw * 0.5)), int(round(tr.cy - bh * 0.5)), bw, bh)
+                                    tr.trail.append((tr.cx, tr.cy))
                 active_list = [t for t in self._tracks.values() if t.hits >= 2]
                 active_list.sort(key=lambda t: t.interest_score, reverse=True)
                 return active_list, {
@@ -867,12 +889,13 @@ class MicrobeTracker:
         matched_tracks: set[int] = set()
         matched_dets: set[int] = set()
         pairs: list[tuple[float, int, int]] = []
+        gate_scale = max(1.0, fw / 1280.0)
         for tid, tr in self._tracks.items():
             eff_gate = min(
-                240.0,
-                self.match_dist_px
-                + tr.speed_px_s * dt * (1.2 + 0.65 * tr.misses)
-                + (48.0 if panning else 0.0),
+                380.0 * gate_scale,
+                self.match_dist_px * gate_scale
+                + tr.speed_px_s * dt * (1.5 + 0.75 * tr.misses)
+                + (75.0 * gate_scale if (panning or xy_settling) else 0.0),
             )
             for di, det in enumerate(detections):
                 dist = math.hypot(tr.cx - det.cx, tr.cy - det.cy)
