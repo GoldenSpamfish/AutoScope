@@ -172,16 +172,9 @@ def stitch_grid_tiles(
     tile_by_rc: dict[tuple[int, int], dict] = {(int(t["grid_r"]), int(t["grid_c"])): t for t in tiles}
 
     aligned_pairs = 0
+    serpentine_parity_px = [0.0, 0.0]
     is_huge_grid = len(tiles) > 120
     if refine_phase and len(tiles) > 1:
-        # Always bound local NCC shift strictly inside half the tile overlap so empty/sparse water tiles
-        # can NEVER yank a tile out of alignment and open black slits or duplicate organisms!
-        ov_cap_x = max(24.0, 0.45 * overlap_frac * tile_w)
-        ov_cap_y = max(20.0, 0.45 * overlap_frac * tile_h)
-        max_shift = min(110.0 if is_huge_grid else 140.0, max(ov_cap_x, ov_cap_y))
-        max_global_drift_x = min(90.0, ov_cap_x)
-        max_global_drift_y = min(65.0, ov_cap_y)
-        # Refine row-by-row & column-by-column against already-placed left & top neighbors
         ordered_rcs = sorted(tile_by_rc.keys())
         hp_cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
         hp_cache_limit = 96
@@ -196,97 +189,146 @@ def stitch_grid_tiles(
                 hp_cache.popitem(last=False)
             return hp
 
+        def _measure_pair_ncc(
+            ref_rc: tuple[int, int],
+            cur_rc: tuple[int, int],
+            is_horiz: bool,
+            search_rad_px: float,
+        ) -> Optional[tuple[float, float, float]]:
+            """Return (new_cx, new_cy, ncc_peak) for cur_rc relative to ref_rc, or None if weak."""
+            npx, npy = pos_by_rc[ref_rc]
+            cpx, cpy = pos_by_rc[cur_rc]
+            hp_ref = _get_hp(ref_rc)
+            hp_cur = _get_hp(cur_rc)
+            ds = 0.35 if tile_w >= 640 else 1.0
+            rw = max(64, int(round(tile_w * ds)))
+            rh = max(48, int(round(tile_h * ds)))
+            pr_full = cv2.resize(hp_ref, (rw, rh), interpolation=cv2.INTER_AREA) if ds < 1.0 else hp_ref
+            pc_full = cv2.resize(hp_cur, (rw, rh), interpolation=cv2.INTER_AREA) if ds < 1.0 else hp_cur
+            # Clip intense bubble glare so biological edges drive correlation
+            pr_full = np.clip(pr_full, -28.0, 28.0)
+            pc_full = np.clip(pc_full, -28.0, 28.0)
+
+            nom_dx = (cpx - npx) * ds
+            nom_dy = (cpy - npy) * ds
+            x_ov_lo = max(2, int(math.ceil(max(0.0, -nom_dx))))
+            x_ov_hi = min(rw - 2, int(math.floor(min(float(rw), float(rw) - nom_dx))))
+            y_ov_lo = max(2, int(math.ceil(max(0.0, -nom_dy))))
+            y_ov_hi = min(rh - 2, int(math.floor(min(float(rh), float(rh) - nom_dy))))
+            ov_w = x_ov_hi - x_ov_lo
+            ov_h = y_ov_hi - y_ov_lo
+            if is_horiz:
+                if ov_w < 18 or ov_h < 24:
+                    return None
+                tx0 = x_ov_lo + max(2, int(round(ov_w * 0.10)))
+                tw_t = max(16, min(int(round(rw * 0.22)), int(round(ov_w * 0.72))))
+                ty0 = y_ov_lo + max(4, int(round(ov_h * 0.10)))
+                th_t = max(20, int(round(ov_h * 0.80)))
+            else:
+                if ov_w < 24 or ov_h < 18:
+                    return None
+                tx0 = x_ov_lo + max(4, int(round(ov_w * 0.10)))
+                tw_t = max(20, int(round(ov_w * 0.80)))
+                ty0 = y_ov_lo + max(2, int(round(ov_h * 0.10)))
+                th_t = max(16, min(int(round(rh * 0.22)), int(round(ov_h * 0.72))))
+            if tx0 + tw_t > rw or ty0 + th_t > rh:
+                return None
+
+            tpl = pc_full[ty0 : ty0 + th_t, tx0 : tx0 + tw_t]
+            if tpl.shape[0] < 16 or tpl.shape[1] < 16 or float(np.std(tpl)) < 0.65:
+                return None
+            exp_x = nom_dx + tx0
+            exp_y = nom_dy + ty0
+            sr = int(round(search_rad_px * ds))
+            sx0 = max(0, int(math.floor(exp_x)) - sr)
+            sy0 = max(0, int(math.floor(exp_y)) - sr)
+            sx1 = min(rw, int(math.ceil(exp_x)) + tw_t + sr)
+            sy1 = min(rh, int(math.ceil(exp_y)) + th_t + sr)
+            search = pr_full[sy0:sy1, sx0:sx1]
+            if search.shape[0] < tpl.shape[0] + 2 or search.shape[1] < tpl.shape[1] + 2:
+                return None
+            if float(np.std(search)) < 0.65:
+                return None
+
+            ncc = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
+            _mnv, maxv, _mnl, maxl = cv2.minMaxLoc(ncc)
+            mx_p, my_p = float(maxl[0]), float(maxl[1])
+            if 0 < maxl[0] < ncc.shape[1] - 1:
+                a, b, c_v = ncc[maxl[1], maxl[0] - 1], ncc[maxl[1], maxl[0]], ncc[maxl[1], maxl[0] + 1]
+                denom = a - 2.0 * b + c_v
+                if abs(denom) > 1e-6:
+                    mx_p += 0.5 * (a - c_v) / denom
+            if 0 < maxl[1] < ncc.shape[0] - 1:
+                a, b, c_v = ncc[maxl[1] - 1, maxl[0]], ncc[maxl[1], maxl[0]], ncc[maxl[1] + 1, maxl[0]]
+                denom = a - 2.0 * b + c_v
+                if abs(denom) > 1e-6:
+                    my_p += 0.5 * (a - c_v) / denom
+            new_cx = npx + (sx0 + mx_p - tx0) / ds
+            new_cy = npy + (sy0 + my_p - ty0) / ds
+            return new_cx, new_cy, float(maxv)
+
+        # PASS 1: Global Serpentine Even/Odd Row Parity Solver!
+        # Measures vertical (r-1, c) <-> (r, c) overlaps across the slide and solves ONE rigid
+        # backlash+lag parity shift for odd vs even rows, eliminating alternating-row comb teeth globally!
+        vert_pairs = [(r, c) for (r, c) in ordered_rcs if (r - 1, c) in pos_by_rc]
+        if len(vert_pairs) >= 4:
+            stride_v = max(1, len(vert_pairs) // 140)
+            par_dx_votes: list[float] = []
+            par_dy_votes: list[float] = []
+            for (r, c) in vert_pairs[::stride_v]:
+                meas = _measure_pair_ncc((r - 1, c), (r, c), is_horiz=False, search_rad_px=130.0)
+                if meas is None:
+                    continue
+                ncx, ncy, ncc_v = meas
+                if ncc_v < 0.44:
+                    continue
+                cpx, cpy = pos_by_rc[(r, c)]
+                err_x = ncx - cpx
+                err_y = ncy - cpy
+                if abs(err_x) <= 125.0 and abs(err_y) <= 70.0:
+                    # Odd row r relative to even row r-1 has sign +1; even row r relative to odd r-1 has sign -1
+                    sgn = 1.0 if (r % 2 == 1) else -1.0
+                    par_dx_votes.append(sgn * err_x)
+                    par_dy_votes.append(sgn * err_y)
+            if len(par_dx_votes) >= 3:
+                med_dx = float(np.median(par_dx_votes))
+                med_dy = float(np.median(par_dy_votes))
+                # Only apply if votes are coherent (MAD <= 28px) so random empty water never shifts rows
+                mad_dx = float(np.median(np.abs(np.array(par_dx_votes) - med_dx)))
+                if mad_dx <= 28.0 and math.hypot(med_dx, med_dy) >= 2.5:
+                    serpentine_parity_px = [round(med_dx, 2), round(med_dy, 2)]
+                    for (r, c) in ordered_rcs:
+                        half = 0.5 if (r % 2 == 1) else -0.5
+                        pos_by_rc[(r, c)][0] += half * med_dx
+                        pos_by_rc[(r, c)][1] += half * med_dy
+                        nom_by_rc[(r, c)] = (pos_by_rc[(r, c)][0], pos_by_rc[(r, c)][1])
+
+        # PASS 2: Tight Anti-Tear Local Seam Refinement!
+        # On huge grids (>120 tiles) after global serpentine parity lock, strictly cap individual tile shifts
+        # to <=20px so a single bubble tile can NEVER jump 70px away from its neighbor and tear/double rims!
+        ov_cap_x = 20.0 if is_huge_grid else max(24.0, 0.45 * overlap_frac * tile_w)
+        ov_cap_y = 16.0 if is_huge_grid else max(20.0, 0.45 * overlap_frac * tile_h)
+        max_shift = 24.0 if is_huge_grid else min(140.0, max(ov_cap_x, ov_cap_y))
+        max_global_drift_x = 22.0 if is_huge_grid else min(90.0, ov_cap_x)
+        max_global_drift_y = 18.0 if is_huge_grid else min(65.0, ov_cap_y)
+        min_ncc = 0.52 if is_huge_grid else 0.36
+
         for r, c in ordered_rcs:
             cur_px, cur_py = pos_by_rc[(r, c)]
             estimates: list[tuple[float, float, float]] = []
             for nr, nc in ((r, c - 1), (r - 1, c)):
                 if (nr, nc) not in pos_by_rc:
                     continue
-                npx, npy = pos_by_rc[(nr, nc)]
-                hp_ref = _get_hp((nr, nc))
-                hp_cur = _get_hp((r, c))
-                # Downsample to ~0.35x for fast wide-capture-radius dust-immune NCC!
-                ds = 0.35 if tile_w >= 640 else 1.0
-                rw = max(64, int(round(tile_w * ds)))
-                rh = max(48, int(round(tile_h * ds)))
-                pr_full = cv2.resize(hp_ref, (rw, rh), interpolation=cv2.INTER_AREA) if ds < 1.0 else hp_ref
-                pc_full = cv2.resize(hp_cur, (rw, rh), interpolation=cv2.INTER_AREA) if ds < 1.0 else hp_cur
-
-                # Nominal offset of cur relative to ref in scaled pixels
-                nom_dx = (cur_px - npx) * ds
-                nom_dy = (cur_py - npy) * ds
-
-                # Extract a clean template strictly inside the ROTATED OVERLAP INTERSECTION of cur & ref
-                # so rotated cameras (~10-25 deg) NEVER shift the true match outside ref's search window!
-                is_horiz = (nr == r)
-                x_ov_lo = max(2, int(math.ceil(max(0.0, -nom_dx))))
-                x_ov_hi = min(rw - 2, int(math.floor(min(float(rw), float(rw) - nom_dx))))
-                y_ov_lo = max(2, int(math.ceil(max(0.0, -nom_dy))))
-                y_ov_hi = min(rh - 2, int(math.floor(min(float(rh), float(rh) - nom_dy))))
-                if is_horiz:
-                    ov_w = x_ov_hi - x_ov_lo
-                    ov_h = y_ov_hi - y_ov_lo
-                    if ov_w < 18 or ov_h < 24:
-                        continue
-                    tx0 = x_ov_lo + max(2, int(round(ov_w * 0.10)))
-                    tw_t = max(16, min(int(round(rw * 0.22)), int(round(ov_w * 0.72))))
-                    ty0 = y_ov_lo + max(4, int(round(ov_h * 0.10)))
-                    th_t = max(20, int(round(ov_h * 0.80)))
-                else:
-                    ov_w = x_ov_hi - x_ov_lo
-                    ov_h = y_ov_hi - y_ov_lo
-                    if ov_w < 24 or ov_h < 18:
-                        continue
-                    tx0 = x_ov_lo + max(4, int(round(ov_w * 0.10)))
-                    tw_t = max(20, int(round(ov_w * 0.80)))
-                    ty0 = y_ov_lo + max(2, int(round(ov_h * 0.10)))
-                    th_t = max(16, min(int(round(rh * 0.22)), int(round(ov_h * 0.72))))
-                if tx0 + tw_t > rw or ty0 + th_t > rh:
+                meas = _measure_pair_ncc((nr, nc), (r, c), is_horiz=(nr == r), search_rad_px=max_shift)
+                if meas is None:
                     continue
-
-                tpl = pc_full[ty0 : ty0 + th_t, tx0 : tx0 + tw_t]
-                if tpl.shape[0] < 16 or tpl.shape[1] < 16 or float(np.std(tpl)) < 0.55:
-                    continue
-
-                # Expected top-left of tpl inside pr_full (guaranteed inside [0, rw-tw_t] x [0, rh-th_t]!)
-                exp_x = nom_dx + tx0
-                exp_y = nom_dy + ty0
-                sr = int(round(max_shift * ds))
-                sx0 = max(0, int(math.floor(exp_x)) - sr)
-                sy0 = max(0, int(math.floor(exp_y)) - sr)
-                sx1 = min(rw, int(math.ceil(exp_x)) + tw_t + sr)
-                sy1 = min(rh, int(math.ceil(exp_y)) + th_t + sr)
-                search = pr_full[sy0:sy1, sx0:sx1]
-                if search.shape[0] < tpl.shape[0] + 2 or search.shape[1] < tpl.shape[1] + 2:
-                    continue
-                if float(np.std(search)) < 0.55:
-                    continue
-
-                ncc = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
-                _mnv, maxv, _mnl, maxl = cv2.minMaxLoc(ncc)
-                mx_p, my_p = float(maxl[0]), float(maxl[1])
-                if 0 < maxl[0] < ncc.shape[1] - 1:
-                    a, b, c_v = ncc[maxl[1], maxl[0] - 1], ncc[maxl[1], maxl[0]], ncc[maxl[1], maxl[0] + 1]
-                    denom = a - 2.0 * b + c_v
-                    if abs(denom) > 1e-6:
-                        mx_p += 0.5 * (a - c_v) / denom
-                if 0 < maxl[1] < ncc.shape[0] - 1:
-                    a, b, c_v = ncc[maxl[1] - 1, maxl[0]], ncc[maxl[1], maxl[0]], ncc[maxl[1] + 1, maxl[0]]
-                    denom = a - 2.0 * b + c_v
-                    if abs(denom) > 1e-6:
-                        my_p += 0.5 * (a - c_v) / denom
-
-                new_cx = npx + (sx0 + mx_p - tx0) / ds
-                new_cy = npy + (sy0 + my_p - ty0) / ds
-                dx_s = abs(new_cx - cur_px)
-                dy_s = abs(new_cy - cur_py)
-                if maxv >= 0.36 and dx_s <= ov_cap_x and dy_s <= ov_cap_y:
-                    estimates.append((new_cx, new_cy, float(maxv)))
+                new_cx, new_cy, maxv = meas
+                if maxv >= min_ncc and abs(new_cx - cur_px) <= ov_cap_x and abs(new_cy - cur_py) <= ov_cap_y:
+                    estimates.append((new_cx, new_cy, maxv))
             if estimates:
                 w_tot = sum(e[2] for e in estimates)
                 est_x = sum(e[0] * e[2] for e in estimates) / w_tot
                 est_y = sum(e[1] * e[2] for e in estimates) / w_tot
-                # Keep local seam lock strictly inside overlap margin of encoder prior (zero black slits!)
                 nx0, ny0 = nom_by_rc[(r, c)]
                 est_x = float(np.clip(est_x, nx0 - max_global_drift_x, nx0 + max_global_drift_x))
                 est_y = float(np.clip(est_y, ny0 - max_global_drift_y, ny0 + max_global_drift_y))
@@ -311,13 +353,21 @@ def stitch_grid_tiles(
 
     tw_s = max(16, int(round(tile_w * scale)))
     th_s = max(16, int(round(tile_h * scale)))
-    feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.12, min(0.35, overlap_frac)))
+    feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.18, min(0.35, overlap_frac * 1.15)))
+    # Trim faint outer 1-2% raw sensor border haze on multi-tile scans
+    btrim_x = max(0, int(round(tw_s * 0.015))) if len(tile_by_rc) >= 4 else 0
+    btrim_y = max(0, int(round(th_s * 0.015))) if len(tile_by_rc) >= 4 else 0
+    if btrim_x >= 1:
+        feather[:, :btrim_x] = 0.0
+        feather[:, -btrim_x:] = 0.0
+    if btrim_y >= 1:
+        feather[:btrim_y, :] = 0.0
+        feather[-btrim_y:, :] = 0.0
 
-    # 2-Stage Empirical Flat-Field & Exposure Equalizer:
-    #   Stage A: Per-pixel median across tiles recovers the exact static condenser/darkfield-puck/3-rib
-    #            shading gradient (even strongly off-center pucks!), erasing repeating tile checkerboard seams!
-    #   Stage B: Per-tile 30th-percentile background equalization removes auto-exposure brightness jumps
-    #            when bright bubbles enter individual frames!
+    # 2-Stage Bubble-Immune Empirical Flat-Field & Exposure Equalizer:
+    #   Stage A: Per-pixel median across tiles recovers exact static condenser/darkfield-puck shading gradient.
+    #   Stage B: Clean-water-masked background equalization (STRICTLY excluding dark bubble voids & glare!)
+    #            so air-bubble interiors NEVER lift a tile by +24 gray levels into a rectangular block!
     shade_delta: Optional[np.ndarray] = None
     global_bg_bgr: Optional[np.ndarray] = None
     if len(tile_by_rc) >= 4 and tw_s >= 32 and th_s >= 32:
@@ -334,12 +384,12 @@ def stitch_grid_tiles(
         delta_small = med_shade - chan_mean
         if float(np.std(delta_small)) >= 1.2:
             shade_delta = cv2.resize(delta_small, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
-        # Global target background pedestal (30th percentile across flattened stack)
         flat_stack = small_stack - delta_small[None, :, :, :]
-        global_bg_bgr = np.percentile(flat_stack, 30, axis=(0, 1, 2)).astype(np.float32)
+        global_bg_bgr = np.percentile(flat_stack, 45, axis=(0, 1, 2)).astype(np.float32)
 
     accum = np.zeros((out_h, out_w, 3), dtype=np.float32)
     w_acc = np.zeros((out_h, out_w), dtype=np.float32)
+    global_bg_luma = float(np.mean(global_bg_bgr)) if global_bg_bgr is not None else 0.0
 
     placed_tiles: list[dict] = []
     for rc, tile in tile_by_rc.items():
@@ -353,9 +403,17 @@ def stitch_grid_tiles(
         if shade_delta is not None:
             img_f = img_f - shade_delta
         if global_bg_bgr is not None:
-            tile_q30 = np.percentile(img_f[::4, ::4, :], 30, axis=(0, 1)).astype(np.float32)
-            bg_shift = np.clip(global_bg_bgr - tile_q30, -24.0, 24.0)
-            img_f = img_f + bg_shift[None, None, :]
+            sub = img_f[::4, ::4, :]
+            sub_luma = np.mean(sub, axis=2)
+            # Exclude dark bubble voids & bright specular glares before computing per-tile pedestal shift!
+            dark_void_frac = float(np.mean(sub_luma < (global_bg_luma - 20.0)))
+            clean_mask = (sub_luma >= (global_bg_luma - 18.0)) & (sub_luma <= (global_bg_luma + 22.0))
+            if dark_void_frac < 0.03 and float(np.mean(clean_mask)) >= 0.45:
+                clean_px = sub[clean_mask]
+                tile_med = np.median(clean_px, axis=0).astype(np.float32)
+                max_bg_step = 5.0 if is_huge_grid else 12.0
+                bg_shift = np.clip(global_bg_bgr - tile_med, -max_bg_step, max_bg_step)
+                img_f = img_f + bg_shift[None, None, :]
         img_f = np.clip(img_f, 0.0, 255.0)
 
         # Clip safely inside canvas bounds
@@ -393,10 +451,53 @@ def stitch_grid_tiles(
     canvas = np.zeros((out_h, out_w, 3), dtype=np.uint8)
     canvas[valid] = np.clip(accum[valid] / w_acc[valid, None], 0.0, 255.0).astype(np.uint8)
 
+    # Upright De-Rotation for Rotated Camera Tubes (2..35 deg yaw):
+    # Eliminates ~30% wasted black staircase triangles while transforming every tile's (cx_px, cy_px)
+    # identically so Click-to-GoTo stays 100% pixel-accurate!
+    rotation_deg = 0.0
+    if len(placed_tiles) >= 9:
+        by_r_chk: dict[int, list[dict]] = {}
+        for pt in placed_tiles:
+            by_r_chk.setdefault(int(pt["r"]), []).append(pt)
+        ang_samples: list[float] = []
+        for pts_r in by_r_chk.values():
+            if len(pts_r) >= 3:
+                pts_r_s = sorted(pts_r, key=lambda p: p["c"])
+                vx_r = float(pts_r_s[-1]["cx_px"] - pts_r_s[0]["cx_px"])
+                vy_r = float(pts_r_s[-1]["cy_px"] - pts_r_s[0]["cy_px"])
+                if math.hypot(vx_r, vy_r) >= max(80.0, tw_s * 1.5):
+                    ang_samples.append(math.degrees(math.atan2(vy_r, vx_r)))
+        if ang_samples:
+            yaw_deg = float(np.median(ang_samples))
+            if 2.0 <= abs(yaw_deg) <= 35.0:
+                rotation_deg = round(yaw_deg, 3)
+                # OpenCV getRotationMatrix2D positive angle rotates CCW; rotating by +yaw_deg flattens vector (cos y, sin y) -> (1, 0)!
+                M = cv2.getRotationMatrix2D((out_w * 0.5, out_h * 0.5), yaw_deg, 1.0)
+                # Compute rotated bounding box of all tile centers + half-tile margin
+                pts_xy = np.array([[pt["cx_px"], pt["cy_px"], 1.0] for pt in placed_tiles], dtype=np.float64)
+                rot_xy = pts_xy @ M.T
+                pad_x = max(8.0, tw_s * 0.42)
+                pad_y = max(8.0, th_s * 0.42)
+                rx0 = float(np.min(rot_xy[:, 0]) - pad_x)
+                ry0 = float(np.min(rot_xy[:, 1]) - pad_y)
+                rx1 = float(np.max(rot_xy[:, 0]) + pad_x)
+                ry1 = float(np.max(rot_xy[:, 1]) + pad_y)
+                new_w = max(64, int(round(rx1 - rx0)))
+                new_h = max(64, int(round(ry1 - ry0)))
+                M[0, 2] -= rx0
+                M[1, 2] -= ry0
+                canvas = cv2.warpAffine(canvas, M, (new_w, new_h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0))
+                out_w, out_h = new_w, new_h
+                for i_pt, pt in enumerate(placed_tiles):
+                    pt["cx_px"] = round(float(rot_xy[i_pt, 0] - rx0), 1)
+                    pt["cy_px"] = round(float(rot_xy[i_pt, 1] - ry0), 1)
+
     meta = {
         "width_px": out_w,
         "height_px": out_h,
         "canvas_scale": round(scale, 5),
+        "rotation_deg": rotation_deg,
+        "serpentine_parity_px": serpentine_parity_px,
         "tile_w_px": tile_w,
         "tile_h_px": tile_h,
         "origin_px": [int(min_x), int(min_y)],
@@ -672,7 +773,16 @@ class SlideMosaicScanner:
         cands: list[dict] = []
         tw_eff = max(64, int(round(float(meta.get("tile_w_px", 1280)) * float(meta.get("canvas_scale", 1.0)))))
         th_eff = max(48, int(round(float(meta.get("tile_h_px", 720)) * float(meta.get("canvas_scale", 1.0)))))
+        all_rs = [int(t["r"]) for t in tiles]
+        all_cs = [int(t["c"]) for t in tiles]
+        min_r, max_r = min(all_rs), max(all_rs)
+        min_c, max_c = min(all_cs), max(all_cs)
+        use_interior_margin = (max_r - min_r >= 5) and (max_c - min_c >= 5)
+        eff_min_sep = max(float(min_sep_deg), 22.0 if len(tiles) >= 120 else 10.0)
         for t in tiles:
+            tr, tc = int(t["r"]), int(t["c"])
+            if use_interior_margin and (tr <= min_r + 1 or tr >= max_r - 1 or tc <= min_c + 1 or tc >= max_c - 1):
+                continue
             cx_p = float(t["cx_px"])
             cy_p = float(t["cy_px"])
             aoi_s = float(t.get("aoi_score", 0.0))
@@ -687,14 +797,14 @@ class SlideMosaicScanner:
                 patch = raw_img[y0:y1, x0:x1]
                 if patch.size >= 256:
                     aoi_s, clump_p, sharp_v = self._fast_tile_habitat_score(patch)
-            # Exclude huge bubble walls (>34% clump) and pure empty water (aoi_s < 12)
-            if clump_p > 34.0 or aoi_s < 12.0:
+            # Exclude huge bubble walls (>30% clump) and pure empty water (aoi_s < 14)
+            if clump_p > 30.0 or aoi_s < 14.0:
                 continue
             rank_score = aoi_s + min(30.0, sharp_v / 35.0)
             cands.append({
                 "scan_id": scan_id,
-                "r": int(t["r"]),
-                "c": int(t["c"]),
+                "r": tr,
+                "c": tc,
                 "norm_x": round(float(np.clip(cx_p / w_px, 0.0, 1.0)), 4),
                 "norm_y": round(float(np.clip(cy_p / h_px, 0.0, 1.0)), 4),
                 "x_deg": round(float(t["x_deg"]), 2),
@@ -709,7 +819,7 @@ class SlideMosaicScanner:
         cands.sort(key=lambda item: item["rank_score"], reverse=True)
         selected: list[dict] = []
         for cand in cands:
-            if all(math.hypot(cand["x_deg"] - s["x_deg"], cand["y_deg"] - s["y_deg"]) >= min_sep_deg for s in selected):
+            if all(math.hypot(cand["x_deg"] - s["x_deg"], cand["y_deg"] - s["y_deg"]) >= eff_min_sep for s in selected):
                 selected.append(cand)
                 if len(selected) >= max(1, int(top_k)):
                     break
@@ -1576,6 +1686,16 @@ class SlideMosaicScanner:
 
             elapsed_s = round(time.monotonic() - self._started_mono, 1)
             eff_um_px = um_per_px_tile / max(1e-4, float(stitch_meta["canvas_scale"]))
+            # Rotate deg_per_px_matrix_effective to stay 100% synced with upright de-rotated canvas!
+            rot_deg = float(stitch_meta.get("rotation_deg", 0.0))
+            if abs(rot_deg) > 1e-3:
+                th_r = math.radians(rot_deg)
+                # Point in rotated canvas: p_rot = R_cv @ p_orig -> p_orig = R_cv^T @ p_rot
+                # OpenCV getRotationMatrix2D(+yaw) has R_cv = [[cos, sin], [-sin, cos]]
+                r_inv = np.array([[math.cos(th_r), -math.sin(th_r)], [math.sin(th_r), math.cos(th_r)]], dtype=np.float64)
+                mat_eff_out = mat_tile @ r_inv
+            else:
+                mat_eff_out = mat_tile
             full_meta = {
                 "id": scan_id,
                 "created_at": datetime.now().isoformat(timespec="seconds"),
@@ -1590,7 +1710,7 @@ class SlideMosaicScanner:
                 "megapixels": round((cw * ch) / 1e6, 2),
                 "um_per_px": round(eff_um_px, 4),
                 "physical_mm": [round((cw * eff_um_px) / 1000.0, 2), round((ch * eff_um_px) / 1000.0, 2)],
-                "deg_per_px_matrix_effective": [[round(float(mat_tile[0, 0]), 6), round(float(mat_tile[0, 1]), 6)], [round(float(mat_tile[1, 0]), 6), round(float(mat_tile[1, 1]), 6)]],
+                "deg_per_px_matrix_effective": [[round(float(mat_eff_out[0, 0]), 6), round(float(mat_eff_out[0, 1]), 6)], [round(float(mat_eff_out[1, 0]), 6), round(float(mat_eff_out[1, 1]), 6)]],
                 **stitch_meta,
             }
             (scan_dir / "meta.json").write_text(json.dumps(full_meta, indent=2), encoding="utf-8")

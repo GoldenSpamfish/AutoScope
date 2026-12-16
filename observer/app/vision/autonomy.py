@@ -5334,7 +5334,7 @@ class AutonomyController:
                     borderType=cv2.BORDER_REFLECT_101,
                 )
                 den_b = cv2.GaussianBlur(valid_sm, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
-                bg_small = np.clip((num_b / np.maximum(den_b[:, :, None], 0.08)) * 0.92, 0.0, 255.0).astype(np.uint8)
+                bg_small = np.clip((num_b / np.maximum(den_b[:, :, None], 0.08)) * 0.88, 0.0, 255.0).astype(np.uint8)
             else:
                 ker = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
                 sm_open = cv2.morphologyEx(small_bgr, cv2.MORPH_OPEN, ker)

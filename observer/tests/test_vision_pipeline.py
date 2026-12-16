@@ -2140,6 +2140,71 @@ class TestVisionPipeline(unittest.TestCase):
         self.assertGreaterEqual(t_t, 15, f"Expected >=15 dead trailing frames trimmed, got {t_t}")
         self.assertGreaterEqual(len(trimmed), 65)
 
+    def test_stitcher_v2_serpentine_parity_bubble_flatfield_and_upright_derotation(self) -> None:
+        """Stitcher v2 must solve global serpentine even/odd row parity, avoid lifting bubble tiles into gray blocks, and upright-derotate tilted grids."""
+        import math
+        from app.vision.stitcher import stitch_grid_tiles
+
+        # 1) Global serpentine parity test: 4 rows x 3 cols with +44px alternating odd-row horizontal backlash error!
+        rng = np.random.default_rng(99)
+        big = np.full((1200, 1800, 3), 56, dtype=np.uint8)
+        for _ in range(420):
+            cx, cy = int(rng.integers(30, 1770)), int(rng.integers(30, 1170))
+            cv2.circle(big, (cx, cy), int(rng.integers(3, 9)), (150, 175, 195), -1)
+        tw, th = 320, 180
+        sx, sy = 240, 130
+        tiles_serp = []
+        for r in range(4):
+            for c in range(3):
+                true_x = 120 + c * sx
+                true_y = 80 + r * sy
+                # Inject +44px alternating odd-row nominal error (classic bidirectional sawtooth!)
+                nom_x = float(true_x + (44 if (r % 2 == 1) else 0))
+                nom_y = float(true_y)
+                tiles_serp.append({
+                    "image": big[true_y : true_y + th, true_x : true_x + tw].copy(),
+                    "grid_r": r, "grid_c": c,
+                    "nom_px_x": nom_x, "nom_px_y": nom_y,
+                    "x_deg": float(r), "y_deg": float(c), "z_deg": -3410.0,
+                })
+        _cv_s, meta_s = stitch_grid_tiles(tiles_serp, tw, th, overlap_frac=0.25, refine_phase=True)
+        par_x = float(meta_s["serpentine_parity_px"][0])
+        self.assertAlmostEqual(abs(par_x), 44.0, delta=6.0, msg=f"Serpentine parity solver missed 44px sawtooth: {meta_s['serpentine_parity_px']}")
+
+        # 2) Bubble-immune flat-field: tile with large dark bubble interior MUST NOT get lifted +24 gray levels!
+        tiles_bub = []
+        for r in range(3):
+            for c in range(3):
+                img = np.full((180, 320, 3), 56, dtype=np.uint8)
+                if r == 1 and c == 1:
+                    cv2.circle(img, (160, 90), 72, (6, 6, 6), -1)  # giant pitch-black bubble interior
+                tiles_bub.append({
+                    "image": img, "grid_r": r, "grid_c": c,
+                    "nom_px_x": float(c * 240), "nom_px_y": float(r * 130),
+                    "x_deg": float(r), "y_deg": float(c), "z_deg": -3410.0,
+                })
+        cv_b, _ = stitch_grid_tiles(tiles_bub, 320, 180, overlap_frac=0.25, refine_phase=False)
+        # Corner of the bubble tile (outside bubble circle) must match clean water ~56 (NOT lifted to 80!)
+        corner_of_bub_tile = float(np.mean(cv_b[145:165, 255:275]))
+        clean_water = float(np.mean(cv_b[30:50, 30:50]))
+        self.assertLess(abs(corner_of_bub_tile - clean_water), 4.0, f"Bubble tile lifted into gray block! bub={corner_of_bub_tile:.1f} vs water={clean_water:.1f}")
+
+        # 3) Upright de-rotation: 10.5 deg tilted 3x3 grid must auto-derotate cleanly!
+        ang = math.radians(-10.5)
+        tiles_rot = []
+        for r in range(3):
+            for c in range(3):
+                nx = c * 240 * math.cos(ang) - r * 130 * math.sin(ang)
+                ny = c * 240 * math.sin(ang) + r * 130 * math.cos(ang)
+                tiles_rot.append({
+                    "image": np.full((180, 320, 3), 56, dtype=np.uint8),
+                    "grid_r": r, "grid_c": c,
+                    "nom_px_x": float(nx), "nom_px_y": float(ny),
+                    "x_deg": float(r), "y_deg": float(c), "z_deg": -3410.0,
+                })
+        _cv_r, meta_r = stitch_grid_tiles(tiles_rot, 320, 180, overlap_frac=0.25, refine_phase=False)
+        self.assertAlmostEqual(abs(meta_r["rotation_deg"]), 10.5, delta=0.5, msg=f"Expected ~10.5 deg de-rotation, got {meta_r['rotation_deg']}")
+
 
 if __name__ == "__main__":
     unittest.main()
