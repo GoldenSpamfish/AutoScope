@@ -851,7 +851,7 @@ class MicrobeTracker:
                     # Tight per-frame innovation cap (<= 64px @1280 = 96px @1080p panning, <= 48px @1280 = 72px @1080p
                     # when stationary!) — easily catches 350 um/s rocket swimmers while making +180px debris hops impossible!
                     scale_1280 = fw / 1280.0
-                    locked_cap_px = (48.0 if shift_mag_full < 12.0 else 64.0) * scale_1280
+                    locked_cap_px = (48.0 if shift_mag_full < 12.0 else 72.0) * scale_1280
                     max_innov = (
                         min(locked_cap_px, max(40.0 * scale_1280, tr.speed_px_s * dt * 2.2 + 28.0 * scale_1280))
                         if is_target

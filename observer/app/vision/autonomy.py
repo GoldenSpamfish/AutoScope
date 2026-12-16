@@ -79,7 +79,7 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "min_peak_sep_deg": 32.0,
         "band_margin_deg": 42.0,
         "kp_xy": 0.66,
-        "max_step_deg": 0.68,
+        "max_step_deg": 0.85,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
         "sharp_track_min": 700.0,
@@ -4328,15 +4328,16 @@ class AutonomyController:
                                 rev_thr = 0.24 if (is_fast_chase or edge_urgent) else 0.34
                                 if is_reversal and ((not ax_opt_settled) or abs(p_sl_err) < rev_thr or (p_sl_err * want_dir) <= 0.0):
                                     continue
-                                # Scale reversals gently (0.72x) & hard-cap reversal motor kick so Y NEVER overshoots!
-                                eff_rem = rem_slide * (0.72 if is_reversal else 1.0)
-                                dm = self._slide_delta_to_motor_delta(ax_name, eff_rem, m_now, reverse_thresh=0.04)
+                                # Scale reversals gently (0.76x) & cap PHYSICAL SLIDE move (eff_rem, NOT total motor dm
+                                # which includes deadband slack!) so fast corner swimmers get full pull-in without overshoot!
+                                eff_rem = rem_slide * (0.76 if is_reversal else 1.0)
                                 if is_reversal:
-                                    rev_cap = 1.15 if ax_name == "X" else 0.95
-                                    dm = float(np.clip(dm, -rev_cap, rev_cap))
+                                    slide_rev_cap = 0.95 if edge_urgent else (0.72 if ax_name == "X" else 0.65)
+                                    eff_rem = float(np.clip(eff_rem, -slide_rev_cap, slide_rev_cap))
+                                dm = self._slide_delta_to_motor_delta(ax_name, eff_rem, m_now, reverse_thresh=0.04)
                                 if abs(dm) >= 0.08:
                                     self._committed_slide_target[ax_name] = s_now + eff_rem
-                                    blank_s = 0.36 if is_reversal else 0.18
+                                    blank_s = 0.34 if is_reversal else 0.18
                                     self._axis_settle_mono[ax_name] = now_mono + blank_s
                                     self._axis_last_moving_mono[ax_name] = now_mono
                                     if is_reversal:
@@ -4347,24 +4348,23 @@ class AutonomyController:
                                         dy_motor = dm
                             else:
                                 # Axis is currently gliding -> continuously extend forward in SAME direction ONLY!
-                                # Block in-flight extension for 0.28s after a reversal & cap <=0.55 deg so moves
-                                # NEVER double-stack into a -3.69 deg / 791px edge catapult!
+                                # Block in-flight extension for 0.22s after a reversal & cap <=0.75 deg slide so moves
+                                # track 250 um/s swimmers cleanly while NEVER double-stacking into a 791px catapult!
                                 if committed is None:
                                     continue
-                                if (now_mono - self._axis_last_rev_mono.get(ax_name, 0.0)) < 0.28:
+                                if (now_mono - self._axis_last_rev_mono.get(ax_name, 0.0)) < 0.22:
                                     continue
                                 extra = desired_slide_abs - committed
-                                ext_thr = 0.20 if (is_fast_chase or edge_urgent) else 0.28
+                                ext_thr = 0.18 if (is_fast_chase or edge_urgent) else 0.26
                                 if (
                                     cur_move_dir != 0
                                     and (extra * cur_move_dir) >= ext_thr
-                                    and (ax_idle_dt >= 0.14 or abs(extra) >= 0.34)
+                                    and (ax_idle_dt >= 0.12 or abs(extra) >= 0.32)
                                 ):
-                                    rem_slide = desired_slide_abs - s_now
+                                    rem_slide = float(np.clip(desired_slide_abs - s_now, -0.75, 0.75))
                                     dm = self._slide_delta_to_motor_delta(ax_name, rem_slide, m_now, reverse_thresh=99.0)
-                                    dm = float(np.clip(dm, -0.55, 0.55))
                                     if abs(dm) >= 0.10:
-                                        self._committed_slide_target[ax_name] = s_now + dm
+                                        self._committed_slide_target[ax_name] = s_now + rem_slide
                                         self._axis_settle_mono[ax_name] = now_mono + 0.18
                                         self._axis_last_moving_mono[ax_name] = now_mono
                                         if ax_name == "X":
