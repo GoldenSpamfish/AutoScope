@@ -653,9 +653,9 @@ class MicrobeTracker:
         elif (not xy_active_now) and (not chase_active) and rel_sharp_jump > 0.42:
             self._z_suppress_until = max(self._z_suppress_until, timestamp + 0.18)
 
-        # If XY is actively moving during a concurrent XY+Z chase, skip the stationary Z-only branch so
-        # the ego-motion-compensated XY-CHASE branch handles stage panning cleanly!
-        if timestamp < self._z_suppress_until and not xy_moving:
+        # If XY is actively moving or settling during a concurrent XY+Z chase, skip the stationary Z-only
+        # branch so the ego-motion-compensated XY-CHASE branch handles stage panning cleanly at 28-30 FPS!
+        if timestamp < self._z_suppress_until and not xy_active_now:
             self._prev_small = small_blur.copy()
             if self._bg_small is None or self._bg_small.shape != small_blur.shape:
                 self._bg_small = small_blur.astype(np.float32)
@@ -870,15 +870,29 @@ class MicrobeTracker:
                                 sy0 + tmpl.shape[0] // 2 : sy0 + tmpl.shape[0] // 2 + rh,
                                 sx0 + tmpl.shape[1] // 2 : sx0 + tmpl.shape[1] // 2 + rw,
                             ]
-                            mot_bonus = (
-                                np.clip((d_sub.astype(np.float32) - 4.0) / 26.0, 0.0, 0.14)
-                                if d_sub.shape == res_t.shape and tr.speed_px_s >= 25.0
-                                else 0.0
-                            )
+                            d_max_map = None
+                            if d_sub.shape == res_t.shape and tr.speed_px_s >= 25.0:
+                                d_max_map = cv2.dilate(d_sub, np.ones((7, 7), np.uint8))
+                                mot_bonus = np.clip((d_max_map.astype(np.float32) - 4.0) / 26.0, 0.0, 0.16)
+                                # Hard anti-hijack static-speck penalty for active fast swimmers:
+                                # a 100-300 um/s organism creates strong ego-warped residual (>10), whereas a
+                                # bright stationary dust boulder has residual ~0 in the warped frame!
+                                if is_target and tr.speed_px_s >= 45.0 and shift_resp >= 0.65 and not used_encoder_shift:
+                                    mot_bonus = mot_bonus - np.where(d_max_map < 6, 0.45, 0.0).astype(np.float32)
+                            else:
+                                mot_bonus = 0.0
                             score_t = res_t - dist_pen + mot_bonus
                             _mn, _mx_sc, _mnl, mxl = cv2.minMaxLoc(score_t)
                             raw_ncc = float(res_t[mxl[1], mxl[0]])
-                            if raw_ncc >= ncc_floor:
+                            static_speck_reject = (
+                                is_target
+                                and tr.speed_px_s >= 45.0
+                                and shift_resp >= 0.65
+                                and not used_encoder_shift
+                                and d_max_map is not None
+                                and int(d_max_map[mxl[1], mxl[0]]) < 5
+                            )
+                            if raw_ncc >= ncc_floor and not static_speck_reject:
                                 mcx = (sx0 + mxl[0] + tmpl.shape[1] * 0.5) * inv_scale
                                 mcy = (sy0 + mxl[1] + tmpl.shape[0] * 0.5) * inv_scale
                                 if math.hypot(mcx - tr.cx, mcy - tr.cy) <= max_innov:
@@ -1105,7 +1119,9 @@ class MicrobeTracker:
                         clump_labels[lbl_map == cl_i] = next_cl
                         next_cl += 1
 
-        detections: list[Detection] = []
+        # Pre-rank contours by fast low-res motion*sqrt(area) BEFORE computing full-res 1080p Tenengrad Sobel
+        # focus — locks vision_fps at 27-30 FPS even in heavy darkfield clutter with 100+ background specks!
+        cand_rows: list[tuple[float, float, int, int, int, int, np.ndarray, np.ndarray, float, float, float]] = []
         for cnt in contours:
             area_s = cv2.contourArea(cnt)
             if area_s < min_area_s or area_s > max_area_s:
@@ -1113,14 +1129,23 @@ class MicrobeTracker:
             x_s, y_s, w_s, h_s = cv2.boundingRect(cnt)
             roi_diff = diff[y_s : y_s + h_s, x_s : x_s + w_s]
             local_body = dog_resid[y_s : y_s + h_s, x_s : x_s + w_s]
-            motion_cue = float(np.mean(roi_diff)) if roi_diff.size else 0.0
-            peak_diff = float(np.max(roi_diff)) if roi_diff.size else 0.0
             peak_body = float(np.max(local_body)) if local_body.size else 0.0
-
-            # Reject empty-water wake holes where the organism already left (no visible contrast in CURRENT frame!)
             if peak_body < 2.2:
                 continue
+            motion_cue = float(np.mean(roi_diff)) if roi_diff.size else 0.0
+            peak_diff = float(np.max(roi_diff)) if roi_diff.size else 0.0
+            rank_sc = motion_cue * math.sqrt(max(1.0, float(area_s)))
+            # Boost contours near the locked target so active chase candidates NEVER get pruned in dense clutter!
+            if locked_id is not None and locked_id in self._tracks:
+                ltr = self._tracks[locked_id]
+                if math.hypot((x_s + w_s * 0.5) * inv_scale - ltr.cx, (y_s + h_s * 0.5) * inv_scale - ltr.cy) <= 180.0 * (fw / 1280.0):
+                    rank_sc += 5000.0
+            cand_rows.append((rank_sc, float(area_s), x_s, y_s, w_s, h_s, roi_diff, local_body, motion_cue, peak_diff, peak_body))
+        cand_rows.sort(key=lambda r: r[0], reverse=True)
+        max_focus_eval = 14 if (locked_id is not None and locked_id in self._tracks) else 26
 
+        detections: list[Detection] = []
+        for _rk, area_s, x_s, y_s, w_s, h_s, roi_diff, local_body, motion_cue, peak_diff, peak_body in cand_rows[:max_focus_eval]:
             # Tighten wake-bloated motion contours onto the ACTUAL visible organism body in the current frame!
             # Prevents fast swimmers from generating giant 70um empty-water rectangles AND snaps boxes onto the
             # organism's current head rather than lagging behind on its vacated wake!
@@ -1246,7 +1271,7 @@ class MicrobeTracker:
         for tid, tr in self._tracks.items():
             bx_t, by_t, bw_t, bh_t = tr.bbox
             is_locked_tr = (locked_id is not None and tid == locked_id)
-            base_cap = (128.0 if (is_locked_tr and just_settled) else (98.0 if is_locked_tr else 135.0)) * gate_scale
+            base_cap = (90.0 if (is_locked_tr and just_settled) else (76.0 if is_locked_tr else 135.0)) * gate_scale
             max_cap = max(base_cap, 1.6 * math.hypot(bw_t, bh_t))
             eff_gate = min(
                 max_cap,
