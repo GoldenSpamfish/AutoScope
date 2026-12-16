@@ -876,19 +876,31 @@ class SlideMosaicScanner:
             else:
                 center_x, center_y = cur_x, cur_y
 
-            # Build raster grid coordinates (r, c) — consistent left-to-right pass with unidirectional
-            # anti-backlash approach eliminates rack backlash shear between rows!
+            # Build raster grid coordinates (r, c)
+            # For Fly-Through modes, fly purely along the dominant mechanical rail (e.g. stage Y) while
+            # stepping the orthogonal rail (stage X) strictly monotonically — ZERO X rack backlash reversal
+            # between even/odd bidirectional rows and ZERO black row gaps!
             grid_plan: list[tuple[int, int, float, float]] = []
             c_mid = (cols - 1) * 0.5
             r_mid = (rows - 1) * 0.5
-            pad_tol_x = max(0.8, 0.30 * max(abs(float(d_col[0])), abs(float(d_row[0]))))
-            pad_tol_y = max(0.8, 0.30 * max(abs(float(d_col[1])), abs(float(d_row[1]))))
+            if af_mode in ("fly", "fly_fast"):
+                if abs(float(d_col[1])) >= abs(float(d_col[0])):
+                    step_col_vec = np.array([0.0, float(d_col[1])], dtype=np.float64)
+                    step_row_vec = np.array([float(d_row[0]), 0.0], dtype=np.float64)
+                else:
+                    step_col_vec = np.array([float(d_col[0]), 0.0], dtype=np.float64)
+                    step_row_vec = np.array([0.0, float(d_row[1])], dtype=np.float64)
+            else:
+                step_col_vec = d_col
+                step_row_vec = d_row
+            pad_tol_x = max(0.8, 0.30 * max(abs(float(step_col_vec[0])), abs(float(step_row_vec[0]))))
+            pad_tol_y = max(0.8, 0.30 * max(abs(float(step_col_vec[1])), abs(float(step_row_vec[1]))))
             for r in range(rows):
                 for c in range(cols):
                     dc = c - c_mid
                     dr = r - r_mid
-                    raw_x = center_x + dc * d_col[0] + dr * d_row[0]
-                    raw_y = center_y + dc * d_col[1] + dr * d_row[1]
+                    raw_x = center_x + dc * step_col_vec[0] + dr * step_row_vec[0]
+                    raw_y = center_y + dc * step_col_vec[1] + dr * step_row_vec[1]
                     # In full_slide mode with rotated camera, skip far out-of-bounds clipped corner tiles
                     # instead of stacking redundant copies onto the exact same soft-limit border!
                     if scope_mode == "full_slide":
@@ -1077,7 +1089,23 @@ class SlideMosaicScanner:
                 v_dom = int(fly_vel_map.get(obj_name, 4))
                 last_seq = -1
 
-                for row_idx, r in enumerate(sorted(by_row.keys())):
+                # Pre-load the monotonic row-step axis ONCE before row 0 so all rows share identical rack flank!
+                row_keys = sorted(by_row.keys())
+                if len(row_keys) >= 2:
+                    r0_pts = by_row[row_keys[0]]
+                    r1_pts = by_row[row_keys[1]]
+                    if abs(r1_pts[0][1] - r0_pts[0][1]) >= abs(r1_pts[0][2] - r0_pts[0][2]):
+                        row_dir_x = 1.0 if (r1_pts[0][1] >= r0_pts[0][1]) else -1.0
+                        x_pre_init = float(np.clip(r0_pts[0][1] - row_dir_x * xy_bl_pad, x_lo, x_hi))
+                        _safe_move("X", x_pre_init)
+                        self._wait_stage_idle(4.0)
+                    else:
+                        row_dir_y = 1.0 if (r1_pts[0][2] >= r0_pts[0][2]) else -1.0
+                        y_pre_init = float(np.clip(r0_pts[0][2] - row_dir_y * xy_bl_pad, y_lo, y_hi))
+                        _safe_move("Y", y_pre_init)
+                        self._wait_stage_idle(4.0)
+
+                for row_idx, r in enumerate(row_keys):
                     if self._stop_event.is_set():
                         break
                     # Bidirectional boustrophedon (left->right on even rows, right->left on odd rows): zero empty return!
@@ -1187,11 +1215,16 @@ class SlideMosaicScanner:
                                         last_ctrl_t = now_t
 
                                     # Trigger on-the-fly frame capture right as encoder crosses each checkpoint!
+                                    # Compensate ~45ms UVC camera frame lag along flight vector so bidirectional
+                                    # rows line up cleanly horizontally!
                                     s_now = (cx_now - sx) * ux + (cy_now - sy) * uy
                                     if next_cp < len(pts) and s_now >= (cp_projs[next_cp] - 0.12 * step_len):
+                                        lag_deg = (v_dom * 1.374) * 0.045
+                                        cap_x = cx_now - ux * lag_deg
+                                        cap_y = cy_now - uy * lag_deg
                                         cp_c = pts[next_cp][0]
                                         _record_captured_tile(
-                                            r, cp_c, frm.copy(), cx_now, cy_now, cz_now, 0.0
+                                            r, cp_c, frm.copy(), cap_x, cap_y, cz_now, 0.0
                                         )
                                         next_cp += 1
                                         if next_cp >= len(pts):
