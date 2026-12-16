@@ -1544,6 +1544,112 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertIn("2x_in_focus", res.get("behavior_tags", []))
             self.assertGreaterEqual(res["quality_score"], 55.0)
 
+    def test_autonomous_patrol_local_spiral_settle_and_z_preservation(self) -> None:
+        """Autonomous patrol must NOT yank immediately, MUST wait for XY settle, start locally, and hold sharp Z."""
+        from app.vision.autonomy import AutonomyController
+
+        class _MockCam:
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": False, "fps": 25.0}
+
+        class _MockStage:
+            def get_status(self):
+                return {
+                    "connected": True,
+                    "axes": [
+                        {"name": "X", "online": True, "position_deg": -54.0, "min_deg": -117.6, "max_deg": -5.6},
+                        {"name": "Y", "online": True, "position_deg": -220.0, "min_deg": -389.5, "max_deg": -93.9},
+                        {"name": "Z", "online": True, "position_deg": -3431.5, "min_deg": -3858.0, "max_deg": -3280.0},
+                    ],
+                    "calibration": self.get_calibration(),
+                }
+            def get_calibration(self):
+                return {
+                    "active_objective": "10x",
+                    "objectives": {
+                        "10x": {
+                            "um_per_px": 0.65,
+                            "focus_band_deg": [-3523.8, -3379.5],
+                        }
+                    },
+                }
+            def get_positions_snapshot(self): return {"X": -54.0, "Y": -220.0, "Z": -3431.5}
+            def set_pursuit_profiles(self, *a, **kw): pass
+
+        class _MockRelay:
+            def get_status(self): return {"connected": False, "running": False}
+
+        with tempfile.TemporaryDirectory() as td:
+            auto = AutonomyController(_MockCam(), _MockStage(), _MockRelay(), catalog=EncounterCatalog(Path(td)))
+            auto.set_mode("autonomous", auto_record=True, z_chase_enabled=True)
+            # First waypoint must be local (~9.5 deg hop from -54, -220), NOT 60 deg away at corner!
+            self.assertGreater(len(auto._patrol_waypoints), 10)
+            wx0, wy0 = auto._patrol_waypoints[0]
+            self.assertLessEqual(abs(wx0 - (-54.0)), 12.0)
+            self.assertLessEqual(abs(wy0 - (-220.0)), 12.0)
+            # Must NOT fire immediately on frame 1 of entering autonomous!
+            t0 = auto._last_patrol_step_mono
+            self.assertIsNone(auto._step_autonomous_patrol_locked(t0 + 0.2, xy_moving=False, z_moving=False, frame_sharpness=1800.0))
+            # Must NOT fire while stage is still moving!
+            self.assertIsNone(auto._step_autonomous_patrol_locked(t0 + 10.0, xy_moving=True, z_moving=False, frame_sharpness=1800.0))
+            # Must NOT fire until full stationary dwell AFTER _last_xy_moving_mono!
+            auto._last_xy_moving_mono = t0 + 8.0
+            self.assertIsNone(auto._step_autonomous_patrol_locked(t0 + 10.0, xy_moving=False, z_moving=False, frame_sharpness=1800.0))
+            # Once settled past dwell on a sharp plane, returns (tx, ty, None) — NEVER blindly jumps Z into blur!
+            cmd = auto._step_autonomous_patrol_locked(t0 + 13.0, xy_moving=False, z_moving=False, frame_sharpness=1800.0)
+            self.assertIsNotNone(cmd)
+            self.assertEqual(cmd[0], wx0)
+            self.assertEqual(cmd[1], wy0)
+            self.assertIsNone(cmd[2], f"Patrol must preserve sharp Z plane instead of blindly jumping to {cmd[2]}")
+            auto.shutdown()
+
+    def test_recorder_raw_bgr_preroll_and_unzoomed_still_crop(self) -> None:
+        """EncounterRecorder must ingest raw HUD-free BGR pre-roll frames and preserve full-res still crop coords."""
+        import time
+        from app.vision.recorder import EncounterCatalog, EncounterRecorder
+
+        with tempfile.TemporaryDirectory() as td:
+            cat = EncounterCatalog(data_dir=Path(td))
+            rec = EncounterRecorder(cat)
+            frame = np.full((360, 640, 3), 20, dtype=np.uint8)
+            cv2.circle(frame, (320, 180), 14, (250, 250, 250), -1)
+            preroll = [(time.time() - 0.1 * k, frame.copy()) for k in range(4)]
+            # Video enhancer crops 2x (simulate digital zoom), while still enhancer stays full-res!
+            rec.start(
+                (360, 640),
+                fps=20.0,
+                objective="10x",
+                track_id=9,
+                preroll_frames=preroll,
+                sharp_frame_thresh=700.0,
+                enhance_fn=lambda img: img[90:270, 160:480],
+                enhance_still_fn=lambda img: img,
+            )
+            for k in range(20):
+                rec.write_frame(
+                    frame,
+                    {
+                        "track_id": 9,
+                        "bbox": [306, 166, 28, 28],
+                        "focus_score": 5000.0,
+                        "speed_um_s": 55.0,
+                        "equiv_diam_um": 20.0,
+                        "net_disp_um": 65.0,
+                        "total_travel_um": 90.0,
+                        "misses": 0,
+                        "suppressed": False,
+                        "border_clipped": False,
+                    },
+                    {"X": -50.0, "Y": -220.0, "Z": -3431.0},
+                )
+            res = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=950.0, min_med_focus=540.0)
+            self.assertIsNotNone(res)
+            self.assertFalse(res.get("discarded", False))
+            self.assertGreaterEqual(res["frame_count"], 24)
+            crop = cv2.imread(res["best_crop_path"])
+            self.assertIsNotNone(crop)
+            self.assertGreater(int(np.max(crop)), 230)
+
 
 if __name__ == "__main__":
     unittest.main()

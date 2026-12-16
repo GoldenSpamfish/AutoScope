@@ -702,6 +702,9 @@ class AutonomyController:
         self._patrol_waypoints: list[tuple[float, float]] = []
         self._patrol_idx: int = 0
         self._last_patrol_step_mono: float = 0.0
+        self._patrol_anchor_z: Optional[float] = None
+        self._patrol_anchor_xy: Optional[tuple[float, float]] = None
+        self._patrol_blur_streak: int = 0
         self._last_target_seen_mono: float = time.monotonic()
         self._prev_pump_running: bool = False
         self._post_pump_settle_until: float = 0.0
@@ -801,8 +804,18 @@ class AutonomyController:
                 self.stage.set_pursuit_profiles(pursuit_now, vel_xy=13, acc_xy=16)
             if mode == "observe":
                 self._user_locked_id = None
+            now_m = time.monotonic()
             self._auto_state = "PATROL" if mode == "autonomous" else "OBSERVE"
-            self._last_target_seen_mono = time.monotonic()
+            self._last_target_seen_mono = now_m
+            if mode == "autonomous":
+                # Give the current focused FOV a full dwell window before hopping, and anchor Z to this plane!
+                self._last_patrol_step_mono = now_m
+                self._patrol_blur_streak = 0
+                pos_snap = self.stage.get_positions_snapshot()
+                if pos_snap.get("Z") is not None:
+                    self._patrol_anchor_z = float(pos_snap["Z"])
+                if pos_snap.get("X") is not None and pos_snap.get("Y") is not None:
+                    self._patrol_anchor_xy = (float(pos_snap["X"]), float(pos_snap["Y"]))
             self._build_patrol_grid_locked()
             self._ensure_worker_locked()
             self._log("ok", f"Vision mode → {mode} (auto_record={self._auto_record}, z_chase={self._z_chase_enabled})")
@@ -3294,7 +3307,10 @@ class AutonomyController:
                 self._lock.acquire()
 
     def _build_patrol_grid_locked(self) -> None:
-        """Build a safe serpentine patrol grid ONLY across online axes that have configured soft limits.
+        """Build a local-first expanding spiral around the current sharp zone, followed by full-slide serpentine.
+
+        Starting locally (~2 FOV hops) keeps the slide focal plane razor-sharp with <0.8s moves and lets
+        AutoScope harvest teeming regions immediately before expanding smoothly across the entire slide.
         Never actuates unmounted/unbounded axes (e.g. Y while unmounted on bench)."""
         st = self.stage.get_status()
         ax_map = {a["name"]: a for a in st["axes"]}
@@ -3312,23 +3328,58 @@ class AutonomyController:
         y_span = (y_max - y_min) if y_ready else 0.0
         x_pad = max(4.0, x_span * 0.15)
         y_pad = max(6.0, y_span * 0.15)
-        xs: list[Optional[float]] = (
-            [round(float(v), 2) for v in np.linspace(x_min + x_pad, x_max - x_pad, 5)]
-            if x_ready and x_span > (2.0 * x_pad + 4.0)
-            else ([round(float(0.5 * (x_min + x_max)), 2)] if x_ready else [None])
-        )
-        ys: list[Optional[float]] = (
-            [round(float(v), 2) for v in np.linspace(y_min + y_pad, y_max - y_pad, 4)]
-            if y_ready and y_span > (2.0 * y_pad + 4.0)
-            else ([round(float(0.5 * (y_min + y_max)), 2)] if y_ready else [None])
-        )
+        safe_x_lo = (x_min + x_pad) if (x_ready and x_span > (2.0 * x_pad + 4.0)) else (0.5 * (x_min + x_max) if x_ready else None)
+        safe_x_hi = (x_max - x_pad) if (x_ready and x_span > (2.0 * x_pad + 4.0)) else (0.5 * (x_min + x_max) if x_ready else None)
+        safe_y_lo = (y_min + y_pad) if (y_ready and y_span > (2.0 * y_pad + 4.0)) else (0.5 * (y_min + y_max) if y_ready else None)
+        safe_y_hi = (y_max - y_pad) if (y_ready and y_span > (2.0 * y_pad + 4.0)) else (0.5 * (y_min + y_max) if y_ready else None)
 
         pts: list[tuple[Optional[float], Optional[float]]] = []
+        obj_name = self.stage.get_calibration().get("active_objective", "10x")
+        hop_x, hop_y = {"4x": (20.0, 16.0), "10x": (9.5, 8.5), "40x": (3.0, 2.8), "100x": (1.2, 1.2)}.get(obj_name, (9.5, 8.5))
+
+        def _append_unique(xv: Optional[float], yv: Optional[float], min_sep: float = 3.5) -> None:
+            if xv is None and yv is None:
+                return
+            rx = round(float(xv), 2) if xv is not None else None
+            ry = round(float(yv), 2) if yv is not None else None
+            for px, py in pts:
+                dx = abs((rx - px)) if (rx is not None and px is not None) else 0.0
+                dy = abs((ry - py)) if (ry is not None and py is not None) else 0.0
+                if math.hypot(dx, dy) < min_sep:
+                    return
+            pts.append((rx, ry))
+
+        # 1) Local 2-ring spiral centered on the current sharp biological FOV (~2 FOV per hop!)
+        cur_x = x_ax.get("position_deg")
+        cur_y = y_ax.get("position_deg")
+        cx_a = float(np.clip(cur_x, safe_x_lo, safe_x_hi)) if (cur_x is not None and safe_x_lo is not None and safe_x_hi is not None) else safe_x_lo
+        cy_a = float(np.clip(cur_y, safe_y_lo, safe_y_hi)) if (cur_y is not None and safe_y_lo is not None and safe_y_hi is not None) else safe_y_lo
+        spiral_offsets = (
+            (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1),
+            (2, 0), (2, 1), (1, 2), (0, 2), (-1, 2), (-2, 1), (-2, 0), (-2, -1),
+            (-1, -2), (0, -2), (1, -2), (2, -1), (0, 0),
+        )
+        for ox, oy in spiral_offsets:
+            tx = float(np.clip(cx_a + ox * hop_x, safe_x_lo, safe_x_hi)) if (cx_a is not None and safe_x_lo is not None and safe_x_hi is not None) else None
+            ty = float(np.clip(cy_a + oy * hop_y, safe_y_lo, safe_y_hi)) if (cy_a is not None and safe_y_lo is not None and safe_y_hi is not None) else None
+            _append_unique(tx, ty, min_sep=min(hop_x, hop_y) * 0.45)
+
+        # 2) Full-slide serpentine sweep so long unattended runs explore every quadrant
+        xs: list[Optional[float]] = (
+            [round(float(v), 2) for v in np.linspace(safe_x_lo, safe_x_hi, 5)]
+            if (safe_x_lo is not None and safe_x_hi is not None and safe_x_hi > safe_x_lo + 1.0)
+            else ([round(float(safe_x_lo), 2)] if safe_x_lo is not None else [None])
+        )
+        ys: list[Optional[float]] = (
+            [round(float(v), 2) for v in np.linspace(safe_y_lo, safe_y_hi, 4)]
+            if (safe_y_lo is not None and safe_y_hi is not None and safe_y_hi > safe_y_lo + 1.0)
+            else ([round(float(safe_y_lo), 2)] if safe_y_lo is not None else [None])
+        )
         for row_i, yv in enumerate(ys):
             row_xs = xs if (row_i % 2 == 0) else xs[::-1]
             for xv in row_xs:
-                if xv is not None or yv is not None:
-                    pts.append((xv, yv))
+                _append_unique(xv, yv, min_sep=4.5)
+
         self._patrol_waypoints = pts
         self._patrol_idx = 0
 
@@ -3763,6 +3814,8 @@ class AutonomyController:
                             border_clip_streak = 0
                             self.z_chaser.reset()
                             self._finish_auto_recording()
+                            if mode == "autonomous":
+                                self._last_patrol_step_mono = now_mono
                             locked = None
                     else:
                         # Strict Sticky Ownership + Lightning <=1.5s Proportional World-Displacement Anti-Zombie Guard:
@@ -3826,9 +3879,17 @@ class AutonomyController:
                         t for t in tracks
                         if t.hits >= min_acq_hits
                         and t.misses == 0
-                        and (t.speed_px_s * um_per_px) >= 20.0
-                        and (t.net_disp_px * um_per_px) >= 28.0
-                        and (len(t.world_hist) < 6 or (t.world_net_disp_window_px(ts, window_s=1.5) * um_per_px) >= 22.0)
+                        and (
+                            ((t.speed_px_s * um_per_px) >= 20.0 and (t.net_disp_px * um_per_px) >= 28.0)
+                            or (
+                                mode == "autonomous"
+                                and t.hits >= 10
+                                and t.focus_score >= sharp_track_min
+                                and (t.speed_px_s * um_per_px) >= 12.0
+                                and (t.net_disp_px * um_per_px) >= 24.0
+                            )
+                        )
+                        and (len(t.world_hist) < 6 or (t.world_net_disp_window_px(ts, window_s=1.5) * um_per_px) >= 20.0)
                         and not (
                             (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= 42.0
                             and t.focus_score < 2200.0
@@ -3906,6 +3967,12 @@ class AutonomyController:
                     self._last_target_seen_mono = now_mono
                     self._post_pump_search_active = False
                     self._auto_state = "CHASE"
+                    # Track the true biological focal plane while locked onto a sharp living swimmer!
+                    if locked.misses == 0 and locked.focus_score >= sharp_track_min and (not z_moving):
+                        z_cur_p = pos_now.get("Z")
+                        if z_cur_p is not None:
+                            self._patrol_anchor_z = float(z_cur_p)
+                        self._patrol_blur_streak = 0
                     # Only refresh exit-chase snapshot on genuine in-frame hits (never overwrite with missed coast!)
                     if locked.misses == 0 and locked.focus_score >= 25.0:
                         self._last_locked_snapshot = {
@@ -4047,6 +4114,8 @@ class AutonomyController:
                                 if done and (not done.get("discarded") or "static" in str(done.get("reason", ""))):
                                     recent_recorded_tracks[rec_tid] = now_mono
                                 self._locked_id = None
+                                if mode == "autonomous":
+                                    self._last_patrol_step_mono = now_mono
                                 locked = None
                         else:
                             self.recorder.write_frame(
@@ -4062,6 +4131,8 @@ class AutonomyController:
                                 # Release non-recording lock pinned on border so we pick an in-frame swimmer!
                                 border_clip_streak = 0
                                 self._locked_id = None
+                                if mode == "autonomous":
+                                    self._last_patrol_step_mono = now_mono
                                 locked = None
                         else:
                             border_clip_streak = 0
@@ -4097,7 +4168,12 @@ class AutonomyController:
                             and is_sharp
                         ):
                             try:
-                                preroll = self.camera.get_preroll_jpegs(max_seconds=1.0)
+                                preroll_bgr = (
+                                    self.camera.get_preroll_frames(max_seconds=1.0)
+                                    if hasattr(self.camera, "get_preroll_frames")
+                                    else None
+                                )
+                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.0)
                                 cam_fps = float(self.camera.get_status().get("fps", 20.0) or 20.0)
                                 rec_fps = max(10.0, min(30.0, float(v_fps) if v_fps >= 10.0 else cam_fps))
                                 enc_id = self.recorder.start(
@@ -4105,9 +4181,11 @@ class AutonomyController:
                                     fps=rec_fps,
                                     objective=obj_name,
                                     track_id=locked.track_id,
-                                    preroll_jpegs=preroll,
+                                    preroll_jpegs=preroll_jpg,
+                                    preroll_frames=preroll_bgr,
                                     sharp_frame_thresh=sharp_track_min,
                                     enhance_fn=self._render_clip_frame_bgr,
+                                    enhance_still_fn=self._enhance_clip_still_bgr,
                                 )
                                 self._active_clip_taxon = (locked.taxon_label, locked.taxon_confidence)
                                 multi_note = f" [{len(sharp_live_tracks)}x IN FOCUS!]" if len(sharp_live_tracks) >= 2 else ""
@@ -4130,6 +4208,8 @@ class AutonomyController:
                 # swimmers (>=28 um/s, up to 350+ um/s!) while staying tripod-steady on calm organisms!
                 # Critically-Damped In-Flight Goal-Committed Pursuit Controller (Zero Double-Commanding & Zero Backlash Hunting!)
                 dx_deg = dy_deg = dz_deg = 0.0
+                pending_stream_cmd: Optional[tuple[float, float, float]] = None
+                pending_patrol_cmd: Optional[tuple[Optional[float], Optional[float], Optional[float]]] = None
                 if locked is not None and mode in ("track_dry_run", "track_live", "autonomous"):
                     spd_um_locked = locked.speed_px_s * um_per_px
                     is_active_swimmer = spd_um_locked >= 18.0
@@ -4432,13 +4512,19 @@ class AutonomyController:
                             pending_stream_cmd = (dx_motor, dy_motor, dz_deg)
                 else:
                     pending_stream_cmd = None
+                    pending_patrol_cmd = None
                     self._last_cmd_deg = {"X": 0.0, "Y": 0.0, "Z": 0.0}
                     if mode == "autonomous":
-                        self._step_autonomous_patrol_locked(now_mono)
+                        pending_patrol_cmd = self._step_autonomous_patrol_locked(
+                            now_mono,
+                            xy_moving=xy_moving,
+                            z_moving=z_moving,
+                            frame_sharpness=float(_fm.get("sharpness", 0.0)),
+                        )
                     elif mode != "off":
                         self._auto_state = "OBSERVE"
 
-            # Dispatch Dynamixel GroupSyncWrite OUTSIDE autonomy._lock so HTTP/MJPEG threads NEVER block!
+            # Dispatch Dynamixel commands OUTSIDE autonomy._lock so HTTP/MJPEG threads NEVER block!
             if pending_stream_cmd is not None:
                 self.stage.stream_delta_deg(
                     pending_stream_cmd[0],
@@ -4446,6 +4532,17 @@ class AutonomyController:
                     pending_stream_cmd[2],
                     allow_z_channel_clamp=True,
                 )
+            elif locked is None and pending_patrol_cmd is not None:
+                ptx, pty, ptz = pending_patrol_cmd
+                try:
+                    if ptx is not None:
+                        self.stage.move_abs("X", ptx)
+                    if pty is not None:
+                        self.stage.move_abs("Y", pty)
+                    if ptz is not None:
+                        self.stage.move_abs("Z", ptz)
+                except Exception:
+                    pass
 
     def _sync_xy_slide_observer(self, pos_now: dict[str, Optional[float]], mono_ts: float) -> None:
         """Maintain backlash-aware physical slide position estimate from live X/Y motor encoders.
@@ -4535,15 +4632,29 @@ class AutonomyController:
         self._last_xy_dir[axis] = new_dir
         return eff
 
-    def _step_autonomous_patrol_locked(self, now_mono: float) -> None:
-        """Advance serpentine patrol, post-pump rapid 2D diversity re-search, or peristaltic replenish."""
+    def _step_autonomous_patrol_locked(
+        self,
+        now_mono: float,
+        xy_moving: bool = False,
+        z_moving: bool = False,
+        frame_sharpness: float = 0.0,
+    ) -> Optional[tuple[Optional[float], Optional[float], Optional[float]]]:
+        """Advance local-first spiral/serpentine patrol, post-pump re-search, or peristaltic replenish.
+
+        CRITICAL SAFETY & FOCUS DISCIPLINE:
+        - NEVER issues a new patrol move while XY or Z is still moving, and always counts stationary dwell
+          AFTER the previous move finishes settling (`max(_last_patrol_step_mono, _last_xy_moving_mono)`).
+        - NEVER blindly leaps Z across a wide `focus_band_deg` during `dive_oof` or `hold_plane` (which
+          previously threw away razor-sharp biological focal planes into empty blur!).
+        - Returns `(tx, ty, tz)` so `_vision_loop` executes `move_abs` OUTSIDE `self._lock`.
+        """
         # Pause patrol during pumping or post-pump turbulence settle
         if self.relay.get_status().get("running"):
             self._auto_state = "REPLENISH"
-            return
+            return None
         if now_mono < self._post_pump_settle_until:
             self._auto_state = "SETTLE"
-            return
+            return None
 
         self._auto_state = "POST-PUMP SEARCH" if self._post_pump_search_active else "PATROL"
         # Check idle replenish trigger
@@ -4559,47 +4670,58 @@ class AutonomyController:
                 self._log("ok", f"Autonomous replenish: pumped {self._flush_duration_s:.1f}s fresh terrarium water")
             except Exception as exc:
                 self._log("warn", f"Autonomous replenish skipped: {exc}")
-            return
+            return None
 
         if not self.stage.get_status().get("connected") or not self._patrol_waypoints:
-            return
+            return None
+        # Wait for any active patrol or pursuit glide to complete cleanly before counting stationary dwell!
+        if xy_moving or z_moving:
+            return None
+
         # Mission-paced search discipline: honors Ryan's chosen search_pace & z_strategy!
         sup_now = self._frame_metrics.get("suppressed")
         pace = str(self._mission.get("search_pace", "balanced"))
-        pace_mult = 0.65 if pace == "rapid" else (1.65 if pace == "linger" else 1.0)
+        pace_mult = 0.70 if pace == "rapid" else (1.55 if pace == "linger" else 1.0)
         if sup_now in ("MENISCUS", "DIFFUSER"):
-            dwell_s = 1.2
+            dwell_s = 1.5
         elif not self._tracks:
-            dwell_s = (2.0 if self._post_pump_search_active else 2.5) * pace_mult
+            dwell_s = (3.2 if self._post_pump_search_active else 4.2) * pace_mult
         else:
-            dwell_s = (3.0 if self._post_pump_search_active else 4.5) * pace_mult
-        if (now_mono - self._last_patrol_step_mono) < dwell_s:
-            return
+            dwell_s = (4.5 if self._post_pump_search_active else 6.0) * pace_mult
+        settled_since = max(self._last_patrol_step_mono, self._last_xy_moving_mono)
+        if (now_mono - settled_since) < dwell_s:
+            return None
 
         self._last_patrol_step_mono = now_mono
         tx, ty = self._patrol_waypoints[self._patrol_idx % len(self._patrol_waypoints)]
         step_i = self._patrol_idx
         self._patrol_idx += 1
+
+        tz: Optional[float] = None
         try:
-            if tx is not None:
-                self.stage.move_abs("X", tx)
-            if ty is not None:
-                self.stage.move_abs("Y", ty)
-            # Depth patrol strategy: cycle discovered bio planes, sweep full bio band, or hold plane!
             m_zstrat = str(self._mission.get("z_strategy", "dive_oof"))
             cal = self.stage.get_calibration()
             band = cal["objectives"][cal["active_objective"]].get("focus_band_deg")
             if m_zstrat == "cycle_planes" and len(self._focus_peaks) >= 2:
                 active_pks = [p for p in self._focus_peaks if float(p.get("sharpness", 0.0)) >= 40.0][:4]
                 if active_pks:
-                    tz = float(active_pks[step_i % len(active_pks)]["z_deg"])
-                    self.stage.move_abs("Z", round(tz, 1))
-            elif m_zstrat != "hold_plane" and isinstance(band, list) and len(band) == 2 and band[1] > band[0] + 10.0:
-                fracs = (0.15, 0.35, 0.55, 0.75, 0.90) if m_zstrat == "full_band" else (0.30, 0.50, 0.70)
-                tz = band[0] + fracs[step_i % len(fracs)] * (band[1] - band[0])
-                self.stage.move_abs("Z", round(tz, 1))
+                    tz = round(float(active_pks[step_i % len(active_pks)]["z_deg"]), 1)
+            elif m_zstrat == "full_band" and isinstance(band, list) and len(band) == 2 and band[1] > band[0] + 10.0:
+                fracs = (0.15, 0.35, 0.55, 0.75, 0.90)
+                tz = round(band[0] + fracs[step_i % len(fracs)] * (band[1] - band[0]), 1)
+            elif m_zstrat != "hold_plane":
+                # Default `dive_oof`: PRESERVE the verified sharp biological focal plane during XY patrol!
+                # Only nudge Z gently (+/- 3 deg around anchor) if two consecutive waypoints are genuinely empty & blurry!
+                if frame_sharpness > 0.0 and frame_sharpness < 260.0 and not self._tracks:
+                    self._patrol_blur_streak += 1
+                    if self._patrol_blur_streak >= 2 and self._patrol_anchor_z is not None:
+                        offsets = (0.0, 3.0, -3.0, 6.0, -6.0)
+                        tz = round(self._patrol_anchor_z + offsets[step_i % len(offsets)], 1)
+                else:
+                    self._patrol_blur_streak = 0
         except Exception:
-            pass
+            tz = None
+        return (tx, ty, tz)
 
     # ------------------------------------------------------------------
     # Overlay Hook & Agent Observation Bridge
@@ -4811,6 +4933,14 @@ class AutonomyController:
         x0 = max(0, min(w - cw, x0))
         y0 = max(0, min(h - ch, y0))
         return z, x0, y0, cw, ch
+
+    def _enhance_clip_still_bgr(self, bgr: np.ndarray) -> np.ndarray:
+        """Apply ONLY the active Optical Look (without digital-zoom cropping) for full-res best_frame & best_crop."""
+        with self._lock:
+            look_mode = self._look_mode if self._contrast_enhance else "raw"
+        if look_mode != "raw":
+            return self._enhance_frame_bgr(bgr, clip_limit=1.75, look_mode=look_mode)
+        return bgr
 
     def _render_clip_frame_bgr(self, bgr: np.ndarray) -> np.ndarray:
         """Apply the active Optical Look & smooth Digital Follow-Zoom to recorded encounter video frames."""

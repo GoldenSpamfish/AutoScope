@@ -389,6 +389,7 @@ class EncounterRecorder:
         self._write_q: Optional[queue.Queue] = None
         self._write_thread: Optional[threading.Thread] = None
         self._enhance_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None
+        self._enhance_still_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None
         self._preroll_s: float = 0.0
 
     @property
@@ -417,6 +418,8 @@ class EncounterRecorder:
         preroll_jpegs: Optional[list[tuple[float, bytes]]] = None,
         sharp_frame_thresh: float = 950.0,
         enhance_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+        preroll_frames: Optional[list[tuple[float, np.ndarray]]] = None,
+        enhance_still_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None,
     ) -> str:
         with self._lock:
             if self._active_id is not None:
@@ -449,7 +452,14 @@ class EncounterRecorder:
             # tracking on fast 100+ um/s swimmers!
             write_q: queue.Queue = queue.Queue(maxsize=180)
             written = 0
-            if preroll_jpegs:
+            if preroll_frames:
+                for _ts, pre_img in preroll_frames:
+                    try:
+                        write_q.put_nowait(("bgr", pre_img))
+                        written += 1
+                    except queue.Full:
+                        break
+            elif preroll_jpegs:
                 for _ts, jpg_bytes in preroll_jpegs:
                     try:
                         write_q.put_nowait(("jpeg", jpg_bytes))
@@ -512,6 +522,7 @@ class EncounterRecorder:
             self._write_q = write_q
             self._write_thread = wt
             self._enhance_fn = enhance_fn
+            self._enhance_still_fn = enhance_still_fn if enhance_still_fn is not None else enhance_fn
             self._telemetry_fp = telemetry_path.open("w", encoding="utf-8")
             self._started_mono = time.monotonic()
             self._preroll_s = written / max(5.0, target_fps)
@@ -644,9 +655,12 @@ class EncounterRecorder:
                 if is_valid_frame:
                     self._peak_focus = max(self._peak_focus, focus)
                 save_img = bgr if (bgr.shape[1] == w and bgr.shape[0] == h) else cv2.resize(bgr, (w, h))
-                if self._enhance_fn is not None:
+                still_fn = self._enhance_still_fn
+                if still_fn is not None:
                     try:
-                        save_img = self._enhance_fn(save_img)
+                        enh_img = still_fn(save_img)
+                        if enh_img is not None and enh_img.shape[:2] == (h, w):
+                            save_img = enh_img
                     except Exception:
                         pass
                 if self._best_frame_path:
@@ -735,6 +749,7 @@ class EncounterRecorder:
                 self._write_thread = None
             self._writer = None
             self._enhance_fn = None
+            self._enhance_still_fn = None
             if self._telemetry_fp is not None:
                 try:
                     self._telemetry_fp.flush()

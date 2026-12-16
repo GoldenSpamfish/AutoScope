@@ -112,6 +112,7 @@ class CameraController:
         self._latest_jpeg: Optional[bytes] = None
         self._latest_overlay_jpeg: Optional[bytes] = None
         self._preroll: deque[tuple[float, bytes]] = deque(maxlen=preroll_frames)
+        self._preroll_bgr: deque[tuple[float, np.ndarray]] = deque(maxlen=min(40, max(10, preroll_frames)))
         self._overlay_renderer: Optional[Callable[[np.ndarray], np.ndarray]] = None
         self._last_error: Optional[str] = None
 
@@ -317,6 +318,14 @@ class CameraController:
                         raw_jpeg = buf.tobytes()
                         overlay_jpeg = raw_jpeg
 
+                # Keep clean raw HUD-free pre-roll ring at HD (<=1280px wide) so recorded documentary clips
+                # never suffer HUD box burn-in or double shader enhancement during their first second!
+                if w > 1280:
+                    pre_h = max(90, int(round(h * 1280.0 / float(w))) & ~1)
+                    raw_pre = cv2.resize(frame, (1280, pre_h), interpolation=cv2.INTER_AREA)
+                else:
+                    raw_pre = frame.copy()
+
                 with self._frame_cond:
                     self._width = int(w)
                     self._height = int(h)
@@ -324,6 +333,7 @@ class CameraController:
                     self._latest_bgr = frame
                     self._latest_ts = now_wall
                     self._latest_jpeg = raw_jpeg
+                    self._preroll_bgr.append((now_wall, raw_pre))
                     if overlay_jpeg is not None:
                         self._latest_overlay_jpeg = overlay_jpeg
                         self._preroll.append((now_wall, overlay_jpeg))
@@ -413,6 +423,14 @@ class CameraController:
                 return []
             cutoff = time.time() - max(0.0, float(max_seconds))
             return [(ts, jpg) for ts, jpg in self._preroll if ts >= cutoff]
+
+    def get_preroll_frames(self, max_seconds: float = 1.5) -> list[tuple[float, np.ndarray]]:
+        """Return clean raw (HUD-free, single-pass ready) BGR pre-roll frames for clip recording."""
+        with self._lock:
+            if not self._preroll_bgr:
+                return []
+            cutoff = time.time() - max(0.0, float(max_seconds))
+            return [(ts, img.copy()) for ts, img in self._preroll_bgr if ts >= cutoff]
 
     def get_latest_jpeg(self, overlay: bool = False) -> Optional[bytes]:
         with self._lock:
