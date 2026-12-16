@@ -805,6 +805,7 @@
                 <span>Loop</span>
               </label>
               <button id="clip-star-btn" class="ml-btn btn-xs" type="button" disabled title="Star / keep this clip">&#9734; Star</button>
+              <button id="clip-stabilize-btn" class="ml-btn btn-xs" type="button" disabled title="Run cinema trajectory image stabilization on this clip">Stabilize</button>
               <button id="clip-delete-btn" class="ml-btn btn-xs tool-btn-danger" type="button" disabled title="Delete this clip from disk and catalog">Delete</button>
             </div>
           </div>
@@ -817,6 +818,7 @@
             <div class="clip-meta-col">
               <div class="clip-metrics-row">
                 <div class="clip-metric-chip"><span class="k">Quality</span><strong id="clip-m-q">&mdash;</strong></div>
+                <div class="clip-metric-chip"><span class="k">Smooth</span><strong id="clip-m-smooth">&mdash;</strong></div>
                 <div class="clip-metric-chip"><span class="k">Peak Focus</span><strong id="clip-m-f">&mdash;</strong></div>
                 <div class="clip-metric-chip"><span class="k">Duration</span><strong id="clip-m-dur">&mdash;</strong></div>
                 <div class="clip-metric-chip"><span class="k">Avg Speed</span><strong id="clip-m-spd">&mdash;</strong></div>
@@ -860,6 +862,7 @@
               <option value="newest">Newest</option>
               <option value="interactive">Most Interactive</option>
               <option value="quality">Best Quality</option>
+              <option value="smoothness">Smoothest</option>
               <option value="focus">Sharpest</option>
               <option value="duration">Longest</option>
             </select>

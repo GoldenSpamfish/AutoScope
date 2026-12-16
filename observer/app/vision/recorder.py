@@ -57,6 +57,8 @@ class EncounterCatalog:
                     multi_frames INTEGER DEFAULT 0,
                     interaction_events INTEGER DEFAULT 0,
                     starred INTEGER DEFAULT 0,
+                    smoothness_score REAL DEFAULT 100.0,
+                    stabilized INTEGER DEFAULT 0,
                     taxon_label TEXT DEFAULT 'Unclassified',
                     taxon_confidence REAL DEFAULT 0.0,
                     behavior_tags TEXT DEFAULT '[]',
@@ -82,6 +84,10 @@ class EncounterCatalog:
                 conn.execute("ALTER TABLE encounters ADD COLUMN interaction_events INTEGER DEFAULT 0")
             if "starred" not in cols:
                 conn.execute("ALTER TABLE encounters ADD COLUMN starred INTEGER DEFAULT 0")
+            if "smoothness_score" not in cols:
+                conn.execute("ALTER TABLE encounters ADD COLUMN smoothness_score REAL DEFAULT 100.0")
+            if "stabilized" not in cols:
+                conn.execute("ALTER TABLE encounters ADD COLUMN stabilized INTEGER DEFAULT 0")
             conn.commit()
 
     def create_encounter(
@@ -122,6 +128,8 @@ class EncounterCatalog:
         multi_frames: int = 0,
         interaction_events: int = 0,
         behavior_tags: Optional[list[str]] = None,
+        smoothness_score: float = 100.0,
+        stabilized: bool = False,
     ) -> None:
         with self._lock, self._connect() as conn:
             if behavior_tags is not None:
@@ -132,6 +140,7 @@ class EncounterCatalog:
                         avg_speed_um_s = ?, equiv_diam_um = ?, quality_score = ?,
                         sharp_frames = ?, active_frames = ?,
                         max_sharp_microbes = ?, multi_frames = ?, interaction_events = ?,
+                        smoothness_score = ?, stabilized = ?,
                         behavior_tags = ?
                     WHERE id = ?
                     """,
@@ -148,6 +157,8 @@ class EncounterCatalog:
                         int(max_sharp_microbes),
                         int(multi_frames),
                         int(interaction_events),
+                        round(float(smoothness_score), 1),
+                        1 if stabilized else 0,
                         json.dumps(behavior_tags),
                         enc_id,
                     ),
@@ -159,7 +170,8 @@ class EncounterCatalog:
                     SET ended_at = ?, duration_s = ?, frame_count = ?, peak_focus = ?,
                         avg_speed_um_s = ?, equiv_diam_um = ?, quality_score = ?,
                         sharp_frames = ?, active_frames = ?,
-                        max_sharp_microbes = ?, multi_frames = ?, interaction_events = ?
+                        max_sharp_microbes = ?, multi_frames = ?, interaction_events = ?,
+                        smoothness_score = ?, stabilized = ?
                     WHERE id = ?
                     """,
                     (
@@ -175,10 +187,62 @@ class EncounterCatalog:
                         int(max_sharp_microbes),
                         int(multi_frames),
                         int(interaction_events),
+                        round(float(smoothness_score), 1),
+                        1 if stabilized else 0,
                         enc_id,
                     ),
                 )
             conn.commit()
+
+    def stabilize_encounter(
+        self,
+        enc_id: str,
+        force: bool = True,
+        trigger_below: float = 88.0,
+    ) -> Optional[dict]:
+        """Run cinema trajectory stabilization on an existing catalog clip & update its smoothness/quality."""
+        from app.vision.stabilizer import stabilize_video_file
+
+        enc = self.get_encounter(enc_id)
+        if not enc or not enc.get("video_path"):
+            return None
+        vp = Path(enc["video_path"])
+        if not vp.exists():
+            alt = vp.with_suffix(".webm")
+            if alt.exists():
+                vp = alt
+            else:
+                return None
+
+        res = stabilize_video_file(vp, trigger_below=trigger_below, force=force)
+        sm_before = float(res.get("smoothness_before", enc.get("smoothness_score", 100.0)))
+        sm_after = float(res.get("smoothness_after", sm_before))
+        did_stab = bool(res.get("stabilized", False)) or bool(enc.get("stabilized", False))
+        # Adjust stored quality score honestly for the smoothness delta
+        old_q = float(enc.get("quality_score", 0.0))
+        old_sf = 0.55 + 0.45 * (max(0.0, min(100.0, float(enc.get("smoothness_score", sm_before)))) / 100.0)
+        new_sf = 0.55 + 0.45 * (max(0.0, min(100.0, sm_after)) / 100.0)
+        new_q = min(100.0, round(old_q * (new_sf / max(0.35, old_sf)), 3))
+
+        tags = list(enc.get("behavior_tags") or [])
+        if did_stab and "stabilized" not in tags:
+            tags.append("stabilized")
+        if sm_after >= 86.0 and "cinema_smooth" not in tags:
+            tags.append("cinema_smooth")
+        elif sm_after < 86.0 and "cinema_smooth" in tags:
+            tags.remove("cinema_smooth")
+
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE encounters
+                SET smoothness_score = ?, stabilized = ?, quality_score = ?, behavior_tags = ?
+                WHERE id = ?
+                """,
+                (round(sm_after, 1), 1 if did_stab else 0, new_q, json.dumps(tags), enc_id),
+            )
+            conn.commit()
+        return {"encounter": self.get_encounter(enc_id), "stabilizer": res}
 
     def annotate_encounter(
         self,
@@ -337,6 +401,8 @@ class EncounterCatalog:
     def _row_to_dict(row: sqlite3.Row) -> dict:
         d = dict(row)
         d["starred"] = bool(d.get("starred", 0))
+        d["stabilized"] = bool(d.get("stabilized", 0))
+        d["smoothness_score"] = round(float(d.get("smoothness_score") if d.get("smoothness_score") is not None else 100.0), 1)
         d["sharp_frames"] = int(d.get("sharp_frames") or 0)
         d["active_frames"] = int(d.get("active_frames") or 0)
         d["max_sharp_microbes"] = int(d.get("max_sharp_microbes") or 1)
@@ -382,6 +448,8 @@ class EncounterRecorder:
         self._prev_stage_xy: Optional[tuple[float, float]] = None
         self._centered_frames: int = 0
         self._static_bg_frames: int = 0
+        self._shift_samples: list[tuple[float, float]] = []
+        self._video_path: Optional[Path] = None
         self._best_frame_path: Optional[Path] = None
         self._best_crop_path: Optional[Path] = None
         self._enc_dir: Optional[Path] = None
@@ -570,6 +638,8 @@ class EncounterRecorder:
             self._prev_stage_xy = None
             self._centered_frames = 0
             self._static_bg_frames = 0
+            self._shift_samples = []
+            self._video_path = video_path
             self._best_frame_path = best_frame_path
             self._best_crop_path = best_crop_path
             self._enc_dir = enc_dir
@@ -636,6 +706,10 @@ class EncounterRecorder:
             is_static_bg = bool(track_dict.get("is_static_bg", False)) if track_dict else False
             if is_static_bg:
                 self._static_bg_frames += 1
+            if track_dict and "stage_shift_px" in track_dict:
+                sh = track_dict["stage_shift_px"]
+                if isinstance(sh, (list, tuple)) and len(sh) >= 2:
+                    self._shift_samples.append((float(sh[0]), float(sh[1])))
 
             # NEVER credit frozen/suppressed, static-background-hijacked, border-clipped, or missed-target frames!
             is_valid_frame = (
@@ -758,11 +832,13 @@ class EncounterRecorder:
         min_med_focus: Optional[float] = None,
         async_finalize: bool = False,
         on_complete: Optional[Callable[[dict], None]] = None,
+        auto_stabilize: bool = False,
     ) -> Optional[dict]:
         with self._lock:
             if self._active_id is None:
                 return None
             enc_id = self._active_id
+            video_path_local = self._video_path
             eff_med_min = float(min_med_focus) if min_med_focus is not None else min(900.0, min_peak_focus * 0.67)
             sharp_ceil = max(1400.0, min_peak_focus * 1.92)
             live_dur_s = max(0.0, time.monotonic() - self._started_mono)
@@ -779,13 +855,24 @@ class EncounterRecorder:
             peak_focus_val = float(self._peak_focus)
             sharp_frames_val = int(self._sharp_frames)
             active_frames_val = int(self._active_frames)
+            max_net_disp_val = float(self._max_net_disp_um)
             max_sharp_val = max(1, int(self._max_sharp_microbes))
             multi_frames_val = int(self._multi_frames)
             interact_val = int(self._interaction_events)
+            frame_w_val = int(self._size[0] or 1280)
+
+            # Live optical smoothness score from recorded inter-frame shift telemetry (0..100)
+            from app.vision.stabilizer import compute_smoothness_metrics, stabilize_video_file
+            if len(self._shift_samples) >= 4:
+                sh_dx = np.array([p[0] for p in self._shift_samples], dtype=np.float64)
+                sh_dy = np.array([p[1] for p in self._shift_samples], dtype=np.float64)
+                live_smoothness = float(compute_smoothness_metrics(sh_dx, sh_dy, frame_w_val)["smoothness_score"])
+            else:
+                live_smoothness = 100.0
 
             # Honest documentary-readiness quality score (0..100):
             # Rewards razor-sharp focus, vigorous motility, multi-FOV active high-speed stage pursuit,
-            # sustained duration, AND 2+ simultaneous sharp organisms interacting in frame!
+            # sustained duration, 2+ simultaneous sharp organisms interacting, AND cinema smoothness!
             sharp_pts = min(36.0, (min(med_focus, sharp_ceil) / sharp_ceil) * 18.0 + sharp_ratio * 18.0)
             motil_pts = min(24.0, (min(avg_speed, 45.0) / 45.0) * 12.0 + active_ratio * 12.0)
             dur_pts = min(14.0, (min(duration_s, 18.0) / 18.0) * 14.0)
@@ -803,11 +890,18 @@ class EncounterRecorder:
                 + multi_ratio * 8.0,
             )
             interact_pts = min(12.0, self._interaction_events * 3.5 + (4.0 if self._close_encounter_frames >= 8 else 0.0))
-            quality = min(100.0, (sharp_pts + motil_pts + dur_pts + chase_pts + multi_pts + interact_pts) * min(1.0, valid_ratio / 0.55))
-            if peak_focus_val < min_peak_focus or med_focus < eff_med_min or sharp_ratio < 0.35:
-                quality = min(quality, 28.0)
-            if self._active_frames < 10 and self._max_net_disp_um < 22.0:
-                quality = min(quality, 22.0)
+            base_quality = min(100.0, (sharp_pts + motil_pts + dur_pts + chase_pts + multi_pts + interact_pts) * min(1.0, valid_ratio / 0.55))
+
+            def _apply_smoothness_grade(sm_val: float) -> float:
+                sf = 0.55 + 0.45 * (max(0.0, min(100.0, float(sm_val))) / 100.0)
+                q = min(100.0, base_quality * sf)
+                if peak_focus_val < min_peak_focus or med_focus < eff_med_min or sharp_ratio < 0.35:
+                    q = min(q, 28.0)
+                if active_frames_val < 10 and max_net_disp_val < 22.0:
+                    q = min(q, 22.0)
+                return q
+
+            quality = _apply_smoothness_grade(live_smoothness)
 
             discard_reason: Optional[str] = None
             if discard_if_poor:
@@ -913,6 +1007,27 @@ class EncounterRecorder:
                         "peak_focus": round(peak_focus_val, 1),
                         "avg_speed_um_s": round(avg_speed, 1),
                     }
+                final_smooth = live_smoothness
+                did_stab = False
+                final_tags = list(auto_tags)
+                if auto_stabilize and video_path_local is not None and video_path_local.exists():
+                    try:
+                        st_res = stabilize_video_file(
+                            video_path_local,
+                            smooth_sigma=8.0,
+                            max_crop_frac=0.075,
+                            trigger_below=86.0,
+                            force=False,
+                        )
+                        final_smooth = float(st_res.get("smoothness_after", final_smooth))
+                        did_stab = bool(st_res.get("stabilized", False))
+                    except Exception:
+                        pass
+                final_quality = _apply_smoothness_grade(final_smooth)
+                if did_stab and "stabilized" not in final_tags:
+                    final_tags.append("stabilized")
+                if final_smooth >= 86.0 and "cinema_smooth" not in final_tags:
+                    final_tags.append("cinema_smooth")
                 self.catalog.finish_encounter(
                     enc_id=enc_id,
                     ended_at=datetime.now().isoformat(timespec="seconds"),
@@ -921,13 +1036,15 @@ class EncounterRecorder:
                     peak_focus=peak_focus_val,
                     avg_speed_um_s=avg_speed,
                     equiv_diam_um=avg_diam,
-                    quality_score=quality,
+                    quality_score=final_quality,
                     sharp_frames=sharp_frames_val,
                     active_frames=active_frames_val,
                     max_sharp_microbes=max_sharp_val,
                     multi_frames=multi_frames_val,
                     interaction_events=interact_val,
-                    behavior_tags=auto_tags if auto_tags else None,
+                    behavior_tags=final_tags if final_tags else None,
+                    smoothness_score=final_smooth,
+                    stabilized=did_stab,
                 )
                 saved = self.catalog.get_encounter(enc_id)
                 if on_complete is not None and saved is not None:

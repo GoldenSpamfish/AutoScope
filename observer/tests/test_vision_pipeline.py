@@ -1781,6 +1781,153 @@ class TestVisionPipeline(unittest.TestCase):
         self.assertTrue(debris_tr.is_static_bg, f"Rigid oscillating debris MUST be flagged static! rel_disp={debris_tr.rel_disp_1s_px:.1f}px")
         self.assertLess(debris_tr.rel_disp_1s_px, 6.0)
 
+    def test_smoothness_grading_and_cinema_stabilizer_on_shaky_darkfield_webm(self) -> None:
+        """Optical smoothness metric must penalize shaky footage, and cinema stabilizer must smooth it cleanly with zero black borders."""
+        import math
+        from app.vision.stabilizer import analyze_video_smoothness, stabilize_video_file
+
+        rng = np.random.default_rng(123)
+        # Rich darkfield slide canvas (textured landmarks + glowing microbe swimming smoothly)
+        cw, ch = 900, 560
+        w, h = 640, 360
+        canvas = np.full((ch, cw, 3), 18, dtype=np.uint8)
+        for _ in range(140):
+            lx = int(rng.integers(25, cw - 25))
+            ly = int(rng.integers(25, ch - 25))
+            lr = int(rng.integers(2, 6))
+            col = (int(rng.integers(90, 175)), int(rng.integers(100, 185)), int(rng.integers(110, 195)))
+            cv2.circle(canvas, (lx, ly), lr, col, -1)
+
+        with tempfile.TemporaryDirectory() as td:
+            shaky_vp = Path(td) / "shaky.webm"
+            smooth_vp = Path(td) / "smooth.webm"
+            fourcc = cv2.VideoWriter_fourcc(*"VP80")
+            ws = cv2.VideoWriter(str(shaky_vp), fourcc, 20.0, (w, h))
+            wm = cv2.VideoWriter(str(smooth_vp), fourcc, 20.0, (w, h))
+            n_frames = 44
+            for k in range(n_frames):
+                # Smooth steady pan vs jarring alternating stepper shake + backlash bounces!
+                pan_x = 120.0 + k * 1.4
+                pan_y = 95.0 + k * 0.6
+                jitter_x = 16.0 * math.sin(k * 1.75) + (9.0 if (k % 2 == 0) else -9.0)
+                jitter_y = 11.0 * math.cos(k * 1.55) + (-7.0 if (k % 3 == 0) else 5.0)
+                sx = int(np.clip(round(pan_x + jitter_x), 0, cw - w))
+                sy = int(np.clip(round(pan_y + jitter_y), 0, ch - h))
+                mx = float(np.clip(pan_x, 0.0, cw - w))
+                my = float(np.clip(pan_y, 0.0, ch - h))
+                fr_s = canvas[sy : sy + h, sx : sx + w].copy()
+                # Sub-pixel smooth pan simulates true smooth physical stage glide
+                M_pan = np.array([[1.0, 0.0, -mx], [0.0, 1.0, -my]], dtype=np.float32)
+                fr_m = cv2.warpAffine(canvas, M_pan, (w, h), flags=cv2.INTER_LINEAR)
+                # Add bright swimming organism moving right in world space
+                cv2.circle(fr_s, (int(220 + k * 4 - (sx - 120)), int(180 + k * 1 - (sy - 95))), 12, (245, 240, 210), -1)
+                cv2.circle(fr_m, (int(220 + k * 4 - (mx - 120)), int(180 + k * 1 - (my - 95))), 12, (245, 240, 210), -1)
+                ws.write(fr_s)
+                wm.write(fr_m)
+            ws.release()
+            wm.release()
+
+            m_smooth = analyze_video_smoothness(smooth_vp)
+            m_shaky = analyze_video_smoothness(shaky_vp)
+            self.assertGreaterEqual(m_smooth["smoothness_score"], 90.0, f"Smooth pan should score >=90, got {m_smooth}")
+            self.assertLess(m_shaky["smoothness_score"], 60.0, f"Shaky clip should score <60, got {m_shaky}")
+
+            st = stabilize_video_file(shaky_vp, smooth_sigma=8.0, max_crop_frac=0.075, trigger_below=86.0)
+            self.assertTrue(st["stabilized"], f"Expected shaky clip to stabilize, got {st}")
+            self.assertGreaterEqual(
+                st["smoothness_after"],
+                st["smoothness_before"] + 20.0,
+                f"Expected >=+20 smoothness gain, got {st['smoothness_before']} -> {st['smoothness_after']}",
+            )
+            # Verify stabilized WebM decodes 100% of frames cleanly with zero black border bands
+            cap = cv2.VideoCapture(str(shaky_vp))
+            dec = 0
+            border_mins = []
+            while True:
+                ok, fr = cap.read()
+                if not ok:
+                    break
+                dec += 1
+                border_mins.append(min(float(np.mean(fr[:6, :])), float(np.mean(fr[-6:, :])), float(np.mean(fr[:, :6])), float(np.mean(fr[:, -6:]))))
+            cap.release()
+            self.assertEqual(dec, n_frames, f"Stabilized WebM frame count mismatch: {dec}/{n_frames}")
+            self.assertGreater(min(border_mins), 8.0, f"Black border artifact detected after stabilization: min border mean={min(border_mins):.1f}")
+
+    def test_recorder_smoothness_penalty_and_fixed_zoom_during_recording(self) -> None:
+        """Shaky clips must receive lower quality_score, catalog.stabilize_encounter must upgrade them, and zoom must stay locked while recording."""
+        import math
+        from app.vision.autonomy import AutonomyController
+        from app.vision.recorder import EncounterCatalog, EncounterRecorder
+
+        with tempfile.TemporaryDirectory() as td:
+            cat = EncounterCatalog(data_dir=Path(td))
+            rng = np.random.default_rng(7)
+            canvas = np.full((520, 840, 3), 20, dtype=np.uint8)
+            for _ in range(120):
+                cv2.circle(canvas, (int(rng.integers(20, 820)), int(rng.integers(20, 500))), 4, (150, 160, 175), -1)
+
+            def _record_one(shaky: bool) -> dict:
+                rec = EncounterRecorder(cat)
+                rec.start((360, 640), fps=20.0, objective="10x", track_id=5 if shaky else 6, sharp_frame_thresh=700.0)
+                for k in range(32):
+                    jx = (15.0 * math.sin(k * 1.8) + (10.0 if k % 2 == 0 else -10.0)) if shaky else 0.0
+                    jy = (10.0 * math.cos(k * 1.6)) if shaky else 0.0
+                    ox = int(np.clip(round(100 + k * 1.0 + jx), 0, 200))
+                    oy = int(np.clip(round(80 + jy), 0, 160))
+                    fr = canvas[oy : oy + 360, ox : ox + 640].copy()
+                    cv2.circle(fr, (320, 180), 14, (245, 245, 225), -1)
+                    rec.write_frame(
+                        fr,
+                        {
+                            "track_id": 5 if shaky else 6,
+                            "bbox": [306, 166, 28, 28],
+                            "focus_score": 6000.0,
+                            "speed_um_s": 40.0,
+                            "equiv_diam_um": 22.0,
+                            "net_disp_um": 55.0,
+                            "total_travel_um": 80.0,
+                            "misses": 0,
+                            "suppressed": False,
+                            "border_clipped": False,
+                            "frame_w": 640,
+                            "stage_shift_px": [jx, jy],
+                        },
+                        {"X": -50.0, "Y": -220.0, "Z": -3421.0},
+                    )
+                return rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=950.0, min_med_focus=540.0, auto_stabilize=False)
+
+            r_smooth = _record_one(shaky=False)
+            r_shaky = _record_one(shaky=True)
+            self.assertFalse(r_smooth.get("discarded"))
+            self.assertFalse(r_shaky.get("discarded"))
+            self.assertGreater(r_smooth["smoothness_score"], r_shaky["smoothness_score"] + 25.0)
+            self.assertGreater(r_smooth["quality_score"], r_shaky["quality_score"] + 10.0)
+
+            # On-demand stabilization must improve smoothness_score, flip stabilized=True, and add "stabilized" tag
+            st_res = cat.stabilize_encounter(r_shaky["id"], force=True)
+            self.assertTrue(st_res["stabilizer"]["stabilized"])
+            enc_after = st_res["encounter"]
+            self.assertTrue(enc_after["stabilized"])
+            self.assertGreater(enc_after["smoothness_score"], r_shaky["smoothness_score"] + 15.0)
+            self.assertIn("stabilized", enc_after["behavior_tags"])
+
+            # Verify _step_digital_zoom_rect freezes rock-solid during recording (zero zoom pumping!)
+            class _MinCam:
+                def set_overlay_renderer(self, fn): pass
+                def get_status(self): return {"streaming": False}
+            class _MinStage:
+                def get_status(self): return {"connected": False, "axes": [], "calibration": {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65}}}}
+                def get_calibration(self): return {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65}}}
+                def get_positions_snapshot(self): return {"X": 0.0, "Y": 0.0, "Z": 0.0}
+            class _MinRelay:
+                def get_status(self): return {"connected": False, "running": False}
+            auto = AutonomyController(_MinCam(), _MinStage(), _MinRelay(), catalog=cat)
+            auto._clip_locked_zoom = 1.50
+            z1, x1, y1, cw1, ch1 = auto._step_digital_zoom_rect(1920, 1080, "auto", [], 1, None, recording=True)
+            z2, x2, y2, cw2, ch2 = auto._step_digital_zoom_rect(1920, 1080, "auto", [], None, {"bbox": [100, 100, 60, 60]}, recording=True)
+            self.assertAlmostEqual(z1, 1.50, places=3)
+            self.assertEqual((z1, x1, y1, cw1, ch1), (z2, x2, y2, cw2, ch2))
+
 
 if __name__ == "__main__":
     unittest.main()

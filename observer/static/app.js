@@ -166,10 +166,12 @@
     clipSpeedBtns: Array.from(document.querySelectorAll(".clip-speed-btn")),
     clipLoopToggle: document.getElementById("clip-loop-toggle"),
     clipStarBtn: document.getElementById("clip-star-btn"),
+    clipStabilizeBtn: document.getElementById("clip-stabilize-btn"),
     clipDeleteBtn: document.getElementById("clip-delete-btn"),
     clipCropImg: document.getElementById("clip-crop-img"),
     clipCropEmpty: document.getElementById("clip-crop-empty"),
     clipMQ: document.getElementById("clip-m-q"),
+    clipMSmooth: document.getElementById("clip-m-smooth"),
     clipMF: document.getElementById("clip-m-f"),
     clipMDur: document.getElementById("clip-m-dur"),
     clipMSpd: document.getElementById("clip-m-spd"),
@@ -1444,6 +1446,8 @@
       );
     } else if (clipSort === "quality") {
       list.sort((a, b) => Number(b.quality_score || 0) - Number(a.quality_score || 0));
+    } else if (clipSort === "smoothness") {
+      list.sort((a, b) => Number(b.smoothness_score ?? 100) - Number(a.smoothness_score ?? 100));
     } else if (clipSort === "focus") {
       list.sort((a, b) => Number(b.peak_focus || 0) - Number(a.peak_focus || 0));
     } else if (clipSort === "duration") {
@@ -1489,6 +1493,8 @@
       card.dataset.encId = enc.id;
       const peakF = Math.round(Number(enc.peak_focus || 0));
       const qual = Math.round(Number(enc.quality_score || 0));
+      const smooth = Math.round(Number(enc.smoothness_score ?? 100));
+      const isStab = Boolean(enc.stabilized);
       const dur = Number(enc.duration_s || 0).toFixed(1);
       const spd = Number(enc.avg_speed_um_s || 0).toFixed(1);
       const maxM = Number(enc.max_sharp_microbes || 1);
@@ -1505,6 +1511,8 @@
           </div>
           <div class="clip-card-meta">
             <span class="clip-pill ${qualityPillClass(qual)}">Q:${qual}</span>
+            <span class="clip-pill ${qualityPillClass(smooth)}" title="Optical camera smoothness (0-100)">S:${smooth}</span>
+            ${isStab ? `<span class="clip-pill multi" title="Post-stabilized">STAB</span>` : ""}
             <span class="clip-pill ${focusPillClass(peakF)}">F:${peakF}</span>
             ${maxM >= 2 ? `<span class="clip-pill multi">${maxM}&times; LIVE</span>` : ""}
             ${nInt >= 1 ? `<span class="clip-pill interact">INT:${nInt}</span>` : ""}
@@ -1532,6 +1540,7 @@
     if (el.clipCropImg) el.clipCropImg.classList.add("hidden");
     if (el.clipCropEmpty) el.clipCropEmpty.classList.remove("hidden");
     if (el.clipMQ) el.clipMQ.textContent = "—";
+    if (el.clipMSmooth) el.clipMSmooth.textContent = "—";
     if (el.clipMF) el.clipMF.textContent = "—";
     if (el.clipMDur) el.clipMDur.textContent = "—";
     if (el.clipMSpd) el.clipMSpd.textContent = "—";
@@ -1544,6 +1553,10 @@
       el.clipStarBtn.disabled = true;
       el.clipStarBtn.classList.remove("starred");
       el.clipStarBtn.innerHTML = "&#9734; Star";
+    }
+    if (el.clipStabilizeBtn) {
+      el.clipStabilizeBtn.disabled = true;
+      el.clipStabilizeBtn.textContent = "Stabilize";
     }
     if (el.clipDeleteBtn) el.clipDeleteBtn.disabled = true;
     if (el.clipSaveNoteBtn) el.clipSaveNoteBtn.disabled = true;
@@ -1565,6 +1578,10 @@
     }
 
     if (el.clipMQ) el.clipMQ.textContent = `${Math.round(Number(enc.quality_score || 0))} / 100`;
+    if (el.clipMSmooth) {
+      const sm = Math.round(Number(enc.smoothness_score ?? 100));
+      el.clipMSmooth.textContent = enc.stabilized ? `${sm}% · Stab` : `${sm}%`;
+    }
     if (el.clipMF) el.clipMF.textContent = `${Math.round(Number(enc.peak_focus || 0))}`;
     if (el.clipMDur) el.clipMDur.textContent = `${Number(enc.duration_s || 0).toFixed(1)} s`;
     if (el.clipMSpd) el.clipMSpd.textContent = `${Number(enc.avg_speed_um_s || 0).toFixed(1)} µm/s`;
@@ -1585,6 +1602,10 @@
         : `<strong>${labelTxt}</strong> &middot; Captured at ${enc.objective || "10x"} (${Number(enc.duration_s || 0).toFixed(1)}s)`;
     }
     if (el.clipSaveNoteBtn) el.clipSaveNoteBtn.disabled = false;
+    if (el.clipStabilizeBtn) {
+      el.clipStabilizeBtn.disabled = false;
+      el.clipStabilizeBtn.textContent = enc.stabilized ? "Re-Stabilize" : "Stabilize";
+    }
     if (el.clipDeleteBtn) el.clipDeleteBtn.disabled = false;
     if (el.clipStarBtn) {
       el.clipStarBtn.disabled = false;
@@ -1608,7 +1629,8 @@
       if (el.clipVideoPlaceholder) el.clipVideoPlaceholder.classList.add("hidden");
       if (el.clipVideoLoading) el.clipVideoLoading.classList.remove("hidden");
       el.clipVideo.loop = Boolean(el.clipLoopToggle?.checked);
-      el.clipVideo.src = `/api/encounters/${encodeURIComponent(enc.id)}/video`;
+      const vidTag = `${enc.stabilized ? "s" : "r"}_${Math.round(Number(enc.smoothness_score ?? 100))}`;
+      el.clipVideo.src = `/api/encounters/${encodeURIComponent(enc.id)}/video?v=${vidTag}`;
       el.clipVideo.load();
       el.clipVideo.onloadeddata = () => {
         if (el.clipVideoLoading) el.clipVideoLoading.classList.add("hidden");
@@ -2968,6 +2990,31 @@
         console.error("Save annotation failed:", err);
       } finally {
         el.clipSaveNoteBtn.disabled = false;
+      }
+    });
+  }
+  if (el.clipStabilizeBtn) {
+    el.clipStabilizeBtn.addEventListener("click", async () => {
+      if (!selectedClipId) return;
+      const targetId = selectedClipId;
+      el.clipStabilizeBtn.disabled = true;
+      el.clipStabilizeBtn.textContent = "Stabilizing...";
+      try {
+        const res = await apiPost(`/api/encounters/${encodeURIComponent(targetId)}/stabilize`, {});
+        const updated = res?.encounter;
+        if (updated) {
+          const idx = allEncounters.findIndex((e) => e.id === updated.id);
+          if (idx >= 0) allEncounters[idx] = updated;
+          if (selectedClipId === updated.id) {
+            selectClip(updated.id, true);
+          } else {
+            renderClipLibrary();
+          }
+        }
+      } catch (err) {
+        console.error("Stabilize failed:", err);
+        el.clipStabilizeBtn.textContent = "Stabilize";
+        el.clipStabilizeBtn.disabled = false;
       }
     });
   }

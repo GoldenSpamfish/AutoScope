@@ -1003,6 +1003,16 @@ async def star_encounter(enc_id: str, body: EncounterStarRequest) -> dict:
     return updated
 
 
+@app.post("/api/encounters/{enc_id}/stabilize")
+async def stabilize_encounter(enc_id: str) -> dict:
+    if autonomy.recorder.active_encounter_id == enc_id:
+        raise HTTPException(status_code=409, detail="Cannot stabilize an encounter while it is actively recording.")
+    res = await asyncio.to_thread(autonomy.catalog.stabilize_encounter, enc_id, True)
+    if not res:
+        raise HTTPException(status_code=404, detail="Encounter video not found.")
+    return res
+
+
 @app.delete("/api/encounters/{enc_id}")
 async def delete_encounter(enc_id: str) -> dict:
     if autonomy.recorder.active_encounter_id == enc_id:

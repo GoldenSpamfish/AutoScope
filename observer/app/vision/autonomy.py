@@ -710,6 +710,7 @@ class AutonomyController:
         self._post_pump_settle_until: float = 0.0
         self._post_pump_search_active: bool = False
         self._post_chase_settle_until: float = 0.0
+        self._clip_locked_zoom: float = 1.0
         self._active_clip_taxon: tuple[str, float] = ("", 0.0)
 
         # Live tracking snapshot
@@ -858,6 +859,7 @@ class AutonomyController:
             min_med_focus=min_med_f,
             async_finalize=True,
             on_complete=_on_saved,
+            auto_stabilize=True,
         )
         if not res:
             return None
@@ -3892,7 +3894,10 @@ class AutonomyController:
                             if self._sluggish_since_mono <= 0.0:
                                 self._sluggish_since_mono = now_mono
                             elif (not z_moving or (now_mono - self._sluggish_since_mono) >= 0.9) and (now_mono - self._sluggish_since_mono) >= (0.35 if (zombie_fast or blur_zombie) else 1.0) and mode in ("track_live", "autonomous"):
-                                self._finish_auto_recording()
+                                drop_tid = locked.track_id
+                                done_drop = self._finish_auto_recording()
+                                if done_drop and not done_drop.get("discarded"):
+                                    recent_recorded_tracks[drop_tid] = now_mono
                                 self._log("info", f"Dropped static/zombie target #{locked.track_id} (world_disp={w_disp_um:.1f}um)")
                                 self._locked_id = None
                                 self._user_locked_id = None
@@ -4140,6 +4145,7 @@ class AutonomyController:
                     t_dict["chasing"] = is_chasing_now
                     t_dict["err_px"] = round(math.hypot(locked.cx - cx0, locked.cy - cy0), 1)
                     t_dict["frame_w"] = w
+                    t_dict["stage_shift_px"] = metrics.get("stage_shift_px") or [0.0, 0.0]
 
                     if self.recorder.is_recording:
                         if is_border_clipped:
@@ -4252,6 +4258,20 @@ class AutonomyController:
                                     else None
                                 )
                                 preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.5)
+                                # Lock a single steady cinema zoom for the ENTIRE clip (pre-roll + live frames!)
+                                # so clips NEVER zoom in and out or fight the physical XY stage with twitchy digital pan!
+                                if self._zoom_setting == "auto":
+                                    self._clip_locked_zoom = 1.50
+                                else:
+                                    try:
+                                        self._clip_locked_zoom = float(np.clip(float(self._zoom_setting), 1.0, 2.5))
+                                    except Exception:
+                                        self._clip_locked_zoom = 1.0
+                                # Bind clip-immutable (zoom, look_mode) so overlapping async finalizers NEVER race!
+                                clip_z = float(self._clip_locked_zoom)
+                                clip_look = self._look_mode if self._contrast_enhance else "raw"
+                                clip_enh_fn = lambda img, _z=clip_z, _lk=clip_look: self._render_clip_frame_bgr(img, fixed_zoom=_z, fixed_look=_lk)
+                                clip_still_fn = lambda img, _lk=clip_look: self._enhance_clip_still_bgr(img, fixed_look=_lk)
                                 # Fixed honest 20.0 FPS CFR matches drift-free phase accumulator for exact 1.00x playback!
                                 rec_fps = 20.0
                                 rec_soft_streak = 0
@@ -4263,8 +4283,8 @@ class AutonomyController:
                                     preroll_jpegs=preroll_jpg,
                                     preroll_frames=preroll_bgr,
                                     sharp_frame_thresh=sharp_track_min,
-                                    enhance_fn=self._render_clip_frame_bgr,
-                                    enhance_still_fn=self._enhance_clip_still_bgr,
+                                    enhance_fn=clip_enh_fn,
+                                    enhance_still_fn=clip_still_fn,
                                     max_encode_fps=20.0,
                                 )
                                 self._active_clip_taxon = (locked.taxon_label, locked.taxon_confidence)
@@ -4990,47 +5010,35 @@ class AutonomyController:
         """Update smooth digital follow-zoom gimbal and return (zoom, x0, y0, cw, ch)."""
         if zoom_setting == "auto":
             has_subject = (locked_id is not None) or recording or (user_roi is not None)
-            if not has_subject:
-                target_z = 1.0
-            else:
-                # 1:1 native-sensor documentary framing on 1920x1080 -> 960x540 WebM:
-                # 1.60x during multi-microbe / fast chases; 1.90x lossless 1:1 close-up on solo ciliates!
-                active_n = sum(1 for t in tracks if t.hits >= 8 and t.misses == 0 and (not getattr(t, "is_static_bg", False)) and t.focus_score >= 650.0)
-                lt_z = next((t for t in tracks if t.track_id == locked_id), None) if locked_id is not None else None
-                fast_swimmer = lt_z is not None and lt_z.speed_px_s >= 45.0
-                target_z = 1.60 if (active_n >= 2 or fast_swimmer) else 1.90
+            # Single steady cinema zoom (1.50x when locked/recording, 1.0x when patrolling) — NEVER pump
+            # in and out mid-clip on speed or peer-count flickers!
+            target_z = float(self._clip_locked_zoom if (recording and self._clip_locked_zoom > 1.02) else (1.50 if has_subject else 1.0))
         else:
             try:
                 target_z = float(np.clip(float(zoom_setting), 1.0, 3.0))
             except Exception:
                 target_z = 1.0
 
-        # Pick smooth follow target: locked microbe (or group centroid with sharp peers) -> user ROI -> center
+        # Keep live digital crop centered during active stage tracking/recording so digital pan NEVER
+        # fights the physical XY stage (eliminates phase-lagged double-jerk!). Only gently pan for user ROI.
         tx_norm, ty_norm = 0.5, 0.5
-        if locked_id is not None:
-            lt = next((t for t in tracks if t.track_id == locked_id), None)
-            if lt is not None:
-                tx_norm = float(np.clip(lt.cx / max(1.0, float(w)), 0.05, 0.95))
-                ty_norm = float(np.clip(lt.cy / max(1.0, float(h)), 0.05, 0.95))
-        elif user_roi is not None and "bbox" in user_roi:
+        if (not recording) and user_roi is not None and "bbox" in user_roi:
             ux, uy, uw, uh = user_roi["bbox"]
-            tx_norm = float(np.clip((ux + uw * 0.5) / max(1.0, float(w)), 0.05, 0.95))
-            ty_norm = float(np.clip((uy + uh * 0.5) / max(1.0, float(h)), 0.05, 0.95))
-        elif target_z <= 1.02:
-            tx_norm, ty_norm = 0.5, 0.5
+            tx_norm = float(np.clip((ux + uw * 0.5) / max(1.0, float(w)), 0.15, 0.85))
+            ty_norm = float(np.clip((uy + uh * 0.5) / max(1.0, float(h)), 0.15, 0.85))
 
         with self._lock:
-            self._zoom_curr = self._zoom_curr + 0.16 * (target_z - self._zoom_curr)
-            if abs(self._zoom_curr - target_z) < 0.01:
+            if recording:
+                # Freeze zoom rock-solid throughout the entire recording (zero breathing / zero pumping!)
                 self._zoom_curr = target_z
-            if target_z <= 1.02:
-                self._zoom_cx += 0.18 * (0.5 - self._zoom_cx)
-                self._zoom_cy += 0.18 * (0.5 - self._zoom_cy)
+                self._zoom_cx = 0.5
+                self._zoom_cy = 0.5
             else:
-                # Tiny deadzone prevents micro-jitter while gliding responsively after fast swimmers!
-                if math.hypot(tx_norm - self._zoom_cx, ty_norm - self._zoom_cy) > 0.012:
-                    self._zoom_cx += 0.26 * (tx_norm - self._zoom_cx)
-                    self._zoom_cy += 0.26 * (ty_norm - self._zoom_cy)
+                self._zoom_curr = self._zoom_curr + 0.08 * (target_z - self._zoom_curr)
+                if abs(self._zoom_curr - target_z) < 0.01:
+                    self._zoom_curr = target_z
+                self._zoom_cx += 0.10 * (tx_norm - self._zoom_cx)
+                self._zoom_cy += 0.10 * (ty_norm - self._zoom_cy)
             z = float(self._zoom_curr)
             cx_n, cy_n = float(self._zoom_cx), float(self._zoom_cy)
 
@@ -5044,27 +5052,35 @@ class AutonomyController:
         y0 = max(0, min(h - ch, y0))
         return z, x0, y0, cw, ch
 
-    def _enhance_clip_still_bgr(self, bgr: np.ndarray) -> np.ndarray:
+    def _enhance_clip_still_bgr(self, bgr: np.ndarray, fixed_look: Optional[str] = None) -> np.ndarray:
         """Apply ONLY the active Optical Look (without digital-zoom cropping) for full-res best_frame & best_crop.
 
         LOCK-FREE by design (never acquires `self._lock`) so background recorder threads can NEVER deadlock
         against `_vision_loop` calling `recorder.stop()` while holding `self._lock`!
         """
-        look_mode = self._look_mode if self._contrast_enhance else "raw"
+        look_mode = fixed_look if fixed_look is not None else (self._look_mode if self._contrast_enhance else "raw")
         if look_mode != "raw":
             return self._enhance_frame_bgr(bgr, clip_limit=1.75, look_mode=look_mode)
         return bgr
 
-    def _render_clip_frame_bgr(self, bgr: np.ndarray) -> np.ndarray:
+    def _render_clip_frame_bgr(
+        self,
+        bgr: np.ndarray,
+        fixed_zoom: Optional[float] = None,
+        fixed_look: Optional[str] = None,
+    ) -> np.ndarray:
         """Crop Digital Follow-Zoom out of native 1080p FIRST, downscale to 960x540, then apply Optical Look (~3ms!).
 
         LOCK-FREE by design (never acquires `self._lock`) — eliminates the AB-BA deadlock between
         `_vision_loop` (`self._lock -> write_thread.join()`) and `_writer_loop` (`_render_clip_frame_bgr -> self._lock`)!
         """
-        look_mode = self._look_mode if self._contrast_enhance else "raw"
-        z = float(self._zoom_curr)
-        cx_n = float(self._zoom_cx)
-        cy_n = float(self._zoom_cy)
+        look_mode = fixed_look if fixed_look is not None else (self._look_mode if self._contrast_enhance else "raw")
+        # Use clip's fixed locked zoom centered cleanly at (0.5, 0.5) so pre-roll & live frames have
+        # ZERO zoom pumping and ZERO digital pan fighting the physical XY stage!
+        z_src = float(fixed_zoom) if fixed_zoom is not None else float(self._clip_locked_zoom)
+        z = z_src if z_src > 1.02 else 1.0
+        cx_n = 0.5
+        cy_n = 0.5
         h, w = bgr.shape[:2]
         src = bgr
         if z > 1.02:
