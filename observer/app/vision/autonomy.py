@@ -4112,7 +4112,7 @@ class AutonomyController:
                         and ((settled_frames_now >= 2) or (sup_now_str == "XY-CHASE" and shift_ncc_now >= 0.65))
                         and spd_um_locked >= 18.0
                     )
-                    ff_lead = (0.28 if (is_turbo_chase or edge_urgent) else (0.22 if is_fast_chase else 0.14)) if vel_clean else 0.0
+                    ff_lead = (0.28 if is_turbo_chase else (0.22 if is_fast_chase else 0.14)) if vel_clean else 0.0
                     v_ff_x = float(np.clip(locked.vx_px_s, -700.0, 700.0)) if vel_clean else 0.0
                     v_ff_y = float(np.clip(locked.vy_px_s, -700.0, 700.0)) if vel_clean else 0.0
                     aim_x = locked.cx + v_ff_x * ff_lead
