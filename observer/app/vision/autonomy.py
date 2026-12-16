@@ -734,6 +734,7 @@ class AutonomyController:
         self._dramatic_rec_active: bool = False
         self._dramatic_quiet_since: float = 0.0
         self._last_dramatic_clip_mono: float = 0.0
+        self._habitat_outro_until: float = 0.0
         self._camp_started_mono: float = 0.0
         self._camp_plane_idx: int = 0
         self._camp_last_z_step_mono: float = 0.0
@@ -878,9 +879,10 @@ class AutonomyController:
         # keeping sharp in-focus organisms around F=2,200-6,500 vs bokeh blur <1,400!
         min_peak_f = 2400.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
         min_med_f = 1350.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
+        min_dur_s = 3.2 if bool(self._mission.get("camp_xy", False)) else 4.5
         res = self.recorder.stop(
             discard_if_poor=True,
-            min_duration_s=4.5,
+            min_duration_s=min_dur_s,
             min_peak_focus=min_peak_f,
             min_med_focus=min_med_f,
             async_finalize=True,
@@ -3871,7 +3873,12 @@ class AutonomyController:
                             self._last_locked_snapshot = None
                             border_clip_streak = 0
                             self.z_chaser.reset()
-                            self._finish_auto_recording()
+                            if camp_xy_exit and self.recorder.is_recording and self.recorder.active_duration_s < 10.0:
+                                # Graceful tripod habitat outro (1.4s): lets organism exit smoothly & catches next arrival!
+                                self._habitat_outro_until = now_mono + 1.4
+                            else:
+                                self._habitat_outro_until = 0.0
+                                self._finish_auto_recording()
                             if mode == "autonomous":
                                 self._last_patrol_step_mono = now_mono
                                 self._post_chase_settle_until = now_mono + 1.3
@@ -3895,7 +3902,15 @@ class AutonomyController:
                         # Direct 1-second pixel-space rigid background check: if mathematically proven stationary
                         # relative to the slide constellation (`is_static_bg`), drop IMMEDIATELY (never film dirt)!
                         proven_static_bg = bool(getattr(locked, "is_static_bg", False))
-                        rec_alive_grace = (
+                        camp_rec_grace = (
+                            bool(self._mission.get("camp_xy", False))
+                            and self.recorder.is_recording
+                            and (not proven_static_bg)
+                            and locked.misses == 0
+                            and locked.focus_score >= (sharp_track_min * 0.65)
+                            and (w_disp_um >= 12.0 or (locked.net_disp_px * um_per_px) >= 18.0)
+                        )
+                        rec_alive_grace = camp_rec_grace or (
                             self.recorder.is_recording
                             and (not proven_static_bg)
                             and locked.misses == 0
@@ -3904,6 +3919,7 @@ class AutonomyController:
                         )
                         zombie_fast = (
                             (not rec_alive_grace)
+                            and (not camp_rec_grace)
                             and (init_spd_ref >= 25.0)
                             and (acq_age_s >= 1.4)
                             and (
@@ -3946,6 +3962,7 @@ class AutonomyController:
 
                 stage_settled_for_acq = (
                     (not xy_moving)
+                    and (not z_moving)
                     and (settled_frames_now >= 5)
                     and ((now_mono - self._last_xy_moving_mono) >= 0.35)
                     and (mode != "autonomous" or now_mono >= self._post_chase_settle_until)
@@ -4428,9 +4445,19 @@ class AutonomyController:
                         except Exception as exc:
                             self._log("error", f"Dramatic recorder start failed: {exc}")
                 elif self.recorder.is_recording and (locked is None or not auto_record):
-                    border_clip_streak = 0
-                    self._dramatic_rec_active = False
-                    self._finish_auto_recording()
+                    if auto_record and camp_xy_mode and (now_mono < self._habitat_outro_until) and (not is_suppressed) and self.recorder.active_duration_s < 12.0:
+                        # Roll peaceful tripod habitat outro frames (and catch any new swimmer entering frame!)
+                        self.recorder.write_frame(
+                            bgr,
+                            None,
+                            self.stage.get_positions_snapshot(),
+                            scene_dict=scene_info,
+                        )
+                    else:
+                        border_clip_streak = 0
+                        self._dramatic_rec_active = False
+                        self._habitat_outro_until = 0.0
+                        self._finish_auto_recording()
 
                 # Speed-Adaptive Backlash-Observer Smith-Predictor Visual Servoing & Z-Focus Chasing
                 # Automatically shifts into high-rate (10-13 Hz) latency-aligned dead-beat pursuit for fast
@@ -4919,7 +4946,9 @@ class AutonomyController:
         sup_now = self._frame_metrics.get("suppressed")
         if camp_xy_mode and sup_now not in ("MENISCUS", "DIFFUSER"):
             aoi = self._aoi_info or {}
-            is_rich = bool(aoi.get("is_rich", False)) or bool(self._dramatic_event.get("active", False)) or (len(self._tracks) >= 2)
+            # Only camp on GENUINE Areas of Interest (focused organic debris floc, >=2 motile organisms,
+            # large organism, or dramatic arrival) — briskly skip empty AOI=0 water!
+            is_rich = bool(aoi.get("is_rich", False)) or bool(self._dramatic_event.get("active", False))
             if is_rich:
                 self._auto_state = "HABITAT-CAMP"
                 if self._camp_started_mono <= 0.0:

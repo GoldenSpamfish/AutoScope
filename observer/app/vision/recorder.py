@@ -929,7 +929,7 @@ class EncounterRecorder:
             discard_reason: Optional[str] = None
             if discard_if_poor:
                 too_short = duration_s < min_duration_s or self._valid_frames < 14
-                min_valid_ratio = 0.28 if (self._peak_speed >= 32.0 and self._valid_frames >= 16) else 0.45
+                min_valid_ratio = 0.28 if ((self._peak_speed >= 32.0 or self._habitat_camp_frames >= 14) and self._valid_frames >= 16) else 0.45
                 too_empty = valid_ratio < min_valid_ratio
                 too_blurry = (
                     peak_focus_val < min_peak_focus
