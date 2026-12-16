@@ -272,6 +272,7 @@
         <!-- TAB 2: AI Mission Setup (Chase & Search Presets + Depth/Target Controls) -->
         <div id="ai-tab-mission" class="ai-panel-body ai-tab-pane hidden">
           <div class="mission-presets-row" role="group" aria-label="Mission presets">
+            <button type="button" class="ml-btn mission-preset-btn" data-mission-preset="habitat" title="Tripod-steady Area of Interest watch: find debris habitats &amp; active hubs, step gently through fine focus planes, and film dramatic arrivals without chasing">Habitat Watch</button>
             <button type="button" class="ml-btn mission-preset-btn active" data-mission-preset="balanced" title="Balanced motility, sharpness &amp; adaptive Z-dive">Balanced</button>
             <button type="button" class="ml-btn mission-preset-btn" data-mission-preset="macro_hunter" title="Prioritize large (&gt;=24 um) fast swimmers &amp; aggressively dive Z onto blurry movers passing below/above">Big &amp; Fast</button>
             <button type="button" class="ml-btn mission-preset-btn" data-mission-preset="group_action" title="Hunt dense multi-microbe clusters &amp; feeding interactions, framing group centroids">Group Action</button>
@@ -291,6 +292,7 @@
             <label class="mission-field">
               <span class="ai-metric-label">Z DEPTH STRATEGY</span>
               <select id="mission-zstrat-select" class="ml-select">
+                <option value="habitat_planes">Habitat Multi-Plane</option>
                 <option value="dive_oof">Dive to OOF Movers</option>
                 <option value="cycle_planes">Cycle Bio Planes</option>
                 <option value="hold_plane">Hold Current Plane</option>

@@ -572,6 +572,15 @@ class VisionEvent:
 
 
 MISSION_PRESETS: dict[str, dict] = {
+    "habitat": {
+        "label": "Habitat Watch",
+        "target_pref": "groups",
+        "z_strategy": "habitat_planes",
+        "search_pace": "linger",
+        "min_size_um": 12.0,
+        "max_chase_s": 55.0,
+        "camp_xy": True,
+    },
     "balanced": {
         "label": "Balanced",
         "target_pref": "balanced",
@@ -579,6 +588,7 @@ MISSION_PRESETS: dict[str, dict] = {
         "search_pace": "balanced",
         "min_size_um": 10.0,
         "max_chase_s": 65.0,
+        "camp_xy": False,
     },
     "macro_hunter": {
         "label": "Big & Fast",
@@ -587,6 +597,7 @@ MISSION_PRESETS: dict[str, dict] = {
         "search_pace": "rapid",
         "min_size_um": 24.0,
         "max_chase_s": 80.0,
+        "camp_xy": False,
     },
     "group_action": {
         "label": "Group Action",
@@ -595,6 +606,7 @@ MISSION_PRESETS: dict[str, dict] = {
         "search_pace": "linger",
         "min_size_um": 10.0,
         "max_chase_s": 95.0,
+        "camp_xy": False,
     },
     "species_hunter": {
         "label": "Species Hunter",
@@ -603,6 +615,7 @@ MISSION_PRESETS: dict[str, dict] = {
         "search_pace": "rapid",
         "min_size_um": 12.0,
         "max_chase_s": 38.0,
+        "camp_xy": False,
     },
     "z_layer_patrol": {
         "label": "Z-Layer Patrol",
@@ -611,6 +624,7 @@ MISSION_PRESETS: dict[str, dict] = {
         "search_pace": "balanced",
         "min_size_um": 12.0,
         "max_chase_s": 55.0,
+        "camp_xy": False,
     },
 }
 
@@ -712,6 +726,18 @@ class AutonomyController:
         self._post_chase_settle_until: float = 0.0
         self._clip_locked_zoom: float = 1.0
         self._active_clip_taxon: tuple[str, float] = ("", 0.0)
+        # Habitat Watch (AOI camping) + Dramatic Large-Organism Arrival detector state
+        self._parked_bg_small: Optional[np.ndarray] = None
+        self._parked_bg_frames: int = 0
+        self._aoi_info: dict = {"score": 0.0, "is_rich": False, "clump_pct": 0.0, "structure_sharp": 0.0, "active_n": 0}
+        self._dramatic_event: dict = {"active": False, "changed_pct": 0.0, "max_blob_pct": 0.0, "sharpness": 0.0, "bbox": None}
+        self._dramatic_rec_active: bool = False
+        self._dramatic_quiet_since: float = 0.0
+        self._last_dramatic_clip_mono: float = 0.0
+        self._camp_started_mono: float = 0.0
+        self._camp_plane_idx: int = 0
+        self._camp_last_z_step_mono: float = 0.0
+        self._camp_last_activity_mono: float = 0.0
 
         # Live tracking snapshot
         self._locked_id: Optional[int] = None
@@ -973,6 +999,7 @@ class AutonomyController:
         mode: Optional[VisionMode] = None,
         auto_record: Optional[bool] = None,
         z_chase_enabled: Optional[bool] = None,
+        camp_xy: Optional[bool] = None,
     ) -> dict:
         """Configure live AI chase & search mission strategy (presets + granular target/Z/pace controls)."""
         with self._lock:
@@ -983,7 +1010,7 @@ class AutonomyController:
                 self._mission["target_pref"] = target_pref
                 if preset is None:
                     self._mission["preset"] = "custom"
-            if z_strategy in ("hold_plane", "dive_oof", "cycle_planes", "full_band"):
+            if z_strategy in ("hold_plane", "dive_oof", "cycle_planes", "full_band", "habitat_planes"):
                 self._mission["z_strategy"] = z_strategy
                 if preset is None:
                     self._mission["preset"] = "custom"
@@ -995,11 +1022,17 @@ class AutonomyController:
                 self._mission["min_size_um"] = round(float(np.clip(min_size_um, 4.0, 150.0)), 1)
             if max_chase_s is not None:
                 self._mission["max_chase_s"] = round(float(np.clip(max_chase_s, 15.0, 240.0)), 1)
+            if camp_xy is not None:
+                self._mission["camp_xy"] = bool(camp_xy)
+                if preset is None:
+                    self._mission["preset"] = "custom"
             self._max_chase_s = float(self._mission.get("max_chase_s", 65.0))
+            self._camp_started_mono = 0.0
+            self._camp_plane_idx = 0
             self._save_vision_prefs_locked()
             self._log(
                 "ok",
-                f"Mission -> {self._mission.get('preset')} (target:{self._mission['target_pref']} · Z:{self._mission['z_strategy']} · pace:{self._mission['search_pace']} · >={self._mission['min_size_um']:.0f}um)",
+                f"Mission -> {self._mission.get('preset')} (target:{self._mission['target_pref']} · Z:{self._mission['z_strategy']} · pace:{self._mission['search_pace']} · camp_xy:{bool(self._mission.get('camp_xy', False))})",
             )
         if mode is not None or auto_record is not None or z_chase_enabled is not None:
             return self.set_mode(
@@ -3783,11 +3816,12 @@ class AutonomyController:
                             border_clip_streak = 0
                             self._log("ok", f"Relay handoff -> #{relay_peer.track_id} ({relay_peer.taxon_label or 'Microbe'})")
                         else:
-                            # Out-of-frame re-acquisition (EXIT-CHASE): if a genuinely seen (misses==0, F>=80)
-                            # fast swimmer vanished right at a frame border, issue ONE bounded lead-step (<=2.2 deg)!
+                            # Out-of-frame re-acquisition (EXIT-CHASE): disabled in tripod Habitat Watch (`camp_xy=True`)!
                             last_snap = self._last_locked_snapshot
+                            camp_xy_exit = bool(self._mission.get("camp_xy", False)) and (self._user_locked_id is None)
                             if (
-                                mode in ("track_live", "autonomous")
+                                (not camp_xy_exit)
+                                and mode in ("track_live", "autonomous")
                                 and last_snap is not None
                                 and last_snap.get("track_id") == self._locked_id
                                 and int(last_snap.get("misses", 1)) == 0
@@ -4016,7 +4050,8 @@ class AutonomyController:
                 if locked is not None:
                     self._last_target_seen_mono = now_mono
                     self._post_pump_search_active = False
-                    self._auto_state = "CHASE"
+                    camp_xy_now = bool(self._mission.get("camp_xy", False)) and (self._user_locked_id is None)
+                    self._auto_state = "HABITAT-CAMP" if camp_xy_now else "CHASE"
                     # Track the true biological focal plane while locked onto a sharp living swimmer
                     # (bounded within +-3.5 deg of initial anchor so a Z-chase excursion NEVER drags patrol off-plane!)
                     if locked.misses == 0 and locked.focus_score >= sharp_track_min and (not z_moving):
@@ -4127,10 +4162,28 @@ class AutonomyController:
                         else:
                             prev_headings[tr.track_id] = (hdg, now_mono - 1.5)
 
+                # Real-time Area-of-Interest (AOI debris/activity habitat) & Dramatic Large-Arrival detector
+                camp_xy_mode = bool(self._mission.get("camp_xy", False)) and (self._user_locked_id is None)
+                aoi_now = self._score_area_of_interest(bgr, motile_live, sharp_live_tracks, um_per_px, sup_raw_str)
+                self._aoi_info = aoi_now
+                dramatic_now = self._update_dramatic_scene_change(
+                    bgr=bgr,
+                    settled_frames=settled_frames_now,
+                    xy_moving=xy_moving,
+                    z_moving=z_moving,
+                    suppressed=sup_raw_str,
+                    um_per_px=um_per_px,
+                )
+                self._dramatic_event = dramatic_now
+                if dramatic_now.get("active") or len(sharp_live_tracks) >= 1:
+                    self._camp_last_activity_mono = now_mono
                 scene_info = {
                     "sharp_microbe_count": len(sharp_live_tracks),
                     "close_encounter": close_encounter,
                     "turning_event": turning_event,
+                    "dramatic_arrival": bool(dramatic_now.get("active", False)),
+                    "scene_change_pct": float(dramatic_now.get("changed_pct", 0.0)),
+                    "habitat_camp": bool(camp_xy_mode and (aoi_now.get("is_rich") or len(sharp_live_tracks) >= 1)),
                 }
 
                 # Strict Documentary Clip Gate: NEVER open a clip on static dust, tiny phantoms,
@@ -4259,9 +4312,9 @@ class AutonomyController:
                                 )
                                 preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.5)
                                 # Lock a single steady cinema zoom for the ENTIRE clip (pre-roll + live frames!)
-                                # so clips NEVER zoom in and out or fight the physical XY stage with twitchy digital pan!
+                                # Wide 1.25x in Habitat Watch (shows debris floc + incoming big beasts), 1.50x in Chase!
                                 if self._zoom_setting == "auto":
-                                    self._clip_locked_zoom = 1.50
+                                    self._clip_locked_zoom = 1.25 if camp_xy_mode else 1.50
                                 else:
                                     try:
                                         self._clip_locked_zoom = float(np.clip(float(self._zoom_setting), 1.0, 2.5))
@@ -4299,8 +4352,84 @@ class AutonomyController:
                                 )
                             except Exception as exc:
                                 self._log("error", f"Recorder start failed: {exc}")
+                elif auto_record and (not is_suppressed) and (dramatic_now.get("active") or self._dramatic_rec_active):
+                    # Dramatic Large-Organism Arrival / Major Scene-Change Recording (even without a small solo lock!)
+                    dbbox = dramatic_now.get("bbox") or [int(w * 0.25), int(h * 0.25), int(w * 0.5), int(h * 0.5)]
+                    dbx, dby, dbw, dbh = [int(v) for v in dbbox]
+                    d_diam = 2.0 * math.sqrt(max(1.0, float(dbw * dbh) * 0.65) / math.pi) * um_per_px
+                    d_foc = float(dramatic_now.get("sharpness", 0.0))
+                    d_track_dict = {
+                        "track_id": 0,
+                        "bbox": [dbx, dby, dbw, dbh],
+                        "cx": float(dbx + dbw * 0.5),
+                        "cy": float(dby + dbh * 0.5),
+                        "focus_score": max(d_foc, sharp_track_min * 0.85 if dramatic_now.get("active") else 0.0),
+                        "speed_um_s": 25.0 if dramatic_now.get("active") else 0.0,
+                        "equiv_diam_um": round(d_diam, 1),
+                        "net_disp_um": 45.0 if dramatic_now.get("active") else 0.0,
+                        "total_travel_um": 60.0 if dramatic_now.get("active") else 0.0,
+                        "misses": 0,
+                        "suppressed": False,
+                        "border_clipped": False,
+                        "is_static_bg": False,
+                        "err_px": round(math.hypot(dbx + dbw * 0.5 - cx0, dby + dbh * 0.5 - cy0), 1),
+                        "frame_w": w,
+                        "stage_shift_px": metrics.get("stage_shift_px") or [0.0, 0.0],
+                    }
+                    if self.recorder.is_recording and self._dramatic_rec_active:
+                        if dramatic_now.get("active"):
+                            self._dramatic_quiet_since = 0.0
+                        elif self._dramatic_quiet_since <= 0.0:
+                            self._dramatic_quiet_since = now_mono
+                        if self.recorder.active_duration_s >= 12.0 or (self._dramatic_quiet_since > 0.0 and (now_mono - self._dramatic_quiet_since) >= 2.2):
+                            self._dramatic_rec_active = False
+                            self._dramatic_quiet_since = 0.0
+                            self._last_dramatic_clip_mono = now_mono
+                            self._finish_auto_recording()
+                        else:
+                            self.recorder.write_frame(
+                                bgr,
+                                d_track_dict,
+                                self.stage.get_positions_snapshot(),
+                                scene_dict=scene_info,
+                            )
+                    elif (not self.recorder.is_recording) and dramatic_now.get("active") and (now_mono - self._last_dramatic_clip_mono) >= 8.0:
+                        try:
+                            preroll_bgr = self.camera.get_preroll_frames(max_seconds=1.5) if hasattr(self.camera, "get_preroll_frames") else None
+                            preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.5)
+                            if self._zoom_setting == "auto":
+                                self._clip_locked_zoom = 1.25
+                            else:
+                                try:
+                                    self._clip_locked_zoom = float(np.clip(float(self._zoom_setting), 1.0, 2.5))
+                                except Exception:
+                                    self._clip_locked_zoom = 1.0
+                            clip_z = float(self._clip_locked_zoom)
+                            clip_look = self._look_mode if self._contrast_enhance else "raw"
+                            clip_enh_fn = lambda img, _z=clip_z, _lk=clip_look: self._render_clip_frame_bgr(img, fixed_zoom=_z, fixed_look=_lk)
+                            clip_still_fn = lambda img, _lk=clip_look: self._enhance_clip_still_bgr(img, fixed_look=_lk)
+                            enc_id = self.recorder.start(
+                                frame_shape=(h, w),
+                                fps=20.0,
+                                objective=obj_name,
+                                track_id=0,
+                                preroll_jpegs=preroll_jpg,
+                                preroll_frames=preroll_bgr,
+                                sharp_frame_thresh=sharp_track_min,
+                                enhance_fn=clip_enh_fn,
+                                enhance_still_fn=clip_still_fn,
+                                max_encode_fps=20.0,
+                            )
+                            self._dramatic_rec_active = True
+                            self._dramatic_quiet_since = 0.0
+                            self._active_clip_taxon = ("Large Organism / Event", 0.72)
+                            self._log("ok", f"Recording dramatic arrival {enc_id} (scene_delta={dramatic_now['changed_pct']:.1f}%, blob={dramatic_now['max_blob_pct']:.1f}%, D~{d_diam:.0f}um)")
+                            self.recorder.write_frame(bgr, d_track_dict, self.stage.get_positions_snapshot(), scene_dict=scene_info)
+                        except Exception as exc:
+                            self._log("error", f"Dramatic recorder start failed: {exc}")
                 elif self.recorder.is_recording and (locked is None or not auto_record):
                     border_clip_streak = 0
+                    self._dramatic_rec_active = False
                     self._finish_auto_recording()
 
                 # Speed-Adaptive Backlash-Observer Smith-Predictor Visual Servoing & Z-Focus Chasing
@@ -4386,7 +4515,8 @@ class AutonomyController:
                         and (sup_now_str != "EXPOSURE")
                     )
                     kp_scale = max(0.45, self._kp_xy / 0.62)
-                    if not track_valid_for_xy:
+                    if (not track_valid_for_xy) or (camp_xy_mode and not is_user_pin):
+                        # Habitat Watch tripod mode: NEVER yank XY motors mid-clip! Keep camera rock-steady!
                         raw_dx = raw_dy = 0.0
                     elif edge_urgent:
                         lead_x = locked.cx + v_ff_x * 0.38 - cx0
@@ -4774,16 +4904,72 @@ class AutonomyController:
 
         if not self.stage.get_status().get("connected") or not self._patrol_waypoints:
             return None
+        # NEVER move XY/Z patrol while an active recording is rolling (including dramatic arrivals!)
+        if self.recorder.is_recording:
+            return None
         # Wait for any active patrol or pursuit glide to complete cleanly before counting stationary dwell!
         if xy_moving or z_moving:
             return None
 
-        # Mission-paced search discipline: honors Ryan's chosen search_pace & z_strategy!
+        # HABITAT WATCH / AOI CAMP MODE (`camp_xy=True`):
+        # When we land on a rich Area of Interest (large focused organic debris floc OR active microbes
+        # OR dramatic arrival), PARK XY DEAD-STILL like a tripod and step gently through fine focal planes
+        # ([0, +5, -5, +9] deg around the biological plane) to capture sharp, smooth cinema clips!
+        camp_xy_mode = bool(self._mission.get("camp_xy", False))
         sup_now = self._frame_metrics.get("suppressed")
+        if camp_xy_mode and sup_now not in ("MENISCUS", "DIFFUSER"):
+            aoi = self._aoi_info or {}
+            is_rich = bool(aoi.get("is_rich", False)) or bool(self._dramatic_event.get("active", False)) or (len(self._tracks) >= 2)
+            if is_rich:
+                self._auto_state = "HABITAT-CAMP"
+                if self._camp_started_mono <= 0.0:
+                    self._camp_started_mono = now_mono
+                    self._camp_last_z_step_mono = now_mono
+                    self._camp_last_activity_mono = now_mono
+                    self._camp_plane_idx = 0
+                    self._log(
+                        "ok",
+                        f"Habitat Camp locked on Area of Interest (AOI={aoi.get('score',0):.0f}, floc={aoi.get('clump_pct',0):.1f}%, active={aoi.get('active_n',0)})",
+                    )
+                camp_age = now_mono - self._camp_started_mono
+                quiet_age = now_mono - max(self._camp_started_mono, self._camp_last_activity_mono)
+                # Stay parked on this rich AOI up to 48s (or move on after 22s if zero living organisms appeared across all planes)
+                if camp_age < 48.0 and (quiet_age < 22.0 or self._camp_plane_idx < 3):
+                    z_strat = str(self._mission.get("z_strategy", "habitat_planes"))
+                    if z_strat in ("habitat_planes", "cycle_planes") and (now_mono - self._camp_last_z_step_mono) >= 7.5:
+                        # Gently explore 4 fine depth slices right around the sharp bio plane!
+                        anchor_z = self._patrol_anchor_z
+                        if anchor_z is None:
+                            anchor_z = self.stage.get_positions_snapshot().get("Z")
+                            if anchor_z is not None:
+                                self._patrol_anchor_z = float(anchor_z)
+                        if anchor_z is not None:
+                            offsets = (0.0, 5.0, -5.0, 9.0)
+                            self._camp_plane_idx += 1
+                            off_z = offsets[self._camp_plane_idx % len(offsets)]
+                            tz_camp = round(float(anchor_z) + off_z, 1)
+                            self._camp_last_z_step_mono = now_mono
+                            self._parked_bg_small = None
+                            self._parked_bg_frames = 0
+                            self._log("info", f"Habitat fine-focus plane {self._camp_plane_idx % len(offsets) + 1}/4 -> Z={tz_camp:.1f} deg ({off_z:+.0f} deg)")
+                            return (None, None, tz_camp)
+                    return None
+                # Camp session complete -> advance cleanly to next AOI waypoint and reset camp state
+                self._camp_started_mono = 0.0
+                self._camp_plane_idx = 0
+                self._log("info", f"Habitat Camp complete ({camp_age:.0f}s) — scanning next Area of Interest")
+            else:
+                self._camp_started_mono = 0.0
+                self._camp_plane_idx = 0
+
+        # Mission-paced search discipline: honors Ryan's chosen search_pace & z_strategy!
         pace = str(self._mission.get("search_pace", "balanced"))
         pace_mult = 0.70 if pace == "rapid" else (1.55 if pace == "linger" else 1.0)
         if sup_now in ("MENISCUS", "DIFFUSER"):
             dwell_s = 1.5
+        elif camp_xy_mode:
+            # Skip empty water briskly in Habitat Watch so we spend 90% of time camped on rich habitats!
+            dwell_s = 3.2
         elif not self._tracks:
             dwell_s = (3.2 if self._post_pump_search_active else 4.2) * pace_mult
         else:
@@ -4793,6 +4979,8 @@ class AutonomyController:
             return None
 
         self._last_patrol_step_mono = now_mono
+        self._parked_bg_small = None
+        self._parked_bg_frames = 0
         tx, ty = self._patrol_waypoints[self._patrol_idx % len(self._patrol_waypoints)]
         step_i = self._patrol_idx
         self._patrol_idx += 1
@@ -4810,9 +4998,7 @@ class AutonomyController:
                 fracs = (0.15, 0.35, 0.55, 0.75, 0.90)
                 tz = round(band[0] + fracs[step_i % len(fracs)] * (band[1] - band[0]), 1)
             elif m_zstrat != "hold_plane":
-                # Default `dive_oof`: PRESERVE the verified sharp biological focal plane during XY patrol!
-                # If a prior swimmer's Z-chase excursion pulled Z >= 2.0 deg off our anchor bio plane,
-                # gently restore Z to anchor so patrol stays razor-sharp instead of drifting into blur!
+                # Default `dive_oof` & `habitat_planes`: PRESERVE the verified sharp biological focal plane on XY hops!
                 cur_z_p = self.stage.get_positions_snapshot().get("Z")
                 if self._patrol_anchor_z is not None and cur_z_p is not None and abs(float(cur_z_p) - self._patrol_anchor_z) >= 2.0:
                     tz = round(self._patrol_anchor_z, 1)
@@ -4826,6 +5012,140 @@ class AutonomyController:
         except Exception:
             tz = None
         return (tx, ty, tz)
+
+    def _score_area_of_interest(
+        self,
+        bgr: np.ndarray,
+        motile_tracks: list[TrackedMicrobe],
+        sharp_tracks: list[TrackedMicrobe],
+        um_per_px: float,
+        suppressed: str,
+    ) -> dict:
+        """Score whether the current FOV is a rich pond-water Area of Interest (large focused debris habitat or high activity)."""
+        if suppressed in ("MENISCUS", "DIFFUSER", "FOCUS/ZOOM", "EXPOSURE"):
+            return {"score": 0.0, "is_rich": False, "clump_pct": 0.0, "structure_sharp": 0.0, "active_n": len(motile_tracks)}
+        gray_s = cv2.cvtColor(cv2.resize(bgr, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        # Inspect central 84% of FOV so edge vignetting/vignette rings never masquerade as debris habitats
+        inner = gray_s[7:83, 12:148]
+        med = float(np.median(inner))
+        dev = np.abs(inner.astype(np.float32) - med)
+        mask = (dev >= 18.0).astype(np.uint8)
+        n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        total_px = float(inner.size)
+        largest_area = 0
+        largest_idx = -1
+        for i in range(1, n_lbl):
+            a = int(stats[i, cv2.CC_STAT_AREA])
+            if a > largest_area:
+                largest_area = a
+                largest_idx = i
+        clump_frac = largest_area / max(1.0, total_px)
+        struct_sharp = 0.0
+        if largest_idx > 0 and largest_area >= 12:
+            gx = cv2.Sobel(inner, cv2.CV_32F, 1, 0, ksize=3)
+            gy = cv2.Sobel(inner, cv2.CV_32F, 0, 1, ksize=3)
+            gmag = cv2.magnitude(gx, gy)
+            struct_sharp = float(np.mean(gmag[labels == largest_idx]))
+        has_focused_floc = (0.008 <= clump_frac <= 0.36) and (struct_sharp >= 26.0)
+        has_large_live = any(
+            (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= 36.0
+            for t in motile_tracks
+        )
+        floc_pts = min(48.0, (clump_frac / 0.06) * 28.0 + min(20.0, (struct_sharp / 80.0) * 20.0)) if has_focused_floc else 0.0
+        act_pts = min(55.0, len(motile_tracks) * 18.0 + len(sharp_tracks) * 14.0 + (22.0 if has_large_live else 0.0))
+        score = round(min(100.0, floc_pts + act_pts), 1)
+        is_rich = bool(has_focused_floc or len(motile_tracks) >= 2 or len(sharp_tracks) >= 2 or has_large_live)
+        return {
+            "score": score,
+            "is_rich": is_rich,
+            "clump_pct": round(clump_frac * 100.0, 2),
+            "structure_sharp": round(struct_sharp, 1),
+            "active_n": len(motile_tracks),
+            "sharp_n": len(sharp_tracks),
+        }
+
+    def _update_dramatic_scene_change(
+        self,
+        bgr: np.ndarray,
+        settled_frames: int,
+        xy_moving: bool,
+        z_moving: bool,
+        suppressed: str,
+        um_per_px: float,
+    ) -> dict:
+        """Detect dramatic large-organism arrivals or major localized scene changes while the stage is parked."""
+        idle = {"active": False, "changed_pct": 0.0, "max_blob_pct": 0.0, "sharpness": 0.0, "bbox": None}
+        if xy_moving or z_moving or settled_frames < 5 or suppressed in ("FOCUS/ZOOM", "XY-JOG", "EXPOSURE", "MENISCUS", "DIFFUSER"):
+            self._parked_bg_small = None
+            self._parked_bg_frames = 0
+            return idle
+
+        h, w = bgr.shape[:2]
+        tw, th = 160, 90
+        cur_s = cv2.cvtColor(cv2.resize(bgr, (tw, th), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
+        if self._parked_bg_small is None or self._parked_bg_small.shape != cur_s.shape:
+            self._parked_bg_small = cur_s.copy()
+            self._parked_bg_frames = 1
+            return idle
+
+        # Reject global auto-exposure / lamp steps (>14 gray median shift) by re-anchoring cleanly
+        if abs(float(np.median(cur_s)) - float(np.median(self._parked_bg_small))) > 14.0:
+            self._parked_bg_small = cur_s.copy()
+            self._parked_bg_frames = 1
+            return idle
+
+        self._parked_bg_frames += 1
+        if self._parked_bg_frames < 10:
+            cv2.accumulateWeighted(cur_s, self._parked_bg_small, 0.25)
+            return idle
+
+        diff = np.abs(cur_s - self._parked_bg_small)
+        mask = (diff >= 20.0).astype(np.uint8)
+        changed_frac = float(np.mean(mask))
+        n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        max_area = 0
+        best_i = -1
+        for i in range(1, n_lbl):
+            a = int(stats[i, cv2.CC_STAT_AREA])
+            if a > max_area:
+                max_area = a
+                best_i = i
+        max_blob_frac = max_area / float(tw * th)
+
+        bbox_full = None
+        blob_sharp = 0.0
+        if best_i > 0 and max_area >= 12:
+            sx = float(w) / float(tw)
+            sy = float(h) / float(th)
+            bx = max(0, int(round(stats[best_i, cv2.CC_STAT_LEFT] * sx)))
+            by = max(0, int(round(stats[best_i, cv2.CC_STAT_TOP] * sy)))
+            bw = max(16, min(w - bx, int(round(stats[best_i, cv2.CC_STAT_WIDTH] * sx))))
+            bh = max(16, min(h - by, int(round(stats[best_i, cv2.CC_STAT_HEIGHT] * sy))))
+            bbox_full = [bx, by, bw, bh]
+            # Measure real optical sharpness of the arriving large organism!
+            roi = cv2.cvtColor(bgr[by : by + bh, bx : bx + bw], cv2.COLOR_BGR2GRAY)
+            if roi.size >= 64:
+                if max(roi.shape) > 320:
+                    sc_r = 320.0 / float(max(roi.shape))
+                    roi = cv2.resize(roi, (max(16, int(roi.shape[1] * sc_r)), max(16, int(roi.shape[0] * sc_r))), interpolation=cv2.INTER_AREA)
+                gx = cv2.Sobel(roi, cv2.CV_32F, 1, 0, ksize=3)
+                gy = cv2.Sobel(roi, cv2.CV_32F, 0, 1, ksize=3)
+                blob_sharp = float(np.percentile(gx * gx + gy * gy, 92))
+
+        is_dramatic = bool(
+            (0.016 <= max_blob_frac <= 0.55 and blob_sharp >= 300.0)
+            or (0.030 <= changed_frac <= 0.55 and max_blob_frac >= 0.006 and blob_sharp >= 300.0)
+        )
+        # Adapt baseline slowly when dramatic organism is present so it remains detected across its full pass!
+        alpha = 0.003 if is_dramatic else 0.035
+        cv2.accumulateWeighted(cur_s, self._parked_bg_small, alpha)
+        return {
+            "active": is_dramatic,
+            "changed_pct": round(changed_frac * 100.0, 2),
+            "max_blob_pct": round(max_blob_frac * 100.0, 2),
+            "sharpness": round(blob_sharp, 1),
+            "bbox": bbox_full,
+        }
 
     # ------------------------------------------------------------------
     # Overlay Hook & Agent Observation Bridge
@@ -5010,9 +5330,9 @@ class AutonomyController:
         """Update smooth digital follow-zoom gimbal and return (zoom, x0, y0, cw, ch)."""
         if zoom_setting == "auto":
             has_subject = (locked_id is not None) or recording or (user_roi is not None)
-            # Single steady cinema zoom (1.50x when locked/recording, 1.0x when patrolling) — NEVER pump
-            # in and out mid-clip on speed or peer-count flickers!
-            target_z = float(self._clip_locked_zoom if (recording and self._clip_locked_zoom > 1.02) else (1.50 if has_subject else 1.0))
+            camp_z = 1.25 if bool(self._mission.get("camp_xy", False)) else 1.50
+            # Single steady cinema zoom (1.25x in Habitat Watch, 1.50x in Chase, 1.0x when patrolling) — NEVER pump!
+            target_z = float(self._clip_locked_zoom if (recording and self._clip_locked_zoom > 1.02) else (camp_z if has_subject else 1.0))
         else:
             try:
                 target_z = float(np.clip(float(zoom_setting), 1.0, 3.0))
@@ -5323,6 +5643,8 @@ class AutonomyController:
                 },
                 "mission": dict(self._mission),
                 "mission_presets": {k: {"label": v["label"], **{pk: pv for pk, pv in v.items() if pk != "label"}} for k, v in MISSION_PRESETS.items()},
+                "aoi": dict(self._aoi_info),
+                "dramatic_event": dict(self._dramatic_event),
                 "last_servo_cmd_deg": dict(self._last_cmd_deg),
                 "frame_metrics": dict(self._frame_metrics),
                 "agent_directive": dict(self._agent_directive),

@@ -1928,6 +1928,83 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertAlmostEqual(z1, 1.50, places=3)
             self.assertEqual((z1, x1, y1, cw1, ch1), (z2, x2, y2, cw2, ch2))
 
+    def test_habitat_aoi_camping_multiplane_and_dramatic_arrival_detector(self) -> None:
+        """Habitat Watch must camp XY on debris habitats, step fine Z planes, skip empty water, and trigger on large dramatic arrivals."""
+        import time
+        from app.vision.autonomy import AutonomyController
+        from app.vision.recorder import EncounterCatalog
+
+        class _HabCam:
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": False}
+
+        class _HabStage:
+            def __init__(self):
+                self.pos = {"X": -60.0, "Y": -206.0, "Z": -3427.0}
+            def get_status(self):
+                return {"connected": True, "axes": [{"name": a, "online": True, "position_deg": self.pos[a]} for a in ("X", "Y", "Z")], "calibration": self.get_calibration()}
+            def get_calibration(self):
+                return {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65}}}
+            def get_positions_snapshot(self): return dict(self.pos)
+
+        class _HabRelay:
+            def get_status(self): return {"connected": False, "running": False}
+
+        with tempfile.TemporaryDirectory() as td:
+            auto = AutonomyController(_HabCam(), _HabStage(), _HabRelay(), catalog=EncounterCatalog(Path(td)))
+            auto.set_mission(preset="habitat")
+            self.assertTrue(auto._mission.get("camp_xy"))
+
+            # 1) Empty darkfield water -> NOT a rich AOI
+            empty = np.full((360, 640, 3), 24, dtype=np.uint8)
+            aoi_empty = auto._score_area_of_interest(empty, [], [], 0.65, "")
+            self.assertFalse(aoi_empty["is_rich"], f"Empty water must not be rich AOI: {aoi_empty}")
+
+            # 2) Sharp textured organic debris floc habitat -> RICH AOI!
+            floc = empty.copy()
+            cv2.circle(floc, (280, 175), 42, (145, 160, 175), -1)
+            for dx, dy, r in [(-18, -10, 10), (14, 12, 12), (4, -18, 8), (-10, 16, 9)]:
+                cv2.circle(floc, (280 + dx, 175 + dy), r, (220, 215, 195), 2)
+            aoi_floc = auto._score_area_of_interest(floc, [], [], 0.65, "")
+            self.assertTrue(aoi_floc["is_rich"], f"Focused debris floc MUST trigger rich AOI: {aoi_floc}")
+            self.assertGreater(aoi_floc["score"], 30.0)
+
+            # 3) Habitat Camp keeps XY parked (None, None) and steps fine Z plane (+5 deg) after 7.5s quiet!
+            auto._patrol_waypoints = [(-50.0, -200.0), (-40.0, -200.0)]
+            auto._patrol_anchor_z = -3427.0
+            auto._aoi_info = aoi_floc
+            t0 = time.monotonic()
+            auto._last_patrol_step_mono = t0 - 10.0
+            auto._last_xy_moving_mono = t0 - 10.0
+            cmd0 = auto._step_autonomous_patrol_locked(t0, xy_moving=False, z_moving=False)
+            self.assertIsNone(cmd0)
+            self.assertEqual(auto._auto_state, "HABITAT-CAMP")
+            cmd_z = auto._step_autonomous_patrol_locked(t0 + 8.0, xy_moving=False, z_moving=False)
+            self.assertIsNotNone(cmd_z)
+            self.assertIsNone(cmd_z[0], "Habitat Camp MUST keep X parked dead-still!")
+            self.assertIsNone(cmd_z[1], "Habitat Camp MUST keep Y parked dead-still!")
+            self.assertAlmostEqual(cmd_z[2], -3422.0, delta=0.2)
+
+            # 4) Dramatic Large-Organism Arrival detector: warms up on parked floc, rejects global light step,
+            #    and fires cleanly when a large textured beast sweeps across the frame!
+            for _ in range(14):
+                ev = auto._update_dramatic_scene_change(floc, settled_frames=12, xy_moving=False, z_moving=False, suppressed="", um_per_px=0.65)
+                self.assertFalse(ev["active"])
+            # Global lamp brightness jump (+35 everywhere) must NOT false-trigger!
+            bright_jump = np.clip(floc.astype(np.int16) + 35, 0, 255).astype(np.uint8)
+            ev_jump = auto._update_dramatic_scene_change(bright_jump, settled_frames=12, xy_moving=False, z_moving=False, suppressed="", um_per_px=0.65)
+            self.assertFalse(ev_jump["active"])
+            # Re-warm baseline on floc, then introduce a large textured organism (~4% of screen)!
+            for _ in range(14):
+                auto._update_dramatic_scene_change(floc, settled_frames=12, xy_moving=False, z_moving=False, suppressed="", um_per_px=0.65)
+            beast = floc.copy()
+            cv2.ellipse(beast, (470, 210), (72, 34), 15, 0, 360, (225, 220, 190), -1)
+            cv2.ellipse(beast, (470, 210), (54, 20), 15, 0, 360, (85, 95, 110), 3)
+            ev_beast = auto._update_dramatic_scene_change(beast, settled_frames=12, xy_moving=False, z_moving=False, suppressed="", um_per_px=0.65)
+            self.assertTrue(ev_beast["active"], f"Large dramatic organism arrival MUST trigger! got {ev_beast}")
+            self.assertGreaterEqual(ev_beast["max_blob_pct"], 1.8)
+            self.assertIsNotNone(ev_beast["bbox"])
+
 
 if __name__ == "__main__":
     unittest.main()

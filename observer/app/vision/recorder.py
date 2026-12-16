@@ -448,6 +448,9 @@ class EncounterRecorder:
         self._prev_stage_xy: Optional[tuple[float, float]] = None
         self._centered_frames: int = 0
         self._static_bg_frames: int = 0
+        self._dramatic_frames: int = 0
+        self._habitat_camp_frames: int = 0
+        self._peak_scene_change_pct: float = 0.0
         self._shift_samples: list[tuple[float, float]] = []
         self._video_path: Optional[Path] = None
         self._best_frame_path: Optional[Path] = None
@@ -638,6 +641,9 @@ class EncounterRecorder:
             self._prev_stage_xy = None
             self._centered_frames = 0
             self._static_bg_frames = 0
+            self._dramatic_frames = 0
+            self._habitat_camp_frames = 0
+            self._peak_scene_change_pct = 0.0
             self._shift_samples = []
             self._video_path = video_path
             self._best_frame_path = best_frame_path
@@ -752,7 +758,7 @@ class EncounterRecorder:
                 if speed > self._peak_speed:
                     self._peak_speed = speed
 
-                # Multi-microbe & complex interaction tracking (documentary gold!)
+                # Multi-microbe, habitat camp & dramatic large-organism arrival tracking (documentary gold!)
                 if scene_dict and not suppressed:
                     n_sharp = int(scene_dict.get("sharp_microbe_count", 1 if focus >= self._sharp_frame_thresh else 0))
                     if n_sharp > self._max_sharp_microbes:
@@ -771,6 +777,13 @@ class EncounterRecorder:
                         self._turn_events += 1
                         if n_sharp >= 2:
                             self._interaction_events += 1
+                    if bool(scene_dict.get("dramatic_arrival", False)):
+                        self._dramatic_frames += 1
+                        sc_pct = float(scene_dict.get("scene_change_pct", 0.0) or 0.0)
+                        if sc_pct > self._peak_scene_change_pct:
+                            self._peak_scene_change_pct = sc_pct
+                    if bool(scene_dict.get("habitat_camp", False)):
+                        self._habitat_camp_frames += 1
                 elif focus >= self._sharp_frame_thresh and self._max_sharp_microbes < 1:
                     self._max_sharp_microbes = 1
 
@@ -794,8 +807,9 @@ class EncounterRecorder:
                     cv2.imwrite(str(self._best_frame_path), save_img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
                 if self._best_crop_path and track_dict and "bbox" in track_dict:
                     x, y, bw, bh = track_dict["bbox"]
-                    # Reject anomalous merged-clump wide bboxes (>35% of frame) so best_crop stays a tight portrait
-                    if (bw <= w * 0.35 and bh <= h * 0.35) or not self._best_crop_path.exists():
+                    # Reject anomalous merged-clump wide bboxes (>35% normal, >55% dramatic macro) so best_crop stays a tight portrait
+                    max_crop_f = 0.55 if (scene_dict and scene_dict.get("dramatic_arrival")) else 0.35
+                    if (bw <= w * max_crop_f and bh <= h * max_crop_f) or not self._best_crop_path.exists():
                         pad = max(32, int(max(bw, bh) * 0.65))
                         x0 = max(0, int(x) - pad)
                         y0 = max(0, int(y) - pad)
@@ -890,14 +904,23 @@ class EncounterRecorder:
                 + multi_ratio * 8.0,
             )
             interact_pts = min(12.0, self._interaction_events * 3.5 + (4.0 if self._close_encounter_frames >= 8 else 0.0))
-            base_quality = min(100.0, (sharp_pts + motil_pts + dur_pts + chase_pts + multi_pts + interact_pts) * min(1.0, valid_ratio / 0.55))
+            dramatic_pts = min(14.0, self._dramatic_frames * 0.65 + self._peak_scene_change_pct * 1.4)
+            habitat_pts = 6.0 if (self._habitat_camp_frames >= 14 and self._stage_travel_deg < 0.35) else 0.0
+            base_quality = min(
+                100.0,
+                (sharp_pts + motil_pts + dur_pts + chase_pts + multi_pts + interact_pts + dramatic_pts + habitat_pts)
+                * min(1.0, valid_ratio / 0.55),
+            )
+            dramatic_frames_val = int(self._dramatic_frames)
+            peak_sc_pct_val = float(self._peak_scene_change_pct)
 
             def _apply_smoothness_grade(sm_val: float) -> float:
                 sf = 0.55 + 0.45 * (max(0.0, min(100.0, float(sm_val))) / 100.0)
                 q = min(100.0, base_quality * sf)
                 if peak_focus_val < min_peak_focus or med_focus < eff_med_min or sharp_ratio < 0.35:
-                    q = min(q, 28.0)
-                if active_frames_val < 10 and max_net_disp_val < 22.0:
+                    if not (dramatic_frames_val >= 8 and peak_sc_pct_val >= 1.8 and peak_focus_val >= min_peak_focus * 0.55):
+                        q = min(q, 28.0)
+                if active_frames_val < 10 and max_net_disp_val < 22.0 and dramatic_frames_val < 6:
                     q = min(q, 22.0)
                 return q
 
@@ -936,8 +959,15 @@ class EncounterRecorder:
                     and avg_speed >= 6.0
                     and (self._max_net_disp_um >= 18.0 or self._interaction_events >= 1)
                 )
-                too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35
-                too_static = too_static_hijack or (not (has_swim_motion or has_amoeba_motion or has_multi_scene))
+                has_dramatic_arrival = (
+                    self._dramatic_frames >= 6
+                    and self._peak_scene_change_pct >= 1.5
+                    and self._valid_frames >= 12
+                )
+                if has_dramatic_arrival and peak_focus_val >= (min_peak_focus * 0.50):
+                    too_blurry = False
+                too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35 and (not has_dramatic_arrival)
+                too_static = too_static_hijack or (not (has_swim_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival))
                 if too_short or too_empty or too_blurry or tiny_phantom or too_static:
                     if too_short:
                         discard_reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
@@ -961,6 +991,10 @@ class EncounterRecorder:
                 auto_tags.append("close_interaction")
             if self._turn_events >= 2:
                 auto_tags.append("active_maneuvers")
+            if self._dramatic_frames >= 6:
+                auto_tags.append("dramatic_arrival")
+            if self._habitat_camp_frames >= 14 and self._stage_travel_deg < 0.35:
+                auto_tags.append("habitat_camp")
 
             wq = self._write_q
             wt = self._write_thread

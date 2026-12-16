@@ -269,12 +269,13 @@ class VisionUserRoiLabelRequest(BaseModel):
 
 
 class VisionMissionRequest(BaseModel):
-    preset: Optional[Literal["balanced", "macro_hunter", "group_action", "species_hunter", "z_layer_patrol"]] = None
+    preset: Optional[Literal["habitat", "balanced", "macro_hunter", "group_action", "species_hunter", "z_layer_patrol"]] = None
     target_pref: Optional[Literal["balanced", "big_fast", "groups", "diversity"]] = None
-    z_strategy: Optional[Literal["hold_plane", "dive_oof", "cycle_planes", "full_band"]] = None
+    z_strategy: Optional[Literal["hold_plane", "dive_oof", "cycle_planes", "full_band", "habitat_planes"]] = None
     search_pace: Optional[Literal["linger", "balanced", "rapid"]] = None
     min_size_um: Optional[float] = Field(default=None, ge=4.0, le=150.0)
     max_chase_s: Optional[float] = Field(default=None, ge=15.0, le=240.0)
+    camp_xy: Optional[bool] = None
     mode: Optional[VisionMode] = None
     auto_record: Optional[bool] = None
     z_chase_enabled: Optional[bool] = None
@@ -837,6 +838,7 @@ async def update_vision_mission(body: VisionMissionRequest) -> dict:
         body.mode,
         body.auto_record,
         body.z_chase_enabled,
+        body.camp_xy,
     )
 
 
