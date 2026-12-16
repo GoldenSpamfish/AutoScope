@@ -1126,10 +1126,11 @@ class AutonomyController:
 
         start_stop_gen = getattr(self.stage, "stop_generation", 0)
         safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
-        frame_samples: list[tuple[float, float]] = [(time.monotonic(), start_s)]
-        z_anchors: list[tuple[float, float]] = [(time.monotonic(), start_z)]
+        t_ramp_start = time.monotonic()
+        frame_samples: list[tuple[float, float]] = [(t_ramp_start, start_s)]
+        z_anchors: list[tuple[float, float]] = [(t_ramp_start, start_z)]
         best_s = start_s
-        best_t = frame_samples[0][0]
+        best_t = t_ramp_start
         drop_frames = 0
         frame_i = 0
 
@@ -1139,12 +1140,12 @@ class AutonomyController:
             orig_acc = max(1, ax_z.profile_acceleration)
             orig_pwm = self.stage._z_pwm_cap
             self.stage._write2_locked(ax_z.servo_id, 100, safe_z_pwm)
-            self.stage._write4_locked(ax_z.servo_id, 108, 8)  # Gentle ramp-up acceleration!
+            self.stage._write4_locked(ax_z.servo_id, 108, 16)  # Smooth responsive ramp-up acceleration
             self.stage._write4_locked(ax_z.servo_id, 112, max(12, int(climb_vel)))
             self.stage._command_logical_ticks_locked(ax_z, ax_z.deg_to_logical_ticks(target_end), clamp_limits=True)
 
         est_s = abs(target_end - start_z) / max(8.0, climb_vel * 0.55)
-        deadline = time.monotonic() + max(2.2, min(8.0, est_s + 2.0))
+        deadline = time.monotonic() + max(3.0, min(14.0, est_s + 3.0))
         try:
             while time.monotonic() < deadline:
                 if (stop_event is not None and stop_event.is_set()) or getattr(self.stage, "stop_generation", 0) != start_stop_gen:
@@ -1162,9 +1163,9 @@ class AutonomyController:
                         best_s = sc
                         best_t = now_f
                         drop_frames = 0
-                    elif sc < max(best_s * 0.82, best_s - 22.0):
+                    elif sc < min(best_s * 0.78, best_s - 25.0):
                         drop_frames += 1
-                        if drop_frames >= 3 and frame_i >= 5:
+                        if drop_frames >= 3 and frame_i >= 7:
                             z_now, _m, _tr = self.stage.read_axis_live("Z")
                             z_anchors.append((time.monotonic(), z_now))
                             with self.stage._lock:
@@ -1505,11 +1506,15 @@ class AutonomyController:
         safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
 
         # Pre-approach from below pts[0] so all 3 polish samples are loaded identically on the +Z flank!
+        # Also rapidly transit if far away (>18 deg) so long hops never time out at slow polish speed.
         cur_now, _m, _tr = self.stage.read_axis_live("Z")
-        if pre_drop > 0.0 and cur_now > (pts[0] - pre_drop + 1.0):
-            preload_z = max(lo, pts[0] - pre_drop)
+        preload_z = max(lo, pts[0] - pre_drop)
+        if abs(cur_now - preload_z) > 18.0 or (pre_drop > 0.0 and cur_now > (pts[0] - pre_drop + 1.0)):
+            hop_deg = abs(preload_z - cur_now)
+            hop_vel = 52 if hop_deg > 25.0 else 42
+            hop_to = max(5.0, hop_deg / 22.0 + 3.5)
             self.stage.move_axis_and_wait(
-                "Z", preload_z, profile_velocity=42, profile_acceleration=14, goal_pwm=safe_z_pwm, timeout_s=4.0, tol_deg=1.0
+                "Z", preload_z, profile_velocity=hop_vel, profile_acceleration=18, goal_pwm=safe_z_pwm, timeout_s=hop_to, tol_deg=1.2
             )
             if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
                 raise RuntimeError("Focus polish cancelled by Stop.")
@@ -1764,7 +1769,7 @@ class AutonomyController:
     ) -> list[tuple[float, float]]:
         """Execute a camera-watched, non-blurring 30 fps Z sweep across [sweep_lo, sweep_hi] (ZERO blind jumps!)."""
         start_stop_gen = getattr(self.stage, "stop_generation", 0)
-        eff_vel = min(int(sweep_vel), 22) if obj_name in ("40x", "100x") else min(int(sweep_vel), 44)
+        eff_vel = min(int(sweep_vel), 22) if obj_name in ("40x", "100x") else min(int(sweep_vel), 56)
 
         if start_at_cur:
             target_end = sweep_lo if abs(cur_z - sweep_lo) > abs(cur_z - sweep_hi) else sweep_hi
@@ -1784,7 +1789,7 @@ class AutonomyController:
         # on the way to `start_z`, BRAKE immediately instead of blindly flying past it!
         pre_samples: list[tuple[float, float]] = []
         if abs(cur_z - start_z) > 2.5:
-            pre_vel = min(max(eff_vel, 24), 42) if obj_name not in ("40x", "100x") else min(eff_vel, 22)
+            pre_vel = min(max(eff_vel, 24), 56) if obj_name not in ("40x", "100x") else min(eff_vel, 22)
             pre_samples, pre_hit = self._watched_z_glide(
                 cur_z, start_z, lo, hi, obj_name, pre_vel,
                 use_user_roi=use_user_roi, fixed_roi_bbox=fixed_roi_bbox,
@@ -1991,13 +1996,18 @@ class AutonomyController:
                 best_z, best_s = self._fine_polish_z(ramp_z, obj_name, bubble_lo, bubble_hi)
                 peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
                 sample_count += 12
+                # If hill-climb only settled on a soft/barely-moved shoulder, escalate cleanly into local-bubble!
+                if best_s < max(s0 * 1.35, 320.0) and abs(best_z - z0) < 12.0:
+                    chosen_dir = 0
+                    used_stage = ""
             elif probed_pos and probed_neg and s0 >= max(30.0, max(sa, sb) * 1.06):
                 # Already right on top of a real focal peak -> polish right in place!
                 used_stage = "peak-lock"
                 best_z, best_s = self._fine_polish_z(z0, obj_name, bubble_lo, bubble_hi)
                 peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
                 sample_count += 4
-            else:
+
+            if not used_stage:
                 # ==================================================================
                 # STAGE 2: Outward Camera-Watched Local Bubble (ZERO Blind Jumps!)
                 # Pass A: Sweep safely DOWN (-Z, away from lens) cur_z -> bubble_lo.
@@ -2179,8 +2189,10 @@ class AutonomyController:
             opt_score *= 0.45
 
         life_bonus = 0.0
-        if moving_count >= 1 and mover_sharp >= 35.0:
-            life_bonus = 3500.0 + min(12, moving_count) * 450.0 + min(3000.0, mover_sharp * 1.4)
+        # Require genuinely crisp moving organisms (mover_sharp >= 400 and sharp plane >= 120)
+        # so blurry out-of-focus swimming shadows never receive a false biological-plane lock bonus!
+        if moving_count >= 1 and mover_sharp >= 400.0 and eff_sharp >= 120.0:
+            life_bonus = 3500.0 + min(12, moving_count) * 450.0 + min(3000.0, mover_sharp * 0.45)
 
         return {
             "bio_score": round(float(opt_score + life_bonus), 1),
@@ -2268,22 +2280,26 @@ class AutonomyController:
         if abs(cur_z - win_z) > 1.2:
             pre_drop = (self._z_backlash_deg + 3.0) if self._z_backlash_deg > 0.0 else 0.0
             if pre_drop > 0.0 and cur_z > (win_z - pre_drop + 1.0):
+                pre_t = max(lo, win_z - pre_drop)
+                hop_to = max(5.0, abs(pre_t - cur_z) / 22.0 + 3.5)
                 self.stage.move_axis_and_wait(
                     "Z",
-                    max(lo, win_z - pre_drop),
-                    profile_velocity=42,
-                    profile_acceleration=14,
+                    pre_t,
+                    profile_velocity=52,
+                    profile_acceleration=18,
                     goal_pwm=safe_z_pwm,
-                    timeout_s=4.0,
-                    tol_deg=1.0,
+                    timeout_s=hop_to,
+                    tol_deg=1.2,
                 )
+            cur_z2, _m2, _tr2 = self.stage.read_axis_live("Z")
+            win_to = max(5.0, abs(win_z - cur_z2) / 18.0 + 3.5)
             win_z = self.stage.move_axis_and_wait(
                 "Z",
                 win_z,
-                profile_velocity=26,
-                profile_acceleration=11,
+                profile_velocity=36 if abs(win_z - cur_z2) > 25.0 else 26,
+                profile_acceleration=14,
                 goal_pwm=safe_z_pwm,
-                timeout_s=4.0,
+                timeout_s=win_to,
                 tol_deg=0.65,
             )
             winner["z_deg"] = round(float(win_z), 2)
@@ -2346,7 +2362,7 @@ class AutonomyController:
             if hi <= lo + 4.0:
                 raise RuntimeError(f"Safe Z bio-plane sweep range too narrow ({lo:+.1f}°..{hi:+.1f}°).")
 
-            eff_vel = min(max(int(sweep_vel), int(prof["band_vel"])), 44 if obj_name != "40x" else 22)
+            eff_vel = min(max(int(sweep_vel), 52), 56) if obj_name not in ("40x", "100x") else min(int(sweep_vel), 22)
             samples = self._run_z_sweep_pass(
                 lo, hi, cur_z, lo, hi, obj_name, eff_vel, early_stop_peak=False
             )
@@ -2357,7 +2373,7 @@ class AutonomyController:
             if not peaks:
                 safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
                 self.stage.move_axis_and_wait(
-                    "Z", cur_z, profile_velocity=36, profile_acceleration=14, goal_pwm=safe_z_pwm, timeout_s=6.0, tol_deg=1.5
+                    "Z", cur_z, profile_velocity=48, profile_acceleration=16, goal_pwm=safe_z_pwm, timeout_s=10.0, tol_deg=1.5
                 )
                 elapsed = round(time.monotonic() - t0, 2)
                 self._log("warn", f"Find Bio Plane ({elapsed:.1f}s): no distinct focal planes found in [{lo:+.0f}°, {hi:+.0f}°]")
@@ -2377,12 +2393,12 @@ class AutonomyController:
                 }
 
             best_z, best_s, ranked = self._select_best_bio_peak(
-                peaks, obj_name, lo, hi, max_candidates=4, dwell_frames=8, start_stop_gen=start_stop_gen
+                peaks, obj_name, lo, hi, max_candidates=3, dwell_frames=6, start_stop_gen=start_stop_gen
             )
             winner = ranked[0]
             mov_n = int(winner.get("moving_organisms", 0))
             rich_n = int(winner.get("rich_tiles", 0))
-            confirmed_life = mov_n > 0 and float(winner.get("mover_sharpness", 0.0)) >= 35.0
+            confirmed_life = mov_n > 0 and float(winner.get("mover_sharpness", 0.0)) >= 400.0 and best_s >= 120.0
             elapsed = round(time.monotonic() - t0, 2)
 
             if best_s >= 30.0 and not limits_stale:
@@ -2420,6 +2436,9 @@ class AutonomyController:
                 "peaks": ranked,
                 "vision": self.get_status(),
             }
+        except Exception as exc:
+            self._log("error", f"Find Bio Plane failed: {exc}")
+            raise
         finally:
             with self._lock:
                 self._focus_busy = False
