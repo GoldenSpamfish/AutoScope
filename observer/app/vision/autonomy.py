@@ -3905,7 +3905,7 @@ class AutonomyController:
                         # debris floc is NOT static debris — keep filming its natural feeding behavior!
                         camp_xy_here = bool(self._mission.get("camp_xy", False)) and (not is_user_pin)
                         proved_motile_habitat = camp_xy_here and self.recorder.is_recording and (
-                            w_disp_um >= 20.0 or (locked.net_disp_px * um_per_px) >= 24.0 or (locked.total_travel_px * um_per_px) >= 40.0
+                            w_disp_um >= 24.0 and (locked.net_disp_px * um_per_px) >= 26.0
                         )
                         proven_static_bg = bool(getattr(locked, "is_static_bg", False)) and (not proved_motile_habitat)
                         camp_rec_grace = (
@@ -4222,10 +4222,11 @@ class AutonomyController:
                     t_dict["err_px"] = round(math.hypot(locked.cx - cx0, locked.cy - cy0), 1)
                     t_dict["frame_w"] = w
                     t_dict["stage_shift_px"] = metrics.get("stage_shift_px") or [0.0, 0.0]
-                    # On a parked tripod Habitat Camp, an organism that ALREADY moved >=20um and pauses to
+                    # On a parked tripod Habitat Camp, an organism that ALREADY moved >=26um net and pauses to
                     # feed on a debris floc is genuine grazing behavior — NOT a stage-pan static debris hijack!
                     if camp_xy_mode and (not xy_moving) and (
-                        float(t_dict.get("net_disp_um", 0.0)) >= 22.0 or float(t_dict.get("total_travel_um", 0.0)) >= 38.0
+                        float(t_dict.get("net_disp_um", 0.0)) >= 26.0
+                        and (locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= 22.0
                     ):
                         t_dict["is_static_bg"] = False
 
@@ -4975,18 +4976,18 @@ class AutonomyController:
                     )
                 camp_age = now_mono - self._camp_started_mono
                 quiet_age = now_mono - max(self._camp_started_mono, self._camp_last_activity_mono)
-                # Stay parked on this rich AOI up to 44s (exploring at least 3 fine focus planes!)
-                if camp_age < 44.0 and (quiet_age < 22.0 or self._camp_plane_idx < 3):
+                # Stay parked on this rich AOI up to 52s (exploring all 4 fine depth slices around the habitat!)
+                if camp_age < 52.0 and (quiet_age < 30.0 or self._camp_plane_idx < 4):
                     z_strat = str(self._mission.get("z_strategy", "habitat_planes"))
-                    if z_strat in ("habitat_planes", "cycle_planes") and (now_mono - self._camp_last_z_step_mono) >= 6.5:
-                        # Gently explore 4 fine depth slices right around the sharp bio plane!
+                    if z_strat in ("habitat_planes", "cycle_planes") and (now_mono - self._camp_last_z_step_mono) >= 7.5:
+                        # Gently explore 4 fine biological depth planes around the habitat (floc + lower + upper swimmers!)
                         anchor_z = self._patrol_anchor_z
                         if anchor_z is None:
                             anchor_z = self.stage.get_positions_snapshot().get("Z")
                             if anchor_z is not None:
                                 self._patrol_anchor_z = float(anchor_z)
                         if anchor_z is not None:
-                            offsets = (0.0, 5.0, -5.0, 9.0)
+                            offsets = (0.0, -8.0, 8.0, 16.0)
                             self._camp_plane_idx += 1
                             off_z = offsets[self._camp_plane_idx % len(offsets)]
                             tz_camp = round(float(anchor_z) + off_z, 1)

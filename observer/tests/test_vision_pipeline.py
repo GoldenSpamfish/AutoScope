@@ -1983,7 +1983,7 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertIsNotNone(cmd_z)
             self.assertIsNone(cmd_z[0], "Habitat Camp MUST keep X parked dead-still!")
             self.assertIsNone(cmd_z[1], "Habitat Camp MUST keep Y parked dead-still!")
-            self.assertAlmostEqual(cmd_z[2], -3422.0, delta=0.2)
+            self.assertAlmostEqual(cmd_z[2], -3435.0, delta=0.2)
 
             # 4) Dramatic Large-Organism Arrival detector: warms up on parked floc, rejects global light step,
             #    and fires cleanly when a large textured beast sweeps across the frame!
