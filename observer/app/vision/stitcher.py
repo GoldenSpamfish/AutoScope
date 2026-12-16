@@ -671,12 +671,13 @@ class SlideMosaicScanner:
             z_mn = ax_map["Z"].get("min_deg")
             z_mx = ax_map["Z"].get("max_deg")
             band = obj_cfg.get("focus_band_deg")
+            z_lo = float(z_mn) if z_mn is not None else (cur_z - 120.0)
+            z_hi = float(z_mx) if z_mx is not None else (cur_z + 120.0)
             if isinstance(band, list) and len(band) == 2 and band[1] > band[0] + 10.0:
-                z_lo = max(float(z_mn) if z_mn is not None else -1e9, float(band[0]) - 25.0)
-                z_hi = min(float(z_mx) if z_mx is not None else 1e9, float(band[1]) + 25.0)
-            else:
-                z_lo = float(z_mn) if z_mn is not None else (cur_z - 120.0)
-                z_hi = float(z_mx) if z_mx is not None else (cur_z + 120.0)
+                b_lo = max(z_lo, float(band[0]) - 25.0)
+                b_hi = min(z_hi, float(band[1]) + 25.0)
+                if b_hi > b_lo + 10.0:
+                    z_lo, z_hi = b_lo, b_hi
 
             if scope_mode == "full_slide":
                 center_x = 0.5 * (x_lo + x_hi)
