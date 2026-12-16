@@ -458,7 +458,7 @@ class EncounterRecorder:
 
             # Asynchronous background writer thread: encodes VP8 WebM off the real-time vision thread so
             # recording start NEVER stalls tracking on fast 100+ um/s swimmers!
-            write_q: queue.Queue = queue.Queue(maxsize=240)
+            write_q: queue.Queue = queue.Queue(maxsize=400)
             written = 0
             min_pre_dt = (0.90 / target_fps) if (max_encode_fps is not None and max_encode_fps > 1.0) else 0.0
             last_pre_ts = -1e9

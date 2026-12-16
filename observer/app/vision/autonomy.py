@@ -842,11 +842,15 @@ class AutonomyController:
                 except Exception:
                     pass
 
+        obj_name = self.stage.get_calibration().get("active_objective", "10x")
+        is_1080p_df_10x = (self._last_frame_w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
+        min_peak_f = 7500.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
+        min_med_f = 4800.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
         res = self.recorder.stop(
             discard_if_poor=True,
             min_duration_s=4.5,
-            min_peak_focus=float(obj_prof.get("clip_keep_peak", 1350.0)),
-            min_med_focus=float(obj_prof.get("clip_keep_med", 900.0)),
+            min_peak_focus=min_peak_f,
+            min_med_focus=min_med_f,
             async_finalize=True,
             on_complete=_on_saved,
         )
@@ -3691,15 +3695,16 @@ class AutonomyController:
                 metrics["suppressed"] = "PUMP/SETTLE"
                 tracks = []
 
-            sharp_track_min = float(obj_prof.get("sharp_track_min", 950.0))
-            clip_start_solo = float(obj_prof.get("clip_start_solo", 1100.0))
-            clip_start_multi = float(obj_prof.get("clip_start_multi", 950.0))
+            h, w = bgr.shape[:2]
+            cx0, cy0 = w * 0.5, h * 0.5
+
+            is_1080p_df_10x = (w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
+            sharp_track_min = 6000.0 if is_1080p_df_10x else float(obj_prof.get("sharp_track_min", 950.0))
+            clip_start_solo = 7000.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_solo", 1100.0))
+            clip_start_multi = 6000.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_multi", 950.0))
             close_enc_um = float(obj_prof.get("close_encounter_um", 125.0))
             group_frame_um = float(obj_prof.get("group_frame_um", 220.0))
             min_diam_um = float(obj_prof.get("min_diam_um", 14.5))
-
-            h, w = bgr.shape[:2]
-            cx0, cy0 = w * 0.5, h * 0.5
 
             with self._lock:
                 self._tracks = tracks
@@ -3839,14 +3844,15 @@ class AutonomyController:
                         min_exp_um = min(12.0, max(8.0, 0.12 * init_spd_ref * 1.6))
                         xy_idle_s = now_mono - max(self._axis_last_moving_mono["X"], self._axis_last_moving_mono["Y"])
                         xy_settled_now = (not xy_moving) and (settled_frames_now >= 3)
-                        # While actively recording a sharp living microbe (or multi-microbe interaction),
-                        # don't let aggressive zombie_fast assassinate cinematic 6-15s takes at t=3s when a fast
-                        # swimmer pauses briefly to turn, circle, or graze!
+                        # Direct 1-second pixel-space rigid background check: if mathematically proven stationary
+                        # relative to the slide constellation (`is_static_bg`), drop IMMEDIATELY (never film dirt)!
+                        proven_static_bg = bool(getattr(locked, "is_static_bg", False))
                         rec_alive_grace = (
                             self.recorder.is_recording
+                            and (not proven_static_bg)
                             and locked.misses == 0
-                            and locked.focus_score >= 850.0
-                            and (cur_spd_l >= 8.0 or w_disp_um >= 10.0)
+                            and locked.focus_score >= (sharp_track_min * 0.85)
+                            and (cur_spd_l >= 10.0 or w_disp_um >= 14.0)
                         )
                         zombie_fast = (
                             (not rec_alive_grace)
@@ -3865,7 +3871,8 @@ class AutonomyController:
                             and (locked.focus_score < 600.0)
                         )
                         is_static_dirt = (
-                            ((not is_user_pin) and (not rec_alive_grace) and (xy_settled_now or xy_idle_s >= 1.3) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
+                            proven_static_bg
+                            or ((not is_user_pin) and (not rec_alive_grace) and (xy_settled_now or xy_idle_s >= 1.3) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
                             or zombie_fast
                             or blur_zombie
                         )
@@ -3896,6 +3903,7 @@ class AutonomyController:
                         t for t in tracks
                         if t.hits >= min_acq_hits
                         and t.misses == 0
+                        and (not getattr(t, "is_static_bg", False))
                         and (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= min_acq_diam_um
                         and (
                             ((t.speed_px_s * um_per_px) >= 20.0 and (t.net_disp_px * um_per_px) >= 28.0)
@@ -4043,10 +4051,15 @@ class AutonomyController:
                     t for t in tracks
                     if t.hits >= 12
                     and t.misses == 0
+                    and (not getattr(t, "is_static_bg", False))
                     and t.area_px >= min_vis_area
                     and (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= min_multi_diam
                     and (t.net_disp_px * um_per_px) >= 28.0
                     and (len(t.world_hist) >= 6 and (t.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= 22.0)
+                    and (
+                        (not getattr(t, "rel_disp_valid", False))
+                        or (getattr(t, "rel_disp_1s_px", 0.0) >= max(20.0 * res_scale, 0.80 * (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi))))
+                    )
                     and (t.speed_px_s * um_per_px) >= 11.0
                 ]
                 sharp_live_tracks = [
@@ -4118,9 +4131,10 @@ class AutonomyController:
                             rec_soft_streak += 1
                         else:
                             rec_soft_streak = 0
-                        # Clean documentary take cap (~20s), border pin (>0.55s), OR sustained soft/missed tail (~1.0s)
-                        soft_tail_cut = (rec_soft_streak >= 28) and (self.recorder.active_duration_s >= 2.2)
-                        if border_clip_streak >= 16 or soft_tail_cut or self.recorder.active_duration_s >= 20.0:
+                        # Clean documentary take cap (12.0s active + 1.5s preroll = 13.5s max -> 100% 1.00x CFR!),
+                        # border pin (>0.55s), OR sustained soft/missed tail (~0.65s cut before blur enters clip!)
+                        soft_tail_cut = (rec_soft_streak >= 18) and (self.recorder.active_duration_s >= 3.2)
+                        if border_clip_streak >= 16 or soft_tail_cut or self.recorder.active_duration_s >= 12.0:
                             relay_peer = None
                             if (border_clip_streak >= 16 or soft_tail_cut) and self.recorder.active_duration_s < 16.0:
                                 relay_peer = next(
@@ -4191,7 +4205,8 @@ class AutonomyController:
                             and (diam_um >= min_clip_diam)
                         )
                         is_motile = (
-                            w_disp_clip_um >= 18.0
+                            (not getattr(locked, "is_static_bg", False))
+                            and w_disp_clip_um >= 18.0
                             and (
                                 (disp_um >= 18.0 and spd_um >= 8.0 and (spd_um >= 10.0 or trav_um >= 28.0))
                                 or (diam_um >= 34.0 and disp_um >= 14.0 and spd_um >= 5.0 and trav_um >= 22.0)
@@ -4836,9 +4851,10 @@ class AutonomyController:
             sub_u8 = cv2.subtract(bgr, bg_floor)
             if has_mosaic_pad:
                 sub_u8[np.max(bgr, axis=2) <= 3] = 0
-            # Highlight-safe filmic Reinhard shoulder LUT: zero 255 blowout, rich translucent midtones!
+            # Highlight-safe filmic Reinhard shoulder LUT: gentle roll-off (~212/255 max) preserves internal
+            # organelle & vacuole texture inside glowing ciliates while lifting translucent membranes!
             x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 4.0) / 251.0
-            y_film = (2.45 * x_lin) / (1.0 + 1.45 * x_lin)
+            y_film = (2.15 * x_lin) / (1.0 + 1.55 * x_lin)
             lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
             toned = cv2.LUT(sub_u8, lut_df)
             # YCrCb chroma-only denoise + subtle radius-1 luma detail (zero halos, zero magenta/green snow!)
@@ -4957,12 +4973,12 @@ class AutonomyController:
             if not has_subject:
                 target_z = 1.0
             else:
-                # Stay at clean wide-medium 1.22x during multi-microbe scenes or fast chases so subjects never
-                # graze cropped borders; gentle 1.42x lossless native-sensor close-up on calm solo organisms!
-                active_n = sum(1 for t in tracks if t.hits >= 8 and t.misses == 0 and t.focus_score >= 650.0)
+                # 1:1 native-sensor documentary framing on 1920x1080 -> 960x540 WebM:
+                # 1.60x during multi-microbe / fast chases; 1.90x lossless 1:1 close-up on solo ciliates!
+                active_n = sum(1 for t in tracks if t.hits >= 8 and t.misses == 0 and (not getattr(t, "is_static_bg", False)) and t.focus_score >= 650.0)
                 lt_z = next((t for t in tracks if t.track_id == locked_id), None) if locked_id is not None else None
                 fast_swimmer = lt_z is not None and lt_z.speed_px_s >= 45.0
-                target_z = 1.22 if (active_n >= 2 or fast_swimmer) else 1.42
+                target_z = 1.60 if (active_n >= 2 or fast_swimmer) else 1.90
         else:
             try:
                 target_z = float(np.clip(float(zoom_setting), 1.0, 3.0))

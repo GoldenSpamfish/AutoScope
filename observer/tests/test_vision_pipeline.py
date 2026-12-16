@@ -1733,6 +1733,54 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertTrue(res.get("discarded"), f"Expected 6.7um pinpoint speck to be discarded, got: {res}")
             self.assertIn("tiny", str(res.get("reason", "")))
 
+    def test_direct_1s_bg_subtraction_separates_static_debris_from_swimmer(self) -> None:
+        """Direct 1s pixel-to-pixel rigid shift must mark oscillating debris is_static_bg=True and live swimmers False."""
+        import math
+        tr = MicrobeTracker(proc_width=640, min_area_px_full=35.0, diff_threshold=8)
+        rng = np.random.default_rng(42)
+        # Textured slide canvas with many rigid darkfield landmarks (larger than viewport for panning)
+        canvas = np.full((520, 800, 3), 24, dtype=np.uint8)
+        for _ in range(90):
+            lx = int(rng.integers(30, 770))
+            ly = int(rng.integers(30, 490))
+            lr = int(rng.integers(3, 8))
+            cv2.circle(canvas, (lx, ly), lr, (160, 165, 175), -1)
+        # Prominent rigid debris piece at canvas (350, 260)
+        cv2.ellipse(canvas, (350, 260), (14, 10), 20, 0, 360, (240, 240, 240), -1)
+
+        # First 6 settled frames let the real swimmer acquire; then 22 frames of sinusoidal stage hunting (+/- 18px)!
+        tracks = []
+        lid = None
+        for k in range(28):
+            ts = k * 0.05
+            ox = 80 if k < 6 else (80 + int(round(16.0 * math.sin((k - 6) * 0.35))))
+            oy = 80 if k < 6 else (80 + int(round(18.0 * math.cos((k - 6) * 0.28) - 18.0)))
+            frame = canvas[oy : oy + 360, ox : ox + 640].copy()
+            # Real microbe swimming steadily (+7 px/frame right, +2 px/frame down in canvas world coords!)
+            mx = 160 + k * 7 - ox
+            my = 160 + k * 2 - oy
+            cv2.circle(frame, (int(mx), int(my)), 10, (250, 248, 220), -1)
+            tracks, _ = tr.process(frame, ts, xy_moving=(k >= 6), locked_id=lid)
+            if lid is None and tracks:
+                lid = tracks[0].track_id
+
+        swimmers = [t for t in tracks if t.rel_disp_valid and not t.is_static_bg and t.rel_disp_1s_px >= 40.0]
+        self.assertGreaterEqual(len(swimmers), 1, f"Real swimmer not detected with rel_disp_1s_px>=40: {[(t.track_id, t.rel_disp_1s_px, t.is_static_bg) for t in tracks]}")
+        # Verify an injected rigid-debris track matching canvas (350, 260) gets flagged is_static_bg=True!
+        from app.vision.tracker import TrackedMicrobe
+        ox_end = 80 + int(round(16.0 * math.sin((27 - 6) * 0.35)))
+        oy_end = 80 + int(round(18.0 * math.cos((27 - 6) * 0.28) - 18.0))
+        debris_tr = TrackedMicrobe(track_id=999, bbox=(336 - ox_end, 250 - oy_end, 28, 20), cx=float(350 - ox_end), cy=float(260 - oy_end), area_px=440.0)
+        for k in range(28):
+            ox_k = 80 if k < 6 else (80 + int(round(16.0 * math.sin((k - 6) * 0.35))))
+            oy_k = 80 if k < 6 else (80 + int(round(18.0 * math.cos((k - 6) * 0.28) - 18.0)))
+            debris_tr.screen_hist.append((k * 0.05, float(350 - ox_k), float(260 - oy_k)))
+        tr._tracks[999] = debris_tr
+        tr._update_direct_bg_relative_motion(27 * 0.05, 640, 360)
+        self.assertTrue(debris_tr.rel_disp_valid)
+        self.assertTrue(debris_tr.is_static_bg, f"Rigid oscillating debris MUST be flagged static! rel_disp={debris_tr.rel_disp_1s_px:.1f}px")
+        self.assertLess(debris_tr.rel_disp_1s_px, 6.0)
+
 
 if __name__ == "__main__":
     unittest.main()
