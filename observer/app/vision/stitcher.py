@@ -174,9 +174,13 @@ def stitch_grid_tiles(
     aligned_pairs = 0
     is_huge_grid = len(tiles) > 120
     if refine_phase and len(tiles) > 1:
-        max_shift = min(140.0 if is_huge_grid else 440.0, max(56.0, tile_w * (0.14 if is_huge_grid else 0.36)))
-        max_global_drift_x = min(95.0, max(24.0, 0.48 * overlap_frac * tile_w)) if is_huge_grid else 9999.0
-        max_global_drift_y = min(65.0, max(20.0, 0.48 * overlap_frac * tile_h)) if is_huge_grid else 9999.0
+        # Always bound local NCC shift strictly inside half the tile overlap so empty/sparse water tiles
+        # can NEVER yank a tile out of alignment and open black slits or duplicate organisms!
+        ov_cap_x = max(24.0, 0.45 * overlap_frac * tile_w)
+        ov_cap_y = max(20.0, 0.45 * overlap_frac * tile_h)
+        max_shift = min(110.0 if is_huge_grid else 140.0, max(ov_cap_x, ov_cap_y))
+        max_global_drift_x = min(90.0, ov_cap_x)
+        max_global_drift_y = min(65.0, ov_cap_y)
         # Refine row-by-row & column-by-column against already-placed left & top neighbors
         ordered_rcs = sorted(tile_by_rc.keys())
         hp_cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
@@ -262,18 +266,18 @@ def stitch_grid_tiles(
 
                 new_cx = npx + (sx0 + mx_p - tx0) / ds
                 new_cy = npy + (sy0 + my_p - ty0) / ds
-                delta_shift = math.hypot(new_cx - cur_px, new_cy - cur_py)
-                if maxv >= 0.24 and delta_shift <= max_shift:
+                dx_s = abs(new_cx - cur_px)
+                dy_s = abs(new_cy - cur_py)
+                if maxv >= 0.36 and dx_s <= ov_cap_x and dy_s <= ov_cap_y:
                     estimates.append((new_cx, new_cy, float(maxv)))
             if estimates:
                 w_tot = sum(e[2] for e in estimates)
                 est_x = sum(e[0] * e[2] for e in estimates) / w_tot
                 est_y = sum(e[1] * e[2] for e in estimates) / w_tot
-                # On huge 1000+ tile grids, keep local seam lock strictly inside overlap margin (zero black slits!)
-                if is_huge_grid:
-                    nx0, ny0 = nom_by_rc[(r, c)]
-                    est_x = float(np.clip(est_x, nx0 - max_global_drift_x, nx0 + max_global_drift_x))
-                    est_y = float(np.clip(est_y, ny0 - max_global_drift_y, ny0 + max_global_drift_y))
+                # Keep local seam lock strictly inside overlap margin of encoder prior (zero black slits!)
+                nx0, ny0 = nom_by_rc[(r, c)]
+                est_x = float(np.clip(est_x, nx0 - max_global_drift_x, nx0 + max_global_drift_x))
+                est_y = float(np.clip(est_y, ny0 - max_global_drift_y, ny0 + max_global_drift_y))
                 pos_by_rc[(r, c)] = [est_x, est_y]
                 aligned_pairs += 1
 
@@ -372,7 +376,7 @@ def stitch_grid_tiles(
         )
 
     valid = w_acc > 1e-4
-    canvas = np.full((out_h, out_w, 3), 24, dtype=np.uint8)
+    canvas = np.zeros((out_h, out_w, 3), dtype=np.uint8)
     canvas[valid] = np.clip(accum[valid] / w_acc[valid, None], 0.0, 255.0).astype(np.uint8)
 
     meta = {
@@ -1124,23 +1128,26 @@ class SlideMosaicScanner:
                         _safe_move("Z", z_start)
                         self._wait_stage_idle(3.0)
 
-                        # Compute synchronized proportional XY velocities so X & Y fly a straight track!
-                        if abs(dy_row) >= abs(dx_row):
-                            vy = v_dom
-                            vx = max(1, int(round(v_dom * abs(dx_row) / max(0.5, abs(dy_row)))))
+                        # Glide the dominant axis continuously and steer the subordinate axis smoothly
+                        # along the exact straight ground track (zero integer-velocity dog-leg error!).
+                        dom_is_y = abs(dy_row) >= abs(dx_row)
+                        if dom_is_y:
+                            glide_targets = {"Y": ey}
+                            glide_vels = {"Y": v_dom}
                         else:
-                            vx = v_dom
-                            vy = max(1, int(round(v_dom * abs(dy_row) / max(0.5, abs(dx_row)))))
+                            glide_targets = {"X": ex}
+                            glide_vels = {"X": v_dom}
 
                         cp_projs = [(tx - sx) * ux + (ty - sy) * uy for (_c, tx, ty) in pts]
                         next_cp = 0
                         last_z_cmd = z_start
-                        last_z_t = time.monotonic()
+                        last_sub_cmd = sx if dom_is_y else sy
+                        last_ctrl_t = time.monotonic()
                         dir_arrow = "←" if (row_idx % 2 == 1) else "→"
                         with self._lock:
                             self._message = f"Fly-Through R{r + 1}/{rows} {dir_arrow} ({len(pts)} tiles @ vel {v_dom})"
 
-                        self.stage.start_synchronized_glide({"X": ex, "Y": ey}, {"X": vx, "Y": vy}, accel=14)
+                        self.stage.start_synchronized_glide(glide_targets, glide_vels, accel=14)
                         est_row_s = row_len / max(1.0, v_dom * 1.15)
                         row_deadline = time.monotonic() + max(8.0, est_row_s * 2.2 + 6.0)
                         try:
@@ -1153,13 +1160,31 @@ class SlideMosaicScanner:
                                     cy_now = float(pos_now.get("Y") if pos_now.get("Y") is not None else sy)
                                     cz_now = float(pos_now.get("Z") if pos_now.get("Z") is not None else last_z_cmd)
 
-                                    # Continuous smooth Z terrain-following along Focus Surface!
+                                    # Continuous straight-line cross-track steering + Z terrain-following!
                                     now_t = time.monotonic()
-                                    z_surf = _eval_focus_surface(cx_now, cy_now)
-                                    if abs(z_surf - last_z_cmd) >= 1.2 and (now_t - last_z_t) >= 0.14:
-                                        self.stage.stream_delta_deg(dz_deg=(z_surf - cz_now), allow_z_channel_clamp=False)
-                                        last_z_cmd = z_surf
-                                        last_z_t = now_t
+                                    if (now_t - last_ctrl_t) >= 0.12:
+                                        dx_cmd = dy_cmd = dz_cmd = 0.0
+                                        if dom_is_y and abs(dy_row) > 0.5:
+                                            frac = float(np.clip((cy_now - sy) / dy_row, 0.0, 1.0))
+                                            x_des = sx + frac * dx_row
+                                            if abs(x_des - last_sub_cmd) >= 0.20:
+                                                dx_cmd = x_des - cx_now
+                                                last_sub_cmd = x_des
+                                        elif (not dom_is_y) and abs(dx_row) > 0.5:
+                                            frac = float(np.clip((cx_now - sx) / dx_row, 0.0, 1.0))
+                                            y_des = sy + frac * dy_row
+                                            if abs(y_des - last_sub_cmd) >= 0.20:
+                                                dy_cmd = y_des - cy_now
+                                                last_sub_cmd = y_des
+                                        z_surf = _eval_focus_surface(cx_now, cy_now)
+                                        if abs(z_surf - last_z_cmd) >= 1.2:
+                                            dz_cmd = z_surf - cz_now
+                                            last_z_cmd = z_surf
+                                        if abs(dx_cmd) >= 0.05 or abs(dy_cmd) >= 0.05 or abs(dz_cmd) >= 0.2:
+                                            self.stage.stream_delta_deg(
+                                                dx_deg=dx_cmd, dy_deg=dy_cmd, dz_deg=dz_cmd, allow_z_channel_clamp=False
+                                            )
+                                        last_ctrl_t = now_t
 
                                     # Trigger on-the-fly frame capture right as encoder crosses each checkpoint!
                                     s_now = (cx_now - sx) * ux + (cy_now - sy) * uy
@@ -1177,7 +1202,8 @@ class SlideMosaicScanner:
                                 pos_chk = self.stage.get_positions_snapshot()
                                 rx_c = float(pos_chk.get("X") if pos_chk.get("X") is not None else ex)
                                 ry_c = float(pos_chk.get("Y") if pos_chk.get("Y") is not None else ey)
-                                if (not flags.get("X") and not flags.get("Y")) and math.hypot(rx_c - ex, ry_c - ey) <= 1.8:
+                                dom_arrived = (not flags.get("Y") and abs(ry_c - ey) <= 1.5) if dom_is_y else (not flags.get("X") and abs(rx_c - ex) <= 1.5)
+                                if dom_arrived:
                                     # Capture final checkpoint cleanly if slightly short of trigger threshold
                                     if next_cp < len(pts):
                                         frm_end = self._grab_clean_frame(0.08)

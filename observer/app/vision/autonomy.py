@@ -3362,19 +3362,21 @@ class AutonomyController:
             return bgr
 
         if mode == "darkfield":
-            # Physical Darkfield polish: smooth background pedestal removal (kills uneven darkfield ring haze)
+            # Physical Darkfield polish: masked normalized-convolution background pedestal removal
+            # (kills uneven darkfield ring haze with ZERO bright edge halos on stepped mosaic borders!)
             # + hot-pixel suppression + luminous highlight stretch + crisp edge micro-detail + vibrant color!
             h_df, w_df = bgr.shape[:2]
             sw_df, sh_df = max(24, w_df // 16), max(16, h_df // 16)
             bgr_f = bgr.astype(np.float32)
-            bg_small = cv2.GaussianBlur(
-                cv2.resize(bgr_f, (sw_df, sh_df), interpolation=cv2.INTER_AREA),
-                (15, 15),
-                0,
-                borderType=cv2.BORDER_REFLECT_101,
-            )
+            # Mask out black empty mosaic padding pixels (<= 3) so normalized blur never dips at borders!
+            valid_px = (np.max(bgr, axis=2) > 3).astype(np.float32)
+            small_img = cv2.resize(bgr_f * valid_px[:, :, None], (sw_df, sh_df), interpolation=cv2.INTER_AREA)
+            small_msk = cv2.resize(valid_px, (sw_df, sh_df), interpolation=cv2.INTER_AREA)
+            num_b = cv2.GaussianBlur(small_img, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
+            den_b = cv2.GaussianBlur(small_msk, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
+            bg_small = num_b / np.maximum(den_b[:, :, None], 0.08)
             bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR) * 0.88
-            sub = np.maximum(0.0, bgr_f - bg_floor)
+            sub = np.maximum(0.0, bgr_f - bg_floor) * valid_px[:, :, None]
             # Suppress isolated 1-2px bright CMOS hot pixels without softening real cilia
             sub_u8 = np.clip(sub, 0.0, 255.0).astype(np.uint8)
             med3 = cv2.medianBlur(sub_u8, 3)
