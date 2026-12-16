@@ -1361,9 +1361,24 @@ button.dock-tab:hover:not(.active) {
   color: #0e1014;
 }
 
-/* Interactive Drag-to-Box User ROI Overlay & Label Bar */
+/* Interactive Drag-to-Box User ROI & Grab-to-Pan XY Overlay */
 .viewport-axes {
   cursor: crosshair;
+  user-select: none;
+}
+
+.viewport-axes.pan-mode {
+  cursor: grab;
+}
+
+.viewport-axes.pan-grabbing {
+  cursor: grabbing;
+}
+
+#pan-mode-btn.active {
+  background: #d95a11;
+  border-color: #f26c1d;
+  color: #ffffff;
 }
 
 .roi-drag-box {

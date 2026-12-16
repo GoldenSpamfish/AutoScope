@@ -2046,6 +2046,93 @@ class TestVisionPipeline(unittest.TestCase):
             res2 = rec2.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=950.0, min_med_focus=540.0)
             self.assertFalse(res2.get("discarded"), f"Genuine 22um swimmer (disp=55um) MUST save! got {res2}")
 
+    def test_grab_to_pan_xy_digital_zoom_backlash_and_limits(self) -> None:
+        """Grab-to-Pan XY must map rotated screen drags + digital zoom + backlash take-up + soft-limit clamping accurately."""
+        from app.vision.autonomy import AutonomyController
+        from app.vision.recorder import EncounterCatalog
+
+        class _PanCam:
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": True}
+
+        class _PanStage:
+            def __init__(self):
+                self.pos = {"X": -60.0, "Y": -200.0, "Z": -3426.0}
+                self.moves = []
+            def get_status(self):
+                return {
+                    "connected": True,
+                    "axes": [
+                        {"name": "X", "online": True, "position_deg": self.pos["X"], "min_deg": -115.0, "max_deg": -5.0, "homed": True},
+                        {"name": "Y", "online": True, "position_deg": self.pos["Y"], "min_deg": -380.0, "max_deg": -90.0, "homed": True},
+                        {"name": "Z", "online": True, "position_deg": self.pos["Z"], "min_deg": -3800.0, "max_deg": -3200.0, "homed": True},
+                    ],
+                    "calibration": self.get_calibration(),
+                }
+            def get_calibration(self):
+                return {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65, "deg_per_px_matrix": [[0.0, -0.005], [0.005, 0.0]]}}}
+            def get_positions_snapshot(self): return dict(self.pos)
+            def move_abs(self, axis, target):
+                self.pos[axis] = float(target)
+                self.moves.append((axis, float(target)))
+
+        class _PanRelay:
+            def get_status(self): return {"connected": False, "running": False}
+
+        with tempfile.TemporaryDirectory() as td:
+            st = _PanStage()
+            auto = AutonomyController(_PanCam(), st, _PanRelay(), catalog=EncounterCatalog(Path(td)))
+            auto._last_frame_w = 1920
+            auto._last_frame_h = 1080
+            # At 2.0x digital zoom (vw = 960), dragging +0.25 screen right -> cam_dx_1280 = +0.25*960/1.5 = +160px
+            # slide_delta = mat @ [-160, 0] -> dX = 0, dY = -0.80 deg!
+            auto._last_view_rect = (480, 270, 960, 540)
+            res = auto.pan_by_screen_delta(dx_norm=0.25, dy_norm=0.0, backlash_comp=False)
+            self.assertTrue(res["moved"])
+            self.assertAlmostEqual(res["dy_deg"], -0.80, places=2)
+            self.assertAlmostEqual(res["dx_deg"], 0.0, places=2)
+            # Soft-limit clamping: dragging hard toward X=-5 limit must never exceed -5.0
+            st.pos["X"] = -6.0
+            res_lim = auto.pan_by_screen_delta(dx_norm=0.0, dy_norm=1.0, backlash_comp=False)
+            self.assertLessEqual(res_lim["target_x"], -5.0)
+
+    def test_rotated_camera_ncc_stitch_hotspot_finder_and_dead_tail_trimmer(self) -> None:
+        """Rotated-camera stitcher NCC must lock overlaps, hotspot finder must rank debris floc #1, and dead-tail trimmer must trim empty exit tails."""
+        from app.vision.stabilizer import trim_dead_ends
+        from app.vision.stitcher import SlideMosaicScanner, stitch_grid_tiles
+
+        # 1) Rotated-camera 2x1 stitcher NCC alignment (nom_dy = -160 px camera rotation!)
+        rng = np.random.default_rng(11)
+        big = np.full((600, 1200, 3), 24, dtype=np.uint8)
+        for _ in range(180):
+            cv2.circle(big, (int(rng.integers(20, 1180)), int(rng.integers(20, 580))), int(rng.integers(3, 10)), (170, 185, 200), -1)
+        t0 = big[200:560, 40:680].copy()
+        # True placement of tile 1 is (+480, -140) -> add +18px encoder error so NCC must actually lock & correct it!
+        t1 = big[60:420, 520:1160].copy()
+        tiles = [
+            {"image": t0, "grid_r": 0, "grid_c": 0, "nom_px_x": 0.0, "nom_px_y": 200.0, "x_deg": -60.0, "y_deg": -210.0, "z_deg": -3426.0, "sharpness": 500.0},
+            {"image": t1, "grid_r": 0, "grid_c": 1, "nom_px_x": 498.0, "nom_px_y": 54.0, "x_deg": -60.0, "y_deg": -205.0, "z_deg": -3426.0, "sharpness": 500.0},
+        ]
+        _canvas, meta = stitch_grid_tiles(tiles, 640, 360, overlap_frac=0.25, refine_phase=True)
+        self.assertGreaterEqual(meta["aligned_tiles"], 1, f"Rotated-camera NCC failed to lock overlap! meta={meta}")
+
+        # 2) Fast tile habitat score ranks crisp floc tile far above empty darkfield water
+        empty = np.full((360, 640, 3), 24, dtype=np.uint8)
+        floc = empty.copy()
+        cv2.circle(floc, (320, 180), 40, (150, 165, 180), -1)
+        cv2.circle(floc, (315, 175), 18, (220, 215, 195), 3)
+        aoi_e, _ce, _se = SlideMosaicScanner._fast_tile_habitat_score(empty)
+        aoi_f, _cf, _sf = SlideMosaicScanner._fast_tile_habitat_score(floc)
+        self.assertLess(aoi_e, 5.0)
+        self.assertGreater(aoi_f, 45.0)
+
+        # 3) Dead-tail trimmer trims 25 empty trailing frames while preserving sharp active frames
+        frames = [floc.copy() for _ in range(70)] + [empty.copy() for _ in range(25)]
+        trimmed, h_t, t_t = trim_dead_ends(frames, fps=20.0, min_keep_s=2.5)
+        self.assertEqual(h_t, 0)
+        self.assertGreaterEqual(t_t, 15, f"Expected >=15 dead trailing frames trimmed, got {t_t}")
+        self.assertGreaterEqual(len(trimmed), 65)
+
 
 if __name__ == "__main__":
     unittest.main()

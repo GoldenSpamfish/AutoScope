@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=35" />
+  <link rel="stylesheet" href="/static/styles.css?v=36" />
 </head>
 <body>
   <div id="matlab-app" class="matlab-app app-view-home">
@@ -157,6 +157,7 @@
               <input id="reticle-toggle" type="checkbox" checked />
               <span class="switch-track"><span class="switch-thumb"></span></span>
             </label>
+            <button id="pan-mode-btn" class="ml-btn btn-xs control-only" type="button" aria-pressed="false" title="Grab-to-Pan XY mode: drag the live feed like one big image to slew XY (or hold Space + drag anytime)">Grab Pan</button>
             <button id="viewer-fullscreen-btn" class="ml-btn btn-xs viewer-only-inline" type="button" title="Watch Fullscreen">Fullscreen</button>
             <button id="feed-expand-btn" class="ml-btn btn-xs control-only" type="button" title="Toggle wide Optical Feed (compact right sidebar)">Expand Feed</button>
             <button id="watch-takeover-btn" class="ml-btn btn-xs tool-btn-danger watch-only hidden" type="button" title="Immediately stop AI/autonomy and return to manual control">Take Control</button>
@@ -1021,6 +1022,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=35"></script>
+  <script src="/static/app.js?v=36"></script>
 </body>
 </html>

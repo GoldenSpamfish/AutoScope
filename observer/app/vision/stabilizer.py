@@ -267,12 +267,60 @@ def analyze_video_smoothness(video_path: Path) -> dict:
     return metrics
 
 
+def trim_dead_ends(
+    frames: list[np.ndarray],
+    fps: float = 20.0,
+    min_keep_s: float = 2.5,
+) -> tuple[list[np.ndarray], int, int]:
+    """Safely trim severely defocused or empty leading/trailing tails (e.g., after a fast swimmer exits FOV).
+
+    Conservative by design: never trims below `min_keep_s` or below 55% of original length, and ONLY trims
+    contiguous head/tail frames whose foreground gradient energy collapses below 26% of the clip's 85th percentile.
+    """
+    n = len(frames)
+    min_keep = max(int(round(min_keep_s * max(5.0, fps))), int(math.ceil(n * 0.55)))
+    if n <= min_keep + 6:
+        return frames, 0, 0
+    energies = np.zeros(n, dtype=np.float64)
+    for i, fr in enumerate(frames):
+        g = cv2.cvtColor(cv2.resize(fr, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3)
+        flat = (gx * gx + gy * gy).ravel()
+        # Mean of top-64 sharpest pixels (~0.45% of FOV) captures single crisp 20um ciliates cleanly!
+        top_k = min(64, len(flat))
+        energies[i] = float(np.mean(np.partition(flat, -top_k)[-top_k:]))
+    ref_e = float(np.percentile(energies, 85))
+    if ref_e < 60.0:
+        return frames, 0, 0
+    thr = ref_e * 0.26
+    good = energies >= thr
+    if not np.any(good):
+        return frames, 0, 0
+    first_good = int(np.argmax(good))
+    last_good = n - 1 - int(np.argmax(good[::-1]))
+    # Keep a subtle 4-frame (~0.2s) cinema breathing pad around the active range
+    start_i = max(0, first_good - 4)
+    end_i = min(n, last_good + 5)
+    # Only trim if tail/head dead span is meaningful (>=8 frames) and remaining clip respects min_keep
+    if start_i < 8:
+        start_i = 0
+    if (n - end_i) < 8:
+        end_i = n
+    if (end_i - start_i) < min_keep:
+        return frames, 0, 0
+    if start_i == 0 and end_i == n:
+        return frames, 0, 0
+    return frames[start_i:end_i], start_i, n - end_i
+
+
 def stabilize_video_file(
     video_path: Path,
     smooth_sigma: float = 8.0,
     max_crop_frac: float = 0.075,
     trigger_below: float = 86.0,
     force: bool = False,
+    auto_trim: bool = True,
 ) -> dict:
     """Measure clip smoothness and automatically stabilize WebM/MP4 in-place when shaky.
 
@@ -308,9 +356,16 @@ def stabilize_video_file(
         }
 
     h, w = frames[0].shape[:2]
+    trim_head = 0
+    trim_tail = 0
+    if auto_trim and n >= 40:
+        frames, trim_head, trim_tail = trim_dead_ends(frames, fps=fps, min_keep_s=2.6)
+        n = len(frames)
+
     dxs, dys, nccs = measure_frame_shifts(frames)
     before = compute_smoothness_metrics(dxs, dys, w, ncc=nccs)
-    if (not force) and before["smoothness_score"] >= trigger_below:
+    did_trim = (trim_head + trim_tail) > 0
+    if (not force) and (not did_trim) and before["smoothness_score"] >= trigger_below:
         return {
             "stabilized": False,
             "skipped_reason": "already_smooth",
@@ -319,28 +374,36 @@ def stabilize_video_file(
             "before_metrics": before,
             "after_metrics": before,
             "crop_pct": 0.0,
+            "trimmed_frames": 0,
             "frame_count": n,
             "fps": round(fps, 2),
         }
 
-    stab_frames, before, after, crop_pct = stabilize_frames(
-        frames,
-        smooth_sigma=smooth_sigma,
-        max_crop_frac=max_crop_frac,
-    )
-    gain = after["smoothness_score"] - before["smoothness_score"]
-    if (not force and gain < 2.0) or (force and gain < -1.0):
-        return {
-            "stabilized": False,
-            "skipped_reason": "no_gain",
-            "smoothness_before": before["smoothness_score"],
-            "smoothness_after": before["smoothness_score"],
-            "before_metrics": before,
-            "after_metrics": after,
-            "crop_pct": 0.0,
-            "frame_count": n,
-            "fps": round(fps, 2),
-        }
+    if (not force) and did_trim and before["smoothness_score"] >= trigger_below:
+        stab_frames, after, crop_pct, gain = frames, before, 0.0, 0.0
+    else:
+        stab_frames, before, after, crop_pct = stabilize_frames(
+            frames,
+            smooth_sigma=smooth_sigma,
+            max_crop_frac=max_crop_frac,
+        )
+        gain = after["smoothness_score"] - before["smoothness_score"]
+        if (not force and not did_trim and gain < 2.0) or (force and not did_trim and gain < -1.0):
+            return {
+                "stabilized": False,
+                "skipped_reason": "no_gain",
+                "smoothness_before": before["smoothness_score"],
+                "smoothness_after": before["smoothness_score"],
+                "before_metrics": before,
+                "after_metrics": after,
+                "crop_pct": 0.0,
+                "trimmed_frames": 0,
+                "frame_count": n,
+                "fps": round(fps, 2),
+            }
+        if did_trim and gain < 2.0:
+            # Keep trimmed frames cleanly even if trajectory was already smooth
+            stab_frames, after, crop_pct = frames, before, 0.0
 
     is_webm = vp.suffix.lower() == ".webm"
     fourcc = cv2.VideoWriter_fourcc(*("VP80" if is_webm else "mp4v"))
@@ -379,6 +442,7 @@ def stabilize_video_file(
         "before_metrics": before,
         "after_metrics": after,
         "crop_pct": crop_pct,
+        "trimmed_frames": trim_head + trim_tail,
         "frame_count": n,
         "fps": round(fps, 2),
     }

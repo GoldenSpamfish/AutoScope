@@ -261,6 +261,7 @@
     scanLookPills: Array.from(document.querySelectorAll(".scan-look-pill")),
     scanPostFilterStatus: document.getElementById("scan-post-filter-status"),
     reticleToggle: document.getElementById("reticle-toggle"),
+    panModeBtn: document.getElementById("pan-mode-btn"),
     reticleOverlay: document.getElementById("reticle-overlay"),
     viewportAxes: document.getElementById("viewport-axes"),
     roiDragBox: document.getElementById("roi-drag-box"),
@@ -3644,8 +3645,100 @@
   // Interactive Drag-to-Box User ROI on Optical Feed (pulls focus on object + lets user label it)
   if (el.viewportAxes && el.roiDragBox) {
     let roiDragging = false;
+    let panModeActive = false;
+    let spacePanHeld = false;
+    let panDragging = false;
+    let panStart = null;
+    let panLastSent = null;
+    let panLastSendMs = 0;
+    let panInFlight = false;
     let dragStart = null;
     let dragShift = false;
+
+    function getActiveFeedMedia() {
+      return activeMode === "browser" ? el.cameraVideo : el.cameraMjpeg;
+    }
+
+    function getDisplayMetrics(rect) {
+      const natW = activeMode === "browser"
+        ? (el.cameraVideo.videoWidth || 1280)
+        : (el.cameraMjpeg.naturalWidth || 1280);
+      const natH = activeMode === "browser"
+        ? (el.cameraVideo.videoHeight || 720)
+        : (el.cameraMjpeg.naturalHeight || 720);
+      const scale = Math.min(rect.width / natW, rect.height / natH);
+      const dispW = Math.max(1, natW * scale);
+      const dispH = Math.max(1, natH * scale);
+      const offX = (rect.width - dispW) / 2;
+      const offY = (rect.height - dispH) / 2;
+      return { natW, natH, dispW, dispH, offX, offY };
+    }
+
+    function setFeedGhostOffset(dx, dy) {
+      const media = getActiveFeedMedia();
+      if (!media) return;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
+        media.style.transform = "";
+      } else {
+        const cx = Math.max(-220, Math.min(220, dx));
+        const cy = Math.max(-160, Math.min(160, dy));
+        media.style.transform = `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px)`;
+      }
+    }
+
+    function syncPanCursor() {
+      const active = panModeActive || spacePanHeld;
+      el.viewportAxes.classList.toggle("pan-mode", active);
+      el.viewportAxes.classList.toggle("pan-grabbing", panDragging);
+      if (el.panModeBtn) {
+        el.panModeBtn.classList.toggle("active", panModeActive);
+        el.panModeBtn.setAttribute("aria-pressed", panModeActive ? "true" : "false");
+      }
+    }
+
+    if (el.panModeBtn) {
+      el.panModeBtn.addEventListener("click", () => {
+        panModeActive = !panModeActive;
+        syncPanCursor();
+      });
+    }
+
+    window.addEventListener("keydown", (evt) => {
+      if (evt.code !== "Space" || evt.repeat) return;
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (!cameraActive || isReadOnlyViewer) return;
+      spacePanHeld = true;
+      syncPanCursor();
+    });
+    window.addEventListener("keyup", (evt) => {
+      if (evt.code !== "Space") return;
+      spacePanHeld = false;
+      syncPanCursor();
+    });
+    window.addEventListener("blur", () => {
+      spacePanHeld = false;
+      syncPanCursor();
+    });
+
+    async function sendPanDelta(dxPx, dyPx, dispW, dispH, streamFlag) {
+      const dxNorm = dxPx / Math.max(1, dispW);
+      const dyNorm = dyPx / Math.max(1, dispH);
+      if (Math.hypot(dxPx, dyPx) < 6) return;
+      panInFlight = true;
+      try {
+        await apiPost("/api/vision/pan-px", {
+          dx_norm: Number(dxNorm.toFixed(5)),
+          dy_norm: Number(dyNorm.toFixed(5)),
+          backlash_comp: true,
+          stream: Boolean(streamFlag),
+        });
+      } catch (err) {
+        showStageError(err.message);
+      } finally {
+        panInFlight = false;
+      }
+    }
 
     el.viewportAxes.addEventListener("pointerdown", (evt) => {
       if (isReadOnlyViewer || evt.button !== 0 || !cameraActive) return;
@@ -3653,13 +3746,23 @@
       const rect = el.viewportAxes.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       evt.preventDefault();
+      try { el.viewportAxes.setPointerCapture(evt.pointerId); } catch (_) {}
+
+      if (panModeActive || spacePanHeld) {
+        panDragging = true;
+        panStart = { x: evt.clientX, y: evt.clientY };
+        panLastSent = { x: evt.clientX, y: evt.clientY };
+        panLastSendMs = performance.now();
+        syncPanCursor();
+        return;
+      }
+
       roiDragging = true;
       dragShift = evt.shiftKey;
       dragStart = {
         x: Math.max(0, Math.min(rect.width, evt.clientX - rect.left)),
         y: Math.max(0, Math.min(rect.height, evt.clientY - rect.top)),
       };
-      try { el.viewportAxes.setPointerCapture(evt.pointerId); } catch (_) {}
       el.roiDragBox.style.left = `${dragStart.x}px`;
       el.roiDragBox.style.top = `${dragStart.y}px`;
       el.roiDragBox.style.width = "0px";
@@ -3668,6 +3771,22 @@
     });
 
     el.viewportAxes.addEventListener("pointermove", (evt) => {
+      if (panDragging && panStart && panLastSent) {
+        const dxGhost = evt.clientX - panLastSent.x;
+        const dyGhost = evt.clientY - panLastSent.y;
+        setFeedGhostOffset(dxGhost, dyGhost);
+        const nowMs = performance.now();
+        // Continuous Google-Maps streaming pan during long drags (>=85px every ~240ms)
+        if (!panInFlight && Math.hypot(dxGhost, dyGhost) >= 85 && (nowMs - panLastSendMs) >= 240) {
+          const rect = el.viewportAxes.getBoundingClientRect();
+          const { dispW, dispH } = getDisplayMetrics(rect);
+          panLastSent = { x: evt.clientX, y: evt.clientY };
+          panLastSendMs = nowMs;
+          setFeedGhostOffset(0, 0);
+          sendPanDelta(dxGhost, dyGhost, dispW, dispH, true);
+        }
+        return;
+      }
       if (!roiDragging || !dragStart) return;
       const rect = el.viewportAxes.getBoundingClientRect();
       const cx = Math.max(0, Math.min(rect.width, evt.clientX - rect.left));
@@ -3681,6 +3800,25 @@
     });
 
     async function finishRoiDrag(evt) {
+      if (panDragging) {
+        panDragging = false;
+        const lastP = panLastSent;
+        panStart = null;
+        panLastSent = null;
+        setFeedGhostOffset(0, 0);
+        syncPanCursor();
+        if (lastP) {
+          const rect = el.viewportAxes.getBoundingClientRect();
+          const { dispW, dispH } = getDisplayMetrics(rect);
+          const dxRem = evt.clientX - lastP.x;
+          const dyRem = evt.clientY - lastP.y;
+          if (Math.hypot(dxRem, dyRem) >= 6) {
+            showStageError(null);
+            await sendPanDelta(dxRem, dyRem, dispW, dispH, false);
+          }
+        }
+        return;
+      }
       if (!roiDragging || !dragStart) return;
       roiDragging = false;
       el.roiDragBox.classList.add("hidden");
@@ -3694,17 +3832,7 @@
       dragStart = null;
 
       // Map CSS viewport point/box -> exact live frame coordinates (accounting for object-fit: contain letterboxing)
-      const natW = activeMode === "browser"
-        ? (el.cameraVideo.videoWidth || 1280)
-        : (el.cameraMjpeg.naturalWidth || 1280);
-      const natH = activeMode === "browser"
-        ? (el.cameraVideo.videoHeight || 720)
-        : (el.cameraMjpeg.naturalHeight || 720);
-      const scale = Math.min(rect.width / natW, rect.height / natH);
-      const dispW = natW * scale;
-      const dispH = natH * scale;
-      const offX = (rect.width - dispW) / 2;
-      const offY = (rect.height - dispH) / 2;
+      const { natW, natH, dispW, dispH, offX, offY } = getDisplayMetrics(rect);
 
       // Single Click (not a box drag!) -> select clicked detection box, pull Z focus & track XYZ!
       // (Hold Shift+Click to lock & focus Z only without enabling live XY tracking)
@@ -3776,7 +3904,12 @@
     });
     el.viewportAxes.addEventListener("pointercancel", () => {
       roiDragging = false;
+      panDragging = false;
+      panStart = null;
+      panLastSent = null;
       dragStart = null;
+      setFeedGhostOffset(0, 0);
+      syncPanCursor();
       el.roiDragBox.classList.add("hidden");
     });
   }

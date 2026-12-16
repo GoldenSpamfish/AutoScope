@@ -2862,6 +2862,98 @@ class AutonomyController:
             if was_hold:
                 self.set_hold_focus(True)
 
+    def pan_by_screen_delta(
+        self,
+        dx_norm: float,
+        dy_norm: float,
+        backlash_comp: bool = True,
+        stream: bool = False,
+    ) -> dict:
+        """Grab-to-Pan XY slewing ("one big image" drag): convert a normalized viewport drag
+        `(dx_norm, dy_norm)` into calibrated, backlash-compensated, soft-limit-clamped XY motor degrees.
+
+        Dragging the feed RIGHT (`dx_norm > 0`) pulls the specimen right on screen — identical to
+        panning Google Maps or dragging a single giant image!
+        """
+        st = self.stage.get_status()
+        if not st.get("connected"):
+            raise RuntimeError("Stage is not connected.")
+        cal = st.get("calibration") or {}
+        obj_name = cal.get("active_objective", "10x")
+        obj_cfg = (cal.get("objectives") or {}).get(obj_name, {})
+        mat_base = np.array(obj_cfg.get("deg_per_px_matrix", [[0.005, 0.0], [0.0, 0.005]]), dtype=np.float64)
+
+        with self._lock:
+            fw = max(320, int(self._last_frame_w or 1280))
+            fh = max(180, int(self._last_frame_h or 720))
+            _vx0, _vy0, vw, vh = self._last_view_rect
+            if vw <= 0 or vh <= 0 or vw > fw or vh > fh:
+                vw, vh = fw, fh
+            # Release any active target lock cleanly when the human grabs & pans the slide
+            self._locked_id = None
+            self._user_locked_id = None
+
+        # Convert viewport fraction -> native camera pixels (auto-accounting for digital zoom!),
+        # then scale into mat_base's 1280px canonical coordinate space.
+        res_scale = max(0.25, float(fw) / 1280.0)
+        cam_dx_1280 = (float(np.clip(dx_norm, -1.5, 1.5)) * float(vw)) / res_scale
+        cam_dy_1280 = (float(np.clip(dy_norm, -1.5, 1.5)) * float(vh)) / res_scale
+        # Negative sign: dragging the specimen right (+dx) moves the camera window left (-dx) in slide coordinates!
+        slide_delta = mat_base @ np.array([-cam_dx_1280, -cam_dy_1280], dtype=np.float64)
+        max_step = 4.5 if obj_name in ("40x", "100x") else (28.0 if obj_name == "4x" else 14.0)
+        d_sx = float(np.clip(slide_delta[0], -max_step, max_step))
+        d_sy = float(np.clip(slide_delta[1], -max_step, max_step))
+
+        ax_map = {a["name"]: a for a in st.get("axes", [])}
+        pos_now = self.stage.get_positions_snapshot()
+        mx_now = float(pos_now.get("X") if pos_now.get("X") is not None else 0.0)
+        my_now = float(pos_now.get("Y") if pos_now.get("Y") is not None else 0.0)
+
+        with self._lock:
+            if backlash_comp:
+                dx_m = self._slide_delta_to_motor_delta("X", d_sx, mx_now, reverse_thresh=0.05) if abs(d_sx) >= 0.04 else 0.0
+                dy_m = self._slide_delta_to_motor_delta("Y", d_sy, my_now, reverse_thresh=0.05) if abs(d_sy) >= 0.04 else 0.0
+            else:
+                dx_m, dy_m = d_sx, d_sy
+
+        def _clamp_target(ax_name: str, cur_v: float, delta_v: float) -> float:
+            ax_d = ax_map.get(ax_name, {})
+            lo = ax_d.get("effective_min_deg") if ax_d.get("effective_min_deg") is not None else ax_d.get("min_deg")
+            hi = ax_d.get("effective_max_deg") if ax_d.get("effective_max_deg") is not None else ax_d.get("max_deg")
+            tgt = cur_v + delta_v
+            if lo is not None:
+                tgt = max(float(lo), tgt)
+            if hi is not None:
+                tgt = min(float(hi), tgt)
+            return tgt
+
+        tx = _clamp_target("X", mx_now, dx_m)
+        ty = _clamp_target("Y", my_now, dy_m)
+        eff_dx = tx - mx_now
+        eff_dy = ty - my_now
+
+        if abs(eff_dx) >= 0.04 or abs(eff_dy) >= 0.04:
+            if stream and hasattr(self.stage, "stream_delta_deg"):
+                self.stage.stream_delta_deg(eff_dx, eff_dy, 0.0, allow_z_channel_clamp=True)
+            else:
+                if abs(eff_dx) >= 0.04:
+                    self.stage.move_abs("X", tx)
+                if abs(eff_dy) >= 0.04:
+                    self.stage.move_abs("Y", ty)
+            with self._lock:
+                self._parked_bg_small = None
+                self._parked_bg_frames = 0
+                self._last_xy_moving_mono = time.monotonic()
+
+        return {
+            "moved": bool(abs(eff_dx) >= 0.04 or abs(eff_dy) >= 0.04),
+            "dx_deg": round(eff_dx, 3),
+            "dy_deg": round(eff_dy, 3),
+            "target_x": round(tx, 2),
+            "target_y": round(ty, 2),
+            "slide_delta_deg": [round(d_sx, 3), round(d_sy, 3)],
+        }
+
     def click_focus_detection(
         self,
         norm_x: float,
@@ -5258,9 +5350,10 @@ class AutonomyController:
             if has_mosaic_pad:
                 sub_u8[np.max(bgr, axis=2) <= 3] = 0
             # Highlight-safe filmic Reinhard shoulder LUT calibrated for hardware EXP=-7.0 darkfield:
-            # lifts dim translucent cilia/membranes while preserving crisp internal organelles & granules (<=228/255)!
+            # lifts dim translucent cilia/membranes while strictly capping peaks at <=236/255 (ZERO 255 blowout!)
+            # so internal vacuoles, granules, and cell walls stay crisp and richly shaded!
             x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 3.0) / 252.0
-            y_film = (2.55 * x_lin) / (1.0 + 1.45 * x_lin)
+            y_film = (2.15 * x_lin) / (1.0 + 1.32 * x_lin)
             lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
             toned = cv2.LUT(sub_u8, lut_df)
             # YCrCb chroma-only denoise + subtle radius-1 luma detail (zero halos, zero magenta/green snow!)

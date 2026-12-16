@@ -297,6 +297,13 @@ class VisionClickFocusRequest(BaseModel):
     track_xy: bool = True
 
 
+class VisionPanRequest(BaseModel):
+    dx_norm: float = Field(..., ge=-1.5, le=1.5)
+    dy_norm: float = Field(..., ge=-1.5, le=1.5)
+    backlash_comp: bool = True
+    stream: bool = False
+
+
 class EncounterAnnotateRequest(BaseModel):
     taxon_label: Optional[str] = None
     taxon_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -872,6 +879,20 @@ async def click_focus_on_detection(body: VisionClickFocusRequest) -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@app.post("/api/vision/pan-px")
+async def pan_stage_by_screen_delta(body: VisionPanRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            autonomy.pan_by_screen_delta,
+            body.dx_norm,
+            body.dy_norm,
+            body.backlash_comp,
+            body.stream,
+        )
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @app.post("/api/vision/next-focus")
 async def run_next_focus() -> dict:
     try:
@@ -1074,6 +1095,15 @@ async def goto_scan_point(scan_id: str, body: SlideScanGotoRequest) -> dict:
         return {"target": pt, "stage": stage.get_status()}
     except (RuntimeError, StageConnectionError, StageLimitError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/scans/{scan_id}/hotspots")
+async def get_scan_hotspots(scan_id: str, top_k: int = Query(default=8, ge=1, le=25)) -> dict:
+    try:
+        spots = await asyncio.to_thread(scanner.find_scan_hotspots, scan_id, top_k)
+        return {"scan_id": scan_id, "hotspots": spots}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.delete("/api/scans/{scan_id}")

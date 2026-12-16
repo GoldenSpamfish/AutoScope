@@ -216,27 +216,39 @@ def stitch_grid_tiles(
                 nom_dx = (cur_px - npx) * ds
                 nom_dy = (cur_py - npy) * ds
 
-                # Extract a clean template from cur's touching border, and search inside a generous
-                # region of ref around the nominal overlap (handles up to ±440px backlash/flex!).
+                # Extract a clean template strictly inside the ROTATED OVERLAP INTERSECTION of cur & ref
+                # so rotated cameras (~10-25 deg) NEVER shift the true match outside ref's search window!
                 is_horiz = (nr == r)
+                x_ov_lo = max(2, int(math.ceil(max(0.0, -nom_dx))))
+                x_ov_hi = min(rw - 2, int(math.floor(min(float(rw), float(rw) - nom_dx))))
+                y_ov_lo = max(2, int(math.ceil(max(0.0, -nom_dy))))
+                y_ov_hi = min(rh - 2, int(math.floor(min(float(rh), float(rh) - nom_dy))))
                 if is_horiz:
-                    tx0 = max(2, int(round(rw * 0.02)))
-                    ov_w = max(20.0, rw - nom_dx)
-                    tw_t = max(18, int(round(min(rw * 0.22, ov_w * 0.72))))
-                    ty0 = max(4, int(round(rh * 0.14)))
-                    th_t = max(24, rh - 2 * ty0)
+                    ov_w = x_ov_hi - x_ov_lo
+                    ov_h = y_ov_hi - y_ov_lo
+                    if ov_w < 18 or ov_h < 24:
+                        continue
+                    tx0 = x_ov_lo + max(2, int(round(ov_w * 0.10)))
+                    tw_t = max(16, min(int(round(rw * 0.22)), int(round(ov_w * 0.72))))
+                    ty0 = y_ov_lo + max(4, int(round(ov_h * 0.10)))
+                    th_t = max(20, int(round(ov_h * 0.80)))
                 else:
-                    tx0 = max(4, int(round(rw * 0.14)))
-                    tw_t = max(24, rw - 2 * tx0)
-                    ty0 = max(2, int(round(rh * 0.02)))
-                    ov_h = max(20.0, rh - nom_dy)
-                    th_t = max(18, int(round(min(rh * 0.22, ov_h * 0.72))))
-
-                tpl = pc_full[ty0 : ty0 + th_t, tx0 : tx0 + tw_t]
-                if tpl.shape[0] < 16 or tpl.shape[1] < 16 or float(np.std(tpl)) < 0.8:
+                    ov_w = x_ov_hi - x_ov_lo
+                    ov_h = y_ov_hi - y_ov_lo
+                    if ov_w < 24 or ov_h < 18:
+                        continue
+                    tx0 = x_ov_lo + max(4, int(round(ov_w * 0.10)))
+                    tw_t = max(20, int(round(ov_w * 0.80)))
+                    ty0 = y_ov_lo + max(2, int(round(ov_h * 0.10)))
+                    th_t = max(16, min(int(round(rh * 0.22)), int(round(ov_h * 0.72))))
+                if tx0 + tw_t > rw or ty0 + th_t > rh:
                     continue
 
-                # Expected top-left of tpl inside pr_full
+                tpl = pc_full[ty0 : ty0 + th_t, tx0 : tx0 + tw_t]
+                if tpl.shape[0] < 16 or tpl.shape[1] < 16 or float(np.std(tpl)) < 0.55:
+                    continue
+
+                # Expected top-left of tpl inside pr_full (guaranteed inside [0, rw-tw_t] x [0, rh-th_t]!)
                 exp_x = nom_dx + tx0
                 exp_y = nom_dy + ty0
                 sr = int(round(max_shift * ds))
@@ -247,7 +259,7 @@ def stitch_grid_tiles(
                 search = pr_full[sy0:sy1, sx0:sx1]
                 if search.shape[0] < tpl.shape[0] + 2 or search.shape[1] < tpl.shape[1] + 2:
                     continue
-                if float(np.std(search)) < 0.8:
+                if float(np.std(search)) < 0.55:
                     continue
 
                 ncc = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
@@ -372,6 +384,8 @@ def stitch_grid_tiles(
                 "y_deg": round(float(tile["y_deg"]), 3),
                 "z_deg": round(float(tile["z_deg"]), 2),
                 "sharpness": round(float(tile.get("sharpness", 0.0)), 1),
+                "aoi_score": round(float(tile.get("aoi_score", 0.0)), 1),
+                "clump_pct": round(float(tile.get("clump_pct", 0.0)), 2),
             }
         )
 
@@ -628,6 +642,116 @@ class SlideMosaicScanner:
         if move_z:
             self.stage.move_abs("Z", pt["z_deg"])
         return pt
+
+    def find_scan_hotspots(self, scan_id: str, top_k: int = 8, min_sep_deg: float = 10.0) -> list[dict]:
+        """Rank the richest biological debris/activity habitats across a completed whole-slide mosaic.
+
+        Uses per-tile sharpness & debris-floc AOI metadata when available, and also inspects the
+        stitched `mosaic_raw.jpg` directly so even older scans yield accurate stage-calibrated hotspots!
+        """
+        meta = self.get_scan_meta(scan_id)
+        if not meta:
+            raise RuntimeError(f"Scan {scan_id!r} not found.")
+        tiles = meta.get("tiles") or []
+        if not tiles:
+            return []
+        w_px = max(1.0, float(meta.get("width_px", 1)))
+        h_px = max(1.0, float(meta.get("height_px", 1)))
+
+        # If tiles already carry live aoi_score/sharpness from capture, score them directly;
+        # otherwise analyze mosaic_raw.jpg patches around every tile center!
+        has_tile_aoi = any(float(t.get("aoi_score", 0.0)) > 0.0 for t in tiles)
+        raw_img = None
+        if not has_tile_aoi:
+            rp = self.scans_dir / scan_id / "mosaic_raw.jpg"
+            if not rp.exists():
+                rp = self.scans_dir / scan_id / "mosaic.jpg"
+            if rp.exists():
+                raw_img = cv2.imread(str(rp))
+
+        cands: list[dict] = []
+        tw_eff = max(64, int(round(float(meta.get("tile_w_px", 1280)) * float(meta.get("canvas_scale", 1.0)))))
+        th_eff = max(48, int(round(float(meta.get("tile_h_px", 720)) * float(meta.get("canvas_scale", 1.0)))))
+        for t in tiles:
+            cx_p = float(t["cx_px"])
+            cy_p = float(t["cy_px"])
+            aoi_s = float(t.get("aoi_score", 0.0))
+            clump_p = float(t.get("clump_pct", 0.0))
+            sharp_v = float(t.get("sharpness", 0.0))
+            if (not has_tile_aoi) and raw_img is not None:
+                ih, iw = raw_img.shape[:2]
+                x0 = max(0, int(round(cx_p - tw_eff * 0.45)))
+                y0 = max(0, int(round(cy_p - th_eff * 0.45)))
+                x1 = min(iw, int(round(cx_p + tw_eff * 0.45)))
+                y1 = min(ih, int(round(cy_p + th_eff * 0.45)))
+                patch = raw_img[y0:y1, x0:x1]
+                if patch.size >= 256:
+                    aoi_s, clump_p, sharp_v = self._fast_tile_habitat_score(patch)
+            # Exclude huge bubble walls (>34% clump) and pure empty water (aoi_s < 12)
+            if clump_p > 34.0 or aoi_s < 12.0:
+                continue
+            rank_score = aoi_s + min(30.0, sharp_v / 35.0)
+            cands.append({
+                "scan_id": scan_id,
+                "r": int(t["r"]),
+                "c": int(t["c"]),
+                "norm_x": round(float(np.clip(cx_p / w_px, 0.0, 1.0)), 4),
+                "norm_y": round(float(np.clip(cy_p / h_px, 0.0, 1.0)), 4),
+                "x_deg": round(float(t["x_deg"]), 2),
+                "y_deg": round(float(t["y_deg"]), 2),
+                "z_deg": round(float(t["z_deg"]), 2),
+                "aoi_score": round(aoi_s, 1),
+                "clump_pct": round(clump_p, 2),
+                "sharpness": round(sharp_v, 1),
+                "rank_score": round(rank_score, 1),
+            })
+
+        cands.sort(key=lambda item: item["rank_score"], reverse=True)
+        selected: list[dict] = []
+        for cand in cands:
+            if all(math.hypot(cand["x_deg"] - s["x_deg"], cand["y_deg"] - s["y_deg"]) >= min_sep_deg for s in selected):
+                selected.append(cand)
+                if len(selected) >= max(1, int(top_k)):
+                    break
+        return selected
+
+    @staticmethod
+    def _fast_tile_habitat_score(bgr: np.ndarray) -> tuple[float, float, float]:
+        """Fast (<0.8 ms) tile richness & sharpness score (aoi_score, clump_pct, sharpness) for map hotspot ranking."""
+        g = cv2.cvtColor(cv2.resize(bgr, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        inner = g[7:83, 12:148]
+        # Skip tiles with un-imaged black mosaic padding (>12% near-zero pixels)
+        if float(np.mean(inner <= 3)) > 0.12:
+            return 0.0, 0.0, 0.0
+        med = float(np.median(inner))
+        dev = np.abs(inner.astype(np.float32) - med)
+        mask = (dev >= 16.0).astype(np.uint8)
+        n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        total_px = float(inner.size)
+        largest_a = 0
+        largest_i = -1
+        total_fg = 0
+        for i in range(1, n_lbl):
+            a = int(stats[i, cv2.CC_STAT_AREA])
+            if a >= 4:
+                total_fg += a
+            if a > largest_a:
+                largest_a = a
+                largest_i = i
+        clump_frac = largest_a / max(1.0, total_px)
+        fg_frac = total_fg / max(1.0, total_px)
+        gx = cv2.Sobel(inner, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(inner, cv2.CV_32F, 0, 1, ksize=3)
+        gmag2 = gx * gx + gy * gy
+        sharp_v = float(np.percentile(gmag2, 97))
+        struct_sharp = float(np.mean(np.sqrt(gmag2[labels == largest_i]))) if (largest_i > 0 and largest_a >= 10) else 0.0
+        if clump_frac > 0.34 or fg_frac > 0.48:
+            # Giant dark bubble wall or meniscus edge — NOT a clean biological debris habitat
+            return 0.0, round(clump_frac * 100.0, 2), round(sharp_v, 1)
+        floc_pts = min(55.0, (clump_frac / 0.05) * 32.0 + min(23.0, (struct_sharp / 70.0) * 23.0)) if (clump_frac >= 0.005 and struct_sharp >= 22.0) else 0.0
+        density_pts = min(45.0, (fg_frac / 0.08) * 30.0 + min(15.0, sharp_v / 60.0))
+        aoi_s = min(100.0, floc_pts + density_pts)
+        return round(aoi_s, 1), round(clump_frac * 100.0, 2), round(sharp_v, 1)
 
     def get_status(self) -> dict:
         with self._lock:
@@ -975,9 +1099,9 @@ class SlideMosaicScanner:
                     else:
                         z_seed_c = z_running
                     # For Fly-Through modes started on a confirmed microbe plane, clamp the focus-surface
-                    # bracket strictly within ±26 deg of cur_z (at 10x/40x) so floating top-coverslip
-                    # air bubbles (+120 deg higher!) can NEVER hijack the focal plane!
-                    surf_pad = 65.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 26.0)
+                    # bracket to ±45 deg of cur_z on 10x full-slide scans (tracks real full-slide glass tilt
+                    # while staying safely below +120 deg floating top-coverslip bubbles!).
+                    surf_pad = 65.0 if obj_name == "4x" else (16.0 if obj_name in ("40x", "100x") else (45.0 if len(grid_plan) >= 120 else 28.0))
                     surf_lo = max(z_lo, cur_z - surf_pad) if af_mode in ("fly", "fly_fast") else z_lo
                     surf_hi = min(z_hi, cur_z + surf_pad) if af_mode in ("fly", "fly_fast") else z_hi
                     best_zc, sc_c = float(np.clip(z_seed_c, surf_lo, surf_hi)), 0.0
@@ -990,7 +1114,9 @@ class SlideMosaicScanner:
                         # If peak landed at the center slice, we've bracketed the true focal plane!
                         if abs(cand_z - best_zc) < 2.0:
                             break
-                    if sc_c >= 40.0 or ci == 1:
+                    # Reject weak outlier anchors that jump >26 deg away from nearest locked anchor!
+                    outlier_jump = bool(focus_anchors) and abs(best_zc - z_seed_c) > 26.0 and sc_c < 140.0
+                    if (sc_c >= 40.0 or ci == 1) and (not outlier_jump):
                         z_running = best_zc
                         pos_c = self.stage.get_positions_snapshot()
                         focus_anchors.append((
@@ -1037,6 +1163,8 @@ class SlideMosaicScanner:
                     if (frame_full.shape[1] != tile_w or frame_full.shape[0] != tile_h)
                     else frame_full
                 )
+                aoi_t, clump_t, fast_sh = self._fast_tile_habitat_score(tile_img)
+                eff_sharp = sharp if sharp > 0.0 else fast_sh
                 if origin_xy is None:
                     origin_xy = (ax_x, ax_y)
                 d_px = px_per_deg @ np.array([ax_x - origin_xy[0], ax_y - origin_xy[1]], dtype=np.float64)
@@ -1052,7 +1180,9 @@ class SlideMosaicScanner:
                         "x_deg": ax_x,
                         "y_deg": ax_y,
                         "z_deg": ax_z,
-                        "sharpness": sharp,
+                        "sharpness": eff_sharp,
+                        "aoi_score": aoi_t,
+                        "clump_pct": clump_t,
                     }
                     try:
                         with manifest_path.open("a", encoding="utf-8") as mf:
@@ -1069,7 +1199,9 @@ class SlideMosaicScanner:
                         "x_deg": ax_x,
                         "y_deg": ax_y,
                         "z_deg": ax_z,
-                        "sharpness": sharp,
+                        "sharpness": eff_sharp,
+                        "aoi_score": aoi_t,
+                        "clump_pct": clump_t,
                     }
                 tiles.append(tile_entry)
                 with self._lock:
@@ -1222,11 +1354,12 @@ class SlideMosaicScanner:
                                         last_ctrl_t = now_t
 
                                     # Trigger on-the-fly frame capture right as encoder crosses each checkpoint!
-                                    # Compensate ~55ms UVC lag + half-rail reversal backlash (~0.33 deg) along flight
-                                    # vector so bidirectional even/odd rows line up cleanly with zero double-image!
+                                    # Compensate empirically measured half-rail reversal backlash (Y=0.44 deg, X=0.59 deg)
+                                    # + ~85ms UVC/motor pipe latency along flight vector so even/odd rows line up cleanly!
                                     s_now = (cx_now - sx) * ux + (cy_now - sy) * uy
                                     if next_cp < len(pts) and s_now >= (cp_projs[next_cp] - 0.12 * step_len):
-                                        lag_deg = 0.33 + (v_dom * 1.374) * 0.055
+                                        half_bl = 0.44 if dom_is_y else 0.59
+                                        lag_deg = half_bl + (v_dom * 1.374) * 0.085
                                         cap_x = cx_now - ux * lag_deg
                                         cap_y = cy_now - uy * lag_deg
                                         cp_c = pts[next_cp][0]
@@ -1346,7 +1479,7 @@ class SlideMosaicScanner:
                 self._message = f"Registering & blending {len(tiles)} tiles..."
                 self._eta_s = 8.0 if use_disk_tiles else 2.0
 
-            canvas_cap = 16000 if len(tiles) > 200 else 10000
+            canvas_cap = 12000 if len(tiles) > 200 else 10000
             canvas_raw, stitch_meta = stitch_grid_tiles(
                 tiles, tile_w, tile_h, overlap_frac=overlap, max_canvas_dim=canvas_cap, refine_phase=True
             )
