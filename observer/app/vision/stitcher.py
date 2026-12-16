@@ -716,12 +716,32 @@ class SlideMosaicScanner:
         return selected
 
     @staticmethod
+    def _is_bubble_contaminated(bgr: np.ndarray) -> bool:
+        """Detect darkfield/brightfield air-bubble meniscus frames (pitch-black refraction ring + chrome glare)
+        so neither the 9-point focus surface nor map hotspot ranking ever locks onto air bubbles!"""
+        g = cv2.cvtColor(cv2.resize(bgr, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+        inner = g[7:83, 12:148]
+        # Ignore un-imaged black mosaic borders
+        valid = inner[inner > 3]
+        if valid.size < 256:
+            return False
+        med = float(np.median(valid))
+        if med < 22.0:
+            # Already post-darkfield jet-black background: detect thick chrome ring arcs (>215)
+            return float(np.mean(inner > 215)) >= 0.012
+        dark_void = float(np.mean(inner < (med - 22.0)))
+        chrome_glare = float(np.mean(inner > 205))
+        return bool((dark_void >= 0.028 and chrome_glare >= 0.0025) or dark_void >= 0.14)
+
+    @staticmethod
     def _fast_tile_habitat_score(bgr: np.ndarray) -> tuple[float, float, float]:
         """Fast (<0.8 ms) tile richness & sharpness score (aoi_score, clump_pct, sharpness) for map hotspot ranking."""
         g = cv2.cvtColor(cv2.resize(bgr, (160, 90), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         inner = g[7:83, 12:148]
-        # Skip tiles with un-imaged black mosaic padding (>12% near-zero pixels)
+        # Skip tiles with un-imaged black mosaic padding (>12% near-zero pixels) or air bubbles!
         if float(np.mean(inner <= 3)) > 0.12:
+            return 0.0, 0.0, 0.0
+        if SlideMosaicScanner._is_bubble_contaminated(bgr):
             return 0.0, 0.0, 0.0
         med = float(np.median(inner))
         dev = np.abs(inner.astype(np.float32) - med)
@@ -870,6 +890,8 @@ class SlideMosaicScanner:
         if af_mode == "off":
             raw = self._grab_clean_frame(0.25)
             sc, _t4, _bg = compute_focus_metrics(raw, objective=obj_name)
+            if self._is_bubble_contaminated(raw):
+                sc *= 0.04
             return _style(raw), z_seed, float(sc)
 
         # Unidirectional +Z 3-point local bracket around z_seed (pre-loaded against Z backlash!)
@@ -891,6 +913,8 @@ class SlideMosaicScanner:
             self._wait_stage_idle(3.0)
             raw = self._grab_clean_frame(0.24)
             sc, _t4, _bg = compute_focus_metrics(raw, objective=obj_name)
+            if self._is_bubble_contaminated(raw):
+                sc *= 0.04
             captured.append((zp, float(sc), raw))
 
         if not captured:
@@ -1099,24 +1123,26 @@ class SlideMosaicScanner:
                     else:
                         z_seed_c = z_running
                     # For Fly-Through modes started on a confirmed microbe plane, clamp the focus-surface
-                    # bracket to ±45 deg of cur_z on 10x full-slide scans (tracks real full-slide glass tilt
-                    # while staying safely below +120 deg floating top-coverslip bubbles!).
-                    surf_pad = 65.0 if obj_name == "4x" else (16.0 if obj_name in ("40x", "100x") else (45.0 if len(grid_plan) >= 120 else 28.0))
+                    # bracket tightly within ±22 deg of cur_z on 10x (tracks real glass tilt while
+                    # preventing giant air-bubble rims 30-120 deg away from EVER hijacking the plane!).
+                    surf_pad = 65.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 22.0)
                     surf_lo = max(z_lo, cur_z - surf_pad) if af_mode in ("fly", "fly_fast") else z_lo
                     surf_hi = min(z_hi, cur_z + surf_pad) if af_mode in ("fly", "fly_fast") else z_hi
                     best_zc, sc_c = float(np.clip(z_seed_c, surf_lo, surf_hi)), 0.0
+                    best_im_c = None
                     for _af_try in range(3 if len(grid_plan) >= 120 else 1):
                         _im_c, cand_z, cand_sc = self._micro_focus_tile(
                             best_zc, surf_lo, surf_hi, obj_name, "fast", look_mode
                         )
                         if cand_sc >= sc_c:
-                            best_zc, sc_c = cand_z, cand_sc
+                            best_zc, sc_c, best_im_c = cand_z, cand_sc, _im_c
                         # If peak landed at the center slice, we've bracketed the true focal plane!
                         if abs(cand_z - best_zc) < 2.0:
                             break
-                    # Reject weak outlier anchors that jump >26 deg away from nearest locked anchor!
-                    outlier_jump = bool(focus_anchors) and abs(best_zc - z_seed_c) > 26.0 and sc_c < 140.0
-                    if (sc_c >= 40.0 or ci == 1) and (not outlier_jump):
+                    is_bub_anchor = best_im_c is not None and self._is_bubble_contaminated(best_im_c)
+                    # Reject bubble anchors & weak outlier jumps so focus surface stays dead-on the biological plane!
+                    outlier_jump = bool(focus_anchors) and abs(best_zc - z_seed_c) > 20.0 and sc_c < 180.0
+                    if (not is_bub_anchor) and (sc_c >= 40.0 or ci == 1) and (not outlier_jump):
                         z_running = best_zc
                         pos_c = self.stage.get_positions_snapshot()
                         focus_anchors.append((
@@ -1242,6 +1268,16 @@ class SlideMosaicScanner:
                         _safe_move("Y", y_pre_init)
                         self._wait_stage_idle(4.0)
 
+                def _wait_bus_online(timeout_s: float = 24.0) -> bool:
+                    t_w0 = time.monotonic()
+                    while (time.monotonic() - t_w0) < timeout_s and not self._stop_event.is_set():
+                        st_b = self.stage.get_status()
+                        axes_b = st_b.get("axes") or []
+                        if st_b.get("connected") and axes_b and all(a.get("online", True) for a in axes_b):
+                            return True
+                        time.sleep(0.5)
+                    return False
+
                 for row_idx, r in enumerate(row_keys):
                     if self._stop_event.is_set():
                         break
@@ -1253,147 +1289,170 @@ class SlideMosaicScanner:
                     _cl, ex, ey = pts[-1]
                     z_start = _eval_focus_surface(sx, sy)
 
-                    try:
-                        # Single-tile row fallback
-                        if len(pts) == 1:
-                            _safe_move("X", sx)
-                            _safe_move("Y", sy)
-                            _safe_move("Z", z_start)
-                            self._wait_stage_idle(5.0)
-                            frm = self._grab_clean_frame(0.18)
-                            pos_now = self.stage.get_positions_snapshot()
-                            _record_captured_tile(
-                                r, c0, frm,
-                                float(pos_now.get("X") if pos_now.get("X") is not None else sx),
-                                float(pos_now.get("Y") if pos_now.get("Y") is not None else sy),
-                                float(pos_now.get("Z") if pos_now.get("Z") is not None else z_start),
-                                float(compute_focus_metrics(frm, objective=obj_name)[0]),
-                            )
-                            continue
-
-                        dx_row = ex - sx
-                        dy_row = ey - sy
-                        row_len = math.hypot(dx_row, dy_row)
-                        if row_len < 0.25:
-                            continue
-                        ux, uy = dx_row / row_len, dy_row / row_len
-                        step_len = row_len / max(1, len(pts) - 1)
-                        # Pre-lead slightly behind row start to take up backlash & reach steady cruise velocity
-                        lead = min(1.8, step_len * 0.35)
-                        pre_x = float(np.clip(sx - ux * lead, x_lo, x_hi))
-                        pre_y = float(np.clip(sy - uy * lead, y_lo, y_hi))
-
-                        p_cur = self.stage.get_positions_snapshot()
-                        cur_z_row = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
-                        need_z_move = abs(z_start - cur_z_row) >= 1.5
-                        if need_z_move and z_start < cur_z_row - 1.5:
-                            _safe_move("Z", max(z_lo, z_start - 7.0))
-                        _safe_move("X", pre_x)
-                        _safe_move("Y", pre_y)
-                        self._wait_stage_idle(6.0)
-                        if need_z_move:
-                            _safe_move("Z", z_start)
-                            self._wait_stage_idle(2.5)
-
-                        # Glide the dominant axis continuously and steer the subordinate axis smoothly
-                        # along the exact straight ground track (zero integer-velocity dog-leg error!).
-                        dom_is_y = abs(dy_row) >= abs(dx_row)
-                        if dom_is_y:
-                            glide_targets = {"Y": ey}
-                            glide_vels = {"Y": v_dom}
-                        else:
-                            glide_targets = {"X": ex}
-                            glide_vels = {"X": v_dom}
-
-                        cp_projs = [(tx - sx) * ux + (ty - sy) * uy for (_c, tx, ty) in pts]
-                        next_cp = 0
-                        last_z_cmd = z_start
-                        last_sub_cmd = sx if dom_is_y else sy
-                        last_ctrl_t = time.monotonic()
-                        dir_arrow = "←" if (row_idx % 2 == 1) else "→"
-                        with self._lock:
-                            self._message = f"Fly-Through R{r + 1}/{rows} {dir_arrow} ({len(pts)} tiles @ vel {v_dom})"
-
-                        self.stage.start_synchronized_glide(glide_targets, glide_vels, accel=14)
-                        est_row_s = row_len / max(1.0, v_dom * 1.15)
-                        row_deadline = time.monotonic() + max(8.0, est_row_s * 2.2 + 6.0)
+                    row_succeeded = False
+                    last_row_exc: Optional[Exception] = None
+                    for row_try in range(3):
+                        if self._stop_event.is_set():
+                            break
+                        if row_try > 0:
+                            # Remove any partial tiles from the interrupted attempt of row r before cleanly re-flying!
+                            tiles = [t for t in tiles if int(t.get("grid_r", -1)) != int(r)]
+                            with self._lock:
+                                self._tile_idx = len(tiles)
+                                self._message = f"Recovering bus & retrying row R{r + 1}/{rows} (attempt {row_try + 1}/3)..."
+                            _wait_bus_online(24.0)
+                            time.sleep(0.6)
                         try:
-                            while time.monotonic() < row_deadline and not self._stop_event.is_set():
-                                sq, _ts, frm = self.camera.wait_for_bgr_frame(last_seq, timeout_s=0.10)
-                                if sq >= 0 and sq != last_seq and frm is not None:
-                                    last_seq = sq
-                                    pos_now = self.stage.get_positions_snapshot()
-                                    cx_now = float(pos_now.get("X") if pos_now.get("X") is not None else sx)
-                                    cy_now = float(pos_now.get("Y") if pos_now.get("Y") is not None else sy)
-                                    cz_now = float(pos_now.get("Z") if pos_now.get("Z") is not None else last_z_cmd)
+                            # Single-tile row fallback
+                            if len(pts) == 1:
+                                _safe_move("X", sx)
+                                _safe_move("Y", sy)
+                                _safe_move("Z", z_start)
+                                self._wait_stage_idle(5.0)
+                                frm = self._grab_clean_frame(0.18)
+                                pos_now = self.stage.get_positions_snapshot()
+                                _record_captured_tile(
+                                    r, c0, frm,
+                                    float(pos_now.get("X") if pos_now.get("X") is not None else sx),
+                                    float(pos_now.get("Y") if pos_now.get("Y") is not None else sy),
+                                    float(pos_now.get("Z") if pos_now.get("Z") is not None else z_start),
+                                    float(compute_focus_metrics(frm, objective=obj_name)[0]),
+                                )
+                                row_succeeded = True
+                                break
 
-                                    # Continuous straight-line cross-track steering + Z terrain-following!
-                                    now_t = time.monotonic()
-                                    if (now_t - last_ctrl_t) >= 0.12:
-                                        dx_cmd = dy_cmd = dz_cmd = 0.0
-                                        if dom_is_y and abs(dy_row) > 0.5:
-                                            frac = float(np.clip((cy_now - sy) / dy_row, 0.0, 1.0))
-                                            x_des = sx + frac * dx_row
-                                            if abs(x_des - last_sub_cmd) >= 0.20:
-                                                dx_cmd = x_des - cx_now
-                                                last_sub_cmd = x_des
-                                        elif (not dom_is_y) and abs(dx_row) > 0.5:
-                                            frac = float(np.clip((cx_now - sx) / dx_row, 0.0, 1.0))
-                                            y_des = sy + frac * dy_row
-                                            if abs(y_des - last_sub_cmd) >= 0.20:
-                                                dy_cmd = y_des - cy_now
-                                                last_sub_cmd = y_des
-                                        z_surf = _eval_focus_surface(cx_now, cy_now)
-                                        if abs(z_surf - last_z_cmd) >= 1.2:
-                                            dz_cmd = z_surf - cz_now
-                                            last_z_cmd = z_surf
-                                        if abs(dx_cmd) >= 0.05 or abs(dy_cmd) >= 0.05 or abs(dz_cmd) >= 0.2:
-                                            self.stage.stream_delta_deg(
-                                                dx_deg=dx_cmd, dy_deg=dy_cmd, dz_deg=dz_cmd, allow_z_channel_clamp=False
+                            dx_row = ex - sx
+                            dy_row = ey - sy
+                            row_len = math.hypot(dx_row, dy_row)
+                            if row_len < 0.25:
+                                row_succeeded = True
+                                break
+                            ux, uy = dx_row / row_len, dy_row / row_len
+                            step_len = row_len / max(1, len(pts) - 1)
+                            # Pre-lead slightly behind row start to take up backlash & reach steady cruise velocity
+                            lead = min(1.8, step_len * 0.35)
+                            pre_x = float(np.clip(sx - ux * lead, x_lo, x_hi))
+                            pre_y = float(np.clip(sy - uy * lead, y_lo, y_hi))
+
+                            p_cur = self.stage.get_positions_snapshot()
+                            cur_z_row = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
+                            need_z_move = abs(z_start - cur_z_row) >= 1.5
+                            if need_z_move and z_start < cur_z_row - 1.5:
+                                _safe_move("Z", max(z_lo, z_start - 7.0))
+                            _safe_move("X", pre_x)
+                            _safe_move("Y", pre_y)
+                            self._wait_stage_idle(6.0)
+                            if need_z_move:
+                                _safe_move("Z", z_start)
+                                self._wait_stage_idle(2.5)
+
+                            # Glide the dominant axis continuously and steer the subordinate axis smoothly
+                            # along the exact straight ground track (zero integer-velocity dog-leg error!).
+                            dom_is_y = abs(dy_row) >= abs(dx_row)
+                            if dom_is_y:
+                                glide_targets = {"Y": ey}
+                                glide_vels = {"Y": v_dom}
+                            else:
+                                glide_targets = {"X": ex}
+                                glide_vels = {"X": v_dom}
+
+                            cp_projs = [(tx - sx) * ux + (ty - sy) * uy for (_c, tx, ty) in pts]
+                            next_cp = 0
+                            last_z_cmd = z_start
+                            last_sub_cmd = sx if dom_is_y else sy
+                            last_ctrl_t = time.monotonic()
+                            dir_arrow = "←" if (row_idx % 2 == 1) else "→"
+                            with self._lock:
+                                self._message = f"Fly-Through R{r + 1}/{rows} {dir_arrow} ({len(pts)} tiles @ vel {v_dom})"
+
+                            self.stage.start_synchronized_glide(glide_targets, glide_vels, accel=14)
+                            est_row_s = row_len / max(1.0, v_dom * 1.15)
+                            row_deadline = time.monotonic() + max(8.0, est_row_s * 2.2 + 6.0)
+                            try:
+                                while time.monotonic() < row_deadline and not self._stop_event.is_set():
+                                    sq, _ts, frm = self.camera.wait_for_bgr_frame(last_seq, timeout_s=0.10)
+                                    if sq >= 0 and sq != last_seq and frm is not None:
+                                        last_seq = sq
+                                        pos_now = self.stage.get_positions_snapshot()
+                                        cx_now = float(pos_now.get("X") if pos_now.get("X") is not None else sx)
+                                        cy_now = float(pos_now.get("Y") if pos_now.get("Y") is not None else sy)
+                                        cz_now = float(pos_now.get("Z") if pos_now.get("Z") is not None else last_z_cmd)
+
+                                        # Continuous straight-line cross-track steering + Z terrain-following!
+                                        now_t = time.monotonic()
+                                        if (now_t - last_ctrl_t) >= 0.12:
+                                            dx_cmd = dy_cmd = dz_cmd = 0.0
+                                            if dom_is_y and abs(dy_row) > 0.5:
+                                                frac = float(np.clip((cy_now - sy) / dy_row, 0.0, 1.0))
+                                                x_des = sx + frac * dx_row
+                                                if abs(x_des - last_sub_cmd) >= 0.20:
+                                                    dx_cmd = x_des - cx_now
+                                                    last_sub_cmd = x_des
+                                            elif (not dom_is_y) and abs(dx_row) > 0.5:
+                                                frac = float(np.clip((cx_now - sx) / dx_row, 0.0, 1.0))
+                                                y_des = sy + frac * dy_row
+                                                if abs(y_des - last_sub_cmd) >= 0.20:
+                                                    dy_cmd = y_des - cy_now
+                                                    last_sub_cmd = y_des
+                                            z_surf = _eval_focus_surface(cx_now, cy_now)
+                                            if abs(z_surf - last_z_cmd) >= 1.2:
+                                                dz_cmd = z_surf - cz_now
+                                                last_z_cmd = z_surf
+                                            if abs(dx_cmd) >= 0.05 or abs(dy_cmd) >= 0.05 or abs(dz_cmd) >= 0.2:
+                                                self.stage.stream_delta_deg(
+                                                    dx_deg=dx_cmd, dy_deg=dy_cmd, dz_deg=dz_cmd, allow_z_channel_clamp=False
+                                                )
+                                            last_ctrl_t = now_t
+
+                                        # Trigger on-the-fly frame capture right as encoder crosses each checkpoint!
+                                        # Empirically calibrated 0.34 deg half-rail + 55ms UVC lag aligns even/odd rows <4px!
+                                        s_now = (cx_now - sx) * ux + (cy_now - sy) * uy
+                                        if next_cp < len(pts) and s_now >= (cp_projs[next_cp] - 0.12 * step_len):
+                                            lag_deg = 0.34 + (v_dom * 1.374) * 0.055
+                                            cap_x = cx_now - ux * lag_deg
+                                            cap_y = cy_now - uy * lag_deg
+                                            cp_c = pts[next_cp][0]
+                                            _record_captured_tile(
+                                                r, cp_c, frm.copy(), cap_x, cap_y, cz_now, 0.0
                                             )
-                                        last_ctrl_t = now_t
+                                            next_cp += 1
+                                            if next_cp >= len(pts):
+                                                break
 
-                                    # Trigger on-the-fly frame capture right as encoder crosses each checkpoint!
-                                    # Compensate empirically measured half-rail reversal backlash (Y=0.44 deg, X=0.59 deg)
-                                    # + ~85ms UVC/motor pipe latency along flight vector so even/odd rows line up cleanly!
-                                    s_now = (cx_now - sx) * ux + (cy_now - sy) * uy
-                                    if next_cp < len(pts) and s_now >= (cp_projs[next_cp] - 0.12 * step_len):
-                                        half_bl = 0.44 if dom_is_y else 0.59
-                                        lag_deg = half_bl + (v_dom * 1.374) * 0.085
-                                        cap_x = cx_now - ux * lag_deg
-                                        cap_y = cy_now - uy * lag_deg
-                                        cp_c = pts[next_cp][0]
-                                        _record_captured_tile(
-                                            r, cp_c, frm.copy(), cap_x, cap_y, cz_now, 0.0
-                                        )
-                                        next_cp += 1
-                                        if next_cp >= len(pts):
-                                            break
-
-                                # Check arrival at row end
-                                flags = self.stage.get_motion_flags()
-                                pos_chk = self.stage.get_positions_snapshot()
-                                rx_c = float(pos_chk.get("X") if pos_chk.get("X") is not None else ex)
-                                ry_c = float(pos_chk.get("Y") if pos_chk.get("Y") is not None else ey)
-                                dom_arrived = (not flags.get("Y") and abs(ry_c - ey) <= 1.5) if dom_is_y else (not flags.get("X") and abs(rx_c - ex) <= 1.5)
-                                if dom_arrived:
-                                    # Capture final checkpoint cleanly if slightly short of trigger threshold
-                                    if next_cp < len(pts):
-                                        frm_end = self._grab_clean_frame(0.08)
-                                        rz_c = float(pos_chk.get("Z") if pos_chk.get("Z") is not None else last_z_cmd)
-                                        _record_captured_tile(r, pts[next_cp][0], frm_end, rx_c, ry_c, rz_c, 0.0)
-                                        next_cp += 1
-                                    break
-                        finally:
-                            self.stage.restore_axis_profiles(("X", "Y"))
-                    except Exception as row_exc:
-                        scan_loop_error = str(row_exc)
-                        self.stage.restore_axis_profiles(("X", "Y"))
+                                    # Check arrival at row end
+                                    flags = self.stage.get_motion_flags()
+                                    pos_chk = self.stage.get_positions_snapshot()
+                                    rx_c = float(pos_chk.get("X") if pos_chk.get("X") is not None else ex)
+                                    ry_c = float(pos_chk.get("Y") if pos_chk.get("Y") is not None else ey)
+                                    dom_arrived = (not flags.get("Y") and abs(ry_c - ey) <= 1.5) if dom_is_y else (not flags.get("X") and abs(rx_c - ex) <= 1.5)
+                                    if dom_arrived:
+                                        # Capture final checkpoint cleanly if slightly short of trigger threshold
+                                        if next_cp < len(pts):
+                                            frm_end = self._grab_clean_frame(0.08)
+                                            rz_c = float(pos_chk.get("Z") if pos_chk.get("Z") is not None else last_z_cmd)
+                                            _record_captured_tile(r, pts[next_cp][0], frm_end, rx_c, ry_c, rz_c, 0.0)
+                                            next_cp += 1
+                                        break
+                            finally:
+                                try:
+                                    self.stage.restore_axis_profiles(("X", "Y"))
+                                except Exception:
+                                    pass
+                            row_succeeded = True
+                            break
+                        except Exception as row_exc:
+                            last_row_exc = row_exc
+                            try:
+                                self.stage.restore_axis_profiles(("X", "Y"))
+                            except Exception:
+                                pass
+                    if not row_succeeded and last_row_exc is not None:
+                        scan_loop_error = str(last_row_exc)
                         if len(tiles) >= 4:
                             with self._lock:
-                                self._message = f"Bus error on fly row R{r + 1} ({row_exc}) — salvaging {len(tiles)} tiles!"
+                                self._message = f"Bus error on fly row R{r + 1} after 3 retries ({last_row_exc}) — salvaging {len(tiles)} tiles!"
                             break
-                        raise
+                        raise last_row_exc
             else:
                 for idx, (r, c, tx, ty) in enumerate(grid_plan, 1):
                     if self._stop_event.is_set():

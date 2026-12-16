@@ -114,8 +114,8 @@ EXTENDED_POS_MAX = 1_048_575
 
 # Drift threshold (ticks) beyond which a power-cycle recovery raises a verification warning (~30 deg)
 POWER_CYCLE_DRIFT_WARN_TICKS = 341
-MAX_CONSECUTIVE_FAILURES = 5
-OFFLINE_REPING_INTERVAL_S = 2.5
+MAX_CONSECUTIVE_FAILURES = 10
+OFFLINE_REPING_INTERVAL_S = 1.2
 
 # Contiguous RAM telemetry block: Addr 122 (Moving) .. Addr 146 (Present Temperature) = 25 bytes
 TELEMETRY_BLOCK_START = ADDR_MOVING   # 122

@@ -2116,15 +2116,22 @@ class TestVisionPipeline(unittest.TestCase):
         _canvas, meta = stitch_grid_tiles(tiles, 640, 360, overlap_frac=0.25, refine_phase=True)
         self.assertGreaterEqual(meta["aligned_tiles"], 1, f"Rotated-camera NCC failed to lock overlap! meta={meta}")
 
-        # 2) Fast tile habitat score ranks crisp floc tile far above empty darkfield water
-        empty = np.full((360, 640, 3), 24, dtype=np.uint8)
+        # 2) Fast tile habitat score ranks crisp floc tile far above empty darkfield water AND rejects darkfield air bubbles!
+        empty = np.full((360, 640, 3), 55, dtype=np.uint8)
         floc = empty.copy()
-        cv2.circle(floc, (320, 180), 40, (150, 165, 180), -1)
-        cv2.circle(floc, (315, 175), 18, (220, 215, 195), 3)
+        cv2.circle(floc, (320, 180), 40, (130, 150, 175), -1)
+        cv2.circle(floc, (315, 175), 18, (185, 180, 165), 3)
+        bubble = empty.copy()
+        cv2.circle(bubble, (320, 180), 85, (6, 6, 6), 24)
+        cv2.circle(bubble, (320, 180), 82, (245, 245, 240), 4)
+        self.assertFalse(SlideMosaicScanner._is_bubble_contaminated(floc))
+        self.assertTrue(SlideMosaicScanner._is_bubble_contaminated(bubble))
         aoi_e, _ce, _se = SlideMosaicScanner._fast_tile_habitat_score(empty)
         aoi_f, _cf, _sf = SlideMosaicScanner._fast_tile_habitat_score(floc)
+        aoi_b, _cb, _sb = SlideMosaicScanner._fast_tile_habitat_score(bubble)
         self.assertLess(aoi_e, 5.0)
         self.assertGreater(aoi_f, 45.0)
+        self.assertEqual(aoi_b, 0.0, f"Bubble-contaminated tile must score 0.0 AOI, got {aoi_b}")
 
         # 3) Dead-tail trimmer trims 25 empty trailing frames while preserving sharp active frames
         frames = [floc.copy() for _ in range(70)] + [empty.copy() for _ in range(25)]
