@@ -1470,6 +1470,25 @@
     return "poor";
   }
 
+  function formatClipTimestamp(isoStr, includeSeconds = false) {
+    if (!isoStr) return "";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return String(isoStr).replace("T", " ").slice(0, 16);
+    const now = new Date();
+    const sameDay = (
+      d.getFullYear() === now.getFullYear()
+      && d.getMonth() === now.getMonth()
+      && d.getDate() === now.getDate()
+    );
+    const timeOpts = includeSeconds
+      ? { hour: "numeric", minute: "2-digit", second: "2-digit" }
+      : { hour: "numeric", minute: "2-digit" };
+    const tStr = d.toLocaleTimeString([], timeOpts);
+    if (sameDay) return tStr;
+    const dStr = d.toLocaleDateString([], { month: "short", day: "numeric" });
+    return `${dStr} · ${tStr}`;
+  }
+
   function renderClipLibrary() {
     const list = getFilteredEncounters();
     if (el.clipsCountBadge) el.clipsCountBadge.textContent = String(allEncounters.length);
@@ -1502,12 +1521,17 @@
       const title = (enc.taxon_label && enc.taxon_label !== "Unclassified")
         ? enc.taxon_label
         : (enc.id || "").replace(/^enc_/, "");
+      const fullTs = (enc.started_at || "").replace("T", " ");
+      const shortTs = formatClipTimestamp(enc.started_at, false);
       card.innerHTML = `
         <img class="clip-card-thumb" src="/api/encounters/${encodeURIComponent(enc.id)}/thumbnail?kind=crop" alt="" loading="lazy" />
         <div class="clip-card-body">
           <div class="clip-card-top">
             <span class="clip-card-title" title="${title}">${title}</span>
-            ${enc.starred ? `<span class="clip-card-star" title="Starred">&#9733;</span>` : ""}
+            <span class="clip-card-top-right">
+              ${shortTs ? `<span class="clip-card-time" title="${fullTs}">${shortTs}</span>` : ""}
+              ${enc.starred ? `<span class="clip-card-star" title="Starred">&#9733;</span>` : ""}
+            </span>
           </div>
           <div class="clip-card-meta">
             <span class="clip-pill ${qualityPillClass(qual)}">Q:${qual}</span>
@@ -1573,8 +1597,8 @@
 
     if (el.clipPlayerId) el.clipPlayerId.textContent = enc.id;
     if (el.clipPlayerObj) {
-      const ts = (enc.started_at || "").replace("T", " ");
-      el.clipPlayerObj.textContent = `${enc.objective || "10x"} · ${ts}`;
+      const niceTs = formatClipTimestamp(enc.started_at, true) || (enc.started_at || "").replace("T", " ");
+      el.clipPlayerObj.textContent = `${enc.objective || "10x"} · ${niceTs}`;
     }
 
     if (el.clipMQ) el.clipMQ.textContent = `${Math.round(Number(enc.quality_score || 0))} / 100`;

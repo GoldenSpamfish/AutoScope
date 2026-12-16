@@ -2231,6 +2231,20 @@ button.dock-tab:hover:not(.active) {
   text-overflow: ellipsis;
 }
 
+.clip-card-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.clip-card-time {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 .clip-card-star {
   color: #f29d4b;
   font-size: 12px;
