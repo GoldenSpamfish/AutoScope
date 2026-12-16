@@ -292,16 +292,37 @@ class TrackedMicrobe:
         self.bbox = (int(round(self.cx - bw * 0.5)), int(round(self.cy - bh * 0.5)), bw, bh)
         self.age_frames += 1
 
-    def update(self, det: Detection, dt: float, freeze_vel: bool = False) -> None:
+    def update(
+        self,
+        det: Detection,
+        dt: float,
+        freeze_vel: bool = False,
+        world_vel_px_s: Optional[tuple[float, float]] = None,
+    ) -> None:
         prev_cx, prev_cy = self.cx, self.cy
         dt_eff = max(0.015, min(0.5, float(dt)))
         if freeze_vel:
-            # During XY stage panning, update position cleanly from visual match WITHOUT differentiating
-            # stage-motion residuals into bogus 355 um/s biological velocity!
+            # During XY stage panning, update position cleanly from visual match.
+            # If high-NCC global shift gave us a clean background-subtracted world velocity, EMA-fuse it
+            # so 300+ um/s rocket swimmers NEVER decay to 19 um/s while stationary specks stay 0 um/s!
             self._kf.statePost[0, 0] = det.cx
             self._kf.statePost[1, 0] = det.cy
-            self._kf.statePost[2, 0] *= 0.94
-            self._kf.statePost[3, 0] *= 0.94
+            if world_vel_px_s is not None:
+                wvx = float(np.clip(world_vel_px_s[0], -820.0, 820.0))
+                wvy = float(np.clip(world_vel_px_s[1], -820.0, 820.0))
+                nvx = 0.78 * float(self._kf.statePost[2, 0]) + 0.22 * wvx
+                nvy = 0.78 * float(self._kf.statePost[3, 0]) + 0.22 * wvy
+                vmag = math.hypot(nvx, nvy)
+                if vmag > 820.0:
+                    sc_v = 820.0 / vmag
+                    nvx *= sc_v
+                    nvy *= sc_v
+                self._kf.statePost[2, 0] = nvx
+                self._kf.statePost[3, 0] = nvy
+            else:
+                # Hold velocity with gentle decay when shift NCC is low (never wipe out 350->19 um/s!)
+                self._kf.statePost[2, 0] *= 0.985
+                self._kf.statePost[3, 0] *= 0.985
             self.cx = float(det.cx)
             self.cy = float(det.cy)
             self.vx_px_s = float(self._kf.statePost[2, 0])
@@ -670,14 +691,17 @@ class MicrobeTracker:
                 "suppressed": "FOCUS/ZOOM",
             }
 
-        # 1. Estimate global stage shift via dust- & darkfield-immune high-pass matchTemplate
-        #    (falls back to latency-aligned encoder prior ONLY if severe blur drops NCC < 0.32!)
+        # 1. Estimate global stage shift via dust- & darkfield-immune high-pass matchTemplate;
+        #    if motion blur or sparse open water drops NCC < 0.48 during xy_moving, seamlessly use the
+        #    calibrated encoder Jacobian prior so shift_px NEVER collapses to [0, 0] mid-slew!
         dx_s, dy_s, shift_resp = self._estimate_ego_shift(self._prev_small, small_blur)
+        used_encoder_shift = False
         if expected_shift_px is not None:
             ex_sx, ex_sy = float(expected_shift_px[0]) * scale, float(expected_shift_px[1]) * scale
             ex_mag = math.hypot(ex_sx, ex_sy)
-            if ex_mag > 0.8 and shift_resp < 0.32:
+            if ex_mag > 0.6 and (shift_resp < 0.45 or (xy_moving and shift_resp < 0.58 and math.hypot(dx_s, dy_s) < ex_mag * 0.25)):
                 dx_s, dy_s = ex_sx, ex_sy
+                used_encoder_shift = True
         shift_mag_s = math.hypot(dx_s, dy_s)
         shift_full = (dx_s * inv_scale, dy_s * inv_scale)
         shift_mag_full = math.hypot(shift_full[0], shift_full[1])
@@ -754,15 +778,30 @@ class MicrobeTracker:
                     active_chase_ids.add(locked_id)
 
                 for tid, tr in self._tracks.items():
+                    # Remember pre-predict position shifted strictly by background ego-motion to compute true v_world!
+                    bg_shifted_cx = tr.cx + shift_full[0]
+                    bg_shifted_cy = tr.cy + shift_full[1]
                     tr.predict(dt, shift_full, frame_shape=(fh, fw))
                     is_target = (locked_id is not None and tid == locked_id)
                     if tid not in active_chase_ids:
-                        # Warp non-target tracks along with stage; prune if they drifted off-screen
                         if tr.cx <= 2 or tr.cx >= (fw - 3) or tr.cy <= 2 or tr.cy >= (fh - 3):
                             stale_xy.append(tid)
                         else:
                             tr.misses = min(tr.misses + 1, 3)
                         continue
+                    # Anti-zombie edge exit check: if the locked fast swimmer's predicted center already exited
+                    # off-screen (< 14px from edge with outward velocity), require strict template match (>=0.72)
+                    # so we NEVER latch onto a random stationary border speck!
+                    near_edge_exit = (
+                        is_target
+                        and (
+                            (tr.cx <= 24 and tr.vx_px_s < -25.0)
+                            or (tr.cx >= (fw - 24) and tr.vx_px_s > 25.0)
+                            or (tr.cy <= 24 and tr.vy_px_s < -25.0)
+                            or (tr.cy >= (fh - 24) and tr.vy_px_s > 25.0)
+                        )
+                    )
+                    ncc_floor = 0.72 if near_edge_exit else 0.56
                     bx, by, bw, bh = tr.bbox
                     pad_g = max(48, int(round((88 if is_target else 52) * (fw / 1280.0))))
                     gx0, gy0 = max(0, int(round(tr.cx - bw * 0.5)) - pad_g), max(0, int(round(tr.cy - bh * 0.5)) - pad_g)
@@ -796,14 +835,14 @@ class MicrobeTracker:
                             score_t = res_t - dist_pen + mot_bonus
                             _mn, _mx_sc, _mnl, mxl = cv2.minMaxLoc(score_t)
                             raw_ncc = float(res_t[mxl[1], mxl[0]])
-                            if raw_ncc >= 0.56:
+                            if raw_ncc >= ncc_floor:
                                 mcx = (sx0 + mxl[0] + tmpl.shape[1] * 0.5) * inv_scale
                                 mcy = (sy0 + mxl[1] + tmpl.shape[0] * 0.5) * inv_scale
                                 if math.hypot(mcx - tr.cx, mcy - tr.cy) <= max_innov:
                                     measured_xy = (mcx, mcy)
                                     matched_ncc = raw_ncc
-                    # Cue B: Ego-motion-warped residual fused with local contrast (handles rotating/morphing swimmers!)
-                    if measured_xy is None:
+                    # Cue B: Ego-motion-warped residual fused with local contrast (skip on border exit!)
+                    if measured_xy is None and not near_edge_exit:
                         sx0, sy0 = max(0, int(gx0 * scale)), max(0, int(gy0 * scale))
                         sx1, sy1 = min(sw, int(gx1 * scale)), min(sh, int(gy1 * scale))
                         if (sx1 - sx0) >= 12 and (sy1 - sy0) >= 12:
@@ -826,6 +865,10 @@ class MicrobeTracker:
                         mcx, mcy = measured_xy
                         nb = (int(round(mcx - bw * 0.5)), int(round(mcy - bh * 0.5)), bw, bh)
                         f_now = compute_tenengrad_focus(gray_full, nb, bg_small=self._bg_small)
+                        # Compute background-subtracted TRUE world velocity when shift measurement is trustworthy!
+                        w_vel: Optional[tuple[float, float]] = None
+                        if shift_resp >= 0.55 and not used_encoder_shift:
+                            w_vel = ((mcx - bg_shifted_cx) / max(0.02, dt), (mcy - bg_shifted_cy) / max(0.02, dt))
                         tr.update(
                             Detection(
                                 bbox=nb,
@@ -837,6 +880,7 @@ class MicrobeTracker:
                             ),
                             dt,
                             freeze_vel=True,
+                            world_vel_px_s=w_vel,
                         )
                         if matched_ncc >= 0.64 and tr._template is not None:
                             th_t, tw_t = tr._template.shape[:2]
@@ -1128,7 +1172,7 @@ class MicrobeTracker:
                     break
             if not merged:
                 merged_dets.append(det)
-        detections = merged_dets[:16]
+        detections = merged_dets[: (10 if (locked_id is not None and locked_id in self._tracks) else 16)]
 
         # 3. Predict existing tracks forward (shifted by stage ego-motion, clamped inside sensor bounds!)
         for tr in self._tracks.values():

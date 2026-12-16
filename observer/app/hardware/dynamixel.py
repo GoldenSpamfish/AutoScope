@@ -1329,9 +1329,9 @@ class DynamixelStageController:
                 except Exception:
                     pass
 
-    def set_pursuit_profiles(self, enabled: bool, vel_xy: int = 16, acc_xy: int = 18) -> None:
-        """Set smooth blur-free X & Y pursuit slew profiles (~22 deg/s = ~150 px/frame max, 10x faster than
-        a 250 um/s Paramecium without smearing camera frames!), restoring saved user profiles on exit."""
+    def set_pursuit_profiles(self, enabled: bool, vel_xy: int = 13, acc_xy: int = 16) -> None:
+        """Set smooth blur-free X & Y pursuit slew profiles (~18 deg/s = ~130 px/frame max, 7-10x faster than
+        even a 350 um/s rocket ciliate without smearing camera frames!), restoring saved user profiles on exit."""
         if not enabled:
             self.restore_axis_profiles(("X", "Y"))
             return
