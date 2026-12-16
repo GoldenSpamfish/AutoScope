@@ -175,7 +175,8 @@ def stitch_grid_tiles(
     is_huge_grid = len(tiles) > 120
     if refine_phase and len(tiles) > 1:
         max_shift = min(140.0 if is_huge_grid else 440.0, max(56.0, tile_w * (0.14 if is_huge_grid else 0.36)))
-        max_global_drift = 95.0 if is_huge_grid else 9999.0
+        max_global_drift_x = min(95.0, max(24.0, 0.48 * overlap_frac * tile_w)) if is_huge_grid else 9999.0
+        max_global_drift_y = min(65.0, max(20.0, 0.48 * overlap_frac * tile_h)) if is_huge_grid else 9999.0
         # Refine row-by-row & column-by-column against already-placed left & top neighbors
         ordered_rcs = sorted(tile_by_rc.keys())
         hp_cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
@@ -268,11 +269,11 @@ def stitch_grid_tiles(
                 w_tot = sum(e[2] for e in estimates)
                 est_x = sum(e[0] * e[2] for e in estimates) / w_tot
                 est_y = sum(e[1] * e[2] for e in estimates) / w_tot
-                # On huge 1000+ tile grids, keep local seam lock anchored within max_global_drift of encoder prior
+                # On huge 1000+ tile grids, keep local seam lock strictly inside overlap margin (zero black slits!)
                 if is_huge_grid:
                     nx0, ny0 = nom_by_rc[(r, c)]
-                    est_x = float(np.clip(est_x, nx0 - max_global_drift, nx0 + max_global_drift))
-                    est_y = float(np.clip(est_y, ny0 - max_global_drift, ny0 + max_global_drift))
+                    est_x = float(np.clip(est_x, nx0 - max_global_drift_x, nx0 + max_global_drift_x))
+                    est_y = float(np.clip(est_y, ny0 - max_global_drift_y, ny0 + max_global_drift_y))
                 pos_by_rc[(r, c)] = [est_x, est_y]
                 aligned_pairs += 1
 
