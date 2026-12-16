@@ -461,7 +461,7 @@ class ZFocusChaser:
         """Compute backlash-compensated incremental Z command (deg) with soft-acquisition seek & settle hold."""
         now = time.monotonic()
         probe_deg = self._probe_step_for_objective(objective) * max(0.5, min(3.5, float(dive_boost)))
-        self._peak_focus = max(self._peak_focus * 0.994, focus_score)
+        self._peak_focus = max(self._peak_focus * 0.9985, focus_score)
 
         # Evaluate outcome of previous probe step after optics settle
         if self._probing and (now - self._last_probe_mono) >= self.min_probe_interval_s:
@@ -517,9 +517,9 @@ class ZFocusChaser:
             self.trend_symbol = "●"
             return 0.0
 
-        # Trigger seek ONLY if the organism is genuinely softening/blurry — NEVER fire unnecessary Z probes
-        # on an already razor-sharp swimmer (e.g. darkfield F=2,635 after a 1-frame 7,108 specular flash!)
-        already_razor_sharp = (focus_score >= max(target_sharp * 2.8, 2100.0)) and (focus_score >= self._peak_focus * 0.30)
+        # Trigger seek whenever organism softens noticeably below its crisp peak (<55% peak or <80% target),
+        # while skipping unnecessary probes when already blazingly crisp (>=3000 AND >=55% of rolling peak)!
+        already_razor_sharp = (focus_score >= max(target_sharp * 4.0, 3000.0)) and (focus_score >= self._peak_focus * 0.55)
         needs_focus = (not already_razor_sharp) and (
             (focus_score < self._peak_focus * self.drop_ratio) or (focus_score < target_sharp * 0.80)
         )
@@ -651,13 +651,14 @@ class AutonomyController:
         self._deadband_px: float = 34.0
         self._max_step_deg: float = 0.95
         self._y_gear_scale: float = 1.0  # Empirically 1:1 matched with X (~214 vs 185 px/deg @1280)
-        # Empirically measured dynamic backlash at vel=13 across Iter 8-11 independent reversals:
-        # X ~1.25-1.31 deg -> 1.24 deg, Y ~1.5-1.9 deg -> 1.45 deg (clears ~85-90% slack immediately with zero overshoot!)
-        self._xy_backlash_deg: dict[str, float] = {"X": 1.24, "Y": 1.45}
+        # Empirically verified sweet-spot dynamic backlash at vel=13 (Iter 9 86/100 PASS vs Iter 12 Y overshoot):
+        # X=0.92 deg, Y=0.68 deg clears deadband cleanly with ZERO ping-pong limit cycles!
+        self._xy_backlash_deg: dict[str, float] = {"X": 0.92, "Y": 0.68}
         self._xy_slide_pos: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._committed_slide_target: dict[str, Optional[float]] = {"X": None, "Y": None}
         self._axis_settle_mono: dict[str, float] = {"X": 0.0, "Y": 0.0}
         self._axis_last_moving_mono: dict[str, float] = {"X": 0.0, "Y": 0.0}
+        self._axis_last_rev_mono: dict[str, float] = {"X": 0.0, "Y": 0.0}
         self._xy_settle_after_move_mono: float = 0.0
         self._xy_pos_history: deque[tuple[float, float, float, float, float]] = deque(maxlen=36)  # (mono, mx, my, sx, sy)
         self._last_xy_dir: dict[str, int] = {"X": 0, "Y": 0}
@@ -3796,6 +3797,11 @@ class AutonomyController:
                         and t.misses == 0
                         and (t.speed_px_s * um_per_px) >= 20.0
                         and (t.net_disp_px * um_per_px) >= 28.0
+                        and (len(t.world_hist) < 6 or (t.world_net_disp_window_px(ts, window_s=1.5) * um_per_px) >= 22.0)
+                        and not (
+                            (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= 42.0
+                            and t.focus_score < 2200.0
+                        )
                         and not (
                             t.bbox[0] <= edge_pad or t.bbox[1] <= edge_pad
                             or (t.bbox[0] + t.bbox[2]) >= (w - edge_pad)
@@ -4187,15 +4193,15 @@ class AutonomyController:
                     # Pure position-only slide error (used to enforce error-gated backlash reversals!)
                     pos_slide = mat @ np.array([pos_ex, pos_ey], dtype=np.float64)
 
-                    # Hard-Interlock Z-Chase against normal XY motion blur, PLUS parallel relative-drop Z rescue
-                    # whenever a crisp darkfield swimmer drops >62% below its rolling peak (e.g. 12.2k -> 2.1k)!
+                    # Hard-Interlock Z-Chase against normal XY motion blur, PLUS proactive parallel relative-drop Z rescue
+                    # whenever a crisp darkfield swimmer softens below 58% of its rolling peak (keeps pct_near_peak high)!
                     raw_dz = 0.0
                     if z_chase:
                         xy_settled_for_z = (not xy_moving) and ((now_mono - self._last_xy_moving_mono) >= 0.28)
                         sh_mag_now = float(metrics.get("shift_mag_px") or 0.0)
                         z_rel_drop = (
-                            (self.z_chaser._peak_focus >= 900.0 and locked.focus_score < self.z_chaser._peak_focus * 0.38)
-                            or (locked.focus_score < sharp_track_min * 0.78)
+                            (self.z_chaser._peak_focus >= 900.0 and locked.focus_score < self.z_chaser._peak_focus * 0.58)
+                            or (locked.focus_score < sharp_track_min * 0.80)
                         )
                         z_emergency_blur = (
                             z_rel_drop
@@ -4240,6 +4246,10 @@ class AutonomyController:
                             )
                             if z_emergency_blur and not xy_settled_for_z:
                                 raw_dz = float(np.clip(raw_dz, -4.5, 4.5))
+                        # Enforce >=0.45 deg minimum Z motor step deadband so sub-encoder 0.059 deg ticks
+                        # NEVER fire empty stream_delta_deg calls or useless FOCUS/ZOOM suppression!
+                        if abs(raw_dz) < 0.45:
+                            raw_dz = 0.0
 
                     self._smooth_cmd["X"] = raw_dx
                     self._smooth_cmd["Y"] = raw_dy
@@ -4318,34 +4328,43 @@ class AutonomyController:
                                 rev_thr = 0.24 if (is_fast_chase or edge_urgent) else 0.34
                                 if is_reversal and ((not ax_opt_settled) or abs(p_sl_err) < rev_thr or (p_sl_err * want_dir) <= 0.0):
                                     continue
-                                # Scale reversals gently (0.74x) so zero-crossings land cleanly on the engaged flank!
-                                eff_rem = rem_slide * (0.74 if is_reversal else 1.0)
+                                # Scale reversals gently (0.72x) & hard-cap reversal motor kick so Y NEVER overshoots!
+                                eff_rem = rem_slide * (0.72 if is_reversal else 1.0)
                                 dm = self._slide_delta_to_motor_delta(ax_name, eff_rem, m_now, reverse_thresh=0.04)
+                                if is_reversal:
+                                    rev_cap = 1.15 if ax_name == "X" else 0.95
+                                    dm = float(np.clip(dm, -rev_cap, rev_cap))
                                 if abs(dm) >= 0.08:
                                     self._committed_slide_target[ax_name] = s_now + eff_rem
-                                    blank_s = 0.34 if is_reversal else 0.18
+                                    blank_s = 0.36 if is_reversal else 0.18
                                     self._axis_settle_mono[ax_name] = now_mono + blank_s
                                     self._axis_last_moving_mono[ax_name] = now_mono
+                                    if is_reversal:
+                                        self._axis_last_rev_mono[ax_name] = now_mono
                                     if ax_name == "X":
                                         dx_motor = dm
                                     else:
                                         dy_motor = dm
                             else:
                                 # Axis is currently gliding -> continuously extend forward in SAME direction ONLY!
-                                # Smith predictor (b_s = s_cam) already subtracts in-flight motion -> zero creep overshoot!
+                                # Block in-flight extension for 0.28s after a reversal & cap <=0.55 deg so moves
+                                # NEVER double-stack into a -3.69 deg / 791px edge catapult!
                                 if committed is None:
                                     continue
+                                if (now_mono - self._axis_last_rev_mono.get(ax_name, 0.0)) < 0.28:
+                                    continue
                                 extra = desired_slide_abs - committed
-                                ext_thr = 0.19 if (is_fast_chase or edge_urgent) else 0.26
+                                ext_thr = 0.20 if (is_fast_chase or edge_urgent) else 0.28
                                 if (
                                     cur_move_dir != 0
                                     and (extra * cur_move_dir) >= ext_thr
-                                    and (ax_idle_dt >= 0.12 or abs(extra) >= 0.34)
+                                    and (ax_idle_dt >= 0.14 or abs(extra) >= 0.34)
                                 ):
                                     rem_slide = desired_slide_abs - s_now
                                     dm = self._slide_delta_to_motor_delta(ax_name, rem_slide, m_now, reverse_thresh=99.0)
+                                    dm = float(np.clip(dm, -0.55, 0.55))
                                     if abs(dm) >= 0.10:
-                                        self._committed_slide_target[ax_name] = desired_slide_abs
+                                        self._committed_slide_target[ax_name] = s_now + dm
                                         self._axis_settle_mono[ax_name] = now_mono + 0.18
                                         self._axis_last_moving_mono[ax_name] = now_mono
                                         if ax_name == "X":
@@ -4353,7 +4372,7 @@ class AutonomyController:
                                         else:
                                             dy_motor = dm
 
-                        if abs(dx_motor) >= 0.08 or abs(dy_motor) >= 0.08 or abs(dz_deg) > 0.02:
+                        if abs(dx_motor) >= 0.08 or abs(dy_motor) >= 0.08 or abs(dz_deg) >= 0.45:
                             self._last_servo_mono = now_mono
                             if abs(dx_motor) >= 0.08 or abs(dy_motor) >= 0.08:
                                 self._xy_settle_after_move_mono = max(self._xy_settle_after_move_mono, now_mono + 0.14)

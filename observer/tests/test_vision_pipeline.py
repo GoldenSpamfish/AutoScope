@@ -1478,12 +1478,17 @@ class TestVisionPipeline(unittest.TestCase):
         self.assertEqual(m_z["stage_shift_px"], [0.0, 0.0])
         self.assertNotEqual(m_z["suppressed"], "XY-JOG")
 
-        # ZFocusChaser must NOT fire disruptive probes on an already razor-sharp F=2,635 darkfield target
-        # even after a single bright F=7,108 specular flash!
-        ch = ZFocusChaser(probe_deg_10x=3.0, min_probe_interval_s=0.0, z_backlash_deg=11.0, settle_hold_s=1.0)
+        # ZFocusChaser must NOT fire probes when already blazingly crisp (>=3000 and >=55% of rolling peak),
+        # while proactively rescuing when a 12,000-peak swimmer softens >55% down to 2,600!
+        ch = ZFocusChaser(probe_deg_10x=2.0, min_probe_interval_s=0.0, z_backlash_deg=11.0, settle_hold_s=1.0)
         self.assertEqual(ch.step(7108.0, "10x", 0.05, target_sharp=700.0), 0.0)
         for _ in range(6):
-            self.assertEqual(ch.step(2635.0, "10x", 0.05, target_sharp=700.0), 0.0)
+            self.assertEqual(ch.step(4800.0, "10x", 0.05, target_sharp=700.0), 0.0)
+        ch2 = ZFocusChaser(probe_deg_10x=2.0, min_probe_interval_s=0.0, z_backlash_deg=11.0, settle_hold_s=1.0)
+        ch2.step(12000.0, "10x", 0.05, target_sharp=700.0)
+        ch2.step(2600.0, "10x", 0.05, target_sharp=700.0)
+        ch2.step(2600.0, "10x", 0.05, target_sharp=700.0)
+        self.assertNotEqual(ch2.step(2600.0, "10x", 0.05, target_sharp=700.0), 0.0)
 
         # Active track MUST update position, velocity, and world_hist cleanly during FOCUS/ZOOM without crashing!
         tr2 = MicrobeTracker(proc_width=640, min_area_px_full=40.0, diff_threshold=8)

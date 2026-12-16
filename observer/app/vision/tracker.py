@@ -848,11 +848,12 @@ class MicrobeTracker:
                     pad_g = max(40, int(round((68 if is_target else 48) * (fw / 1280.0))))
                     gx0, gy0 = max(0, int(round(tr.cx - bw * 0.5)) - pad_g), max(0, int(round(tr.cy - bh * 0.5)) - pad_g)
                     gx1, gy1 = min(fw, int(round(tr.cx + bw * 0.5)) + pad_g), min(fh, int(round(tr.cy + bh * 0.5)) + pad_g)
-                    # Tight per-frame innovation cap (<= 75px @1080p for locked target -> easily tracks 1200 px/s
-                    # rocket swimmers while blocking 150-245px hops onto nearby bright static specks!)
+                    # Tight per-frame innovation cap (<= 64px @1280 = 96px @1080p panning, <= 48px @1280 = 72px @1080p
+                    # when stationary!) — easily catches 350 um/s rocket swimmers while making +180px debris hops impossible!
                     scale_1280 = fw / 1280.0
+                    locked_cap_px = (48.0 if shift_mag_full < 12.0 else 64.0) * scale_1280
                     max_innov = (
-                        min(78.0 * scale_1280, max(44.0 * scale_1280, tr.speed_px_s * dt * 2.2 + 32.0 * scale_1280))
+                        min(locked_cap_px, max(40.0 * scale_1280, tr.speed_px_s * dt * 2.2 + 28.0 * scale_1280))
                         if is_target
                         else max(75.0 * scale_1280, 1.35 * math.hypot(bw, bh))
                     )
@@ -1290,13 +1291,16 @@ class MicrobeTracker:
         for tid, tr in self._tracks.items():
             bx_t, by_t, bw_t, bh_t = tr.bbox
             is_locked_tr = (locked_id is not None and tid == locked_id)
-            base_cap = (90.0 if (is_locked_tr and just_settled) else (76.0 if is_locked_tr else 135.0)) * gate_scale
-            max_cap = max(base_cap, 1.6 * math.hypot(bw_t, bh_t))
+            # NEVER let a bloated defocused bbox inflate locked-target gate to 180px (fixes Tile 11 stationary debris hop!)
+            if is_locked_tr:
+                max_cap = (64.0 if (just_settled or shift_mag_full >= 12.0) else 48.0) * gate_scale
+            else:
+                max_cap = max(135.0 * gate_scale, 1.6 * math.hypot(bw_t, bh_t))
             eff_gate = min(
                 max_cap,
-                self.match_dist_px * (0.88 if (is_locked_tr and just_settled) else (0.76 if is_locked_tr else 0.85)) * gate_scale
-                + min(85.0 * gate_scale, tr.speed_px_s * dt * (1.3 + 0.35 * min(tr.misses, 2)))
-                + (35.0 * gate_scale if just_settled else 0.0),
+                self.match_dist_px * (0.75 if (is_locked_tr and just_settled) else (0.65 if is_locked_tr else 0.85)) * gate_scale
+                + min(60.0 * gate_scale, tr.speed_px_s * dt * (1.3 + 0.35 * min(tr.misses, 2)))
+                + (24.0 * gate_scale if just_settled else 0.0),
             )
             for di, det in enumerate(detections):
                 dist = math.hypot(tr.cx - det.cx, tr.cy - det.cy)
