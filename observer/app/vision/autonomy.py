@@ -2503,7 +2503,7 @@ class AutonomyController:
             # Auto-adapt default 4.0 deg UI button to active objective's FOV scale
             eff_step = float(test_step_deg)
             if abs(eff_step - 4.0) < 0.05:
-                eff_step = {"4x": 7.5, "10x": 4.0, "40x": 0.35, "100x": 0.20}.get(obj_name, 4.0)
+                eff_step = {"4x": 2.2, "10x": 4.0, "40x": 0.35, "100x": 0.20}.get(obj_name, 4.0)
 
             def _grab_bgr() -> np.ndarray:
                 seq0, _ts0, _ = self.camera.get_latest_bgr()

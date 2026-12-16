@@ -268,6 +268,25 @@ def stitch_grid_tiles(
     th_s = max(16, int(round(tile_h * scale)))
     feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.12, min(0.35, overlap_frac)))
 
+    # Empirical flat-field vignetting correction: when stitching >= 4 tiles with identical optics,
+    # the per-pixel median across tiles recovers the exact static condenser/darkfield shading gradient.
+    # Subtracting its zero-mean residual erases tile checkerboard seams in both raw brightfield & darkfield!
+    shade_delta: Optional[np.ndarray] = None
+    if len(tile_by_rc) >= 4 and tw_s >= 32 and th_s >= 32:
+        tile_imgs = list(tile_by_rc.values())
+        stride = max(1, len(tile_imgs) // 48)
+        sw_m, sh_m = min(160, tw_s), min(90, th_s)
+        small_stack = np.stack(
+            [cv2.resize(t["image"], (sw_m, sh_m), interpolation=cv2.INTER_AREA).astype(np.float32) for t in tile_imgs[::stride]],
+            axis=0,
+        )
+        med_shade = np.median(small_stack, axis=0)
+        med_shade = cv2.GaussianBlur(med_shade, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
+        chan_mean = np.mean(med_shade, axis=(0, 1), keepdims=True)
+        delta_small = med_shade - chan_mean
+        if float(np.std(delta_small)) >= 1.5:
+            shade_delta = cv2.resize(delta_small, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
+
     accum = np.zeros((out_h, out_w, 3), dtype=np.float32)
     w_acc = np.zeros((out_h, out_w), dtype=np.float32)
 
@@ -279,6 +298,9 @@ def stitch_grid_tiles(
         img = tile["image"]
         if img.shape[1] != tw_s or img.shape[0] != th_s:
             img = cv2.resize(img, (tw_s, th_s), interpolation=cv2.INTER_AREA)
+        img_f = img.astype(np.float32)
+        if shade_delta is not None:
+            img_f = np.clip(img_f - shade_delta, 0.0, 255.0)
 
         # Clip safely inside canvas bounds
         x0 = max(0, dx)
@@ -293,7 +315,7 @@ def stitch_grid_tiles(
         sy1 = sy0 + (y1 - y0)
 
         w_sub = feather[sy0:sy1, sx0:sx1]
-        accum[y0:y1, x0:x1] += img[sy0:sy1, sx0:sx1].astype(np.float32) * w_sub[:, :, None]
+        accum[y0:y1, x0:x1] += img_f[sy0:sy1, sx0:sx1] * w_sub[:, :, None]
         w_acc[y0:y1, x0:x1] += w_sub
 
         placed_tiles.append(
