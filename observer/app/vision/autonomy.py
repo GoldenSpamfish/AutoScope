@@ -339,7 +339,7 @@ class ZFocusChaser:
         probe_deg_4x: float = 7.5,
         drop_ratio: float = 0.82,
         min_probe_interval_s: float = 0.40,
-        z_backlash_deg: float = 11.0,
+        z_backlash_deg: float = 5.0,
         settle_hold_s: float = 1.6,
     ) -> None:
         self.probe_deg_10x = probe_deg_10x
@@ -586,7 +586,7 @@ class AutonomyController:
         self._hold_focus_state: str = "OFF"  # OFF | LOCKED | PROBE | CLIMB+ | CLIMB- | TILT
         # Measured optical fine-focus gear backlash on Z (~12 deg between +Z and -Z flanks at 10x).
         # Unidirectional +Z pre-approach eliminates hysteresis so +Z and -Z always converge to the exact same peak!
-        self._z_backlash_deg: float = 12.0
+        self._z_backlash_deg: float = 5.0  # Measured 40x bidirectional Z backlash (5.0 deg after hardware upgrade)
         self._tilt_samples: deque[tuple[float, float, float]] = deque(maxlen=16)  # (x_deg, y_deg, z_deg)
         self._tilt_slope: tuple[float, float] = (0.0, 0.0)  # (dZ/dX, dZ/dY) deg/deg
         # Self-calibrating signed defocus memory (R-B longitudinal chromatic asymmetry)
@@ -2171,11 +2171,11 @@ class AutonomyController:
         self._patrol_idx = 0
 
     # ------------------------------------------------------------------
-    # Automated Camera-to-Stage Optical Calibration (phaseCorrelate)
+    # Automated Camera-to-Stage Optical Calibration (Dust-Immune NCC)
     # ------------------------------------------------------------------
     def run_xy_calibration(self, test_step_deg: float = 4.0) -> dict:
-        """Move X and Y slightly, measure exact pixel displacement via phaseCorrelate,
-        and compute the 2x2 deg_per_px_matrix automatically (handles rotation & axis inversion)."""
+        """Move X and Y slightly, measure exact pixel displacement via dust-immune median-filtered NCC,
+        and compute the canonical 1280px 2x2 deg_per_px_matrix automatically (handles rotation & inversion)."""
         if not self.camera.get_status()["streaming"]:
             raise RuntimeError("Start the Server (OpenCV) camera feed before calibrating.")
         if not self.stage.get_status()["connected"]:
@@ -2186,37 +2186,108 @@ class AutonomyController:
             self._auto_state = "CALIBRATING"
 
         try:
-            def _grab_gray() -> np.ndarray:
-                _seq, _ts, frame = self.camera.get_latest_bgr()
+            obj_name = self.stage.get_calibration().get("active_objective", "10x")
+            # Auto-adapt default 4.0 deg UI button to active objective's FOV scale
+            eff_step = float(test_step_deg)
+            if abs(eff_step - 4.0) < 0.05:
+                eff_step = {"4x": 7.5, "10x": 4.0, "40x": 0.35, "100x": 0.20}.get(obj_name, 4.0)
+
+            def _grab_bgr() -> np.ndarray:
+                seq0, _ts0, _ = self.camera.get_latest_bgr()
+                _s1, _t1, frame = self.camera.wait_for_bgr_frame(seq0, timeout_s=0.8)
+                if frame is None:
+                    _s2, _t2, frame = self.camera.get_latest_bgr()
                 if frame is None:
                     raise RuntimeError("No camera frame available.")
-                return cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32)
+                return frame.copy()
 
-            def _measure_shift(axis: str, step: float) -> tuple[float, float]:
-                before = _grab_gray()
-                self.stage.jog(axis, step)
-                time.sleep(0.85)
-                after = _grab_gray()
-                self.stage.jog(axis, -step)
-                time.sleep(0.75)
-                h, w = before.shape[:2]
-                hann = cv2.createHanningWindow((w, h), cv2.CV_32F)
-                (dx_px, dy_px), resp = cv2.phaseCorrelate(before, after, hann)
-                if resp < 0.05 or math.hypot(dx_px, dy_px) < 2.0:
+            def _wait_axis(axis: str, timeout: float = 4.5) -> float:
+                time.sleep(0.35)
+                t0 = time.monotonic()
+                last = None
+                still = 0
+                while (time.monotonic() - t0) < timeout:
+                    pos = float(self.stage.get_positions_snapshot().get(axis) or 0.0)
+                    mov = self.stage.get_motion_flags().get(axis, False)
+                    if not mov and last is not None and abs(pos - last) < 0.04:
+                        still += 1
+                        if still >= 3:
+                            time.sleep(0.18)
+                            return pos
+                    else:
+                        still = 0
+                    last = pos
+                    time.sleep(0.08)
+                pos = self.stage.get_positions_snapshot().get(axis)
+                return float(pos if pos is not None else 0.0)
+
+            def _ncc_shift_1280(img_a: np.ndarray, img_b: np.ndarray) -> tuple[float, float, float]:
+                h, w = img_a.shape[:2]
+                sw = 420
+                sc = float(sw) / float(w)
+                sh = max(64, int(round(h * sc)))
+                ga = cv2.cvtColor(cv2.resize(img_a, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+                gb = cv2.cvtColor(cv2.resize(img_b, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+                # Median blur erases 1-3 px static sensor dust that fools raw phaseCorrelate to (0,0)!
+                ga = cv2.medianBlur(ga, 5).astype(np.float32)
+                gb = cv2.medianBlur(gb, 5).astype(np.float32)
+                ga -= cv2.GaussianBlur(ga, (31, 31), 0)
+                gb -= cv2.GaussianBlur(gb, (31, 31), 0)
+                mx, my = int(sw * 0.28), int(sh * 0.28)
+                tpl = ga[my : sh - my, mx : sw - mx]
+                res = cv2.matchTemplate(gb, tpl, cv2.TM_CCOEFF_NORMED)
+                _minv, maxv, _minl, maxl = cv2.minMaxLoc(res)
+                px, py = float(maxl[0]), float(maxl[1])
+                if 0 < maxl[0] < res.shape[1] - 1:
+                    a, b, c = res[maxl[1], maxl[0] - 1], res[maxl[1], maxl[0]], res[maxl[1], maxl[0] + 1]
+                    d = a - 2.0 * b + c
+                    if abs(d) > 1e-6:
+                        px += 0.5 * (a - c) / d
+                if 0 < maxl[1] < res.shape[0] - 1:
+                    a, b, c = res[maxl[1] - 1, maxl[0]], res[maxl[1], maxl[0]], res[maxl[1] + 1, maxl[0]]
+                    d = a - 2.0 * b + c
+                    if abs(d) > 1e-6:
+                        py += 0.5 * (a - c) / d
+                # Express displacement in canonical 1280px image coordinates
+                to_1280 = 1280.0 / float(sw)
+                return float((px - mx) * to_1280), float((py - my) * to_1280), float(maxv)
+
+            def _measure_shift(axis: str, step: float) -> tuple[float, float, float]:
+                p_start = float(self.stage.get_positions_snapshot().get(axis) or 0.0)
+                # Backlash pre-load: step slightly negative then back to p_start so + flank is 100% engaged!
+                preload = min(1.8, max(0.8, step * 1.4))
+                self.stage.move_abs(axis, p_start - preload)
+                _wait_axis(axis)
+                self.stage.move_abs(axis, p_start)
+                p_a = _wait_axis(axis)
+                before = _grab_bgr()
+                self.stage.move_abs(axis, p_a + step)
+                p_b = _wait_axis(axis)
+                after = _grab_bgr()
+                self.stage.move_abs(axis, p_start)
+                _wait_axis(axis)
+
+                d_act = p_b - p_a
+                if abs(d_act) < 0.12:
                     raise RuntimeError(
-                        f"Could not detect optical shift for {axis} ({dx_px:.1f}, {dy_px:.1f} px, r={resp:.2f}). "
+                        f"Axis {axis} barely moved ({d_act:+.2f}°). Check limits or increase test_step_deg."
+                    )
+                dx_px, dy_px, resp = _ncc_shift_1280(before, after)
+                if resp < 0.25 or math.hypot(dx_px, dy_px) < 4.0:
+                    raise RuntimeError(
+                        f"Could not detect optical shift for {axis} ({dx_px:.1f}, {dy_px:.1f} px, NCC={resp:.2f}). "
                         "Make sure a textured slide/specimen is in focus!"
                     )
-                return float(dx_px), float(dy_px)
+                return float(dx_px), float(dy_px), float(d_act)
 
-            dx_x, dy_x = _measure_shift("X", test_step_deg)
-            dx_y, dy_y = _measure_shift("Y", test_step_deg)
+            dx_x, dy_x, dact_x = _measure_shift("X", eff_step)
+            dx_y, dy_y, dact_y = _measure_shift("Y", eff_step)
 
-            # Jacobian J maps [dX_deg, dY_deg]^T -> [d_px_x, d_px_y]^T
+            # Jacobian J maps [dX_deg, dY_deg]^T -> [d_px_x, d_px_y]^T at canonical 1280px width
             J = np.array(
                 [
-                    [dx_x / test_step_deg, dx_y / test_step_deg],
-                    [dy_x / test_step_deg, dy_y / test_step_deg],
+                    [dx_x / dact_x, dx_y / dact_y],
+                    [dy_x / dact_x, dy_y / dact_y],
                 ],
                 dtype=np.float64,
             )
@@ -2224,19 +2295,21 @@ class AutonomyController:
             if abs(det) < 1e-6:
                 raise RuntimeError("Calibration matrix singular — X and Y produced collinear shifts.")
 
-            # Inverse maps pixel error [ex_px, ey_px] -> required stage shift [dX_deg, dY_deg]
-            inv_J = np.linalg.inv(J)
+            # Negative inverse maps desired viewport / target-centering shift [+ex_px, +ey_px] -> [dX_deg, dY_deg]
+            # (moving features by -ex brings a target at +ex to center & moves mosaic viewport +ex right!)
+            inv_J = -np.linalg.inv(J)
             matrix = [[round(float(inv_J[0, 0]), 6), round(float(inv_J[0, 1]), 6)],
                       [round(float(inv_J[1, 0]), 6), round(float(inv_J[1, 1]), 6)]]
 
             cal = self.stage.update_calibration(deg_per_px_matrix=matrix, calibrated=True)
             self._log(
                 "ok",
-                f"XY calibration succeeded (X:{dx_x:+.1f},{dy_x:+.1f}px | Y:{dx_y:+.1f},{dy_y:+.1f}px)",
+                f"{obj_name} XY cal OK (X:{dact_x:+.2f}°→{dx_x:+.0f},{dy_x:+.0f}px | Y:{dact_y:+.2f}°→{dx_y:+.0f},{dy_y:+.0f}px)",
             )
             return {
                 "calibration": cal,
                 "measured_shifts_px": {"X": [round(dx_x, 1), round(dy_x, 1)], "Y": [round(dx_y, 1), round(dy_y, 1)]},
+                "actual_steps_deg": {"X": round(dact_x, 3), "Y": round(dact_y, 3)},
             }
         finally:
             with self._lock:
@@ -2986,11 +3059,11 @@ class AutonomyController:
         target_l = 188.0 if mode == "dic" else 214.0
         l_flat = np.clip(l_ch.astype(np.float32) * (target_l / np.maximum(illum, 32.0)), 0.0, 255.0).astype(np.uint8)
 
-        # Fast isolated 1-2 px dead-pixel / pinhole sensor-dust eraser (~1.5 ms)
-        med3 = cv2.medianBlur(l_flat, 3)
-        pinhole = (l_flat.astype(np.int16) < (med3.astype(np.int16) - 22)) & (med3 > int(target_l - 26))
+        # Fast isolated 1-4 px dead-pixel / pinhole sensor-dust eraser (~2 ms, leaves real organisms untouched!)
+        med5 = cv2.medianBlur(l_flat, 5)
+        pinhole = (l_flat.astype(np.int16) < (med5.astype(np.int16) - 18)) & (med5 > int(target_l - 28))
         if np.any(pinhole):
-            l_flat = np.where(pinhole, med3, l_flat)
+            l_flat = np.where(pinhole, med5, l_flat)
 
         # Auto-neutralize brightfield camera AWB color cast (e.g. magenta drift)
         med_a = float(np.median(a_ch[::8, ::8]))

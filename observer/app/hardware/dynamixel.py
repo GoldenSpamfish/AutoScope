@@ -93,6 +93,9 @@ ADDR_HOMING_OFFSET = 20     # 4B, RW  (EEPROM, int32)
 ADDR_TORQUE_ENABLE = 64     # 1B, RW  (RAM, 0/1)
 ADDR_LED = 65               # 1B, RW  (RAM, 0/1)
 ADDR_HARDWARE_ERROR = 70    # 1B, R   (RAM, bitmask)
+ADDR_POSITION_D_GAIN = 80   # 2B, RW  (RAM, 0..16383; factory 0)
+ADDR_POSITION_I_GAIN = 82   # 2B, RW  (RAM, 0..16383; factory 0)
+ADDR_POSITION_P_GAIN = 84   # 2B, RW  (RAM, 0..16383; factory 640)
 ADDR_GOAL_PWM = 100         # 2B, RW  (RAM, 0..885; caps max torque in Extended Position Mode!)
 ADDR_PROFILE_ACCEL = 108    # 4B, RW  (RAM, uint32)
 ADDR_PROFILE_VEL = 112      # 4B, RW  (RAM, uint32)
@@ -799,12 +802,21 @@ class DynamixelStageController:
             self._log("info", f"{ax.name} (ID {ax.servo_id}): switched to Extended Position Mode (4)")
         ax.operating_mode = op_mode
 
-        # Apply smooth safe motion profile & axis-appropriate torque/PWM cap (Z much gentler than XY!)
+        # Apply smooth safe motion profile, stiction-busting RAM Position PID & torque/PWM cap
         self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, ax.profile_acceleration))
         self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, ax.profile_velocity))
         try:
             pwm_cap = self._z_pwm_cap if ax.name == "Z" else self._normal_pwm_cap
             self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, pwm_cap)
+            # Tune XL430 RAM PID (factory P=640, I=0, D=0 leaves ~1.2-1.8 deg XY stiction deadband!)
+            if ax.name == "Z":
+                self._write2_locked(ax.servo_id, ADDR_POSITION_P_GAIN, 1000)
+                self._write2_locked(ax.servo_id, ADDR_POSITION_I_GAIN, 250)
+                self._write2_locked(ax.servo_id, ADDR_POSITION_D_GAIN, 120)
+            else:
+                self._write2_locked(ax.servo_id, ADDR_POSITION_P_GAIN, 1800)
+                self._write2_locked(ax.servo_id, ADDR_POSITION_I_GAIN, 800)
+                self._write2_locked(ax.servo_id, ADDR_POSITION_D_GAIN, 250)
         except Exception:
             pass
 

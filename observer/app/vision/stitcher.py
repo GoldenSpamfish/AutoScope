@@ -59,9 +59,11 @@ def fuse_focus_stack_edf(frames_bgr: list[np.ndarray]) -> np.ndarray:
 
 
 def _highpass_gray(bgr: np.ndarray) -> np.ndarray:
-    """Illumination-invariant high-pass grayscale patch for robust microscopy phase correlation."""
-    g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    return g - cv2.GaussianBlur(g, (31, 31), 0)
+    """Dust-immune, illumination-invariant high-pass grayscale patch for robust microscopy tile registration."""
+    g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    # 5x5 median filter erases 1-3 px static camera sensor dust specks so alignment locks ONLY onto specimen!
+    g_clean = cv2.medianBlur(g, 5).astype(np.float32)
+    return g_clean - cv2.GaussianBlur(g_clean, (31, 31), 0)
 
 
 def _make_feather_mask(h: int, w: int, margin_frac: float = 0.22) -> np.ndarray:
@@ -111,7 +113,7 @@ def stitch_grid_tiles(
 
     aligned_pairs = 0
     if refine_phase and len(tiles) > 1:
-        max_shift = min(95.0, max(24.0, tile_w * 0.22))
+        max_shift = min(440.0, max(56.0, tile_w * 0.36))
         # Refine row-by-row & column-by-column against already-placed left & top neighbors
         ordered_rcs = sorted(tile_by_rc.keys())
         hp_cache: dict[tuple[int, int], np.ndarray] = {}
@@ -128,33 +130,72 @@ def stitch_grid_tiles(
                 if (nr, nc) not in pos_by_rc:
                     continue
                 npx, npy = pos_by_rc[(nr, nc)]
-                # Compute overlapping bounding box in nominal canvas coordinates
-                ox0 = max(cur_px, npx)
-                oy0 = max(cur_py, npy)
-                ox1 = min(cur_px + tile_w, npx + tile_w)
-                oy1 = min(cur_py + tile_h, npy + tile_h)
-                ow = int(round(ox1 - ox0))
-                oh = int(round(oy1 - oy0))
-                if ow < 48 or oh < 48:
+                hp_ref = _get_hp((nr, nc))
+                hp_cur = _get_hp((r, c))
+                # Downsample to ~0.35x for fast wide-capture-radius dust-immune NCC!
+                ds = 0.35 if tile_w >= 640 else 1.0
+                rw = max(64, int(round(tile_w * ds)))
+                rh = max(48, int(round(tile_h * ds)))
+                pr_full = cv2.resize(hp_ref, (rw, rh), interpolation=cv2.INTER_AREA) if ds < 1.0 else hp_ref
+                pc_full = cv2.resize(hp_cur, (rw, rh), interpolation=cv2.INTER_AREA) if ds < 1.0 else hp_cur
+
+                # Nominal offset of cur relative to ref in scaled pixels
+                nom_dx = (cur_px - npx) * ds
+                nom_dy = (cur_py - npy) * ds
+
+                # Extract a clean template from cur's touching border, and search inside a generous
+                # region of ref around the nominal overlap (handles up to ±440px backlash/flex!).
+                is_horiz = (nr == r)
+                if is_horiz:
+                    tx0 = max(2, int(round(rw * 0.02)))
+                    ov_w = max(20.0, rw - nom_dx)
+                    tw_t = max(18, int(round(min(rw * 0.22, ov_w * 0.72))))
+                    ty0 = max(4, int(round(rh * 0.14)))
+                    th_t = max(24, rh - 2 * ty0)
+                else:
+                    tx0 = max(4, int(round(rw * 0.14)))
+                    tw_t = max(24, rw - 2 * tx0)
+                    ty0 = max(2, int(round(rh * 0.02)))
+                    ov_h = max(20.0, rh - nom_dy)
+                    th_t = max(18, int(round(min(rh * 0.22, ov_h * 0.72))))
+
+                tpl = pc_full[ty0 : ty0 + th_t, tx0 : tx0 + tw_t]
+                if tpl.shape[0] < 16 or tpl.shape[1] < 16 or float(np.std(tpl)) < 0.8:
                     continue
-                # Extract corresponding strips from neighbor (ref) and current tile
-                ax0 = max(0, int(round(ox0 - npx)))
-                ay0 = max(0, int(round(oy0 - npy)))
-                bx0 = max(0, int(round(ox0 - cur_px)))
-                by0 = max(0, int(round(oy0 - cur_py)))
-                ew = min(ow, tile_w - ax0, tile_w - bx0)
-                eh = min(oh, tile_h - ay0, tile_h - by0)
-                if ew < 48 or eh < 48:
+
+                # Expected top-left of tpl inside pr_full
+                exp_x = nom_dx + tx0
+                exp_y = nom_dy + ty0
+                sr = int(round(max_shift * ds))
+                sx0 = max(0, int(math.floor(exp_x)) - sr)
+                sy0 = max(0, int(math.floor(exp_y)) - sr)
+                sx1 = min(rw, int(math.ceil(exp_x)) + tw_t + sr)
+                sy1 = min(rh, int(math.ceil(exp_y)) + th_t + sr)
+                search = pr_full[sy0:sy1, sx0:sx1]
+                if search.shape[0] < tpl.shape[0] + 2 or search.shape[1] < tpl.shape[1] + 2:
                     continue
-                patch_ref = _get_hp((nr, nc))[ay0 : ay0 + eh, ax0 : ax0 + ew]
-                patch_cur = _get_hp((r, c))[by0 : by0 + eh, bx0 : bx0 + ew]
-                if float(np.std(patch_ref)) < 1.2 or float(np.std(patch_cur)) < 1.2:
+                if float(np.std(search)) < 0.8:
                     continue
-                hann = cv2.createHanningWindow((ew, eh), cv2.CV_32F)
-                (dx, dy), resp = cv2.phaseCorrelate(patch_ref, patch_cur, hann)
-                if resp >= 0.14 and math.hypot(dx, dy) <= max_shift:
-                    # phaseCorrelate(ref, cur) gives shift of cur relative to ref; subtract to align cur onto ref
-                    estimates.append((cur_px - dx, cur_py - dy, float(resp)))
+
+                ncc = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
+                _mnv, maxv, _mnl, maxl = cv2.minMaxLoc(ncc)
+                mx_p, my_p = float(maxl[0]), float(maxl[1])
+                if 0 < maxl[0] < ncc.shape[1] - 1:
+                    a, b, c_v = ncc[maxl[1], maxl[0] - 1], ncc[maxl[1], maxl[0]], ncc[maxl[1], maxl[0] + 1]
+                    denom = a - 2.0 * b + c_v
+                    if abs(denom) > 1e-6:
+                        mx_p += 0.5 * (a - c_v) / denom
+                if 0 < maxl[1] < ncc.shape[0] - 1:
+                    a, b, c_v = ncc[maxl[1] - 1, maxl[0]], ncc[maxl[1], maxl[0]], ncc[maxl[1] + 1, maxl[0]]
+                    denom = a - 2.0 * b + c_v
+                    if abs(denom) > 1e-6:
+                        my_p += 0.5 * (a - c_v) / denom
+
+                new_cx = npx + (sx0 + mx_p - tx0) / ds
+                new_cy = npy + (sy0 + my_p - ty0) / ds
+                delta_shift = math.hypot(new_cx - cur_px, new_cy - cur_py)
+                if maxv >= 0.24 and delta_shift <= max_shift:
+                    estimates.append((new_cx, new_cy, float(maxv)))
             if estimates:
                 w_tot = sum(e[2] for e in estimates)
                 pos_by_rc[(r, c)] = [
@@ -383,10 +424,32 @@ class SlideMosaicScanner:
         }
 
     def goto_map_point(self, scan_id: str, norm_x: float, norm_y: float, move_z: bool = True) -> dict:
-        """Drive the microscope straight to a clicked point on a stitched whole-slide mosaic."""
-        if not self.stage.get_status().get("connected"):
+        """Drive the microscope straight to a clicked point on a stitched whole-slide mosaic
+        using unidirectional anti-backlash approach on X, Y, and Z for crisp repeatability."""
+        st = self.stage.get_status()
+        if not st.get("connected"):
             raise RuntimeError("Stage is not connected.")
         pt = self.map_pixel_to_stage(scan_id, norm_x, norm_y)
+        ax_map = {a["name"]: a for a in st.get("axes", [])}
+        pos_now = self.stage.get_positions_snapshot()
+
+        # Preload X/Y/Z on the + flank whenever reversing so Click-to-GoTo lands dead-center & sharp!
+        pre_moved = False
+        for axis, target, pad in (("X", pt["x_deg"], 1.8), ("Y", pt["y_deg"], 1.8)):
+            cur = pos_now.get(axis)
+            ax_d = ax_map.get(axis, {})
+            lo = ax_d.get("effective_min_deg") if ax_d.get("effective_min_deg") is not None else ax_d.get("min_deg")
+            if cur is not None and target < float(cur) - 0.15 and (lo is None or (target - pad) >= float(lo)):
+                self.stage.move_abs(axis, target - pad)
+                pre_moved = True
+        if move_z:
+            cur_z = pos_now.get("Z")
+            if cur_z is not None and pt["z_deg"] < float(cur_z) - 0.5:
+                self.stage.move_abs("Z", pt["z_deg"] - 7.0)
+                pre_moved = True
+        if pre_moved:
+            self._wait_stage_idle(4.0)
+
         self.stage.move_abs("X", pt["x_deg"])
         self.stage.move_abs("Y", pt["y_deg"])
         if move_z:
@@ -462,10 +525,12 @@ class SlideMosaicScanner:
         return self.get_status()
 
     def _wait_stage_idle(self, timeout_s: float = 7.0) -> None:
+        time.sleep(0.16)
         t0 = time.monotonic()
         while (time.monotonic() - t0) < timeout_s and not self._stop_event.is_set():
             flags = self.stage.get_motion_flags()
             if not any(flags.values()):
+                time.sleep(0.10)
                 return
             time.sleep(0.08)
 
@@ -491,8 +556,8 @@ class SlideMosaicScanner:
     ) -> tuple[np.ndarray, float, float]:
         """Acquire a crisp focused (or 3-plane EDF focus-stacked) tile at current XY."""
         prof = get_objective_vision_profile(obj_name)
-        step_deg = float(prof.get("med_step_deg", 14.0)) * (0.75 if obj_name == "10x" else 0.85)
-        z_bl = 11.0 if obj_name != "40x" else 6.0
+        step_deg = 3.2 if obj_name == "40x" else (float(prof.get("med_step_deg", 14.0)) * (0.75 if obj_name == "10x" else 0.85))
+        z_bl = 7.0  # Measured 5.0 deg Z backlash + 2 deg safety margin for crisp +Z flank loading
 
         def _style(raw_bgr: np.ndarray) -> np.ndarray:
             if look_mode == "raw":
@@ -619,13 +684,13 @@ class SlideMosaicScanner:
             else:
                 center_x, center_y = cur_x, cur_y
 
-            # Build serpentine grid coordinates (r, c)
+            # Build raster grid coordinates (r, c) — consistent left-to-right pass with unidirectional
+            # anti-backlash approach eliminates rack backlash shear between rows!
             grid_plan: list[tuple[int, int, float, float]] = []
             c_mid = (cols - 1) * 0.5
             r_mid = (rows - 1) * 0.5
             for r in range(rows):
-                c_iter = range(cols) if (r % 2 == 0) else range(cols - 1, -1, -1)
-                for c in c_iter:
+                for c in range(cols):
                     dc = c - c_mid
                     dr = r - r_mid
                     tx = float(np.clip(center_x + dc * d_col[0] + dr * d_row[0], x_lo, x_hi))
@@ -635,6 +700,7 @@ class SlideMosaicScanner:
             tiles: list[dict] = []
             z_running = float(np.clip(cur_z, z_lo, z_hi))
             origin_xy = None
+            xy_bl_pad = 2.0 if obj_name in ("40x", "100x") else 2.5
 
             for idx, (r, c, tx, ty) in enumerate(grid_plan, 1):
                 if self._stop_event.is_set():
@@ -645,6 +711,20 @@ class SlideMosaicScanner:
                     rate = elapsed / max(1, idx - 1) if idx > 1 else 2.5
                     self._eta_s = max(0.0, rate * (len(grid_plan) - (idx - 1)))
                     self._message = f"Tile {idx}/{len(grid_plan)} (R{r + 1}·C{c + 1}) -> ({tx:+.1f}°, {ty:+.1f}°)"
+
+                # Unidirectional +X/+Y anti-backlash approach whenever an axis reverses!
+                p_cur = self.stage.get_positions_snapshot()
+                pre_x = float(p_cur.get("X") if p_cur.get("X") is not None else tx)
+                pre_y = float(p_cur.get("Y") if p_cur.get("Y") is not None else ty)
+                need_pre = False
+                if tx < pre_x - 0.15 and (tx - xy_bl_pad) >= x_lo:
+                    self.stage.move_abs("X", tx - xy_bl_pad)
+                    need_pre = True
+                if ty < pre_y - 0.15 and (ty - xy_bl_pad) >= y_lo:
+                    self.stage.move_abs("Y", ty - xy_bl_pad)
+                    need_pre = True
+                if need_pre:
+                    self._wait_stage_idle(4.5)
 
                 self.stage.move_abs("X", tx)
                 self.stage.move_abs("Y", ty)
