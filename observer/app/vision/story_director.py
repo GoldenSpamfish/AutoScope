@@ -1,0 +1,2173 @@
+"""Step-and-Camp Documentary Chapter Follower & Multi-Day Unsupervised Observatory Director.
+
+Provides production-ready autonomous orchestration for AutoScope:
+  1. `HardwareSafetyWatchdog`: continuous hardware envelope monitor (XL430 temps, 12V bus
+     voltage, axis online count, hardware error flags, free disk space, camera streaming)
+     with immediate safe halt (`POST /api/stage/stop`, `release_torque=False`, AI release)
+     and automatic thermal cooldown resume.
+  2. `SpatialCooldownLedger`: tracks recently filmed (X, Y) coordinates (default 14 deg
+     radius, 15 min cooldown) so the observatory never gets stuck re-filming one tethered
+     specimen unless completing an active multi-chapter story.
+  3. `StepAndCampChapterFollower`: wildlife-documentary hero follower that executes crisp
+     predictive XY centering hops (`pan-px`) between dead-still `1920x1080` Cinema v6.0
+     tripod chapters (`camp_xy=True`), links chapters in `catalog.db` with structured tags
+     and notes, and hands off across borders smoothly for up to 5 chapters.
+  4. `UnsupervisedObservatoryDirector`: multi-day unattended shift runner combining fresh
+     pond-water pump cycles, safe Z biological plane locking, full-slide 10x RAW maps,
+     mixed Hero Story Following & Crossroads Camping, automated documentary stitching
+     (`story_stitcher.py`), and multi-frame SR 1920x1080 still extraction (`photo_enhance.py`).
+
+Run unattended from `observer/`:
+    python -m app.vision.story_director --hours 48
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import signal
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Literal, Optional, Protocol
+
+import cv2
+
+from app.vision.story_stitcher import assemble_story_documentary
+
+logger = logging.getLogger("autoscope.story_director")
+
+DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
+
+BOLD_HERO_TAXA_KEYWORDS = (
+    "rotifer",
+    "bdelloid",
+    "colony",
+    "gonium",
+    "volvox",
+    "pandorina",
+    "stentor",
+    "vorticella",
+    "paramecium",
+    "blepharisma",
+    "heterotrich",
+    "ciliate",
+    "predator",
+    "tardigrade",
+    "nematode",
+    "amoeba",
+    "euglena",
+    "copepod",
+    "daphnia",
+    "ostracod",
+    "gastrotrich",
+)
+
+FEEDING_OR_FLEXING_TAXA = (
+    "rotifer",
+    "bdelloid",
+    "vorticella",
+    "stentor",
+    "colony",
+    "gonium",
+    "volvox",
+    "amoeba",
+    "gastrotrich",
+)
+
+
+# ---------------------------------------------------------------------------
+# Pluggable AutoScope HTTP Client Protocol & Default Implementation
+# ---------------------------------------------------------------------------
+class AutoScopeApiError(RuntimeError):
+    """Raised when an AutoScope HTTP API call fails or returns an error status."""
+
+    def __init__(self, message: str, status_code: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class AutoScopeClient(Protocol):
+    """Dependency-injected AutoScope REST transport interface (100% mockable offline)."""
+
+    def get_stage_status(self) -> dict: ...
+    def stop_stage(self, release_torque: bool = False) -> dict: ...
+    def move_stage(self, axis: str, target_deg: float) -> dict: ...
+    def get_camera_status(self) -> dict: ...
+    def get_pump_status(self) -> dict: ...
+    def clear_pump(self, seconds: float) -> dict: ...
+    def get_vision_status(self) -> dict: ...
+    def set_vision_mode(
+        self,
+        mode: str,
+        auto_record: Optional[bool] = None,
+        z_chase_enabled: Optional[bool] = None,
+        overlay_enabled: Optional[bool] = None,
+    ) -> dict: ...
+    def lock_vision_target(self, track_id: Optional[int]) -> dict: ...
+    def set_vision_mission(
+        self,
+        preset: Optional[str] = None,
+        target_pref: Optional[str] = None,
+        z_strategy: Optional[str] = None,
+        search_pace: Optional[str] = None,
+        min_size_um: Optional[float] = None,
+        max_chase_s: Optional[float] = None,
+        camp_xy: Optional[bool] = None,
+        mode: Optional[str] = None,
+        auto_record: Optional[bool] = None,
+        z_chase_enabled: Optional[bool] = None,
+    ) -> dict: ...
+    def set_vision_optics(
+        self,
+        look_mode: Optional[str] = None,
+        digital_zoom: Optional[str] = None,
+    ) -> dict: ...
+    def pan_px(
+        self,
+        dx_norm: float,
+        dy_norm: float,
+        backlash_comp: bool = True,
+        stream: bool = False,
+    ) -> dict: ...
+    def fine_focus(self) -> dict: ...
+    def find_bio_plane(self) -> dict: ...
+    def set_agent_control(self, active: bool, task: str = "") -> dict: ...
+    def start_scan(
+        self,
+        cols: int = 24,
+        rows: int = 24,
+        overlap: float = 0.22,
+        autofocus_mode: str = "tilt3",
+        scope: str = "full_slide",
+        look_mode: Optional[str] = "raw",
+    ) -> dict: ...
+    def get_scans_status(self) -> dict: ...
+    def abort_scan(self) -> dict: ...
+    def get_scan_hotspots(self, scan_id: str, top_k: int = 8) -> dict: ...
+    def goto_scan_point(self, scan_id: str, norm_x: float, norm_y: float, move_z: bool = True) -> dict: ...
+    def list_encounters(self, limit: int = 100) -> dict: ...
+    def annotate_encounter(
+        self,
+        enc_id: str,
+        taxon_label: Optional[str] = None,
+        taxon_confidence: Optional[float] = None,
+        behavior_tags: Optional[list[str]] = None,
+        agent_notes: Optional[str] = None,
+    ) -> dict: ...
+    def regrade_encounters(self, enc_id: Optional[str] = None) -> dict: ...
+    def list_photos(self, limit: int = 60) -> dict: ...
+
+
+class HttpAutoScopeClient:
+    """Zero-dependency stdlib HTTP client matching exact `observer/app/server.py` API schemas."""
+
+    def __init__(self, base_url: str = "http://127.0.0.1:8000", timeout_s: float = 15.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout_s = float(timeout_s)
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        payload: Optional[dict[str, Any]] = None,
+        timeout_s: Optional[float] = None,
+    ) -> dict:
+        url = f"{self.base_url}{path}"
+        data = None
+        headers = {"Accept": "application/json"}
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+        eff_timeout = float(timeout_s) if timeout_s is not None else self.timeout_s
+        try:
+            with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                body = exc.read().decode("utf-8", errors="replace")
+                detail = body[:300]
+            except Exception:
+                pass
+            raise AutoScopeApiError(
+                f"{method} {path} failed with HTTP {exc.code}: {detail or exc.reason}",
+                status_code=exc.code,
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise AutoScopeApiError(f"{method} {path} connection error: {exc.reason}") from exc
+        except Exception as exc:
+            raise AutoScopeApiError(f"{method} {path} unexpected error: {exc}") from exc
+
+    def get_stage_status(self) -> dict:
+        return self._request("GET", "/api/stage/status")
+
+    def stop_stage(self, release_torque: bool = False) -> dict:
+        return self._request("POST", "/api/stage/stop", {"release_torque": bool(release_torque)})
+
+    def move_stage(self, axis: str, target_deg: float) -> dict:
+        return self._request("POST", "/api/stage/move", {"axis": str(axis).upper(), "target_deg": float(target_deg)})
+
+    def get_camera_status(self) -> dict:
+        return self._request("GET", "/api/camera/status")
+
+    def get_pump_status(self) -> dict:
+        return self._request("GET", "/api/pump/status")
+
+    def clear_pump(self, seconds: float) -> dict:
+        return self._request("POST", "/api/pump/clear", {"seconds": float(seconds)})
+
+    def get_vision_status(self) -> dict:
+        return self._request("GET", "/api/vision/status")
+
+    def set_vision_mode(
+        self,
+        mode: str,
+        auto_record: Optional[bool] = None,
+        z_chase_enabled: Optional[bool] = None,
+        overlay_enabled: Optional[bool] = None,
+    ) -> dict:
+        body: dict[str, Any] = {"mode": mode}
+        if auto_record is not None:
+            body["auto_record"] = bool(auto_record)
+        if z_chase_enabled is not None:
+            body["z_chase_enabled"] = bool(z_chase_enabled)
+        if overlay_enabled is not None:
+            body["overlay_enabled"] = bool(overlay_enabled)
+        return self._request("POST", "/api/vision/mode", body)
+
+    def lock_vision_target(self, track_id: Optional[int]) -> dict:
+        return self._request("POST", "/api/vision/lock", {"track_id": track_id})
+
+    def set_vision_mission(
+        self,
+        preset: Optional[str] = None,
+        target_pref: Optional[str] = None,
+        z_strategy: Optional[str] = None,
+        search_pace: Optional[str] = None,
+        min_size_um: Optional[float] = None,
+        max_chase_s: Optional[float] = None,
+        camp_xy: Optional[bool] = None,
+        mode: Optional[str] = None,
+        auto_record: Optional[bool] = None,
+        z_chase_enabled: Optional[bool] = None,
+    ) -> dict:
+        body: dict[str, Any] = {}
+        if preset is not None:
+            body["preset"] = preset
+        if target_pref is not None:
+            body["target_pref"] = target_pref
+        if z_strategy is not None:
+            body["z_strategy"] = z_strategy
+        if search_pace is not None:
+            body["search_pace"] = search_pace
+        if min_size_um is not None:
+            body["min_size_um"] = float(min_size_um)
+        if max_chase_s is not None:
+            body["max_chase_s"] = float(max_chase_s)
+        if camp_xy is not None:
+            body["camp_xy"] = bool(camp_xy)
+        if mode is not None:
+            body["mode"] = mode
+        if auto_record is not None:
+            body["auto_record"] = bool(auto_record)
+        if z_chase_enabled is not None:
+            body["z_chase_enabled"] = bool(z_chase_enabled)
+        return self._request("POST", "/api/vision/mission", body)
+
+    def set_vision_optics(
+        self,
+        look_mode: Optional[str] = None,
+        digital_zoom: Optional[str] = None,
+    ) -> dict:
+        body: dict[str, Any] = {}
+        if look_mode is not None:
+            body["look_mode"] = look_mode
+        if digital_zoom is not None:
+            body["digital_zoom"] = str(digital_zoom)
+        return self._request("POST", "/api/vision/optics", body)
+
+    def pan_px(
+        self,
+        dx_norm: float,
+        dy_norm: float,
+        backlash_comp: bool = True,
+        stream: bool = False,
+    ) -> dict:
+        return self._request(
+            "POST",
+            "/api/vision/pan-px",
+            {
+                "dx_norm": round(float(dx_norm), 5),
+                "dy_norm": round(float(dy_norm), 5),
+                "backlash_comp": bool(backlash_comp),
+                "stream": bool(stream),
+            },
+        )
+
+    def fine_focus(self) -> dict:
+        return self._request("POST", "/api/vision/fine-focus", {}, timeout_s=60.0)
+
+    def find_bio_plane(self) -> dict:
+        return self._request("POST", "/api/vision/bio-plane", {}, timeout_s=90.0)
+
+    def set_agent_control(self, active: bool, task: str = "") -> dict:
+        return self._request("POST", "/api/agent/control", {"active": bool(active), "task": str(task or "")[:80]})
+
+    def start_scan(
+        self,
+        cols: int = 24,
+        rows: int = 24,
+        overlap: float = 0.22,
+        autofocus_mode: str = "tilt3",
+        scope: str = "full_slide",
+        look_mode: Optional[str] = "raw",
+    ) -> dict:
+        return self._request(
+            "POST",
+            "/api/scans/start",
+            {
+                "cols": int(cols),
+                "rows": int(rows),
+                "overlap": float(overlap),
+                "autofocus_mode": autofocus_mode,
+                "scope": scope,
+                "look_mode": look_mode,
+            },
+        )
+
+    def get_scans_status(self) -> dict:
+        return self._request("GET", "/api/scans/status")
+
+    def abort_scan(self) -> dict:
+        return self._request("POST", "/api/scans/abort", {})
+
+    def get_scan_hotspots(self, scan_id: str, top_k: int = 8) -> dict:
+        q = urllib.parse.urlencode({"top_k": max(1, min(25, int(top_k)))})
+        return self._request("GET", f"/api/scans/{urllib.parse.quote(scan_id)}/hotspots?{q}", timeout_s=60.0)
+
+    def goto_scan_point(self, scan_id: str, norm_x: float, norm_y: float, move_z: bool = True) -> dict:
+        return self._request(
+            "POST",
+            f"/api/scans/{urllib.parse.quote(scan_id)}/goto",
+            {"norm_x": float(norm_x), "norm_y": float(norm_y), "move_z": bool(move_z)},
+            timeout_s=30.0,
+        )
+
+    def list_encounters(self, limit: int = 100) -> dict:
+        q = urllib.parse.urlencode({"limit": max(1, min(500, int(limit)))})
+        return self._request("GET", f"/api/encounters?{q}")
+
+    def annotate_encounter(
+        self,
+        enc_id: str,
+        taxon_label: Optional[str] = None,
+        taxon_confidence: Optional[float] = None,
+        behavior_tags: Optional[list[str]] = None,
+        agent_notes: Optional[str] = None,
+    ) -> dict:
+        body: dict[str, Any] = {}
+        if taxon_label is not None:
+            body["taxon_label"] = taxon_label
+        if taxon_confidence is not None:
+            body["taxon_confidence"] = float(taxon_confidence)
+        if behavior_tags is not None:
+            body["behavior_tags"] = list(behavior_tags)
+        if agent_notes is not None:
+            body["agent_notes"] = agent_notes
+        return self._request("POST", f"/api/encounters/{urllib.parse.quote(enc_id)}/annotate", body)
+
+    def regrade_encounters(self, enc_id: Optional[str] = None) -> dict:
+        body = {"enc_id": enc_id} if enc_id else {}
+        return self._request("POST", "/api/encounters/regrade", body, timeout_s=180.0)
+
+    def list_photos(self, limit: int = 60) -> dict:
+        q = urllib.parse.urlencode({"limit": max(1, min(200, int(limit)))})
+        return self._request("GET", f"/api/photos?{q}")
+
+
+# ---------------------------------------------------------------------------
+# 1. Hardware Safety Watchdog
+# ---------------------------------------------------------------------------
+@dataclass
+class SafetyConfig:
+    max_temp_abort_c: float = 58.0
+    temp_cooldown_c: float = 55.0
+    temp_resume_c: float = 50.0
+    bus_voltage_min_v: float = 10.8
+    bus_voltage_max_v: float = 13.4
+    required_online_axes: int = 3
+    min_free_disk_gb: float = 8.0
+    require_camera_streaming: bool = True
+
+
+@dataclass
+class SafetyReport:
+    ok: bool
+    action: Literal["ok", "cooldown", "abort"]
+    reasons: list[str] = field(default_factory=list)
+    telemetry: dict[str, Any] = field(default_factory=dict)
+    halted: bool = False
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+class HardwareSafetyWatchdog:
+    """Enforces thermal, power, bus, storage, and camera envelopes with automatic safe halt."""
+
+    def __init__(
+        self,
+        client: AutoScopeClient,
+        config: Optional[SafetyConfig] = None,
+        disk_path: Optional[Path] = None,
+        disk_usage_fn: Optional[Callable[[Path], Any]] = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.client = client
+        self.config = config or SafetyConfig()
+        self.disk_path = Path(disk_path) if disk_path else DEFAULT_DATA_DIR
+        self._disk_usage_fn = disk_usage_fn or shutil.disk_usage
+        self._sleep = sleep_fn
+        self._monotonic = monotonic_fn
+        self.halt_history: list[dict] = []
+
+    def _free_disk_gb(self) -> float:
+        target = self.disk_path if self.disk_path.exists() else self.disk_path.parent
+        usage = self._disk_usage_fn(target)
+        free_bytes = getattr(usage, "free", usage[2] if isinstance(usage, tuple) else 0)
+        return round(float(free_bytes) / float(1024 ** 3), 2)
+
+    def safe_halt(self, reasons: list[str]) -> bool:
+        """Immediately halt stage/scans without dropping Z torque and release AI control."""
+        summary = "; ".join(reasons) or "safety breach"
+        logger.warning("HardwareSafetyWatchdog SAFE HALT triggered: %s", summary)
+        halted = True
+        try:
+            scans = self.client.get_scans_status()
+            if scans.get("running"):
+                self.client.abort_scan()
+        except Exception:
+            pass
+        try:
+            self.client.stop_stage(release_torque=False)
+        except Exception as exc:
+            logger.error("Safe halt stop_stage failed: %s", exc)
+            halted = False
+        try:
+            self.client.set_agent_control(False, "")
+        except Exception:
+            pass
+        self.halt_history.append(
+            {
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "reasons": list(reasons),
+                "halted": halted,
+            }
+        )
+        return halted
+
+    def check(self, halt_on_breach: bool = True) -> SafetyReport:
+        """Poll stage, camera, and disk health against all hard safety envelopes."""
+        cfg = self.config
+        abort_reasons: list[str] = []
+        cooldown_reasons: list[str] = []
+        telemetry: dict[str, Any] = {
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
+            "max_temp_c": None,
+            "bus_voltage_v": None,
+            "online_count": 0,
+            "hw_errors": [],
+            "free_disk_gb": None,
+            "camera_streaming": False,
+        }
+
+        try:
+            st = self.client.get_stage_status()
+        except Exception as exc:
+            abort_reasons.append(f"stage status unreachable: {exc}")
+            st = {}
+
+        try:
+            cam = self.client.get_camera_status()
+        except Exception as exc:
+            abort_reasons.append(f"camera status unreachable: {exc}")
+            cam = {}
+
+        try:
+            free_gb = self._free_disk_gb()
+            telemetry["free_disk_gb"] = free_gb
+            if free_gb < cfg.min_free_disk_gb:
+                abort_reasons.append(f"disk free {free_gb:.2f} GB < {cfg.min_free_disk_gb:.1f} GB")
+        except Exception as exc:
+            abort_reasons.append(f"disk check failed: {exc}")
+
+        if st:
+            connected = bool(st.get("connected", False))
+            axes = st.get("axes") or []
+            online_count = int(st.get("online_count", sum(1 for a in axes if a.get("online"))))
+            telemetry["online_count"] = online_count
+            if not connected:
+                abort_reasons.append("stage controller disconnected")
+            if online_count != cfg.required_online_axes:
+                abort_reasons.append(f"online_count={online_count} != {cfg.required_online_axes}")
+
+            # Collect hardware errors across all axes
+            hw_errs: list[str] = []
+            axis_temps: list[float] = []
+            for ax in axes:
+                ax_name = ax.get("name", "?")
+                errs = ax.get("hw_errors") or []
+                if errs:
+                    hw_errs.extend(f"{ax_name}:{e}" for e in errs)
+                elif int(ax.get("hw_error") or 0) != 0:
+                    hw_errs.append(f"{ax_name}:code={ax.get('hw_error')}")
+                t_val = ax.get("temp_c")
+                if t_val is not None and float(t_val) > 0:
+                    axis_temps.append(float(t_val))
+            telemetry["hw_errors"] = hw_errs
+            if hw_errs:
+                abort_reasons.append(f"servo hw_errors non-empty ({', '.join(hw_errs)})")
+
+            # Servo temperature envelope
+            top_temp = st.get("max_temp_c")
+            if top_temp is not None:
+                axis_temps.append(float(top_temp))
+            max_temp = max(axis_temps) if axis_temps else None
+            telemetry["max_temp_c"] = max_temp
+            if max_temp is not None:
+                if max_temp >= cfg.max_temp_abort_c:
+                    abort_reasons.append(f"servo temp {max_temp:.1f} C >= {cfg.max_temp_abort_c:.1f} C abort limit")
+                elif max_temp >= cfg.temp_cooldown_c:
+                    cooldown_reasons.append(f"servo temp {max_temp:.1f} C >= {cfg.temp_cooldown_c:.1f} C cooldown threshold")
+
+            # 12V Dynamixel bus voltage envelope
+            bus_v = st.get("bus_voltage_v")
+            telemetry["bus_voltage_v"] = bus_v
+            if bus_v is None:
+                if connected and online_count > 0:
+                    abort_reasons.append("bus_voltage_v missing")
+            else:
+                v_f = float(bus_v)
+                if v_f < cfg.bus_voltage_min_v or v_f > cfg.bus_voltage_max_v:
+                    abort_reasons.append(
+                        f"bus_voltage_v {v_f:.2f} V outside [{cfg.bus_voltage_min_v:.1f}, {cfg.bus_voltage_max_v:.1f}] V"
+                    )
+
+        streaming = bool(cam.get("streaming", False))
+        telemetry["camera_streaming"] = streaming
+        if cfg.require_camera_streaming and not streaming:
+            abort_reasons.append("camera streaming == False")
+
+        if abort_reasons:
+            reasons = abort_reasons + cooldown_reasons
+            halted = self.safe_halt(reasons) if halt_on_breach else False
+            return SafetyReport(ok=False, action="abort", reasons=reasons, telemetry=telemetry, halted=halted)
+
+        if cooldown_reasons:
+            halted = self.safe_halt(cooldown_reasons) if halt_on_breach else False
+            return SafetyReport(ok=False, action="cooldown", reasons=cooldown_reasons, telemetry=telemetry, halted=halted)
+
+        return SafetyReport(ok=True, action="ok", reasons=[], telemetry=telemetry, halted=False)
+
+    def wait_for_thermal_cooldown(
+        self,
+        max_wait_s: float = 600.0,
+        poll_interval_s: float = 15.0,
+        stop_flag: Optional[Callable[[], bool]] = None,
+    ) -> SafetyReport:
+        """Pause safely until servo temperatures cool below `temp_resume_c` or a hard fault occurs."""
+        deadline = self._monotonic() + max(1.0, float(max_wait_s))
+        last_report = self.check(halt_on_breach=False)
+        while self._monotonic() < deadline:
+            if stop_flag is not None and stop_flag():
+                return SafetyReport(
+                    ok=False,
+                    action="abort",
+                    reasons=["shutdown requested during thermal cooldown"],
+                    telemetry=last_report.telemetry,
+                )
+            rep = self.check(halt_on_breach=False)
+            last_report = rep
+            if rep.action == "abort":
+                self.safe_halt(rep.reasons)
+                return rep
+            cur_temp = rep.telemetry.get("max_temp_c")
+            if rep.ok and (cur_temp is None or float(cur_temp) <= self.config.temp_resume_c):
+                logger.info("Thermal cooldown complete (max_temp_c=%s C) — resuming safely.", cur_temp)
+                return rep
+            self._sleep(max(0.05, float(poll_interval_s)))
+
+        timeout_reasons = [f"thermal cooldown exceeded {max_wait_s:.0f} s (last temp={last_report.telemetry.get('max_temp_c')})"]
+        self.safe_halt(timeout_reasons)
+        return SafetyReport(ok=False, action="abort", reasons=timeout_reasons, telemetry=last_report.telemetry, halted=True)
+
+
+# ---------------------------------------------------------------------------
+# 2. Spatial Diversity Cooldown Ledger
+# ---------------------------------------------------------------------------
+@dataclass
+class CooldownEntry:
+    x_deg: float
+    y_deg: float
+    recorded_mono: float
+    recorded_at: str
+    story_id: Optional[str] = None
+    label: str = ""
+
+
+class SpatialCooldownLedger:
+    """Prevents re-filming the same (X, Y) patch within `radius_deg` for `cooldown_s` seconds,
+    while allowing an active story (`active_story_id`) to finish its multi-chapter sequence."""
+
+    def __init__(
+        self,
+        radius_deg: float = 14.0,
+        cooldown_s: float = 900.0,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.radius_deg = max(0.5, float(radius_deg))
+        self.cooldown_s = max(1.0, float(cooldown_s))
+        self._monotonic = monotonic_fn
+        self._entries: list[CooldownEntry] = []
+
+    def _prune(self) -> None:
+        cutoff = self._monotonic() - self.cooldown_s
+        self._entries = [e for e in self._entries if e.recorded_mono >= cutoff]
+
+    def record_visit(
+        self,
+        x_deg: float,
+        y_deg: float,
+        story_id: Optional[str] = None,
+        label: str = "",
+    ) -> None:
+        self._prune()
+        self._entries.append(
+            CooldownEntry(
+                x_deg=float(x_deg),
+                y_deg=float(y_deg),
+                recorded_mono=self._monotonic(),
+                recorded_at=datetime.now().isoformat(timespec="seconds"),
+                story_id=story_id,
+                label=label,
+            )
+        )
+
+    def remaining_cooldown_s(
+        self,
+        x_deg: float,
+        y_deg: float,
+        active_story_id: Optional[str] = None,
+    ) -> float:
+        self._prune()
+        now = self._monotonic()
+        max_rem = 0.0
+        for e in self._entries:
+            if active_story_id and e.story_id == active_story_id:
+                continue
+            if math.hypot(float(x_deg) - e.x_deg, float(y_deg) - e.y_deg) <= self.radius_deg:
+                rem = max(0.0, self.cooldown_s - (now - e.recorded_mono))
+                if rem > max_rem:
+                    max_rem = rem
+        return round(max_rem, 1)
+
+    def is_on_cooldown(
+        self,
+        x_deg: float,
+        y_deg: float,
+        active_story_id: Optional[str] = None,
+    ) -> bool:
+        return self.remaining_cooldown_s(x_deg, y_deg, active_story_id=active_story_id) > 0.0
+
+    def filter_fresh_points(
+        self,
+        points: list[dict],
+        active_story_id: Optional[str] = None,
+    ) -> list[dict]:
+        return [
+            p
+            for p in points
+            if not self.is_on_cooldown(float(p.get("x_deg", 0.0)), float(p.get("y_deg", 0.0)), active_story_id=active_story_id)
+        ]
+
+    def snapshot(self) -> list[dict]:
+        self._prune()
+        now = self._monotonic()
+        return [
+            {
+                "x_deg": round(e.x_deg, 2),
+                "y_deg": round(e.y_deg, 2),
+                "story_id": e.story_id,
+                "label": e.label,
+                "recorded_at": e.recorded_at,
+                "remaining_s": round(max(0.0, self.cooldown_s - (now - e.recorded_mono)), 1),
+            }
+            for e in self._entries
+        ]
+
+
+# ---------------------------------------------------------------------------
+# 3. Step-and-Camp Documentary Chapter Follower
+# ---------------------------------------------------------------------------
+@dataclass
+class ChapterRecord:
+    chapter_num: int
+    story_id: str
+    encounter_id: str
+    video_path: str
+    chapter_label: str
+    taxon_label: str
+    stage_xyz: dict[str, float]
+    pan_delta: list[float]
+    exit_reason: str
+    duration_s: float = 0.0
+    quality_score: float = 0.0
+
+
+@dataclass
+class StoryResult:
+    story_id: str
+    title: str
+    taxon_label: str
+    chapters: list[ChapterRecord] = field(default_factory=list)
+    stop_reason: str = "completed"
+    skipped_cooldown: bool = False
+    stitched_path: Optional[str] = None
+
+    def to_dict(self) -> dict:
+        return {
+            "story_id": self.story_id,
+            "title": self.title,
+            "taxon_label": self.taxon_label,
+            "chapters": [asdict(c) for c in self.chapters],
+            "stop_reason": self.stop_reason,
+            "skipped_cooldown": self.skipped_cooldown,
+            "stitched_path": self.stitched_path,
+        }
+
+
+def _extract_stage_xyz(stage_status: dict) -> dict[str, float]:
+    axes = {a.get("name"): a for a in (stage_status.get("axes") or [])}
+    return {
+        "x_deg": round(float((axes.get("X") or {}).get("position_deg") or 0.0), 2),
+        "y_deg": round(float((axes.get("Y") or {}).get("position_deg") or 0.0), 2),
+        "z_deg": round(float((axes.get("Z") or {}).get("position_deg") or 0.0), 2),
+    }
+
+
+def _stage_is_moving(stage_status: dict) -> bool:
+    if bool(stage_status.get("any_moving")):
+        return True
+    return any(bool(a.get("moving")) for a in (stage_status.get("axes") or []))
+
+
+def _extract_frame_sharpness(vision_status: dict) -> float:
+    fm = vision_status.get("frame_metrics") or {}
+    if fm.get("frame_sharpness") is not None:
+        return float(fm["frame_sharpness"])
+    foc = vision_status.get("focus") or {}
+    if foc.get("sharpness") is not None:
+        return float(foc["sharpness"])
+    return 0.0
+
+
+def _infer_chapter_subtitle(chapter_num: int, track: Optional[dict], exit_reason: str) -> str:
+    """Create a concise, documentary-style subtitle pill label for chapter `chapter_num`."""
+    speed = float((track or {}).get("speed_um_s") or 0.0)
+    taxon = str((track or {}).get("taxon_label") or "").lower()
+    if any(k in taxon for k in ("rotifer", "vorticella", "stentor")):
+        if chapter_num == 1:
+            behavior = "Foraging"
+        elif speed >= 35.0:
+            behavior = "Repositioning"
+        else:
+            behavior = "Feeding Strike" if chapter_num % 2 == 0 else "Corona Sweep"
+    elif any(k in taxon for k in ("colony", "gonium", "volvox")):
+        behavior = "Colony Drift" if chapter_num == 1 else ("Tumbling Arc" if exit_reason == "edge_approach" else "Solar Glide")
+    elif speed >= 75.0:
+        behavior = "Rapid Pursuit" if chapter_num > 1 else "Cruising"
+    elif speed >= 22.0:
+        behavior = "Foraging" if chapter_num == 1 else ("Territory Crossing" if exit_reason == "edge_approach" else "Exploring")
+    else:
+        behavior = "Habitat Grazing" if chapter_num == 1 else "Close Inspection"
+    return f"Chapter {chapter_num} \u00b7 {behavior}"
+
+
+class StepAndCampChapterFollower:
+    """Dead-still tripod chapter follower with predictive XY re-centering hops between chapters."""
+
+    def __init__(
+        self,
+        client: AutoScopeClient,
+        watchdog: Optional[HardwareSafetyWatchdog] = None,
+        cooldown_ledger: Optional[SpatialCooldownLedger] = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+        story_id_fn: Optional[Callable[[], str]] = None,
+    ) -> None:
+        self.client = client
+        self.watchdog = watchdog
+        self.cooldown_ledger = cooldown_ledger or SpatialCooldownLedger(monotonic_fn=monotonic_fn)
+        self._sleep = sleep_fn
+        self._monotonic = monotonic_fn
+        self._story_counter = 0
+        self._story_id_fn = story_id_fn
+
+    def _next_story_id(self) -> str:
+        if self._story_id_fn is not None:
+            return str(self._story_id_fn())
+        self._story_counter += 1
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return f"story_{stamp}_{self._story_counter:02d}"
+
+    def _get_frame_size(self) -> tuple[int, int]:
+        try:
+            cam = self.client.get_camera_status()
+            w = int(cam.get("width") or 0)
+            h = int(cam.get("height") or 0)
+            if w >= 160 and h >= 120:
+                return w, h
+        except Exception:
+            pass
+        return 1920, 1080
+
+    @staticmethod
+    def select_hero_subject(
+        tracks: list[dict],
+        frame_size: tuple[int, int] = (1920, 1080),
+        exclude_track_ids: Optional[set[int]] = None,
+        min_size_um: float = 22.0,
+        min_focus_score: float = 1600.0,
+        min_confidence: float = 0.45,
+    ) -> Optional[dict]:
+        """Score active non-static tracks and pick the boldest wildlife documentary lead."""
+        fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
+        excl = exclude_track_ids or set()
+        best_score = -1.0
+        best_track: Optional[dict] = None
+
+        for tr in tracks or []:
+            if not isinstance(tr, dict):
+                continue
+            if tr.get("is_static_bg"):
+                continue
+            tid = tr.get("track_id")
+            if tid in excl:
+                continue
+            if int(tr.get("misses") or 0) > 2:
+                continue
+
+            focus = float(tr.get("focus_score") or 0.0)
+            if focus < min_focus_score:
+                continue
+            conf = float(tr.get("confidence") or 0.0)
+            if conf < min_confidence:
+                continue
+
+            diam = float(tr.get("equiv_diam_um") or 0.0)
+            taxon_raw = f"{tr.get('taxon_label') or ''} {tr.get('taxon_group') or ''}".lower()
+            is_bold_taxon = any(k in taxon_raw for k in BOLD_HERO_TAXA_KEYWORDS)
+            if diam < min_size_um and not (is_bold_taxon and diam >= max(14.0, min_size_um * 0.72)):
+                continue
+
+            speed = float(tr.get("speed_um_s") or 0.0)
+            net_disp = float(tr.get("net_disp_um") or 0.0)
+            travel = float(tr.get("total_travel_um") or 0.0)
+            rel_disp = float(tr.get("rel_disp_1s_px") or 0.0)
+            hits = int(tr.get("hits") or 0)
+            is_feeding_taxon = any(k in taxon_raw for k in FEEDING_OR_FLEXING_TAXA)
+
+            is_active = (
+                speed >= 6.0
+                or net_disp >= 10.0
+                or travel >= 15.0
+                or rel_disp >= 4.0
+                or (is_feeding_taxon and hits >= 3)
+            )
+            if not is_active:
+                continue
+
+            # Weighted documentary hero score
+            size_pts = min(45.0, (min(diam, 160.0) / 36.0) * 28.0)
+            focus_pts = min(35.0, ((focus - min_focus_score) / 2800.0) * 20.0 + 15.0)
+            if is_feeding_taxon and speed < 15.0:
+                motion_pts = 20.0
+            else:
+                # Peak reward for readable, cinematic locomotion (15..160 um/s)
+                motion_pts = min(28.0, (min(speed, 160.0) / 55.0) * 22.0 + min(6.0, net_disp / 20.0))
+            taxon_pts = 18.0 if any(k in taxon_raw for k in ("rotifer", "colony", "gonium", "volvox", "stentor", "tardigrade")) else (10.0 if is_bold_taxon else 0.0)
+            conf_pts = conf * 18.0 + min(6.0, hits * 0.6)
+
+            nx = float(tr.get("cx") or fw * 0.5) / float(fw)
+            ny = float(tr.get("cy") or fh * 0.5) / float(fh)
+            margin = min(nx, ny, 1.0 - nx, 1.0 - ny)
+            frame_w = 1.0 if margin >= 0.12 else (0.78 if margin >= 0.05 else 0.45)
+
+            score = (size_pts + focus_pts + motion_pts + taxon_pts + conf_pts) * frame_w
+            if score > best_score:
+                best_score = score
+                cand = dict(tr)
+                cand["hero_score"] = round(score, 2)
+                best_track = cand
+
+        return best_track
+
+    @staticmethod
+    def is_in_safe_box(
+        track: dict,
+        frame_size: tuple[int, int] = (1920, 1080),
+        low: float = 0.35,
+        high: float = 0.65,
+    ) -> bool:
+        fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
+        nx = float(track.get("cx", fw * 0.5)) / float(fw)
+        ny = float(track.get("cy", fh * 0.5)) / float(fh)
+        return (low <= nx <= high) and (low <= ny <= high)
+
+    @staticmethod
+    def is_near_edge(
+        track: dict,
+        frame_size: tuple[int, int] = (1920, 1080),
+        margin: float = 0.18,
+    ) -> bool:
+        fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
+        nx = float(track.get("cx", fw * 0.5)) / float(fw)
+        ny = float(track.get("cy", fh * 0.5)) / float(fh)
+        return (nx <= margin) or (nx >= 1.0 - margin) or (ny <= margin) or (ny >= 1.0 - margin)
+
+    @staticmethod
+    def compute_pan_to_center(
+        track: dict,
+        frame_size: tuple[int, int] = (1920, 1080),
+        lead_s: float = 0.45,
+        max_pan_norm: float = 0.35,
+    ) -> tuple[float, float]:
+        """Compute grab-to-pan `(dx_norm, dy_norm)` to pull the predicted organism position to (0.5, 0.5).
+
+        Sign verified against `AutonomyController.pan_by_screen_delta`:
+          `dx_norm > 0` drags the specimen RIGHT on screen, so an organism at `norm_x > 0.5`
+          needs `dx_norm = 0.5 - pred_x < 0` to pull it LEFT back to screen center.
+        Clamped strictly to `<= max_pan_norm` (0.35 frame) so we never overshoot off-screen!
+        """
+        fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
+        nx = float(track.get("cx", fw * 0.5)) / float(fw)
+        ny = float(track.get("cy", fh * 0.5)) / float(fh)
+        vx_norm = float(track.get("vx_px_s", 0.0)) / float(fw)
+        vy_norm = float(track.get("vy_px_s", 0.0)) / float(fh)
+
+        pred_x = nx + vx_norm * float(lead_s)
+        pred_y = ny + vy_norm * float(lead_s)
+
+        dx = 0.5 - pred_x
+        dy = 0.5 - pred_y
+
+        mag = math.hypot(dx, dy)
+        lim = max(0.05, float(max_pan_norm))
+        if mag > lim:
+            scale = lim / mag
+            dx *= scale
+            dy *= scale
+        return round(dx, 4), round(dy, 4)
+
+    @staticmethod
+    def match_hero_track(
+        tracks: list[dict],
+        prev_hero: dict,
+        frame_size: tuple[int, int] = (1920, 1080),
+        expected_norm: tuple[float, float] = (0.5, 0.5),
+        max_dist_norm: float = 0.42,
+    ) -> Optional[dict]:
+        """Re-acquire the same organism after a step-pan using proximity, size, taxon & identity."""
+        fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
+        prev_id = prev_hero.get("track_id")
+        prev_diam = max(6.0, float(prev_hero.get("equiv_diam_um") or 24.0))
+        prev_taxon = str(prev_hero.get("taxon_label") or "").strip().lower()
+        prev_group = str(prev_hero.get("taxon_group") or "").strip().lower()
+        ex, ey = float(expected_norm[0]), float(expected_norm[1])
+
+        best_score = -1.0
+        best_match: Optional[dict] = None
+        for tr in tracks or []:
+            if not isinstance(tr, dict) or tr.get("is_static_bg"):
+                continue
+            if int(tr.get("misses") or 0) > 2:
+                continue
+            nx = float(tr.get("cx", fw * 0.5)) / float(fw)
+            ny = float(tr.get("cy", fh * 0.5)) / float(fh)
+            dist = math.hypot(nx - ex, ny - ey)
+            if dist > max_dist_norm and tr.get("track_id") != prev_id:
+                continue
+
+            diam = max(4.0, float(tr.get("equiv_diam_um") or prev_diam))
+            ratio = diam / prev_diam
+            if (ratio < 0.45 or ratio > 2.2) and tr.get("track_id") != prev_id:
+                continue
+
+            prox_score = max(0.0, 1.0 - dist / max(0.1, max_dist_norm)) * 45.0
+            size_score = max(0.0, 1.0 - abs(math.log(max(0.1, ratio)))) * 30.0
+            t_lbl = str(tr.get("taxon_label") or "").strip().lower()
+            t_grp = str(tr.get("taxon_group") or "").strip().lower()
+            taxon_bonus = 18.0 if (prev_taxon and t_lbl == prev_taxon) else (10.0 if (prev_group and t_grp == prev_group) else 0.0)
+            id_bonus = 22.0 if (prev_id is not None and tr.get("track_id") == prev_id) else 0.0
+            focus_bonus = min(15.0, float(tr.get("focus_score") or 0.0) / 300.0)
+
+            total = prox_score + size_score + taxon_bonus + id_bonus + focus_bonus
+            if total > best_score:
+                best_score = total
+                best_match = dict(tr)
+        return best_match
+
+    def _wait_stage_settled(self, settle_s: float = 0.75, timeout_s: float = 5.0) -> dict:
+        """Wait until stage `moving == False` on all axes, then allow `settle_s` fluid damping."""
+        deadline = self._monotonic() + max(0.2, float(timeout_s))
+        st = self.client.get_stage_status()
+        while _stage_is_moving(st) and self._monotonic() < deadline:
+            self._sleep(0.08)
+            st = self.client.get_stage_status()
+        if settle_s > 0.0:
+            self._sleep(float(settle_s))
+        return self.client.get_stage_status()
+
+    def _execute_step_pan(
+        self,
+        dx_norm: float,
+        dy_norm: float,
+        settle_s: float = 0.75,
+        sharpness_drop_trigger: float = 0.25,
+    ) -> tuple[dict, bool]:
+        """Run one backlash-compensated pan-px hop, wait for fluid settle, and fine-focus ONLY on >25% blur drop."""
+        pre_vis = self.client.get_vision_status()
+        pre_sharp = _extract_frame_sharpness(pre_vis)
+
+        pan_res = self.client.pan_px(dx_norm=dx_norm, dy_norm=dy_norm, backlash_comp=True, stream=False)
+        self._wait_stage_settled(settle_s=settle_s)
+
+        post_vis = self.client.get_vision_status()
+        post_sharp = _extract_frame_sharpness(post_vis)
+        did_focus = False
+        if pre_sharp > 10.0 and post_sharp < pre_sharp * (1.0 - float(sharpness_drop_trigger)):
+            logger.info(
+                "Post-pan sharpness dropped %.1f -> %.1f (>%.0f%%) — running quick fine-focus.",
+                pre_sharp,
+                post_sharp,
+                sharpness_drop_trigger * 100.0,
+            )
+            self.client.fine_focus()
+            did_focus = True
+        return pan_res, did_focus
+
+    def _reacquire_hero(
+        self,
+        prev_hero: dict,
+        frame_size: tuple[int, int],
+        timeout_s: float = 12.0,
+        poll_interval_s: float = 0.4,
+    ) -> Optional[dict]:
+        """Poll tracks for up to `timeout_s` after a pan to re-acquire the hero near center."""
+        deadline = self._monotonic() + max(0.1, float(timeout_s))
+        while True:
+            vis = self.client.get_vision_status()
+            tracks = vis.get("tracks") or []
+            matched = self.match_hero_track(tracks, prev_hero, frame_size=frame_size, expected_norm=(0.5, 0.5))
+            if matched is not None:
+                return matched
+            if self._monotonic() >= deadline:
+                return None
+            self._sleep(max(0.02, float(poll_interval_s)))
+
+    def _find_new_encounter(self, baseline_ids: set[str], wait_s: float = 2.0) -> Optional[dict]:
+        """Return the newest encounter created after `baseline_ids` (waiting briefly for finalize)."""
+        deadline = self._monotonic() + max(0.0, float(wait_s))
+        while True:
+            encs = (self.client.list_encounters(limit=25) or {}).get("encounters") or []
+            for enc in encs:
+                eid = enc.get("id")
+                if eid and eid not in baseline_ids:
+                    return enc
+            if self._monotonic() >= deadline:
+                return None
+            self._sleep(0.25)
+
+    def follow_organism_story(
+        self,
+        initial_hero: Optional[dict] = None,
+        max_chapters: int = 5,
+        chapter_dwell_s: float = 35.0,
+        edge_margin_norm: float = 0.18,
+        safe_box_low: float = 0.35,
+        safe_box_high: float = 0.65,
+        lead_s: float = 0.45,
+        max_pan_norm: float = 0.35,
+        settle_s: float = 0.75,
+        reacquire_timeout_s: float = 12.0,
+        poll_interval_s: float = 0.4,
+        stop_flag: Optional[Callable[[], bool]] = None,
+    ) -> StoryResult:
+        """Execute a multi-chapter Step-and-Camp wildlife documentary story follow."""
+        frame_size = self._get_frame_size()
+        st0 = self.client.get_stage_status()
+        xyz0 = _extract_stage_xyz(st0)
+
+        # Enforce spatial diversity cooldown before starting a NEW story on this patch!
+        if self.cooldown_ledger.is_on_cooldown(xyz0["x_deg"], xyz0["y_deg"], active_story_id=None):
+            rem = self.cooldown_ledger.remaining_cooldown_s(xyz0["x_deg"], xyz0["y_deg"])
+            logger.info(
+                "Skipping new story at (%.1f, %.1f): patch on spatial cooldown (%.0fs remaining).",
+                xyz0["x_deg"],
+                xyz0["y_deg"],
+                rem,
+            )
+            return StoryResult(
+                story_id="",
+                title="",
+                taxon_label="",
+                chapters=[],
+                stop_reason="spatial_cooldown",
+                skipped_cooldown=True,
+            )
+
+        hero = dict(initial_hero) if initial_hero is not None else None
+        if hero is None:
+            vis0 = self.client.get_vision_status()
+            hero = self.select_hero_subject(vis0.get("tracks") or [], frame_size=frame_size)
+        if hero is None:
+            return StoryResult(
+                story_id="",
+                title="",
+                taxon_label="",
+                chapters=[],
+                stop_reason="no_hero_subject",
+            )
+
+        story_id = self._next_story_id()
+        taxon_label = str(hero.get("taxon_label") or "Micro-Organism")
+        title = f"{taxon_label} Story"
+        self.cooldown_ledger.record_visit(xyz0["x_deg"], xyz0["y_deg"], story_id=story_id, label=taxon_label)
+
+        chapters: list[ChapterRecord] = []
+        stop_reason = "max_chapters_reached"
+        last_pan_delta = [0.0, 0.0]
+
+        try:
+            self.client.set_agent_control(True, f"Story Follow {story_id}")
+        except Exception:
+            pass
+
+        try:
+            current_hero: Optional[dict] = hero
+            for ch_num in range(1, max(1, int(max_chapters)) + 1):
+                if stop_flag is not None and stop_flag():
+                    stop_reason = "shutdown_requested"
+                    break
+                if self.watchdog is not None:
+                    rep = self.watchdog.check(halt_on_breach=True)
+                    if not rep.ok:
+                        stop_reason = f"safety_{rep.action}"
+                        break
+                if current_hero is None:
+                    stop_reason = "hero_lost"
+                    break
+
+                # ---- Step 1: Pre-Chapter Centering (only if outside 35%-65% safe box) ----
+                if not self.is_in_safe_box(current_hero, frame_size=frame_size, low=safe_box_low, high=safe_box_high):
+                    dx_n, dy_n = self.compute_pan_to_center(
+                        current_hero, frame_size=frame_size, lead_s=lead_s, max_pan_norm=max_pan_norm
+                    )
+                    if math.hypot(dx_n, dy_n) >= 0.02:
+                        self.client.set_vision_mode("observe", auto_record=False)
+                        self._execute_step_pan(dx_n, dy_n, settle_s=settle_s)
+                        last_pan_delta = [dx_n, dy_n]
+                        reacq = self._reacquire_hero(
+                            current_hero,
+                            frame_size=frame_size,
+                            timeout_s=reacquire_timeout_s,
+                            poll_interval_s=poll_interval_s,
+                        )
+                        if reacq is None:
+                            stop_reason = "hero_lost_after_pre_center"
+                            break
+                        current_hero = reacq
+
+                # ---- Step 2: Dead-Still Tripod Chapter Filming ----
+                baseline_encs = (self.client.list_encounters(limit=25) or {}).get("encounters") or []
+                baseline_ids = {str(e.get("id")) for e in baseline_encs if e.get("id")}
+
+                self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
+                self.client.set_vision_mission(mode="track_live", camp_xy=True, auto_record=True)
+                if current_hero.get("track_id") is not None:
+                    self.client.lock_vision_target(int(current_hero["track_id"]))
+
+                ch_start = self._monotonic()
+                last_seen_mono = ch_start
+                last_hero = dict(current_hero)
+                was_recording = False
+                exit_reason = "dwell_elapsed"
+                saved_enc: Optional[dict] = None
+
+                while (self._monotonic() - ch_start) < float(chapter_dwell_s):
+                    if stop_flag is not None and stop_flag():
+                        exit_reason = "shutdown_requested"
+                        break
+                    if self.watchdog is not None:
+                        rep = self.watchdog.check(halt_on_breach=True)
+                        if not rep.ok:
+                            exit_reason = f"safety_{rep.action}"
+                            break
+
+                    vis = self.client.get_vision_status()
+                    tracks = vis.get("tracks") or []
+                    is_rec = bool(vis.get("recording"))
+                    if is_rec:
+                        was_recording = True
+
+                    # Update hero state from current frame
+                    matched = self.match_hero_track(
+                        tracks,
+                        last_hero,
+                        frame_size=frame_size,
+                        expected_norm=(
+                            float(last_hero.get("cx", frame_size[0] * 0.5)) / float(frame_size[0]),
+                            float(last_hero.get("cy", frame_size[1] * 0.5)) / float(frame_size[1]),
+                        ),
+                        max_dist_norm=0.45,
+                    )
+                    if matched is not None:
+                        last_hero = matched
+                        last_seen_mono = self._monotonic()
+                        if matched.get("taxon_label"):
+                            taxon_label = str(matched["taxon_label"])
+
+                    # Trigger A: a new Cinema v6.0 clip just finished saving!
+                    if was_recording and not is_rec:
+                        cand_enc = self._find_new_encounter(baseline_ids, wait_s=0.0)
+                        if cand_enc is not None:
+                            saved_enc = cand_enc
+                            exit_reason = "clip_saved"
+                            break
+                    else:
+                        # Also detect quick synchronous/completed saves without catching recording=True
+                        cand_enc = self._find_new_encounter(baseline_ids, wait_s=0.0)
+                        if cand_enc is not None and cand_enc.get("ended_at") and not is_rec:
+                            saved_enc = cand_enc
+                            exit_reason = "clip_saved"
+                            break
+
+                    # Trigger B: hero approached outer 18% border -> close chapter cleanly and pan ahead!
+                    if matched is not None and self.is_near_edge(matched, frame_size=frame_size, margin=edge_margin_norm):
+                        exit_reason = "edge_approach"
+                        break
+
+                    # Trigger C: hero dove out of plane / vanished permanently for > reacquire_timeout_s
+                    if (self._monotonic() - last_seen_mono) >= float(reacquire_timeout_s) and not is_rec:
+                        exit_reason = "hero_lost_in_chapter"
+                        break
+
+                    self._sleep(max(0.02, float(poll_interval_s)))
+
+                # Finalize chapter recording cleanly if we exited on edge approach or dwell elapsed
+                if exit_reason != "clip_saved":
+                    self.client.set_vision_mode("observe", auto_record=False)
+                if saved_enc is None:
+                    saved_enc = self._find_new_encounter(baseline_ids, wait_s=1.2)
+
+                stage_now = self.client.get_stage_status()
+                xyz_now = _extract_stage_xyz(stage_now)
+                self.cooldown_ledger.record_visit(xyz_now["x_deg"], xyz_now["y_deg"], story_id=story_id, label=taxon_label)
+
+                # ---- Step 3: Link & Annotate Chapter in Encounter Catalog ----
+                if saved_enc is not None and saved_enc.get("id"):
+                    enc_id = str(saved_enc["id"])
+                    existing_tags = list(saved_enc.get("behavior_tags") or [])
+                    new_tags = list(existing_tags)
+                    for tg in (story_id, f"chapter_{ch_num}", "story_follow"):
+                        if tg not in new_tags:
+                            new_tags.append(tg)
+                    ch_label = _infer_chapter_subtitle(ch_num, last_hero, exit_reason)
+                    notes_payload = {
+                        "story_id": story_id,
+                        "chapter": ch_num,
+                        "chapter_label": ch_label,
+                        "stage_xyz": xyz_now,
+                        "pan_delta_norm": last_pan_delta,
+                        "exit_reason": exit_reason,
+                    }
+                    notes_str = (
+                        f"Story {story_id} Chapter {ch_num} ({ch_label}) | "
+                        f"XYZ=({xyz_now['x_deg']:+.1f}, {xyz_now['y_deg']:+.1f}, {xyz_now['z_deg']:+.1f}) | "
+                        f"pan_delta=({last_pan_delta[0]:+.3f}, {last_pan_delta[1]:+.3f}) | "
+                        f"exit={exit_reason} | {json.dumps(notes_payload)}"
+                    )
+                    self.client.annotate_encounter(
+                        enc_id=enc_id,
+                        taxon_label=taxon_label,
+                        behavior_tags=new_tags,
+                        agent_notes=notes_str,
+                    )
+                    chapters.append(
+                        ChapterRecord(
+                            chapter_num=ch_num,
+                            story_id=story_id,
+                            encounter_id=enc_id,
+                            video_path=str(saved_enc.get("video_path") or ""),
+                            chapter_label=ch_label,
+                            taxon_label=taxon_label,
+                            stage_xyz=xyz_now,
+                            pan_delta=list(last_pan_delta),
+                            exit_reason=exit_reason,
+                            duration_s=float(saved_enc.get("duration_s") or 0.0),
+                            quality_score=float(saved_enc.get("quality_score") or 0.0),
+                        )
+                    )
+
+                if exit_reason.startswith("safety_") or exit_reason in ("shutdown_requested", "hero_lost_in_chapter"):
+                    stop_reason = exit_reason
+                    break
+
+                # ---- Step 4: Predictive Handoff -> Next Chapter ----
+                if ch_num < int(max_chapters):
+                    dx_h, dy_h = self.compute_pan_to_center(
+                        last_hero, frame_size=frame_size, lead_s=lead_s, max_pan_norm=max_pan_norm
+                    )
+                    self.client.set_vision_mode("observe", auto_record=False)
+                    if math.hypot(dx_h, dy_h) >= 0.02:
+                        self._execute_step_pan(dx_h, dy_h, settle_s=settle_s)
+                        last_pan_delta = [dx_h, dy_h]
+                    else:
+                        last_pan_delta = [0.0, 0.0]
+
+                    reacq = self._reacquire_hero(
+                        last_hero,
+                        frame_size=frame_size,
+                        timeout_s=reacquire_timeout_s,
+                        poll_interval_s=poll_interval_s,
+                    )
+                    if reacq is None:
+                        stop_reason = "hero_lost_after_handoff"
+                        break
+                    current_hero = reacq
+        finally:
+            try:
+                self.client.set_vision_mode("observe", auto_record=False)
+            except Exception:
+                pass
+            try:
+                self.client.set_agent_control(False, "")
+            except Exception:
+                pass
+
+        return StoryResult(
+            story_id=story_id,
+            title=f"{taxon_label} Story",
+            taxon_label=taxon_label,
+            chapters=chapters,
+            stop_reason=stop_reason,
+            skipped_cooldown=False,
+        )
+
+
+# ---------------------------------------------------------------------------
+# 4. Multi-Day Unsupervised Observatory Shift Orchestrator
+# ---------------------------------------------------------------------------
+@dataclass
+class ShiftConfig:
+    hours: float = 48.0
+    max_cycles: Optional[int] = None
+    pump_every_n_cycles: int = 3
+    pump_on_first_cycle: bool = True
+    pump_seconds: float = 12.0
+    pump_settle_s: float = 18.0
+    map_every_n_cycles: int = 2
+    map_on_first_cycle: bool = True
+    map_cols: int = 24
+    map_rows: int = 24
+    map_overlap: float = 0.22
+    map_autofocus_mode: str = "tilt3"
+    map_look_mode: str = "raw"
+    scan_poll_interval_s: float = 10.0
+    scan_timeout_s: float = 3600.0
+    hunters_per_cycle: int = 4
+    scout_dwell_s: float = 2.0
+    crossroads_dwell_s: float = 45.0
+    story_max_chapters: int = 5
+    story_chapter_dwell_s: float = 35.0
+    story_reacquire_timeout_s: float = 12.0
+    story_poll_interval_s: float = 0.5
+    sr_min_quality: float = 88.0
+    sr_min_duration_s: float = 3.5
+    sr_max_per_cycle: int = 1
+    data_dir: Path = field(default_factory=lambda: DEFAULT_DATA_DIR)
+
+
+def _slugify(text: str) -> str:
+    clean = re.sub(r"[^a-z0-9]+", "_", str(text or "microbe").lower()).strip("_")
+    return clean[:24] or "microbe"
+
+
+def extract_sr_photo_from_encounter(
+    encounter: dict,
+    photos_dir: Path,
+) -> Optional[dict]:
+    """Extract a publication-grade 1920x1080 multi-frame SR still from a top clip into `photos_dir`."""
+    from app.vision.photo_enhance import extract_super_resolved_encounter_still, render_photo_look
+
+    vp_str = encounter.get("video_path") or ""
+    vp = Path(vp_str)
+    if not vp.exists():
+        alt = vp.with_suffix(".webm")
+        if alt.exists():
+            vp = alt
+        else:
+            return None
+
+    objective = str(encounter.get("objective") or "10x")
+    guide_p = Path(encounter["best_crop_path"]) if encounter.get("best_crop_path") else None
+    edf_1080p, best_1080p, sr_metrics = extract_super_resolved_encounter_still(
+        video_path=vp,
+        out_size=(1920, 1080),
+        objective=objective,
+        guide_crop_path=guide_p if (guide_p and guide_p.exists()) else None,
+    )
+
+    is_df = bool(sr_metrics.get("is_darkfield", True))
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    taxon = str(encounter.get("taxon_label") or "microbe")
+    photo_id = f"photo_{stamp}_{_slugify(taxon)}"
+    pdir = Path(photos_dir) / photo_id
+    pdir.mkdir(parents=True, exist_ok=True)
+
+    cv2.imwrite(str(pdir / "photo_edf_raw.jpg"), edf_1080p, [int(cv2.IMWRITE_JPEG_QUALITY), 96])
+    cv2.imwrite(str(pdir / "photo_best_raw.jpg"), best_1080p, [int(cv2.IMWRITE_JPEG_QUALITY), 96])
+    if is_df:
+        cv2.imwrite(str(pdir / "photo_edf_darkfield.jpg"), edf_1080p, [int(cv2.IMWRITE_JPEG_QUALITY), 96])
+        cv2.imwrite(str(pdir / "photo_best_darkfield.jpg"), best_1080p, [int(cv2.IMWRITE_JPEG_QUALITY), 96])
+    else:
+        for v_key, im in (("edf", edf_1080p), ("best", best_1080p)):
+            df_im = render_photo_look(im, look_mode="darkfield", source_is_darkfield=False)
+            cv2.imwrite(str(pdir / f"photo_{v_key}_darkfield.jpg"), df_im, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+
+    sharp_b = float(sr_metrics.get("subject_sharp_before") or 0.0)
+    sharp_a = float(sr_metrics.get("subject_sharp_after") or sharp_b)
+    sharp_gain_pct = round(((sharp_a - sharp_b) / max(1e-3, sharp_b)) * 100.0, 1) if sharp_b > 0 else 0.0
+
+    meta = {
+        "id": photo_id,
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "objective": objective,
+        "default_look": "darkfield",
+        "source_mode": "darkfield_rendered" if is_df else "camera_raw",
+        "native_darkfield": is_df,
+        "width_px": int(edf_1080p.shape[1]),
+        "height_px": int(edf_1080p.shape[0]),
+        "note": f"{taxon} ({sr_metrics.get('frames_fused', 1)}-Frame {sr_metrics.get('sr_scale', 2.5)}x Auto-SR)",
+        "source_encounter_id": str(encounter.get("id") or ""),
+        "source_quality_score": round(float(encounter.get("quality_score") or 0.0), 1),
+        "peak_focus": sr_metrics.get("peak_focus", 0.0),
+        "peak_vollath_f4": sr_metrics.get("peak_vollath_f4", 0.0),
+        "n_frames": sr_metrics.get("n_frames", 0),
+        "peak_frame_idx": sr_metrics.get("peak_frame_idx", 0),
+        "depth_slices_used": sr_metrics.get("frames_fused", 1),
+        "sr_frames_fused": sr_metrics.get("frames_fused", 1),
+        "sr_scale": sr_metrics.get("sr_scale", 2.5),
+        "sr_mean_ncc": sr_metrics.get("mean_ncc", 1.0),
+        "sr_snr_gain_x": sr_metrics.get("snr_gain_x", 1.0),
+        "sr_sharpness_gain_pct": sharp_gain_pct,
+    }
+    tmp_meta = pdir / ".meta.json.tmp"
+    tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    os.replace(tmp_meta, pdir / "meta.json")
+    return meta
+
+
+class UnsupervisedObservatoryDirector:
+    """Multi-day unattended AutoScope orchestrator (Safety -> Pump/BioPlane -> 10x Map -> Stories & Crossroads -> Curate)."""
+
+    def __init__(
+        self,
+        client: AutoScopeClient,
+        config: Optional[ShiftConfig] = None,
+        watchdog: Optional[HardwareSafetyWatchdog] = None,
+        cooldown_ledger: Optional[SpatialCooldownLedger] = None,
+        chapter_follower: Optional[StepAndCampChapterFollower] = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+        stitch_fn: Callable[..., dict] = assemble_story_documentary,
+        sr_extract_fn: Callable[[dict, Path], Optional[dict]] = extract_sr_photo_from_encounter,
+    ) -> None:
+        self.client = client
+        self.config = config or ShiftConfig()
+        self.data_dir = Path(self.config.data_dir)
+        self.photos_dir = self.data_dir / "photos"
+        self.stories_dir = self.data_dir / "stories"
+        self.shift_log_path = self.data_dir / "shift_log.json"
+
+        self._sleep = sleep_fn
+        self._monotonic = monotonic_fn
+        self._stitch_fn = stitch_fn
+        self._sr_extract_fn = sr_extract_fn
+
+        self.watchdog = watchdog or HardwareSafetyWatchdog(
+            client=client,
+            disk_path=self.data_dir,
+            sleep_fn=sleep_fn,
+            monotonic_fn=monotonic_fn,
+        )
+        self.cooldown_ledger = cooldown_ledger or SpatialCooldownLedger(monotonic_fn=monotonic_fn)
+        self.chapter_follower = chapter_follower or StepAndCampChapterFollower(
+            client=client,
+            watchdog=self.watchdog,
+            cooldown_ledger=self.cooldown_ledger,
+            sleep_fn=sleep_fn,
+            monotonic_fn=monotonic_fn,
+        )
+
+        self._stop_requested: bool = False
+        self._consecutive_empty_scouts: int = 0
+        self._cached_hotspots: list[dict] = []
+        self._latest_scan_id: Optional[str] = None
+        self._best_habitat: Optional[dict] = None
+        self._photographed_enc_ids: set[str] = self._load_existing_sr_source_ids()
+        self._shift_state: dict[str, Any] = {
+            "started_at": None,
+            "ended_at": None,
+            "status": "IDLE",
+            "abort_reason": None,
+            "cycles_completed": 0,
+            "total_maps": 0,
+            "total_stories": 0,
+            "total_stitched_stories": 0,
+            "total_sr_photos": 0,
+            "best_habitat": None,
+            "cycles": [],
+        }
+
+    def request_stop(self) -> None:
+        self._stop_requested = True
+
+    def _load_existing_sr_source_ids(self) -> set[str]:
+        seen: set[str] = set()
+        if not self.photos_dir.exists():
+            return seen
+        for d in self.photos_dir.iterdir():
+            mp = d / "meta.json"
+            if d.is_dir() and mp.exists():
+                try:
+                    data = json.loads(mp.read_text(encoding="utf-8"))
+                    src_id = data.get("source_encounter_id")
+                    if src_id:
+                        seen.add(str(src_id))
+                except Exception:
+                    continue
+        return seen
+
+    def _save_shift_log(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._shift_state["best_habitat"] = self._best_habitat
+        self._shift_state["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        tmp = self.shift_log_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(self._shift_state, indent=2), encoding="utf-8")
+        os.replace(tmp, self.shift_log_path)
+
+    def _ensure_safe(self) -> SafetyReport:
+        rep = self.watchdog.check(halt_on_breach=True)
+        if rep.ok:
+            return rep
+        if rep.action == "cooldown":
+            logger.warning("Thermal cooldown triggered: %s", "; ".join(rep.reasons))
+            return self.watchdog.wait_for_thermal_cooldown(stop_flag=lambda: self._stop_requested)
+        return rep
+
+    def _run_pump_freshness(self, cycle_idx: int) -> dict:
+        cfg = self.config
+        need_pump = (
+            (cycle_idx == 1 and cfg.pump_on_first_cycle)
+            or (cfg.pump_every_n_cycles > 0 and cycle_idx > 1 and ((cycle_idx - 1) % cfg.pump_every_n_cycles == 0))
+            or (self._consecutive_empty_scouts >= 2)
+        )
+        if not need_pump:
+            return {"pumped": False, "reason": "interval_not_due"}
+
+        reason = (
+            "two_empty_scouts"
+            if self._consecutive_empty_scouts >= 2
+            else ("first_cycle_refresh" if cycle_idx == 1 else "scheduled_interval")
+        )
+        try:
+            pst = self.client.get_pump_status()
+        except Exception as exc:
+            return {"pumped": False, "reason": f"pump_status_error: {exc}"}
+
+        if not pst.get("connected"):
+            return {"pumped": False, "reason": "pump_disconnected"}
+
+        self.client.set_agent_control(True, f"Fresh Pond Flush ({cfg.pump_seconds:.0f}s)")
+        self.client.set_vision_mode("observe", auto_record=False)
+        self.client.clear_pump(cfg.pump_seconds)
+
+        # Wait for pump run to finish cleanly, then fluid settle
+        deadline = self._monotonic() + cfg.pump_seconds + 15.0
+        while self._monotonic() < deadline and not self._stop_requested:
+            st_p = self.client.get_pump_status()
+            if not st_p.get("running"):
+                break
+            self._sleep(0.5)
+
+        if not self._stop_requested and cfg.pump_settle_s > 0:
+            self._sleep(float(cfg.pump_settle_s))
+
+        self._consecutive_empty_scouts = 0
+        return {"pumped": True, "seconds": cfg.pump_seconds, "settle_s": cfg.pump_settle_s, "reason": reason}
+
+    def _lock_safe_bio_plane(self) -> dict:
+        """Verify Z is strictly inside current soft limits, then lock onto the biological focal plane."""
+        st = self.client.get_stage_status()
+        axes = {a.get("name"): a for a in (st.get("axes") or [])}
+        ax_z = axes.get("Z") or {}
+        cur_z = ax_z.get("position_deg")
+        z_lo = ax_z.get("effective_min_deg") if ax_z.get("effective_min_deg") is not None else ax_z.get("min_deg")
+        z_hi = ax_z.get("effective_max_deg") if ax_z.get("effective_max_deg") is not None else ax_z.get("max_deg")
+
+        if cur_z is not None and z_lo is not None and z_hi is not None and float(z_hi) > float(z_lo) + 4.0:
+            safe_lo = float(z_lo) + 2.0
+            safe_hi = float(z_hi) - 2.0
+            if float(cur_z) < safe_lo or float(cur_z) > safe_hi:
+                clamped_z = max(safe_lo, min(safe_hi, float(cur_z)))
+                self.client.move_stage("Z", clamped_z)
+                self._wait_stage_idle(timeout_s=8.0)
+
+        self.client.set_agent_control(True, "Biological Z-Plane Lock")
+        res = self.client.find_bio_plane()
+        return {
+            "z_deg": res.get("z_deg"),
+            "sharpness": res.get("sharpness"),
+            "confirmed_life": bool(res.get("confirmed_life", False)),
+            "moving_organisms": int(res.get("moving_organisms") or 0),
+        }
+
+    def _wait_stage_idle(self, timeout_s: float = 8.0) -> dict:
+        deadline = self._monotonic() + max(0.2, float(timeout_s))
+        st = self.client.get_stage_status()
+        while _stage_is_moving(st) and self._monotonic() < deadline and not self._stop_requested:
+            self._sleep(0.1)
+            st = self.client.get_stage_status()
+        return st
+
+    def _run_full_slide_map(self, cycle_idx: int) -> dict:
+        cfg = self.config
+        should_map = (
+            (cycle_idx == 1 and cfg.map_on_first_cycle)
+            or (cfg.map_every_n_cycles > 0 and cycle_idx > 1 and ((cycle_idx - 1) % cfg.map_every_n_cycles == 0))
+        )
+        if not should_map:
+            return {"mapped": False, "reason": "interval_not_due", "hotspots_found": len(self._cached_hotspots)}
+
+        # Exact proven full-slide 10x RAW map payload
+        self.client.set_agent_control(True, f"Cycle {cycle_idx} Full-Slide 10x Map")
+        start_st = self.client.start_scan(
+            cols=cfg.map_cols,
+            rows=cfg.map_rows,
+            overlap=cfg.map_overlap,
+            autofocus_mode=cfg.map_autofocus_mode,
+            scope="full_slide",
+            look_mode=cfg.map_look_mode,
+        )
+        scan_id = start_st.get("active_scan_id") or start_st.get("latest_scan_id")
+        deadline = self._monotonic() + max(30.0, float(cfg.scan_timeout_s))
+        last_st = start_st
+        last_safety_mono = self._monotonic()
+
+        while self._monotonic() < deadline:
+            if self._stop_requested:
+                try:
+                    self.client.abort_scan()
+                except Exception:
+                    pass
+                return {"mapped": False, "scan_id": scan_id, "state": "ABORTED_BY_SHUTDOWN", "hotspots_found": 0}
+
+            # Periodically verify hardware safety while a long full-slide scan runs
+            if (self._monotonic() - last_safety_mono) >= max(5.0, float(cfg.scan_poll_interval_s)):
+                rep = self.watchdog.check(halt_on_breach=True)
+                last_safety_mono = self._monotonic()
+                if not rep.ok:
+                    return {
+                        "mapped": False,
+                        "scan_id": scan_id,
+                        "state": f"SAFETY_{rep.action.upper()}",
+                        "safety_reasons": rep.reasons,
+                        "hotspots_found": 0,
+                    }
+
+            last_st = self.client.get_scans_status()
+            if last_st.get("active_scan_id"):
+                scan_id = last_st["active_scan_id"]
+            if not last_st.get("running"):
+                if last_st.get("latest_scan_id"):
+                    scan_id = last_st["latest_scan_id"]
+                break
+            self._sleep(max(0.05, float(cfg.scan_poll_interval_s)))
+
+        state = str(last_st.get("state") or "UNKNOWN")
+        hotspots: list[dict] = []
+        if state == "DONE" and scan_id:
+            self._latest_scan_id = str(scan_id)
+            hs_resp = self.client.get_scan_hotspots(str(scan_id), top_k=10)
+            hotspots = list(hs_resp.get("hotspots") or [])
+            if hotspots:
+                self._cached_hotspots = hotspots
+            self._shift_state["total_maps"] += 1
+
+        return {
+            "mapped": state == "DONE",
+            "scan_id": scan_id,
+            "state": state,
+            "hotspots_found": len(hotspots),
+        }
+
+    def _navigate_to_habitat(self, spot: dict) -> dict:
+        scan_id = spot.get("scan_id") or self._latest_scan_id
+        if scan_id and ("norm_x" in spot) and ("norm_y" in spot):
+            self.client.goto_scan_point(str(scan_id), float(spot["norm_x"]), float(spot["norm_y"]), move_z=True)
+        else:
+            if "x_deg" in spot:
+                self.client.move_stage("X", float(spot["x_deg"]))
+            if "y_deg" in spot:
+                self.client.move_stage("Y", float(spot["y_deg"]))
+            if "z_deg" in spot:
+                self.client.move_stage("Z", float(spot["z_deg"]))
+        st = self._wait_stage_idle(timeout_s=10.0)
+        self._sleep(0.5)
+        return _extract_stage_xyz(st)
+
+    def _run_crossroads_camp(self, xyz: dict[str, float], dwell_s: float) -> dict:
+        """Park at an active habitat intersection with `group_action` + `camp_xy=True`."""
+        self.client.set_agent_control(True, "Crossroads Multi-Interaction Camp")
+        self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
+        self.client.set_vision_mission(
+            preset="group_action",
+            camp_xy=True,
+            mode="track_live",
+            auto_record=True,
+        )
+        t0 = self._monotonic()
+        peak_tracks = 0
+        while (self._monotonic() - t0) < float(dwell_s):
+            if self._stop_requested:
+                break
+            rep = self.watchdog.check(halt_on_breach=True)
+            if not rep.ok:
+                return {"ok": False, "peak_tracks": peak_tracks, "safety_action": rep.action}
+            vis = self.client.get_vision_status()
+            active = [t for t in (vis.get("tracks") or []) if not t.get("is_static_bg")]
+            peak_tracks = max(peak_tracks, len(active))
+            self._sleep(max(0.05, min(1.0, float(dwell_s) * 0.25)))
+
+        self.client.set_vision_mode("observe", auto_record=False)
+        self.cooldown_ledger.record_visit(xyz["x_deg"], xyz["y_deg"], story_id=None, label="crossroads_camp")
+        return {"ok": True, "peak_tracks": peak_tracks, "stage_xyz": xyz}
+
+    def _run_mixed_hunting_phase(self, cycle_idx: int) -> tuple[list[StoryResult], dict]:
+        cfg = self.config
+        fresh_spots = self.cooldown_ledger.filter_fresh_points(self._cached_hotspots)
+        if not fresh_spots and self._cached_hotspots:
+            fresh_spots = list(self._cached_hotspots)
+        if not fresh_spots:
+            cur_xyz = _extract_stage_xyz(self.client.get_stage_status())
+            fresh_spots = [dict(cur_xyz, rank_score=0.0)]
+
+        stories: list[StoryResult] = []
+        crossroads_runs = 0
+        total_active_seen = 0
+        visits = min(max(1, int(cfg.hunters_per_cycle)), max(1, len(fresh_spots)))
+
+        for v_idx in range(visits):
+            if self._stop_requested:
+                break
+            rep = self._ensure_safe()
+            if not rep.ok:
+                break
+
+            spot = fresh_spots[v_idx % len(fresh_spots)]
+            xyz = self._navigate_to_habitat(spot)
+
+            # Quick darkfield scout at habitat
+            self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
+            self.client.set_vision_mode("observe", auto_record=False)
+            if cfg.scout_dwell_s > 0:
+                self._sleep(float(cfg.scout_dwell_s))
+
+            vis = self.client.get_vision_status()
+            tracks = vis.get("tracks") or []
+            active_tracks = [t for t in tracks if not t.get("is_static_bg")]
+            total_active_seen += len(active_tracks)
+
+            if active_tracks:
+                if self._best_habitat is None or len(active_tracks) >= int(self._best_habitat.get("active_count", 0)):
+                    self._best_habitat = {
+                        **xyz,
+                        "active_count": len(active_tracks),
+                        "recorded_at": datetime.now().isoformat(timespec="seconds"),
+                    }
+
+            cam = self.client.get_camera_status()
+            frame_size = (int(cam.get("width") or 1920), int(cam.get("height") or 1080))
+            hero = self.chapter_follower.select_hero_subject(tracks, frame_size=frame_size)
+
+            # Alternate Hero Story Follow (even visits or solo hero) & Crossroads Camping (odd visits with >=2 organisms)
+            prefer_story = (v_idx % 2 == 0)
+            if hero is not None and (prefer_story or len(active_tracks) <= 1):
+                story = self.chapter_follower.follow_organism_story(
+                    initial_hero=hero,
+                    max_chapters=cfg.story_max_chapters,
+                    chapter_dwell_s=cfg.story_chapter_dwell_s,
+                    reacquire_timeout_s=cfg.story_reacquire_timeout_s,
+                    poll_interval_s=cfg.story_poll_interval_s,
+                    stop_flag=lambda: self._stop_requested,
+                )
+                if story.chapters:
+                    stories.append(story)
+                    self._shift_state["total_stories"] += 1
+            elif active_tracks:
+                camp_res = self._run_crossroads_camp(xyz, dwell_s=cfg.crossroads_dwell_s)
+                crossroads_runs += 1
+                total_active_seen += int(camp_res.get("peak_tracks") or 0)
+
+        if total_active_seen == 0:
+            self._consecutive_empty_scouts += 1
+        else:
+            self._consecutive_empty_scouts = 0
+
+        summary = {
+            "visits": visits,
+            "stories_recorded": len(stories),
+            "crossroads_camps": crossroads_runs,
+            "active_tracks_seen": total_active_seen,
+            "consecutive_empty_scouts": self._consecutive_empty_scouts,
+        }
+        return stories, summary
+
+    def _run_post_cycle_curation(
+        self,
+        cycle_stories: list[StoryResult],
+        pre_cycle_enc_ids: set[str],
+    ) -> dict:
+        cfg = self.config
+        stitched_outputs: list[dict] = []
+        sr_photos: list[dict] = []
+        regraded = False
+
+        all_encs = (self.client.list_encounters(limit=100) or {}).get("encounters") or []
+        new_encs = [e for e in all_encs if e.get("id") and str(e["id"]) not in pre_cycle_enc_ids]
+        if new_encs:
+            try:
+                self.client.regrade_encounters()
+                regraded = True
+                all_encs = (self.client.list_encounters(limit=100) or {}).get("encounters") or []
+                new_encs = [e for e in all_encs if e.get("id") and str(e["id"]) not in pre_cycle_enc_ids]
+            except Exception as exc:
+                logger.warning("Post-cycle regrade failed: %s", exc)
+
+        # 1) Automatically stitch any completed >= 2-chapter stories into 1920x1080 VP80 WebMs
+        for story in cycle_stories:
+            if len(story.chapters) < 2:
+                continue
+            clip_paths = [Path(c.video_path) for c in story.chapters if c.video_path and Path(c.video_path).exists()]
+            if len(clip_paths) < 2:
+                continue
+            labels = [c.chapter_label for c in story.chapters if c.video_path and Path(c.video_path).exists()]
+            self.stories_dir.mkdir(parents=True, exist_ok=True)
+            out_webm = self.stories_dir / f"{story.story_id}.webm"
+            try:
+                res = self._stitch_fn(
+                    clip_paths=clip_paths,
+                    out_webm_path=out_webm,
+                    title=story.title,
+                    chapter_labels=labels,
+                    fade_s=0.45,
+                    out_size=(1920, 1080),
+                )
+                story.stitched_path = str(out_webm)
+                meta_path = self.stories_dir / f"{story.story_id}_meta.json"
+                meta_path.write_text(json.dumps({"story": story.to_dict(), "render": res}, indent=2), encoding="utf-8")
+                stitched_outputs.append({"story_id": story.story_id, "out_path": str(out_webm), "chapters": len(clip_paths)})
+                self._shift_state["total_stitched_stories"] += 1
+            except Exception as exc:
+                logger.warning("Failed to stitch story %s: %s", story.story_id, exc)
+
+        # 2) Extract up to `sr_max_per_cycle` multi-frame SR 1920x1080 photo from new top clips (Q >= 88, dur >= 3.5s)
+        sr_candidates = [
+            e
+            for e in new_encs
+            if str(e.get("id")) not in self._photographed_enc_ids
+            and float(e.get("quality_score") or 0.0) >= float(cfg.sr_min_quality)
+            and float(e.get("duration_s") or 0.0) >= float(cfg.sr_min_duration_s)
+            and e.get("video_path")
+        ]
+        sr_candidates.sort(key=lambda e: float(e.get("quality_score") or 0.0), reverse=True)
+        for enc in sr_candidates[: max(0, int(cfg.sr_max_per_cycle))]:
+            try:
+                meta = self._sr_extract_fn(enc, self.photos_dir)
+                if meta is not None:
+                    self._photographed_enc_ids.add(str(enc["id"]))
+                    sr_photos.append({"photo_id": meta.get("id"), "source_encounter_id": enc.get("id")})
+                    self._shift_state["total_sr_photos"] += 1
+            except Exception as exc:
+                logger.warning("SR photo extraction failed for %s: %s", enc.get("id"), exc)
+
+        return {
+            "regraded": regraded,
+            "new_encounters": len(new_encs),
+            "stitched_stories": stitched_outputs,
+            "sr_photos": sr_photos,
+        }
+
+    def run_cycle(self, cycle_idx: int) -> dict:
+        """Execute ONE complete unattended observatory cycle."""
+        t0 = self._monotonic()
+        cycle_rec: dict[str, Any] = {
+            "cycle": cycle_idx,
+            "started_at": datetime.now().isoformat(timespec="seconds"),
+            "safety": None,
+            "pump": None,
+            "bio_plane": None,
+            "map": None,
+            "hunting": None,
+            "curation": None,
+            "status": "RUNNING",
+        }
+
+        # 1) Safety check
+        safety_rep = self._ensure_safe()
+        cycle_rec["safety"] = safety_rep.to_dict()
+        if not safety_rep.ok:
+            cycle_rec["status"] = f"ABORTED_{safety_rep.action.upper()}"
+            self._shift_state["abort_reason"] = "; ".join(safety_rep.reasons)
+            return cycle_rec
+
+        pre_encs = (self.client.list_encounters(limit=100) or {}).get("encounters") or []
+        pre_enc_ids = {str(e["id"]) for e in pre_encs if e.get("id")}
+
+        # 2) Slide freshness & biological plane lock
+        cycle_rec["pump"] = self._run_pump_freshness(cycle_idx)
+        if self._stop_requested:
+            cycle_rec["status"] = "STOPPED"
+            return cycle_rec
+        cycle_rec["bio_plane"] = self._lock_safe_bio_plane()
+        if self._stop_requested:
+            cycle_rec["status"] = "STOPPED"
+            return cycle_rec
+
+        # 3) Full-Slide 10x Map (periodic)
+        cycle_rec["map"] = self._run_full_slide_map(cycle_idx)
+        if str((cycle_rec["map"] or {}).get("state", "")).startswith("SAFETY_"):
+            cycle_rec["status"] = str(cycle_rec["map"]["state"])
+            self._shift_state["abort_reason"] = "; ".join(cycle_rec["map"].get("safety_reasons") or [])
+            return cycle_rec
+        if self._stop_requested:
+            cycle_rec["status"] = "STOPPED"
+            return cycle_rec
+
+        # 4) Mixed Clip Hunting + Step-and-Camp Story Following
+        cycle_stories, hunt_summary = self._run_mixed_hunting_phase(cycle_idx)
+        cycle_rec["hunting"] = hunt_summary
+
+        # 5) Post-Cycle Auto-Curation
+        cycle_rec["curation"] = self._run_post_cycle_curation(cycle_stories, pre_enc_ids)
+        cycle_rec["elapsed_s"] = round(self._monotonic() - t0, 2)
+        cycle_rec["ended_at"] = datetime.now().isoformat(timespec="seconds")
+        cycle_rec["status"] = "COMPLETED"
+        return cycle_rec
+
+    def _graceful_shutdown_park(self) -> None:
+        """Leave microscope parked on the best recent active habitat in live darkfield observe mode."""
+        try:
+            rep = self.watchdog.check(halt_on_breach=False)
+            if rep.ok and self._best_habitat is not None:
+                self.client.move_stage("X", float(self._best_habitat["x_deg"]))
+                self.client.move_stage("Y", float(self._best_habitat["y_deg"]))
+                if "z_deg" in self._best_habitat:
+                    self.client.move_stage("Z", float(self._best_habitat["z_deg"]))
+                self._wait_stage_idle(timeout_s=8.0)
+        except Exception as exc:
+            logger.warning("Could not park on best habitat during shutdown: %s", exc)
+        try:
+            self.client.set_vision_optics(look_mode="darkfield", digital_zoom="1.0")
+        except Exception:
+            pass
+        try:
+            self.client.set_vision_mode("observe", auto_record=False)
+        except Exception:
+            pass
+        try:
+            self.client.set_agent_control(False, "")
+        except Exception:
+            pass
+
+    def run_shift(self, install_signal_handlers: bool = True) -> dict:
+        """Run the unattended multi-day shift with SIGINT/SIGTERM safety and persistent shift_log.json."""
+        cfg = self.config
+        self._stop_requested = False
+        self._shift_state["started_at"] = datetime.now().isoformat(timespec="seconds")
+        self._shift_state["status"] = "RUNNING"
+        self._shift_state["abort_reason"] = None
+        self._save_shift_log()
+
+        prev_handlers: dict[int, Any] = {}
+        is_main_thread = threading.current_thread() is threading.main_thread()
+        if install_signal_handlers and is_main_thread:
+            def _handle_sig(signum, _frame):
+                logger.info("Signal %s received — requesting graceful observatory shutdown.", signum)
+                self.request_stop()
+
+            for sig_name in ("SIGINT", "SIGTERM"):
+                sig = getattr(signal, sig_name, None)
+                if sig is not None:
+                    try:
+                        prev_handlers[sig] = signal.getsignal(sig)
+                        signal.signal(sig, _handle_sig)
+                    except Exception:
+                        pass
+
+        shift_deadline = self._monotonic() + max(0.0, float(cfg.hours)) * 3600.0
+        cycle_idx = 0
+
+        try:
+            while not self._stop_requested:
+                if cfg.max_cycles is not None and cycle_idx >= int(cfg.max_cycles):
+                    break
+                if cycle_idx > 0 and self._monotonic() >= shift_deadline:
+                    break
+                cycle_idx += 1
+                try:
+                    rec = self.run_cycle(cycle_idx)
+                except Exception as exc:
+                    logger.exception("Unhandled error in shift cycle %d: %s", cycle_idx, exc)
+                    rec = {
+                        "cycle": cycle_idx,
+                        "status": "ERROR",
+                        "error": str(exc),
+                        "ended_at": datetime.now().isoformat(timespec="seconds"),
+                    }
+                    # Verify hardware safety before deciding whether to continue
+                    rep = self.watchdog.check(halt_on_breach=True)
+                    if not rep.ok:
+                        self._shift_state["abort_reason"] = "; ".join(rep.reasons)
+                        self._shift_state["cycles"].append(rec)
+                        self._shift_state["status"] = "ABORTED_SAFETY"
+                        self._save_shift_log()
+                        break
+
+                self._shift_state["cycles"].append(rec)
+                if rec.get("status") == "COMPLETED":
+                    self._shift_state["cycles_completed"] += 1
+                self._save_shift_log()
+
+                if str(rec.get("status", "")).startswith(("ABORTED", "SAFETY_")):
+                    self._shift_state["status"] = "ABORTED_SAFETY"
+                    break
+            else:
+                self._shift_state["status"] = "STOPPED"
+
+            if self._shift_state["status"] == "RUNNING":
+                self._shift_state["status"] = "COMPLETED"
+        finally:
+            self._graceful_shutdown_park()
+            self._shift_state["ended_at"] = datetime.now().isoformat(timespec="seconds")
+            self._save_shift_log()
+            for sig, prev in prev_handlers.items():
+                try:
+                    signal.signal(sig, prev)
+                except Exception:
+                    pass
+
+        return dict(self._shift_state)
+
+
+# ---------------------------------------------------------------------------
+# CLI Entry Point
+# ---------------------------------------------------------------------------
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="python -m app.vision.story_director",
+        description="AutoScope Step-and-Camp Documentary Chapter Follower & Multi-Day Unsupervised Shift Runner.",
+    )
+    p.add_argument("--base-url", default="http://127.0.0.1:8000", help="AutoScope server URL (default: http://127.0.0.1:8000).")
+    p.add_argument("--hours", type=float, default=48.0, help="Total unattended shift duration in hours (default: 48).")
+    p.add_argument("--max-cycles", type=int, default=None, help="Optional hard cap on number of cycles.")
+    p.add_argument("--map-every", type=int, default=2, help="Run a full-slide 10x RAW map every N cycles (default: 2).")
+    p.add_argument("--pump-every", type=int, default=3, help="Run fresh pond pump cycle every N cycles (default: 3).")
+    p.add_argument("--pump-seconds", type=float, default=12.0, help="Fresh pond water flush duration in seconds (default: 12).")
+    p.add_argument("--hunters-per-cycle", type=int, default=4, help="Habitat story/crossroads visits per cycle (default: 4).")
+    p.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR, help="AutoScope data directory for logs, stories, and SR photos.")
+    p.add_argument("--no-initial-map", action="store_true", help="Skip mapping on cycle 1 (jump straight into clip hunting + story following; map on next interval).")
+    p.add_argument("--no-initial-pump", action="store_true", help="Skip pumping on cycle 1 (keep current slide sample first).")
+    p.add_argument("--seed-scan-id", default=None, help="Optional completed scan_id whose hotspots seed Cycle 1 clip hunting.")
+    p.add_argument("--crossroads-dwell", type=float, default=90.0, help="Crossroads multi-interaction dwell seconds per spot (default: 90).")
+    p.add_argument("--dry-safety-check", action="store_true", help="Run a single HardwareSafetyWatchdog check and exit.")
+    return p
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    args = build_arg_parser().parse_args(argv)
+    client = HttpAutoScopeClient(base_url=args.base_url)
+
+    if args.dry_safety_check:
+        wd = HardwareSafetyWatchdog(client=client, disk_path=args.data_dir)
+        rep = wd.check(halt_on_breach=False)
+        print(json.dumps(rep.to_dict(), indent=2))
+        return 0 if rep.ok else 2
+
+    cfg = ShiftConfig(
+        hours=args.hours,
+        max_cycles=args.max_cycles,
+        map_every_n_cycles=args.map_every,
+        map_on_first_cycle=not bool(args.no_initial_map),
+        pump_every_n_cycles=args.pump_every,
+        pump_on_first_cycle=not bool(args.no_initial_pump),
+        pump_seconds=args.pump_seconds,
+        hunters_per_cycle=args.hunters_per_cycle,
+        crossroads_dwell_s=args.crossroads_dwell,
+        data_dir=args.data_dir,
+    )
+    director = UnsupervisedObservatoryDirector(client=client, config=cfg)
+    if args.seed_scan_id:
+        try:
+            hs = client.get_scan_hotspots(args.seed_scan_id, top_n=12).get("hotspots") or []
+            if hs:
+                director._cached_hotspots = hs
+                director._latest_scan_id = args.seed_scan_id
+                logger.info("Seeded Cycle 1 with %d hotspots from %s", len(hs), args.seed_scan_id)
+        except Exception as exc:
+            logger.warning("Could not load seed hotspots from %s: %s", args.seed_scan_id, exc)
+    result = director.run_shift(install_signal_handlers=True)
+    logger.info(
+        "Shift finished with status=%s | cycles=%d | maps=%d | stories=%d | stitched=%d | sr_photos=%d",
+        result.get("status"),
+        result.get("cycles_completed", 0),
+        result.get("total_maps", 0),
+        result.get("total_stories", 0),
+        result.get("total_stitched_stories", 0),
+        result.get("total_sr_photos", 0),
+    )
+    return 0 if result.get("status") in ("COMPLETED", "STOPPED") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
