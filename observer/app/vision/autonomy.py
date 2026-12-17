@@ -3826,10 +3826,11 @@ class AutonomyController:
 
         try:
             obj_name = self.stage.get_calibration().get("active_objective", "10x")
-            # Auto-adapt default 4.0 deg UI button to active objective's FOV scale
+            # Auto-adapt default 4.0 deg UI button to active objective's FOV scale so the
+            # optical shift stays cleanly inside the +/-30% NCC search window (~150-190 px @ 1280w).
             eff_step = float(test_step_deg)
             if abs(eff_step - 4.0) < 0.05:
-                eff_step = {"4x": 2.2, "10x": 4.0, "40x": 0.35, "100x": 0.20}.get(obj_name, 4.0)
+                eff_step = {"4x": 2.2, "10x": 0.85, "40x": 0.35, "100x": 0.20}.get(obj_name, 0.85)
 
             def _grab_bgr() -> np.ndarray:
                 seq0, _ts0, _ = self.camera.get_latest_bgr()
@@ -3872,7 +3873,7 @@ class AutonomyController:
                 gb = cv2.medianBlur(gb, 5).astype(np.float32)
                 ga -= cv2.GaussianBlur(ga, (31, 31), 0)
                 gb -= cv2.GaussianBlur(gb, (31, 31), 0)
-                mx, my = int(sw * 0.28), int(sh * 0.28)
+                mx, my = int(sw * 0.30), int(sh * 0.30)
                 tpl = ga[my : sh - my, mx : sw - mx]
                 res = cv2.matchTemplate(gb, tpl, cv2.TM_CCOEFF_NORMED)
                 _minv, maxv, _minl, maxl = cv2.minMaxLoc(res)
@@ -5784,12 +5785,13 @@ class AutonomyController:
                     sm_hi_cl = sm_clean
                 bg_f = cv2.GaussianBlur(sm_hi_cl, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
                 # Full-slide stitched mosaic polish:
-                # 1) Exact 1.02x local rolling floor erases sub-floor tile residuals & 200px bubble flare shadows
-                #    so open water is 100% checkerboard-free velvety obsidian while glowing biology pops!
-                # 2) Suppress spurious dry-glass TIR reflection waves strictly INSIDE eroded enclosed
-                #    large air-bubble cavities (leaving all pond water & crisp bubble rims 100% untouched!).
+                # 1) Partial AWB 1-pass 3-channel LUT cancels raw purple/magenta UVC cast (B~67, G~36, R~57)
+                #    so maps match the lush emerald-green live darkfield instead of turning amber/orange!
+                # 2) Exact 1.02x local rolling floor + air-cavity TIR suppression keeps open water velvety
+                #    obsidian while gating negative chlorophyll absorption recovery strictly outside bubbles!
                 g_sm = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
                 v_g = g_sm[g_sm > 5]
+                air_no_abs_sm = None
                 if v_g.size >= 64:
                     med_g = float(np.median(v_g))
                     ring_b = ((g_sm < (med_g - 7.5)) | (g_sm > (med_g + 48.0))).astype(np.uint8) * 255
@@ -5808,17 +5810,49 @@ class AutonomyController:
                             cv2.drawContours(air_cav, [cnt], -1, 255, thickness=cv2.FILLED)
                     air_inner = cv2.erode(air_cav, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
                     air_soft = cv2.GaussianBlur(air_inner.astype(np.float32) / 255.0, (7, 7), 0)
-                    bg_small = np.clip(bg_f * 1.02 + air_soft[:, :, None] * 26.0, 0.0, 255.0).astype(np.uint8)
+                    bg_small_f = bg_f * 1.02 + air_soft[:, :, None] * 26.0
+                    # Dilated bubble exclusion mask so dark bubble voids & meniscus rims stay obsidian
+                    air_no_abs_sm = cv2.dilate(air_cav, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) > 0
                 else:
-                    bg_small = np.clip(bg_f * 1.02, 0.0, 255.0).astype(np.uint8)
+                    bg_small_f = bg_f * 1.02
+
+                # 1-pass Partial AWB matching live Full-360 Darkfield (restores natural emerald chlorophyll green!)
+                bg_mean = float(np.mean(p50_bg))
+                if bg_mean >= 14.0 and float(np.min(p50_bg)) >= 8.0:
+                    gains = np.clip((bg_mean / np.maximum(p50_bg, 8.0)) ** 0.72, 0.72, 1.45)
+                else:
+                    gains = np.ones(3, dtype=np.float32)
+                x256 = np.arange(256, dtype=np.float32)
+                lut_awb = np.clip(x256[:, None] * gains[None, :], 0.0, 255.0).astype(np.uint8).reshape(1, 256, 3)
+                bal = cv2.LUT(bgr, lut_awb)
+                bg_small = np.clip(bg_small_f * gains[None, None, :], 0.0, 255.0).astype(np.uint8)
                 bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
-                sub_u8 = cv2.subtract(bgr, bg_floor)
+
+                # Positive oblique scatter (luminous filmic organelles, <=234/255)
+                x_pos = np.maximum(0.0, x256 - 1.5) / 253.5
+                lut_pos = np.clip(234.0 * ((2.65 * x_pos) / (1.0 + 1.80 * x_pos)), 0.0, 236.0).astype(np.uint8)
+                toned = cv2.LUT(cv2.subtract(bal, bg_floor), lut_pos)
+
+                # Negative oblique absorption recovery (restores dark chlorophyll-green algae/microbes!)
+                # Memory-lean per-channel blend (safe on 97+ MP stitched mosaics) & masked outside bubbles.
+                x_abs = np.maximum(0.0, x256 - 4.5) / 80.0
+                lut_abs = np.clip(185.0 * ((2.25 * x_abs) / (1.0 + 1.40 * x_abs)), 0.0, 185.0).astype(np.uint8)
+                abs_gray = cv2.cvtColor(cv2.subtract(bg_floor, bal), cv2.COLOR_BGR2GRAY)
+                if air_no_abs_sm is not None:
+                    air_excl_full = cv2.resize(
+                        air_no_abs_sm.astype(np.uint8) * 255,
+                        (w_df, h_df),
+                        interpolation=cv2.INTER_NEAREST,
+                    )
+                    abs_gray[air_excl_full > 0] = 0
                 if has_mosaic_pad:
-                    sub_u8[np.max(bgr, axis=2) <= 3] = 0
-                x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 1.5) / 253.5
-                y_film = (2.55 * x_lin) / (1.0 + 1.55 * x_lin)
-                lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
-                toned = cv2.LUT(sub_u8, lut_df)
+                    abs_gray[np.max(bgr, axis=2) <= 3] = 0
+                abs_gain = cv2.LUT(abs_gray, lut_abs)
+                for ch_i in range(3):
+                    ch_abs = cv2.multiply(bal[:, :, ch_i], abs_gain, scale=1.0 / 56.0)
+                    toned[:, :, ch_i] = cv2.add(toned[:, :, ch_i], ch_abs)
+                if has_mosaic_pad:
+                    toned[np.max(bgr, axis=2) <= 3] = 0
             else:
                 # Full-360 Absorption-Recovered Filmic Darkfield (100% uint8 AVX2 SIMD, ~17ms @ 720p / ~38ms @ 1080p):
                 # 1) Partial AWB 1-pass 3-channel LUT cancels raw purple/magenta UVC cast while boosting natural green!

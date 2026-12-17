@@ -3235,6 +3235,96 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertEqual(int(np.count_nonzero((pub_top[:, :, 2] > 180) & (pub_top[:, :, 0] < 90))), 0)
             self.assertEqual(int(np.count_nonzero((cln_top[:, :, 2] > 180) & (cln_top[:, :, 0] < 90))), 0)
 
+    def test_large_mosaic_darkfield_restores_green_and_suppresses_orange_without_bubble_glow(self) -> None:
+        """Large (>=2500px) stitched maps must run Partial AWB + bubble-gated chlorophyll absorption
+        recovery so raw purple-cast mosaics match emerald-green live darkfield instead of turning orange."""
+        from app.vision.autonomy import AutonomyController
+
+        h, w = 1200, 2600
+        raw = np.empty((h, w, 3), dtype=np.uint8)
+        raw[:, :, 0] = 67  # B
+        raw[:, :, 1] = 36  # G (raw purple/magenta UVC cast!)
+        raw[:, :, 2] = 57  # R
+
+        # 1) Neutral scattering organism (equal +35 delta across BGR)
+        cv2.circle(raw, (600, 600), 18, (102, 71, 92), -1)
+        # 2) Dark chlorophyll-green algae blob (absorbs R & B while retaining G -> classic darkfield absorption!)
+        cv2.circle(raw, (1100, 600), 22, (36, 34, 28), -1)
+        # 3) Large air bubble with pitch-black refraction void (must NOT glow under absorption recovery!)
+        cv2.circle(raw, (1950, 600), 140, (14, 10, 12), -1)
+        cv2.circle(raw, (1950, 600), 110, (56, 30, 48), -1)
+
+        out = AutonomyController._enhance_frame_bgr(raw, clip_limit=1.70, look_mode="darkfield")
+        # Open-water background stays velvety obsidian
+        bg_patch = out[100:260, 100:260]
+        self.assertLessEqual(float(np.median(bg_patch)), 2.0)
+        # Neutral organism has G >= R (eliminates amber/orange cast!)
+        neu_bgr = np.mean(out[590:610, 590:610], axis=(0, 1))
+        self.assertGreaterEqual(float(neu_bgr[1]), float(neu_bgr[2]) - 2.0, f"Neutral scatter skewed orange: {neu_bgr}")
+        # Chlorophyll-green algae recovered via negative absorption as visible green (G > R)
+        alg_bgr = np.mean(out[590:610, 1090:1110], axis=(0, 1))
+        self.assertGreater(float(alg_bgr[1]), 18.0, f"Chlorophyll absorption not recovered: {alg_bgr}")
+        self.assertGreater(float(alg_bgr[1]), float(alg_bgr[2]) + 4.0, f"Algae not green-dominant: {alg_bgr}")
+        # Air bubble interior stays obsidian (no glowing void!)
+        bub_int = out[560:640, 1910:1990]
+        self.assertLessEqual(float(np.median(bub_int)), 5.0)
+
+    def test_huge_unidirectional_grid_affine_step_drift_correction(self) -> None:
+        """Pass 1.5 global affine step-vector correction must fix coherent yaw/scale drift across
+        huge (>120 tile) unidirectional grids so circles never shear into rotating pinwheels."""
+        from app.vision.stitcher import stitch_grid_tiles
+
+        rng = np.random.default_rng(42)
+        tw, th = 160, 120
+        step_x, step_y = 120, 90
+        rows, cols = 11, 12  # 132 tiles -> triggers is_huge_grid=True
+        world_w = cols * step_x + tw + 120
+        world_h = rows * step_y + th + 240
+        world = np.full((world_h, world_w, 3), 48, dtype=np.uint8)
+        # Rich biological dots scattered everywhere so NCC locks cleanly
+        for _ in range(1400):
+            px = int(rng.integers(20, world_w - 20))
+            py = int(rng.integers(20, world_h - 20))
+            rad = int(rng.integers(3, 9))
+            val = int(rng.integers(90, 180))
+            cv2.circle(world, (px, py), rad, (val, min(255, val + 20), val - 10), -1)
+
+        # Inject a coherent +14 px vertical drift per column (simulating ~6.6 deg stale camera yaw!)
+        drift_dy_per_col = 14.0
+        tiles = []
+        ox, oy = 40, 80
+        for r in range(rows):
+            for c in range(cols):
+                true_x = ox + c * step_x
+                true_y = oy + r * step_y
+                img = world[true_y : true_y + th, true_x : true_x + tw].copy()
+                tiles.append(
+                    {
+                        "image": img,
+                        "grid_r": r,
+                        "grid_c": c,
+                        "nom_px_x": float(c * step_x),
+                        "nom_px_y": float(r * step_y + c * drift_dy_per_col),
+                        "x_deg": float(r),
+                        "y_deg": float(c),
+                        "z_deg": -3100.0,
+                        "sharpness": 650.0,
+                        "aoi_score": 40.0,
+                    }
+                )
+
+        _canvas, meta = stitch_grid_tiles(
+            tiles, tw, th, overlap_frac=0.25, max_canvas_dim=4000, refine_phase=True, unidirectional=True
+        )
+        # Measure recovered row-to-row slope across columns in placed tiles: should collapse from +14 px/col to < 2 px/col!
+        self.assertGreater(meta["aligned_tiles"], 20, "Huge unidirectional grid must lock biological tile seams")
+        by_rc = {(t["r"], t["c"]): t for t in meta["tiles"]}
+        # Compare dy between col 0 and col 11 on middle row (before de-rotation or after: row itself must be flat!)
+        p_left = by_rc[(5, 0)]
+        p_right = by_rc[(5, 11)]
+        per_col_dy = abs(float(p_right["cy_px"]) - float(p_left["cy_px"])) / 11.0
+        self.assertLess(per_col_dy, 2.0, f"Global affine yaw drift was NOT corrected: {per_col_dy:.2f} px/col")
+
 
 if __name__ == "__main__":
     unittest.main()

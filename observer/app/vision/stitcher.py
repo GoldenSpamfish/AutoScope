@@ -421,15 +421,83 @@ def stitch_grid_tiles(
                         pos_by_rc[(r, c)][1] += half * med_dy
                         nom_by_rc[(r, c)] = (pos_by_rc[(r, c)][0], pos_by_rc[(r, c)][1])
 
+        # PASS 1.5: Global Affine Step-Vector Drift Check for huge unidirectional grids!
+        # If the physical camera tube rotated or scaled slightly since XY calibration, adjacent
+        # horizontal/vertical overlaps share a coherent constant offset. Correct that global step
+        # vector across all tiles BEFORE local Pass 2 so circles NEVER tear into pinwheels!
+        if is_huge_grid and unidirectional and len(ordered_rcs) >= 9:
+            h_pairs_aff: list[tuple[tuple[int, int], tuple[int, int], float]] = []
+            v_pairs_aff: list[tuple[tuple[int, int], tuple[int, int], float]] = []
+            for r, c in ordered_rcs:
+                t_i = tile_by_rc[(r, c)]
+                t_aoi = float(t_i.get("aoi_score", 0.0))
+                t_sh = float(t_i.get("sharpness", 0.0))
+                if (t_aoi <= 0.0 and t_sh > 0.0) or t_sh > 9000.0:
+                    continue
+                if (r, c - 1) in tile_by_rc:
+                    nb_i = tile_by_rc[(r, c - 1)]
+                    if not ((float(nb_i.get("aoi_score", 0.0)) <= 0.0 and float(nb_i.get("sharpness", 0.0)) > 0.0) or float(nb_i.get("sharpness", 0.0)) > 9000.0):
+                        h_pairs_aff.append(((r, c - 1), (r, c), t_sh + float(nb_i.get("sharpness", 0.0))))
+                if (r - 1, c) in tile_by_rc:
+                    nb_i = tile_by_rc[(r - 1, c)]
+                    if not ((float(nb_i.get("aoi_score", 0.0)) <= 0.0 and float(nb_i.get("sharpness", 0.0)) > 0.0) or float(nb_i.get("sharpness", 0.0)) > 9000.0):
+                        v_pairs_aff.append(((r - 1, c), (r, c), t_sh + float(nb_i.get("sharpness", 0.0))))
+
+            def _solve_step_residual(
+                pairs_list: list[tuple[tuple[int, int], tuple[int, int], float]], is_horiz_p: bool
+            ) -> tuple[float, float]:
+                if len(pairs_list) < 5:
+                    return 0.0, 0.0
+                if any(p[2] > 0.0 for p in pairs_list):
+                    pairs_list.sort(key=lambda item: item[2], reverse=True)
+                    sample_p = pairs_list[:40]
+                else:
+                    st_p = max(1, len(pairs_list) // 40)
+                    sample_p = pairs_list[::st_p][:40]
+                dx_votes: list[float] = []
+                dy_votes: list[float] = []
+                for ref_rc, cur_rc, _s in sample_p:
+                    meas = _measure_pair_ncc(ref_rc, cur_rc, is_horiz=is_horiz_p, search_rad_px=72.0)
+                    if meas is None:
+                        continue
+                    ncx, ncy, ncc_v = meas
+                    if ncc_v < 0.42:
+                        continue
+                    cpx, cpy = pos_by_rc[cur_rc]
+                    ex, ey = ncx - cpx, ncy - cpy
+                    if abs(ex) <= 68.0 and abs(ey) <= 68.0:
+                        dx_votes.append(ex)
+                        dy_votes.append(ey)
+                if len(dx_votes) < 5:
+                    return 0.0, 0.0
+                mdx = float(np.median(dx_votes))
+                mdy = float(np.median(dy_votes))
+                mad_x = float(np.median(np.abs(np.array(dx_votes) - mdx)))
+                mad_y = float(np.median(np.abs(np.array(dy_votes) - mdy)))
+                if mad_x <= 10.0 and mad_y <= 10.0 and math.hypot(mdx, mdy) >= 2.0:
+                    return mdx, mdy
+                return 0.0, 0.0
+
+            h_dx_c, h_dy_c = _solve_step_residual(h_pairs_aff, is_horiz_p=True)
+            v_dx_c, v_dy_c = _solve_step_residual(v_pairs_aff, is_horiz_p=False)
+            if abs(h_dx_c) + abs(h_dy_c) + abs(v_dx_c) + abs(v_dy_c) >= 2.0:
+                r0_aff = min(rc[0] for rc in ordered_rcs)
+                c0_aff = min(rc[1] for rc in ordered_rcs)
+                for (r, c) in ordered_rcs:
+                    pos_by_rc[(r, c)][0] += (c - c0_aff) * h_dx_c + (r - r0_aff) * v_dx_c
+                    pos_by_rc[(r, c)][1] += (c - c0_aff) * h_dy_c + (r - r0_aff) * v_dy_c
+                    nom_by_rc[(r, c)] = (pos_by_rc[(r, c)][0], pos_by_rc[(r, c)][1])
+
         # PASS 2: Tight Anti-Tear Local Seam Refinement!
-        # On huge unidirectional grids (>120 tiles), stage encoders are already globally coherent:
-        # strictly cap shifts to <=10px and SKIP bubble-contaminated tiles (aoi_score==0) so
-        # curved 3D bubble reflections can NEVER tear a tile off its calibrated encoder coordinate!
+        # On huge unidirectional grids (>120 tiles), stage encoders are globally coherent:
+        # cap shifts tightly and SKIP bubble-contaminated tiles (aoi_score==0) so curved 3D bubble
+        # reflections never tear tiles off calibrated encoder coordinates, while still letting
+        # genuine -7 EV darkfield biological tiles lock to sub-pixel seam precision!
         if is_huge_grid and unidirectional:
-            ov_cap_x, ov_cap_y = 6.0, 5.0
-            max_shift = 8.0
-            max_global_drift_x, max_global_drift_y = 8.0, 6.0
-            min_ncc = 0.62
+            ov_cap_x, ov_cap_y = 10.0, 8.0
+            max_shift = 14.0
+            max_global_drift_x, max_global_drift_y = 12.0, 10.0
+            min_ncc = 0.46
         else:
             ov_cap_x = 20.0 if is_huge_grid else max(24.0, 0.45 * overlap_frac * tile_w)
             ov_cap_y = 16.0 if is_huge_grid else max(20.0, 0.45 * overlap_frac * tile_h)
@@ -751,7 +819,7 @@ def stitch_grid_tiles(
                 new_h = max(64, int(round(ry1 - ry0)))
                 M[0, 2] -= rx0
                 M[1, 2] -= ry0
-                canvas = cv2.warpAffine(canvas, M, (new_w, new_h), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0))
+                canvas = cv2.warpAffine(canvas, M, (new_w, new_h), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0))
                 valid_warp = cv2.warpAffine(
                     (valid.astype(np.uint8) * 255), M, (new_w, new_h), flags=cv2.INTER_NEAREST, borderValue=0
                 )
@@ -1424,6 +1492,14 @@ class SlideMosaicScanner:
             return _style(raw), z_seed, 0.0
 
         best_z, best_sc, best_raw = max(captured, key=lambda item: item[1])
+        # Quadratic parabolic sub-degree Z refinement when the interior sample wins!
+        if len(captured) == 3 and captured[1][1] >= captured[0][1] and captured[1][1] >= captured[2][1]:
+            y_m, y_0, y_p = captured[0][1], captured[1][1], captured[2][1]
+            denom_q = y_m - 2.0 * y_0 + y_p
+            if denom_q < -1e-6:
+                half_span = 0.5 * (captured[2][0] - captured[0][0])
+                frac_q = float(np.clip(0.5 * (y_m - y_p) / denom_q, -0.45, 0.45))
+                best_z = float(np.clip(captured[1][0] + frac_q * half_span, z_lo, z_hi))
         if af_mode == "edf3" and len(captured) >= 2:
             styled_stack = [_style(item[2]) for item in captured]
             fused = fuse_focus_stack_edf(styled_stack)
@@ -1502,6 +1578,115 @@ class SlideMosaicScanner:
 
             x_lo, x_hi = _safe_bounds(ax_map["X"], cur_x)
             y_lo, y_hi = _safe_bounds(ax_map["Y"], cur_y)
+
+            # Pre-Scan Live Optical XY Yaw/Scale Sanity Check (full_slide or >=16 tiles):
+            # If the camera tube rotated or shifted since the last XY calibration (e.g. after gear
+            # servicing), a 2-second 2-axis NCC probe detects yaw/scale drift and updates mat_base
+            # BEFORE grid planning so circular bubbles NEVER shear into rotating pinwheels!
+            if (scope_mode == "full_slide" or (cols * rows) >= 16) and not self._stop_event.is_set():
+                try:
+                    probe_step = {"4x": 2.0, "10x": 0.85, "40x": 0.35, "100x": 0.20}.get(obj_name, 0.85)
+                    # Stay cleanly inside safe XY limits with backlash preload
+                    px_start = float(np.clip(cur_x, x_lo + 3.0, x_hi - 3.0))
+                    py_start = float(np.clip(cur_y, y_lo + 3.0, y_hi - 3.0))
+                    if (x_hi - x_lo) >= 8.0 and (y_hi - y_lo) >= 8.0:
+                        with self._lock:
+                            self._message = "Verifying live optical XY yaw & scale..."
+                        self.stage.move_abs("X", px_start - 2.0)
+                        self.stage.move_abs("Y", py_start - 2.0)
+                        self._wait_stage_idle(4.5)
+                        self.stage.move_abs("X", px_start)
+                        self.stage.move_abs("Y", py_start)
+                        self._wait_stage_idle(4.5)
+                        p_ref = self.stage.get_positions_snapshot()
+                        f_ref = self._grab_clean_frame(0.18)
+                        if not self._is_bubble_contaminated(f_ref):
+                            def _hp1280(im: np.ndarray) -> np.ndarray:
+                                im_s = cv2.resize(im, (1280, 720), interpolation=cv2.INTER_AREA) if (im.shape[1] != 1280 or im.shape[0] != 720) else im
+                                g = cv2.medianBlur(cv2.cvtColor(im_s, cv2.COLOR_BGR2GRAY), 5).astype(np.float32)
+                                return np.clip(g - cv2.GaussianBlur(g, (31, 31), 0), -32.0, 32.0)
+
+                            def _shift1280(h0: np.ndarray, h1: np.ndarray) -> tuple[float, float, float]:
+                                hh, ww = h0.shape
+                                mx, my = int(ww * 0.30), int(hh * 0.30)
+                                tpl = h0[my : hh - my, mx : ww - mx]
+                                if float(np.std(tpl)) < 0.7:
+                                    return 0.0, 0.0, 0.0
+                                res_n = cv2.matchTemplate(h1, tpl, cv2.TM_CCOEFF_NORMED)
+                                _mn, mxv, _mnl, mxl = cv2.minMaxLoc(res_n)
+                                sx_p, sy_p = float(mxl[0]), float(mxl[1])
+                                if 0 < mxl[0] < res_n.shape[1] - 1:
+                                    a, b, c = res_n[mxl[1], mxl[0] - 1], res_n[mxl[1], mxl[0]], res_n[mxl[1], mxl[0] + 1]
+                                    if abs(a - 2.0 * b + c) > 1e-6:
+                                        sx_p += 0.5 * (a - c) / (a - 2.0 * b + c)
+                                if 0 < mxl[1] < res_n.shape[0] - 1:
+                                    a, b, c = res_n[mxl[1] - 1, mxl[0]], res_n[mxl[1], mxl[0]], res_n[mxl[1] + 1, mxl[0]]
+                                    if abs(a - 2.0 * b + c) > 1e-6:
+                                        sy_p += 0.5 * (a - c) / (a - 2.0 * b + c)
+                                return float(sx_p - mx), float(sy_p - my), float(mxv)
+
+                            hp_ref = _hp1280(f_ref)
+                            rx0 = float(p_ref.get("X", px_start))
+                            ry0 = float(p_ref.get("Y", py_start))
+                            self.stage.move_abs("Y", ry0 + probe_step)
+                            self._wait_stage_idle(3.5)
+                            p_y = self.stage.get_positions_snapshot()
+                            f_y = self._grab_clean_frame(0.18)
+                            dy_m = float(p_y.get("Y", ry0 + probe_step)) - ry0
+                            fx_y, fy_y, ncc_y = _shift1280(hp_ref, _hp1280(f_y))
+
+                            self.stage.move_abs("X", float(p_y.get("X", rx0)) + probe_step)
+                            self._wait_stage_idle(3.5)
+                            p_x = self.stage.get_positions_snapshot()
+                            f_x = self._grab_clean_frame(0.18)
+                            dx_m = float(p_x.get("X", rx0 + probe_step)) - float(p_y.get("X", rx0))
+                            fx_x, fy_x, ncc_x = _shift1280(_hp1280(f_y), _hp1280(f_x))
+
+                            # Return smoothly to starting point
+                            self.stage.move_abs("X", cur_x)
+                            self.stage.move_abs("Y", cur_y)
+                            self._wait_stage_idle(4.0)
+
+                            if (
+                                ncc_x >= 0.48 and ncc_y >= 0.48
+                                and abs(dx_m) >= 0.10 and abs(dy_m) >= 0.10
+                                and math.hypot(fx_x, fy_x) >= 20.0 and math.hypot(fx_y, fy_y) >= 20.0
+                            ):
+                                vx_m = np.array([-fx_x / dx_m, -fy_x / dx_m], dtype=np.float64)
+                                vy_m = np.array([-fx_y / dy_m, -fy_y / dy_m], dtype=np.float64)
+                                # Verify X & Y image vectors are nearly orthogonal (70..110 deg) and sane scale
+                                cos_ang = abs(float(np.dot(vx_m, vy_m)) / max(1e-9, float(np.linalg.norm(vx_m) * np.linalg.norm(vy_m))))
+                                if cos_ang <= 0.34:
+                                    j_meas = np.column_stack([vx_m, vy_m])  # px_per_deg at 1280w
+                                    det_m = float(np.linalg.det(j_meas))
+                                    if abs(det_m) > 1e-3:
+                                        mat_meas = np.linalg.inv(j_meas)
+                                        old_n = float(np.linalg.norm(mat_base))
+                                        new_n = float(np.linalg.norm(mat_meas))
+                                        if 0.55 * old_n <= new_n <= 1.85 * old_n:
+                                            # Compare dominant Y-axis angle & norm drift
+                                            old_inv = np.linalg.inv(mat_base)
+                                            ang_old = math.degrees(math.atan2(old_inv[1, 1], old_inv[0, 1]))
+                                            ang_new = math.degrees(math.atan2(j_meas[1, 1], j_meas[0, 1]))
+                                            ang_diff = abs((ang_new - ang_old + 180.0) % 360.0 - 180.0)
+                                            scale_diff = abs(new_n - old_n) / max(1e-9, old_n)
+                                            if ang_diff >= 1.8 or scale_diff >= 0.05:
+                                                mat_base = mat_meas
+                                                mat_tile = mat_base / res_scale_tile
+                                                px_per_deg = np.linalg.inv(mat_tile)
+                                                d_col = mat_tile @ np.array([step_px_x, 0.0], dtype=np.float64)
+                                                d_row = mat_tile @ np.array([0.0, step_px_y], dtype=np.float64)
+                                                mat_save = [
+                                                    [round(float(mat_base[0, 0]), 6), round(float(mat_base[0, 1]), 6)],
+                                                    [round(float(mat_base[1, 0]), 6), round(float(mat_base[1, 1]), 6)],
+                                                ]
+                                                self.stage.update_calibration(deg_per_px_matrix=mat_save, calibrated=True)
+                                                with self._lock:
+                                                    self._message = (
+                                                        f"Auto-corrected XY yaw drift ({ang_diff:.1f} deg, NCC={min(ncc_x, ncc_y):.2f})!"
+                                                    )
+                except Exception:
+                    pass
             z_mn = ax_map["Z"].get("min_deg")
             z_mx = ax_map["Z"].get("max_deg")
             band = obj_cfg.get("focus_band_deg")
@@ -1631,12 +1816,14 @@ class SlideMosaicScanner:
                     cal_label = "3-Pt Tilt Cal"
 
                 def _sweep_anchor_10x(z_center_sw: float, s_lo: float, s_hi: float) -> tuple[float, float, float, float, Optional[np.ndarray]]:
-                    """Unidirectional 12-step Z-sweep scored by Vollath F4 + compute_focus_metrics.
+                    """Unidirectional 14-step Z-sweep scored by Vollath F4 + compute_focus_metrics.
+                    Detects dual glass-wall channels (preferring the richer upper channel when >=0.72x
+                    of global peak) and applies quadratic sub-degree peak refinement.
                     Returns (best_z, best_sc, best_vf4, peak_ratio, best_frame)."""
                     z_center_sw = float(np.clip(z_center_sw, s_lo, s_hi))
-                    sw_lo = float(np.clip(z_center_sw - 48.0, s_lo, s_hi))
-                    sw_hi = float(np.clip(z_center_sw + 26.0, s_lo, s_hi))
-                    sw_pts = np.linspace(sw_lo, sw_hi, 12).tolist() if (sw_hi > sw_lo + 4.0) else [z_center_sw]
+                    sw_lo = float(np.clip(z_center_sw - 46.0, s_lo, s_hi))
+                    sw_hi = float(np.clip(z_center_sw + 34.0, s_lo, s_hi))
+                    sw_pts = np.linspace(sw_lo, sw_hi, 14).tolist() if (sw_hi > sw_lo + 4.0) else [z_center_sw]
                     _safe_move("Z", float(np.clip(sw_pts[0] - 7.0, z_lo, z_hi)))
                     self._wait_stage_idle(3.5)
                     sw_records: list[tuple[float, float, float, float, np.ndarray]] = []
@@ -1655,10 +1842,38 @@ class SlideMosaicScanner:
                         sw_records.append((float(zp_s), float(sc_s), float(vf4_s), comb_s, raw_s))
                     if not sw_records:
                         return z_center_sw, 0.0, 0.0, 1.0, None
-                    best_rec = max(sw_records, key=lambda rec: rec[3])
+                    best_idx = max(range(len(sw_records)), key=lambda i: sw_records[i][3])
+                    best_rec = sw_records[best_idx]
+                    # Dual-plane upper-channel preference: if a distinct higher-Z local peak (>=12 deg above)
+                    # achieves >=0.72x of the lower peak with solid sharpness (>=140), prefer the crisp upper plane!
+                    for k_i in range(best_idx + 2, len(sw_records)):
+                        c_k = sw_records[k_i][3]
+                        is_loc_max = (
+                            c_k >= sw_records[k_i - 1][3]
+                            and (k_i + 1 >= len(sw_records) or c_k >= sw_records[k_i + 1][3])
+                        )
+                        if (
+                            is_loc_max
+                            and (sw_records[k_i][0] - best_rec[0]) >= 12.0
+                            and c_k >= 0.72 * best_rec[3]
+                            and sw_records[k_i][1] >= 140.0
+                        ):
+                            best_idx = k_i
+                            best_rec = sw_records[k_i]
+                    # Quadratic parabolic sub-degree interpolation around winning interior peak
+                    best_z_fit = best_rec[0]
+                    if 0 < best_idx < len(sw_records) - 1:
+                        y_m = sw_records[best_idx - 1][3]
+                        y_0 = sw_records[best_idx][3]
+                        y_p = sw_records[best_idx + 1][3]
+                        denom_q = y_m - 2.0 * y_0 + y_p
+                        if denom_q < -1e-6:
+                            step_q = 0.5 * (sw_records[best_idx + 1][0] - sw_records[best_idx - 1][0])
+                            frac_q = float(np.clip(0.5 * (y_m - y_p) / denom_q, -0.45, 0.45))
+                            best_z_fit = float(np.clip(best_rec[0] + frac_q * step_q, s_lo, s_hi))
                     med_comb = float(np.median([rec[3] for rec in sw_records]))
                     peak_ratio = float(best_rec[3]) / max(1.0, med_comb)
-                    return best_rec[0], best_rec[1], best_rec[2], peak_ratio, best_rec[4]
+                    return best_z_fit, best_rec[1], best_rec[2], peak_ratio, best_rec[4]
 
                 for ci, (ctx, cty) in enumerate(anchor_targets, 1):
                     if self._stop_event.is_set():
@@ -1713,6 +1928,7 @@ class SlideMosaicScanner:
                         has_real_peak = (
                             (sc_c >= sc_min_req and vf4_c >= vf4_min_req and peak_ratio_c >= pr_min_req)
                             or (sc_c >= 380.0 and peak_ratio_c >= 1.75)
+                            or (sc_c >= 150.0 and peak_ratio_c >= 6.0)
                         )
                         # If anchor landed on blank empty water (flat Z-curve), nudge toward nearby
                         # interior floc/diatoms (up to 2 nudges on the lower slide band so bottom rows NEVER starve!)
@@ -1732,15 +1948,17 @@ class SlideMosaicScanner:
                                 has_real_peak = (
                                     (sc_c >= sc_min_req and vf4_c >= vf4_min_req and peak_ratio_c >= pr_min_req)
                                     or (sc_c >= 380.0 and peak_ratio_c >= 1.75)
+                                    or (sc_c >= 150.0 and peak_ratio_c >= 6.0)
                                 )
-                        # Fine +/-3.5 deg 10x DOF polish pass ONLY when a genuine biological peak was found!
+                        # Two-stage fine DOF polish (+/-3.5 deg then +/-1.6 deg) locks every 10x anchor within ~0.4 deg!
                         if has_real_peak and not self._stop_event.is_set():
-                            _im_f, f_z, f_sc = self._micro_focus_tile(
-                                best_zc, surf_lo, surf_hi, obj_name, "fast", look_mode, step_override_deg=3.5
-                            )
-                            f_vf4 = compute_vollath_f4_bio(_im_f)
-                            if (f_sc * (1.0 + 0.65 * min(6.0, f_vf4))) >= (sc_c * (1.0 + 0.65 * min(6.0, vf4_c))):
-                                best_zc, sc_c, vf4_c, best_im_c = f_z, f_sc, f_vf4, _im_f
+                            for fine_step_a in (3.5, 1.6):
+                                _im_f, f_z, f_sc = self._micro_focus_tile(
+                                    best_zc, surf_lo, surf_hi, obj_name, "fast", look_mode, step_override_deg=fine_step_a
+                                )
+                                f_vf4 = compute_vollath_f4_bio(_im_f)
+                                if (f_sc * (1.0 + 0.65 * min(6.0, f_vf4))) >= (sc_c * (1.0 + 0.65 * min(6.0, vf4_c))):
+                                    best_zc, sc_c, vf4_c, best_im_c = f_z, f_sc, f_vf4, _im_f
                     else:
                         for _af_try in range(4 if len(grid_plan) >= 120 else 1):
                             prev_zc = best_zc
@@ -2201,6 +2419,8 @@ class SlideMosaicScanner:
 
                 is_fast_tilt3 = (af_mode == "tilt3" and len(grid_plan) >= 80)
                 last_z_step = z_running
+                z_drift_offset = 0.0
+                last_drift_check_row = -1
                 for idx, (r, c, tx, ty) in enumerate(grid_plan, 1):
                     if self._stop_event.is_set():
                         break
@@ -2213,7 +2433,11 @@ class SlideMosaicScanner:
 
                     step_ok = False
                     last_step_exc: Optional[Exception] = None
-                    z_plane_target: Optional[float] = _eval_focus_surface(tx, ty) if af_mode == "tilt3" else None
+                    z_plane_target: Optional[float] = (
+                        float(np.clip(_eval_focus_surface(tx, ty) + z_drift_offset, z_lo, z_hi))
+                        if af_mode == "tilt3"
+                        else None
+                    )
                     for step_try in range(3):
                         if self._stop_event.is_set():
                             break
@@ -2263,8 +2487,8 @@ class SlideMosaicScanner:
                                 if ty < pre_y - 0.25 and (ty - xy_bl_pad) >= y_lo:
                                     _safe_move("Y", ty - xy_bl_pad)
                                     need_pre = True
-                                move_z_now = z_plane_target is not None and (abs(z_plane_target - last_z_step) >= 1.5 or idx == 1)
-                                if move_z_now and z_plane_target is not None and z_plane_target < pre_z - 1.5:
+                                move_z_now = z_plane_target is not None and (abs(z_plane_target - last_z_step) >= 0.70 or idx == 1)
+                                if move_z_now and z_plane_target is not None and z_plane_target < pre_z - 0.70:
                                     _safe_move("Z", max(z_lo, z_plane_target - 7.0))
                                     need_pre = True
                                 if need_pre:
@@ -2291,9 +2515,37 @@ class SlideMosaicScanner:
                     if af_mode == "tilt3":
                         if is_fast_tilt3:
                             raw_frm = self._grab_clean_frame(0.06)
-                            styled_full = raw_frm if look_mode == "raw" else AutonomyController._enhance_frame_bgr(raw_frm, clip_limit=1.70, look_mode=look_mode)
                             best_z = z_plane_target if z_plane_target is not None else z_running
                             sharp = 0.0
+                            # Periodic closed-loop Z-drift micro-refocus every 3 rows (~1.8 s per check):
+                            # catches thermal Z drift, fine-focus gear creep, and mid-slide coverslip bow!
+                            if (
+                                obj_name == "10x"
+                                and z_plane_target is not None
+                                and (r % 3 == 1)
+                                and (r != last_drift_check_row)
+                                and (abs(c - cols // 2) <= 3)
+                                and (not self._is_bubble_contaminated(raw_frm))
+                                and (not self._stop_event.is_set())
+                            ):
+                                sc0_d, _, _ = compute_focus_metrics(raw_frm, objective=obj_name)
+                                if sc0_d >= 90.0:
+                                    last_drift_check_row = r
+                                    im_d, zd_best, sc_d_best = self._micro_focus_tile(
+                                        z_plane_target, z_lo, z_hi, obj_name, "fast", "raw", step_override_deg=2.2
+                                    )
+                                    if (
+                                        not self._is_bubble_contaminated(im_d)
+                                        and sc_d_best >= max(160.0, sc0_d * 1.12)
+                                        and abs(zd_best - z_plane_target) <= 4.5
+                                    ):
+                                        dz_meas = float(np.clip(zd_best - z_plane_target, -4.5, 4.5))
+                                        z_drift_offset = float(np.clip(z_drift_offset + 0.55 * dz_meas, -12.0, 12.0))
+                                        raw_frm = im_d
+                                        best_z = zd_best
+                                        last_z_step = zd_best
+                                        sharp = float(sc_d_best)
+                            styled_full = raw_frm if look_mode == "raw" else AutonomyController._enhance_frame_bgr(raw_frm, clip_limit=1.70, look_mode=look_mode)
                         else:
                             styled_full, best_z, sharp = self._micro_focus_tile(
                                 z_plane_target if z_plane_target is not None else z_running,
