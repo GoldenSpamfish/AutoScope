@@ -4319,7 +4319,7 @@ class AutonomyController:
                             and (
                                 (len(locked.world_hist) >= 6 and w_disp_um < min_exp_um)
                                 or (xy_idle_s >= 1.4 and w_disp_um < max(14.0, min_exp_um))
-                                or (xy_settled_now and cur_spd_l < 7.0)
+                                or (xy_settled_now and cur_spd_l < 7.0 and w_disp_um < 28.0)
                             )
                         )
                         blur_zombie = (
@@ -4737,9 +4737,16 @@ class AutonomyController:
                         trav_um = float(t_dict.get("total_travel_um", 0.0))
                         diam_um = float(t_dict.get("equiv_diam_um", 0.0))
                         foc_now = float(t_dict.get("focus_score", 0.0))
-                        # Require clearly resolvable organism size (>= 22 um solo / >= 18 um multi on 10x —
-                        # prioritizes bold Paramecium/ciliates/rotifers over tiny specks!) AND real world-space locomotion!
-                        min_clip_diam = (18.0 if len(sharp_live_tracks) >= 2 else 22.0) if obj_name == "10x" else min_diam_um
+                        # Under -7 EV darkfield, real sharp swimmers & colonial protists (e.g. 81/100 HERO tandem
+                        # at 14.6um, striated flagellates at 18-19um) report bright-core diameters of 14-21um;
+                        # Cinema Auto-Director v6.0 verifies true pixel scale in post, so allow >=15.5um solo / >=13um multi on tripod!
+                        if obj_name == "10x":
+                            if camp_xy_mode:
+                                min_clip_diam = 13.0 if len(sharp_live_tracks) >= 2 else 15.5
+                            else:
+                                min_clip_diam = 18.0 if len(sharp_live_tracks) >= 2 else 22.0
+                        else:
+                            min_clip_diam = min_diam_um
                         w_disp_clip_um = (
                             locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px
                             if len(locked.world_hist) >= 6
@@ -4773,7 +4780,7 @@ class AutonomyController:
                                 len(sharp_live_tracks) >= 2
                                 or close_encounter
                                 or (len(motile_live) >= 2 and is_sharp)
-                                or diam_um >= 24.0
+                                or diam_um >= 15.5
                             )
                         if (
                             not on_cooldown
