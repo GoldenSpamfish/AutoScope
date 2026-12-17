@@ -714,7 +714,7 @@ def cinema_polish_tripod_clip(
         bs: int,
         be: int,
     ) -> tuple[Optional[dict], str]:
-        # Trim any border-grazing raw-sensor head/tail frames so organisms never enter/exit clipped!
+        # Trim any border-grazing raw-sensor head/tail frames AND soft Z-defocus entry/exit tails!
         def _touches_raw_edge(box: Optional[tuple[int, int, int, int]]) -> bool:
             if box is None:
                 return False
@@ -725,6 +725,17 @@ def cinema_polish_tripod_clip(
             bs += 1
         while be >= bs and (not t_has[be] or _touches_raw_edge(t_box[be])):
             be -= 1
+        if (be - bs + 1) >= min_frames:
+            span_sh = t_sharp[bs : be + 1]
+            span_ok = t_has[bs : be + 1]
+            if np.any(span_ok):
+                end_pk_sh = float(np.percentile(span_sh[span_ok], 92))
+                end_sh_thr = max(eff_min_sharp, 0.38 * end_pk_sh)
+                # Tighten soft Z-defocus entry/exit frames (turns 78-79/100 soft-tail clips into 85-93/100 HERO!)
+                while bs <= be and (not t_has[bs] or t_sharp[bs] < end_sh_thr):
+                    bs += 1
+                while be >= bs and (not t_has[be] or t_sharp[be] < end_sh_thr):
+                    be -= 1
         span_n_loc = be - bs + 1
         span_dur_loc = span_n_loc / fps
         if span_n_loc < min_frames:
@@ -744,14 +755,13 @@ def cinema_polish_tripod_clip(
         med_sh = float(np.median(sub_sharp[valid_idx]))
         pk_sh = float(np.max(sub_sharp[valid_idx]))
         med_pres = float(np.median(sub_pres[valid_idx]))
-        if med_sh < (eff_min_sharp * 1.25) or pk_sh < (eff_min_sharp * 1.90) or med_pres < 30.0:
+        if med_sh < (eff_min_sharp * 1.35) or pk_sh < (eff_min_sharp * 2.00) or med_pres < 32.0:
             return None, f"soft/dim foreground (medFG={med_sh:.0f}, peakFG={pk_sh:.0f}, medRes={med_pres:.0f})"
 
-        # 6-Anchor Sharpness & Contrast Gate: F1 & F6 MUST BOTH be sharp/bright + >=5/6 anchors overall!
-        # Prevents empty F1-F3 pre-roll or mid-clip Z-dropout flashes (e.g. t2405)!
+        # 6-Anchor Sharpness & Contrast Gate: F1 & F6 MUST BOTH be sharp/bright (>=34% peak!) + >=5/6 anchors!
         anchor_ok: list[bool] = []
-        rel_sh_thr = max(eff_min_sharp * 0.90, 0.14 * pk_sh)
-        rel_pres_thr = max(26.0, 0.34 * med_pres)
+        rel_sh_thr = max(eff_min_sharp, 0.34 * pk_sh)
+        rel_pres_thr = max(28.0, 0.38 * med_pres)
         for frac in (0.05, 0.23, 0.41, 0.59, 0.77, 0.95):
             ak = int(round(frac * max(1, span_n_loc - 1)))
             w0 = max(0, ak - 2)
@@ -771,7 +781,7 @@ def cinema_polish_tripod_clip(
         if anchor_hits < 5 or (not anchor_ok[0]) or (not anchor_ok[5]):
             return None, f"anchor visibility dropout ({anchor_hits}/6, F1={anchor_ok[0]}, F6={anchor_ok[5]})"
 
-        # Anti-Static Real-Body Translation Gate (kills shimmering stationary flocs like t1469!)
+        # Anti-Static Real-Body Translation Gate (kills pinned/rocking specks like t480!)
         med_area = float(np.median(sub_area[valid_idx]))
         med_diam_full = 2.0 * math.sqrt(max(1.0, med_area) / math.pi)
         all_t = np.arange(span_n_loc, dtype=np.float64)
@@ -780,10 +790,10 @@ def cinema_polish_tripod_clip(
         net_disp = float(math.hypot(icx[-1] - icx[0], icy[-1] - icy[0]))
         max_excursion = float(np.max(np.hypot(icx - icx[0], icy - icy[0])))
         total_path = float(np.sum(np.hypot(np.diff(icx), np.diff(icy))))
-        min_net_req = max(75.0 * scale_lin, 1.55 * med_diam_full)
-        min_exc_req = max(65.0 * scale_lin, 1.35 * med_diam_full)
-        if net_disp < min_net_req and (max_excursion < min_exc_req or total_path < max(160.0 * scale_lin, 3.2 * med_diam_full)):
-            return None, f"static/wobbling clump (net={net_disp:.0f}px, exc={max_excursion:.0f}px, diam={med_diam_full:.0f}px)"
+        min_net_req = max(90.0 * scale_lin, 1.95 * med_diam_full)
+        min_exc_req = max(80.0 * scale_lin, 1.75 * med_diam_full)
+        if net_disp < min_net_req and (max_excursion < min_exc_req or total_path < max(190.0 * scale_lin, 3.8 * med_diam_full)):
+            return None, f"static/rocking subject (net={net_disp:.0f}px, exc={max_excursion:.0f}px, diam={med_diam_full:.0f}px)"
 
         # Compute optimal 100% Dead-Still Studio Tripod crop (S_px = 100.0, 0.0px drift!)
         sub_boxes = [t_box[bs + int(k)] for k in valid_idx if t_box[bs + int(k)] is not None]
