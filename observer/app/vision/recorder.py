@@ -1043,8 +1043,9 @@ class EncounterRecorder:
                     or (avg_diam < 17.5 and self._peak_diam_um < 20.5 and self._max_sharp_microbes < 2)
                 )
                 # Body-diameter-scaled net-displacement gate: kills shimmering large debris flocs (where a 45um
-                # clump wobbles 20-35um on its own rim = <0.8x diameter) while preserving real swimmers (>=1.15x)!
-                min_body_disp_um = max(24.0, avg_diam * 1.15)
+                # clump wobbles 20-35um on its own rim = <0.8x diameter) while capping at 68um so 70-150um giant
+                # organisms moving 70+ um cleanly across the FOV are never falsely rejected as static!
+                min_body_disp_um = max(24.0, min(68.0, avg_diam * 1.15))
                 has_swim_motion = (
                     self._active_frames >= 12
                     and avg_speed >= 7.5
@@ -1055,7 +1056,7 @@ class EncounterRecorder:
                     and med_focus >= (eff_med_min * 1.15)
                     and self._sharp_frames >= 25
                     and self._active_frames >= 10
-                    and self._max_net_disp_um >= max(28.0, avg_diam * 1.15)
+                    and self._max_net_disp_um >= max(28.0, min(68.0, avg_diam * 1.15))
                 )
                 has_multi_scene = (
                     self._max_sharp_microbes >= 2
