@@ -316,6 +316,7 @@
   let latestPump = null;
   let latestStage = null;
   let latestVision = null;
+  let latestScanStatus = null;
   let eventSource = null;
   let jogStepDeg = 10;
   let jogSpeedXY = "normal"; // "fine" | "normal" | "fast"
@@ -1842,7 +1843,7 @@
     // Sync AI IN CONTROL header pill + dedicated left-column AI & Autonomy panel
     const ai = v.ai_control || {};
     const fObj = v.focus || {};
-    const scanRunning = Boolean(latestScan?.running);
+    const scanRunning = Boolean(latestScanStatus?.running);
     const autoDriving =
       Boolean(ai.active) ||
       Boolean(fObj.busy) ||
@@ -2328,8 +2329,8 @@
       try {
         const data = JSON.parse(evt.data);
         if (typeof data.scan_running === "boolean") {
-          if (!latestScan) latestScan = { running: data.scan_running };
-          else latestScan.running = data.scan_running;
+          if (!latestScanStatus) latestScanStatus = { running: data.scan_running };
+          else latestScanStatus.running = data.scan_running;
         }
         if (data.pump) renderPumpState(data.pump);
         if (data.stage) renderStageState(data.stage);
@@ -4300,7 +4301,6 @@
   // =========================================================================
   // Whole-Slide Autofocused Photogrammetry / Stitched Slide Map
   // =========================================================================
-  let latestScanStatus = null;
   let allScans = [];
   let selectedScanId = null;
   let scanPollTimer = null;
