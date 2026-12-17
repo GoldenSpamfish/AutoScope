@@ -1753,7 +1753,7 @@ class UnsupervisedObservatoryDirector:
         return _extract_stage_xyz(st)
 
     def _run_crossroads_camp(self, xyz: dict[str, float], dwell_s: float) -> dict:
-        """Park at an active habitat intersection with `group_action` + `camp_xy=True`."""
+        """Park at an active habitat intersection with `group_action` + `camp_xy=True`; flags any hero arrival!"""
         self.client.set_agent_control(True, "Crossroads Multi-Interaction Camp")
         self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
         self.client.set_vision_mission(
@@ -1764,20 +1764,28 @@ class UnsupervisedObservatoryDirector:
         )
         t0 = self._monotonic()
         peak_tracks = 0
+        spotted_hero: Optional[dict] = None
         while (self._monotonic() - t0) < float(dwell_s):
             if self._stop_requested:
                 break
             rep = self.watchdog.check(halt_on_breach=True)
             if not rep.ok:
-                return {"ok": False, "peak_tracks": peak_tracks, "safety_action": rep.action}
+                return {"ok": False, "peak_tracks": peak_tracks, "safety_action": rep.action, "spotted_hero": None}
             vis = self.client.get_vision_status()
-            active = [t for t in (vis.get("tracks") or []) if not t.get("is_static_bg")]
+            tracks = vis.get("tracks") or []
+            active = [t for t in tracks if not t.get("is_static_bg")]
             peak_tracks = max(peak_tracks, len(active))
-            self._sleep(max(0.05, min(1.0, float(dwell_s) * 0.25)))
+            # If a bold hero arrives while we're NOT mid-recording, hand off cleanly to multi-chapter Story Follow!
+            if (not vis.get("recording")) and (self._monotonic() - t0) >= min(10.0, float(dwell_s) * 0.25):
+                cand = self.chapter_follower.select_hero_subject(tracks)
+                if cand is not None:
+                    spotted_hero = cand
+                    break
+            self._sleep(max(0.05, min(1.5, float(dwell_s) * 0.25)))
 
         self.client.set_vision_mode("observe", auto_record=False)
         self.cooldown_ledger.record_visit(xyz["x_deg"], xyz["y_deg"], story_id=None, label="crossroads_camp")
-        return {"ok": True, "peak_tracks": peak_tracks, "stage_xyz": xyz}
+        return {"ok": True, "peak_tracks": peak_tracks, "stage_xyz": xyz, "spotted_hero": spotted_hero}
 
     def _run_mixed_hunting_phase(self, cycle_idx: int) -> tuple[list[StoryResult], dict]:
         cfg = self.config
@@ -1840,10 +1848,22 @@ class UnsupervisedObservatoryDirector:
                 if story.chapters:
                     stories.append(story)
                     self._shift_state["total_stories"] += 1
-            elif active_tracks:
+            elif active_tracks or float(spot.get("aoi_score") or 0.0) >= 30.0:
                 camp_res = self._run_crossroads_camp(xyz, dwell_s=cfg.crossroads_dwell_s)
                 crossroads_runs += 1
                 total_active_seen += int(camp_res.get("peak_tracks") or 0)
+                if camp_res.get("spotted_hero") is not None and not self._stop_requested:
+                    story = self.chapter_follower.follow_organism_story(
+                        initial_hero=camp_res["spotted_hero"],
+                        max_chapters=cfg.story_max_chapters,
+                        chapter_dwell_s=cfg.story_chapter_dwell_s,
+                        reacquire_timeout_s=cfg.story_reacquire_timeout_s,
+                        poll_interval_s=cfg.story_poll_interval_s,
+                        stop_flag=lambda: self._stop_requested,
+                    )
+                    if story.chapters:
+                        stories.append(story)
+                        self._shift_state["total_stories"] += 1
 
         if total_active_seen == 0:
             self._consecutive_empty_scouts += 1
