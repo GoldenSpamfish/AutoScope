@@ -306,6 +306,12 @@ class VisionPanRequest(BaseModel):
     stream: bool = False
 
 
+class CaptureTripodRequest(BaseModel):
+    duration_s: float = Field(default=6.5, ge=2.8, le=16.0)
+    preroll_s: float = Field(default=1.2, ge=0.0, le=2.5)
+    look_mode: Optional[str] = Field(default="darkfield")
+
+
 class EncounterAnnotateRequest(BaseModel):
     taxon_label: Optional[str] = None
     taxon_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -1020,6 +1026,16 @@ async def get_encounter_thumbnail(
             return FileResponse(fallback, media_type="image/jpeg")
         raise HTTPException(status_code=404, detail="Thumbnail not available.")
     return FileResponse(p, media_type="image/jpeg")
+
+
+@app.post("/api/encounters/capture-tripod")
+async def capture_tripod_encounter(body: CaptureTripodRequest) -> dict:
+    return await asyncio.to_thread(
+        autonomy.capture_cinema_tripod_clip,
+        body.duration_s,
+        body.preroll_s,
+        body.look_mode,
+    )
 
 
 @app.post("/api/encounters/{enc_id}/annotate")

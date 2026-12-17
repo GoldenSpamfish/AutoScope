@@ -1059,7 +1059,7 @@ class EncounterRecorder:
                     # occurred inside the 2.2s pre-roll before trigger!
                     too_short = duration_s < min_duration_s or self._valid_frames < 4
                     too_empty = False
-                    too_blurry = peak_focus_val < min_peak_focus
+                    too_blurry = peak_focus_val < min_peak_focus and self._dramatic_frames < 4
                     tiny_phantom = avg_diam < 14.5 and self._peak_diam_um < 17.5
                     too_static = (
                         self._max_net_disp_um < max(24.0, min(65.0, avg_diam * 1.10))

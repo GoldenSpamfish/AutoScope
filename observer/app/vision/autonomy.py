@@ -2105,6 +2105,84 @@ class AutonomyController:
         )
         return main_samples if main_samples else pre_samples
 
+    def capture_cinema_tripod_clip(
+        self,
+        duration_s: float = 6.5,
+        preroll_s: float = 1.2,
+        look_mode: Optional[str] = None,
+    ) -> dict:
+        """Capture a direct motionless 1080p Studio Tripod HD clip through Cinema Auto-Director (v5.9).
+
+        Ideal for manual 1-click wildlife filming or active colony targeting: captures native 1920x1080
+        Full-360 Darkfield frames at 20 FPS, then runs `cinema_polish_tripod_clip` + `verify_clip_living_motion`
+        synchronously so only genuinely living, sharp, pixel-locked HD clips enter `catalog.db`.
+        """
+        from app.vision.recorder import verify_clip_living_motion
+
+        dur = float(np.clip(duration_s, 2.8, 16.0))
+        pre = float(np.clip(preroll_s, 0.0, 2.5))
+        if self.recorder.is_recording:
+            return {"ok": False, "reason": "recorder already active"}
+        seq0, _ts0, fr0 = self.camera.get_latest_bgr()
+        if fr0 is None or fr0.size == 0:
+            return {"ok": False, "reason": "camera frame unavailable"}
+        h, w = fr0.shape[:2]
+        obj_name = str(self.stage.get_calibration().get("active_objective", "10x"))
+        clip_look = str(look_mode or (self._look_mode if self._contrast_enhance else "raw")).strip().lower()
+        clip_still_fn = lambda img, _lk=clip_look: self._enhance_clip_still_bgr(img, fixed_look=_lk)
+
+        preroll_bgr = (
+            self.camera.get_preroll_frames(max_seconds=pre)
+            if (pre > 0.05 and hasattr(self.camera, "get_preroll_frames"))
+            else None
+        )
+        enc_id = self.recorder.start(
+            frame_shape=(h, w),
+            fps=20.0,
+            objective=obj_name,
+            track_id=0,
+            preroll_frames=preroll_bgr,
+            sharp_frame_thresh=1800.0,
+            enhance_fn=clip_still_fn,
+            enhance_still_fn=clip_still_fn,
+            max_encode_fps=20.0,
+            cinema_tripod_1080p=True,
+        )
+        self._log("ok", f"Direct Cinema Tripod capture {enc_id} ({dur:.1f}s @ 1080p {clip_look})")
+        t_end = time.monotonic() + dur
+        last_seq = -1
+        pos_snap = self.stage.get_positions_snapshot()
+        while time.monotonic() < t_end:
+            seq, _ts, bgr = self.camera.get_latest_bgr()
+            if bgr is not None and seq != last_seq:
+                last_seq = seq
+                self.recorder.write_frame(bgr, None, pos_snap)
+            time.sleep(0.025)
+
+        res = self.recorder.stop(
+            discard_if_poor=False,
+            min_duration_s=2.4,
+            async_finalize=False,
+            auto_stabilize=False,
+        )
+        if not res or res.get("discarded"):
+            reason = str((res or {}).get("reason") or "cinema_polish_rejected")
+            self._log("info", f"Direct capture {enc_id} discarded: {reason}")
+            return {"ok": False, "id": enc_id, "reason": reason}
+
+        # Double-check final rendered 720p WebM living motion on stationary tripod!
+        vp = self.catalog.encounters_dir / enc_id / "clip.webm"
+        if vp.exists():
+            living_ok, rig_ncc, rig_blob = verify_clip_living_motion(vp)
+            if not living_ok:
+                self.catalog.delete_encounter(enc_id)
+                reason = f"static rigid scene (ncc={rig_ncc:.2f}, blob={rig_blob}px)"
+                self._log("info", f"Direct capture {enc_id} discarded: {reason}")
+                return {"ok": False, "id": enc_id, "reason": reason}
+
+        self._log("ok", f"Direct Cinema Tripod saved {enc_id} ({res.get('duration_s', 0):.1f}s · S:100 · F:{res.get('peak_focus', 0):.0f})")
+        return {"ok": True, **res}
+
     def fine_focus_polish(
         self,
         span_deg: Optional[float] = None,
