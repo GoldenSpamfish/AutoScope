@@ -1104,8 +1104,9 @@ class StepAndCampChapterFollower:
         dy_norm: float,
         settle_s: float = 0.75,
         sharpness_drop_trigger: float = 0.25,
+        pan_focus_max_sharpness: Optional[float] = None,
     ) -> tuple[dict, bool]:
-        """Run one backlash-compensated pan-px hop, wait for fluid settle, and fine-focus ONLY on >25% blur drop."""
+        """Run one backlash-compensated pan-px hop, wait for fluid settle, and fine-focus ONLY on genuine blur."""
         pre_vis = self.client.get_vision_status()
         pre_sharp = _extract_frame_sharpness(pre_vis)
 
@@ -1115,7 +1116,8 @@ class StepAndCampChapterFollower:
         post_vis = self.client.get_vision_status()
         post_sharp = _extract_frame_sharpness(post_vis)
         did_focus = False
-        if pre_sharp > 10.0 and post_sharp < pre_sharp * (1.0 - float(sharpness_drop_trigger)):
+        truly_soft = True if pan_focus_max_sharpness is None else (post_sharp < float(pan_focus_max_sharpness))
+        if pre_sharp > 10.0 and truly_soft and post_sharp < pre_sharp * (1.0 - float(sharpness_drop_trigger)):
             logger.info(
                 "Post-pan sharpness dropped %.1f -> %.1f (>%.0f%%) — running quick fine-focus.",
                 pre_sharp,
@@ -1173,6 +1175,7 @@ class StepAndCampChapterFollower:
         poll_interval_s: float = 0.4,
         stop_flag: Optional[Callable[[], bool]] = None,
         ignore_cooldown: bool = False,
+        pan_focus_max_sharpness: Optional[float] = None,
     ) -> StoryResult:
         """Execute a multi-chapter Step-and-Camp wildlife documentary story follow."""
         frame_size = self._get_frame_size()
@@ -1247,7 +1250,9 @@ class StepAndCampChapterFollower:
                     )
                     if math.hypot(dx_n, dy_n) >= 0.02:
                         self.client.set_vision_mode("observe", auto_record=False)
-                        self._execute_step_pan(dx_n, dy_n, settle_s=settle_s)
+                        self._execute_step_pan(
+                            dx_n, dy_n, settle_s=settle_s, pan_focus_max_sharpness=pan_focus_max_sharpness
+                        )
                         last_pan_delta = [dx_n, dy_n]
                         reacq = self._reacquire_hero(
                             current_hero,
@@ -1402,7 +1407,9 @@ class StepAndCampChapterFollower:
                     )
                     self.client.set_vision_mode("observe", auto_record=False)
                     if math.hypot(dx_h, dy_h) >= 0.02:
-                        self._execute_step_pan(dx_h, dy_h, settle_s=settle_s)
+                        self._execute_step_pan(
+                            dx_h, dy_h, settle_s=settle_s, pan_focus_max_sharpness=pan_focus_max_sharpness
+                        )
                         last_pan_delta = [dx_h, dy_h]
                     else:
                         last_pan_delta = [0.0, 0.0]
@@ -1892,13 +1899,20 @@ class UnsupervisedObservatoryDirector:
                     continue
             else:
                 blurry_streak = 0
-            # If a bold hero arrives while we're NOT mid-recording, hand off cleanly to multi-chapter Story Follow!
-            # Wait at least 18s (or 30% of short test dwells) so a fast arrival has time to trigger tripod capture first.
-            if (not vis.get("recording")) and (self._monotonic() - t0) >= min(18.0, float(dwell_s) * 0.30):
+            # Hand off from dead-still Crossroads Camp to multi-chapter Story Follow ONLY when:
+            #  - we are NOT mid-recording, AND
+            #  - either the hero is heading near the outer 26% border (needs a pan-ahead!), OR we have waited
+            #    >=35s (or 30% on short unit-test dwells) with no active locked_track building a tripod trigger!
+            elapsed_c = self._monotonic() - t0
+            has_live_lock = vis.get("locked_track") is not None
+            min_handoff_s = min(35.0, float(dwell_s) * 0.30)
+            if (not vis.get("recording")) and elapsed_c >= min(12.0, float(dwell_s) * 0.30):
                 cand = self.chapter_follower.select_hero_subject(tracks)
                 if cand is not None:
-                    spotted_hero = cand
-                    break
+                    hero_leaving = self.chapter_follower.is_near_edge(cand, margin=0.26)
+                    if hero_leaving or (elapsed_c >= min_handoff_s and not has_live_lock):
+                        spotted_hero = cand
+                        break
             self._sleep(max(0.05, min(1.5, float(dwell_s) * 0.25)))
 
         self.client.set_vision_mode("observe", auto_record=False)
@@ -1964,6 +1978,7 @@ class UnsupervisedObservatoryDirector:
                     reacquire_timeout_s=cfg.story_reacquire_timeout_s,
                     poll_interval_s=cfg.story_poll_interval_s,
                     stop_flag=lambda: self._stop_requested,
+                    pan_focus_max_sharpness=75.0,
                 )
                 if story.chapters:
                     stories.append(story)
@@ -1981,6 +1996,7 @@ class UnsupervisedObservatoryDirector:
                         poll_interval_s=cfg.story_poll_interval_s,
                         stop_flag=lambda: self._stop_requested,
                         ignore_cooldown=True,
+                        pan_focus_max_sharpness=75.0,
                     )
                     if story.chapters:
                         stories.append(story)

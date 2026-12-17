@@ -2264,8 +2264,9 @@ class AutonomyController:
             self._focus_busy = True
         self._notify()
         try:
-            # Preload unidirectional +Z backlash flank
-            z_pre = max(z_lo_lim + 1.0, lo - 5.5)
+            # Preload unidirectional +Z backlash flank (measured ~8.0 deg physical gear backlash + 4.0 deg margin)
+            z_bl_pad = 12.0 if obj_name in ("4x", "10x") else 5.5
+            z_pre = max(z_lo_lim + 1.0, lo - z_bl_pad)
             self.stage.move_abs("Z", round(z_pre, 2))
             _wait_z(z_pre, tol=1.5, timeout_s=6.0)
 
@@ -2330,26 +2331,43 @@ class AutonomyController:
             if best_sh < 28.0 and best_f4 < 0.30:
                 best_z = z_start
 
-            # Unidirectional +Z preload & final landing
-            z_fin_pre = max(z_lo_lim + 1.0, best_z - 5.5)
+            # Unidirectional +Z preload & closed-loop verified landing (matches measured ~8 deg Z backlash!)
+            z_fin_pre = max(z_lo_lim + 1.0, best_z - z_bl_pad)
             self.stage.move_abs("Z", round(z_fin_pre, 2))
             _wait_z(z_fin_pre, tol=1.5, timeout_s=6.0)
             self.stage.move_abs("Z", round(best_z, 2))
             landed_z = _wait_z(best_z, tol=0.55, timeout_s=6.0)
             f4_fin, sh_fin = _score_3frames()
+            # Closed-loop landing recovery: if residual backlash left landed sharpness < 78% of sweep peak,
+            # take up to 4 tiny +step_deg nudges while sharpness climbs so landing ALWAYS matches peak!
+            if best_sh >= 60.0 and sh_fin < (best_sh * 0.78):
+                for _nudge_i in range(4):
+                    nxt_nz = min(z_hi_lim - 2.0, landed_z + float(step_deg))
+                    if nxt_nz <= landed_z + 0.1:
+                        break
+                    self.stage.move_abs("Z", round(nxt_nz, 2))
+                    az_n = _wait_z(nxt_nz, tol=0.55, timeout_s=4.5)
+                    f4_n, sh_n = _score_3frames()
+                    if (f4_n * 55.0 + sh_n * 0.90) > (f4_fin * 55.0 + sh_fin * 0.90):
+                        landed_z, f4_fin, sh_fin = az_n, f4_n, sh_n
+                        if sh_fin >= best_sh * 0.85:
+                            break
+                    else:
+                        break
             elapsed = round(time.monotonic() - t0, 2)
             with self._lock:
                 self._patrol_anchor_z = landed_z
                 self._last_focus_time_s = elapsed
                 self._log(
                     "ok",
-                    f"Fine Focus polish ({elapsed:.1f}s) -> Z={landed_z:.2f}° (F4={max(best_f4, f4_fin):.2f}, sharp={max(best_sh, sh_fin):.0f})",
+                    f"Fine Focus polish ({elapsed:.1f}s) -> Z={landed_z:.2f}° (F4={f4_fin:.2f}, landed={sh_fin:.0f}, peak={best_sh:.0f})",
                 )
             return {
                 "ok": True,
                 "z_deg": round(landed_z, 2),
-                "f4": round(max(best_f4, f4_fin), 2),
-                "sharpness": round(max(best_sh, sh_fin), 1),
+                "f4": round(f4_fin, 2),
+                "sharpness": round(sh_fin, 1),
+                "peak_sharpness": round(best_sh, 1),
                 "elapsed_s": elapsed,
                 "samples": len(pts),
                 "vision": self.get_status(),

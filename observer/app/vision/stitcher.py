@@ -1112,7 +1112,7 @@ class SlideMosaicScanner:
         if move_z:
             cur_z = pos_now.get("Z")
             if cur_z is not None and pt["z_deg"] < float(cur_z) - 0.5:
-                self.stage.move_abs("Z", pt["z_deg"] - 7.0)
+                self.stage.move_abs("Z", pt["z_deg"] - 11.5)
                 pre_moved = True
         if pre_moved:
             self._wait_stage_idle(4.0)
@@ -1450,7 +1450,7 @@ class SlideMosaicScanner:
             if step_override_deg is not None
             else (3.2 if obj_name == "40x" else (float(prof.get("med_step_deg", 14.0)) * (0.75 if obj_name == "10x" else 0.85)))
         )
-        z_bl = 7.0  # Measured 5.0 deg Z backlash + 2 deg safety margin for crisp +Z flank loading
+        z_bl = 11.5  # Measured ~8.0 deg Z fine-focus gear backlash + 3.5 deg margin for crisp +Z flank loading
 
         def _style(raw_bgr: np.ndarray) -> np.ndarray:
             if look_mode == "raw":
@@ -1828,7 +1828,7 @@ class SlideMosaicScanner:
                     sw_lo = float(np.clip(z_center_sw - 46.0, s_lo, s_hi))
                     sw_hi = float(np.clip(z_center_sw + 34.0, s_lo, s_hi))
                     sw_pts = np.linspace(sw_lo, sw_hi, 14).tolist() if (sw_hi > sw_lo + 4.0) else [z_center_sw]
-                    _safe_move("Z", float(np.clip(sw_pts[0] - 7.0, z_lo, z_hi)))
+                    _safe_move("Z", float(np.clip(sw_pts[0] - 11.5, z_lo, z_hi)))
                     self._wait_stage_idle(3.5)
                     sw_records: list[tuple[float, float, float, float, np.ndarray]] = []
                     for zp_s in sw_pts:
@@ -2222,7 +2222,7 @@ class SlideMosaicScanner:
                             cur_z_row = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
                             need_z_move = abs(z_start - cur_z_row) >= 1.5
                             if need_z_move and z_start < cur_z_row - 1.5:
-                                _safe_move("Z", max(z_lo, z_start - 7.0))
+                                _safe_move("Z", max(z_lo, z_start - 11.5))
                             # Smooth synchronized carriage return on long unidirectional flybacks (vel=22, accel=12
                             # keeps 12V/USB bus serene!) + explicit arrival confirmation before starting capture!
                             if is_unidir and math.hypot(pre_x - cur_x_row, pre_y - cur_y_row) >= 25.0:
@@ -2475,7 +2475,7 @@ class SlideMosaicScanner:
                                     except Exception:
                                         pass
                                 if z_plane_target is not None and z_plane_target < pre_z - 1.5:
-                                    _safe_move("Z", max(z_lo, z_plane_target - 7.0))
+                                    _safe_move("Z", max(z_lo, z_plane_target - 11.5))
                                     self._wait_stage_idle(3.0)
                                 _safe_move("X", tx)
                                 _safe_move("Y", ty)
@@ -2493,7 +2493,7 @@ class SlideMosaicScanner:
                                     need_pre = True
                                 move_z_now = z_plane_target is not None and (abs(z_plane_target - last_z_step) >= 0.70 or idx == 1)
                                 if move_z_now and z_plane_target is not None and z_plane_target < pre_z - 0.70:
-                                    _safe_move("Z", max(z_lo, z_plane_target - 7.0))
+                                    _safe_move("Z", max(z_lo, z_plane_target - 11.5))
                                     need_pre = True
                                 if need_pre:
                                     self._wait_stage_idle(4.5)
