@@ -244,6 +244,7 @@
     missionAutorecChk: document.getElementById("mission-autorec-chk"),
     missionZchaseChk: document.getElementById("mission-zchase-chk"),
     missionObserveBtn: document.getElementById("mission-observe-btn"),
+    missionTripodBtn: document.getElementById("mission-tripod-btn"),
     missionTrackBtn: document.getElementById("mission-track-btn"),
     missionPatrolBtn: document.getElementById("mission-patrol-btn"),
     aiTargetsTbody: document.getElementById("ai-targets-tbody"),
@@ -1845,10 +1846,17 @@
         ? `Autonomous chasing microbe #${v.locked_track.track_id} (${v.locked_track.speed_um_s.toFixed(0)} µm/s)`
         : "Autonomous patrol active — scanning slide inside valid limits";
     } else if (v.mode === "track_live") {
-      controlTitle = "LIVE TRACK";
-      bannerMsg = v.locked_track
-        ? `Live tracking microbe #${v.locked_track.track_id} in XYZ`
-        : "Live XYZ tracking armed — awaiting motile microbe";
+      if (v.mission && v.mission.camp_xy) {
+        controlTitle = "STUDIO TRIPOD";
+        bannerMsg = v.locked_track
+          ? `Studio Tripod locked (0 px XY drift) — filming microbe #${v.locked_track.track_id}`
+          : "Studio Tripod armed (XY locked) — awaiting sharp passing microbe";
+      } else {
+        controlTitle = "LIVE TRACK";
+        bannerMsg = v.locked_track
+          ? `Live tracking microbe #${v.locked_track.track_id} in XYZ`
+          : "Live XYZ tracking armed — awaiting motile microbe";
+      }
     } else if (fObj.hold_enabled) {
       controlTitle = "HOLD FOCUS";
       bannerMsg = `Closed-loop Hold Focus active (${fObj.state || "LOCKED"}) — tracking focus while you pan`;
@@ -3520,8 +3528,28 @@
   if (el.missionObserveBtn) {
     el.missionObserveBtn.addEventListener("click", () => pushMissionUpdate({ mode: "observe" }));
   }
+  if (el.missionTripodBtn) {
+    el.missionTripodBtn.addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderVisionState(
+          await apiPost("/api/vision/mission", {
+            preset: "habitat",
+            mode: "track_live",
+            camp_xy: true,
+            z_strategy: "hold_plane",
+            auto_record: true,
+            z_chase_enabled: false,
+            min_size_um: Number(el.missionMinsizeSelect?.value || 18),
+          })
+        );
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
+  }
   if (el.missionTrackBtn) {
-    el.missionTrackBtn.addEventListener("click", () => pushMissionUpdate({ mode: "track_live" }));
+    el.missionTrackBtn.addEventListener("click", () => pushMissionUpdate({ mode: "track_live", camp_xy: false }));
   }
   if (el.missionPatrolBtn) {
     el.missionPatrolBtn.addEventListener("click", () => pushMissionUpdate({ mode: "autonomous" }));
