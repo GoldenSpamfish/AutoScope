@@ -137,10 +137,14 @@ class CameraController:
             if mode == "darkfield":
                 # Manual -7 EV (~7.8 ms shutter): cuts darkfield grey fog from ~140 -> ~59,
                 # eliminates 255 sensor highlight blowout, reveals internal organelles & freezes fast ciliates!
+                # Hardware saturation 58 (down from brightfield 78) empirically eliminates purple vacuole
+                # chroma artifacts (264 -> 0 px) and lowers shadow noise while preserving MSMF Auto-WB SNR.
                 cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
                 cap.set(cv2.CAP_PROP_EXPOSURE, -7.0)
+                cap.set(cv2.CAP_PROP_SATURATION, 58.0)
             else:
                 cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75)
+                cap.set(cv2.CAP_PROP_SATURATION, 64.0)
         except Exception:
             pass
 
@@ -206,15 +210,16 @@ class CameraController:
                 cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             except Exception:
                 pass
-            # Gentle hardware UVC brightness/saturation polish so brightfield exposes cleanly
-            # at the sensor level (lower CMOS grain & richer natural chlorophyll/amber color)
+            # Gentle hardware UVC brightness/saturation polish for brightfield only
+            # (darkfield applies -7 EV + sat=58 via _apply_exposure_profile to prevent chroma blowout)
             try:
                 cur_bright = float(cap.get(cv2.CAP_PROP_BRIGHTNESS))
                 if -64.0 <= cur_bright < -4.0:
                     cap.set(cv2.CAP_PROP_BRIGHTNESS, 0.0)
-                cur_sat = float(cap.get(cv2.CAP_PROP_SATURATION))
-                if 10.0 <= cur_sat < 74.0:
-                    cap.set(cv2.CAP_PROP_SATURATION, 78.0)
+                if self._exposure_mode != "darkfield":
+                    cur_sat = float(cap.get(cv2.CAP_PROP_SATURATION))
+                    if 10.0 <= cur_sat < 74.0:
+                        cap.set(cv2.CAP_PROP_SATURATION, 78.0)
             except Exception:
                 pass
             if self._exposure_mode == "darkfield":

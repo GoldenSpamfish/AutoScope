@@ -192,25 +192,43 @@ class HttpAutoScopeClient:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
         eff_timeout = float(timeout_s) if timeout_s is not None else self.timeout_s
-        try:
-            with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-                return json.loads(raw) if raw.strip() else {}
-        except urllib.error.HTTPError as exc:
-            detail = ""
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
             try:
-                body = exc.read().decode("utf-8", errors="replace")
-                detail = body[:300]
-            except Exception:
-                pass
-            raise AutoScopeApiError(
-                f"{method} {path} failed with HTTP {exc.code}: {detail or exc.reason}",
-                status_code=exc.code,
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise AutoScopeApiError(f"{method} {path} connection error: {exc.reason}") from exc
-        except Exception as exc:
-            raise AutoScopeApiError(f"{method} {path} unexpected error: {exc}") from exc
+                with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    return json.loads(raw) if raw.strip() else {}
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                try:
+                    body = exc.read().decode("utf-8", errors="replace")
+                    detail = body[:300]
+                except Exception:
+                    pass
+                detail_low = detail.lower()
+                is_transient_503 = (
+                    exc.code == 503
+                    and any(tok in detail_low for tok in ("incorrect status packet", "txrxresult", "comm", "busy", "timeout"))
+                )
+                if is_transient_503 and attempt < max_attempts:
+                    logger.warning(
+                        "Transient HTTP 503 on %s %s (attempt %d/%d): %s — retrying...",
+                        method, path, attempt, max_attempts, detail[:140],
+                    )
+                    time.sleep(0.8 * attempt)
+                    continue
+                raise AutoScopeApiError(
+                    f"{method} {path} failed with HTTP {exc.code}: {detail or exc.reason}",
+                    status_code=exc.code,
+                ) from exc
+            except urllib.error.URLError as exc:
+                if attempt < max_attempts:
+                    time.sleep(0.8 * attempt)
+                    continue
+                raise AutoScopeApiError(f"{method} {path} connection error: {exc.reason}") from exc
+            except Exception as exc:
+                raise AutoScopeApiError(f"{method} {path} unexpected error: {exc}") from exc
+        raise AutoScopeApiError(f"{method} {path} exhausted retries")
 
     def get_stage_status(self) -> dict:
         return self._request("GET", "/api/stage/status")
@@ -320,6 +338,13 @@ class HttpAutoScopeClient:
 
     def fine_focus(self) -> dict:
         return self._request("POST", "/api/vision/fine-focus", {}, timeout_s=60.0)
+
+    def quick_focus(self, span_deg: Optional[float] = 65.0, full_range: bool = False) -> dict:
+        params: dict[str, Any] = {"full_range": "true" if full_range else "false"}
+        if span_deg is not None:
+            params["span_deg"] = round(float(span_deg), 1)
+        q = urllib.parse.urlencode(params)
+        return self._request("POST", f"/api/vision/quick-focus?{q}", {}, timeout_s=75.0)
 
     def find_bio_plane(self) -> dict:
         return self._request("POST", "/api/vision/bio-plane", {}, timeout_s=90.0)
@@ -851,8 +876,8 @@ class StepAndCampChapterFollower:
         tracks: list[dict],
         frame_size: tuple[int, int] = (1920, 1080),
         exclude_track_ids: Optional[set[int]] = None,
-        min_size_um: float = 22.0,
-        min_focus_score: float = 1600.0,
+        min_size_um: float = 16.0,
+        min_focus_score: float = 450.0,
         min_confidence: float = 0.45,
     ) -> Optional[dict]:
         """Score active non-static tracks and pick the boldest wildlife documentary lead."""
@@ -1737,6 +1762,44 @@ class UnsupervisedObservatoryDirector:
             "hotspots_found": len(hotspots),
         }
 
+    def _ensure_habitat_razor_focus(self, reason: str = "habitat arrival", span_deg: float = 65.0) -> dict:
+        """Guarantee crisp biological focus before scouting or camping — NEVER film a blurry map Z!
+
+        Checks live `frame_sharpness` & `dog_contrast`; runs a wide local bubble `quick_focus`
+        (covering both lower & upper channel walls) whenever soft, then finishes with `fine_focus()`
+        parabolic sub-degree polish.
+        """
+        self.client.set_vision_mode("observe", auto_record=False)
+        vis = self.client.get_vision_status()
+        fm = vis.get("frame_metrics") or {}
+        f_sharp = float(fm.get("frame_sharpness") or 0.0)
+        dog_c = float(fm.get("dog_contrast") or 0.0)
+        qf_fn = getattr(self.client, "quick_focus", None)
+        did_qf = False
+        if (f_sharp < 140.0 or dog_c < 28.0) and callable(qf_fn):
+            logger.info(
+                "Habitat focus soft on %s (frame_sharpness=%.1f, dog=%.1f) — running quick_focus(span=%.0f deg).",
+                reason, f_sharp, dog_c, span_deg,
+            )
+            try:
+                self.client.set_agent_control(True, f"Habitat Autofocus ({reason})")
+            except Exception:
+                pass
+            try:
+                qf_fn(span_deg=span_deg, full_range=False)
+                did_qf = True
+            except Exception as exc:
+                logger.warning("quick_focus failed on %s: %s", reason, exc)
+        # Always finish with fine_focus() micro-polish when soft or after a map goto
+        try:
+            if did_qf or f_sharp < 220.0:
+                self.client.fine_focus()
+        except Exception as exc:
+            logger.warning("fine_focus failed on %s: %s", reason, exc)
+        st = self._wait_stage_idle(timeout_s=6.0)
+        self._sleep(0.25)
+        return _extract_stage_xyz(st)
+
     def _navigate_to_habitat(self, spot: dict) -> dict:
         scan_id = spot.get("scan_id") or self._latest_scan_id
         if scan_id and ("norm_x" in spot) and ("norm_y" in spot):
@@ -1748,9 +1811,10 @@ class UnsupervisedObservatoryDirector:
                 self.client.move_stage("Y", float(spot["y_deg"]))
             if "z_deg" in spot:
                 self.client.move_stage("Z", float(spot["z_deg"]))
-        st = self._wait_stage_idle(timeout_s=10.0)
-        self._sleep(0.5)
-        return _extract_stage_xyz(st)
+        self._wait_stage_idle(timeout_s=10.0)
+        self._sleep(0.4)
+        # Lock crisp biological focus at the new habitat (bridges lower-vs-upper wall & tilt drift!)
+        return self._ensure_habitat_razor_focus(reason="habitat arrival", span_deg=65.0)
 
     def _run_crossroads_camp(self, xyz: dict[str, float], dwell_s: float) -> dict:
         """Park at an active habitat intersection with `group_action` + `camp_xy=True`; flags any hero arrival!"""
@@ -1765,6 +1829,8 @@ class UnsupervisedObservatoryDirector:
         t0 = self._monotonic()
         peak_tracks = 0
         spotted_hero: Optional[dict] = None
+        blurry_streak = 0
+        refocused_in_camp = False
         while (self._monotonic() - t0) < float(dwell_s):
             if self._stop_requested:
                 break
@@ -1775,6 +1841,25 @@ class UnsupervisedObservatoryDirector:
             tracks = vis.get("tracks") or []
             active = [t for t in tracks if not t.get("is_static_bg")]
             peak_tracks = max(peak_tracks, len(active))
+            fm = vis.get("frame_metrics") or {}
+            f_sharp = float(fm.get("frame_sharpness") or 0.0)
+            # Live Defocus Watchdog: never camp blindly on a blurry plane!
+            if (not vis.get("recording")) and (not refocused_in_camp) and f_sharp > 0.0 and f_sharp < 55.0:
+                blurry_streak += 1
+                if blurry_streak >= 3:
+                    refocused_in_camp = True
+                    blurry_streak = 0
+                    xyz = self._ensure_habitat_razor_focus(reason="camp defocus rescue", span_deg=55.0)
+                    self.client.set_agent_control(True, "Crossroads Multi-Interaction Camp")
+                    self.client.set_vision_mission(
+                        preset="group_action",
+                        camp_xy=True,
+                        mode="track_live",
+                        auto_record=True,
+                    )
+                    continue
+            else:
+                blurry_streak = 0
             # If a bold hero arrives while we're NOT mid-recording, hand off cleanly to multi-chapter Story Follow!
             if (not vis.get("recording")) and (self._monotonic() - t0) >= min(10.0, float(dwell_s) * 0.25):
                 cand = self.chapter_follower.select_hero_subject(tracks)

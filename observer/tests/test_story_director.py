@@ -321,6 +321,12 @@ class MockAutoScopeClient:
         self.frame_sharpness = 2650.0
         return {"ok": True, "z_deg": self.axis_pos["Z"], "sharpness": self.frame_sharpness}
 
+    def quick_focus(self, span_deg: Optional[float] = 65.0, full_range: bool = False) -> dict:
+        self._rec("quick_focus", span_deg=span_deg, full_range=full_range)
+        self.axis_pos["Z"] += 24.0
+        self.frame_sharpness = 680.0
+        return {"stage": "local-bubble", "z_deg": self.axis_pos["Z"], "sharpness": self.frame_sharpness}
+
     def find_bio_plane(self) -> dict:
         self._rec("find_bio_plane")
         return {
@@ -1080,6 +1086,33 @@ class TestStoryStitcher(unittest.TestCase):
             )
             self.assertEqual(meta["total_frames"], 16 + 16 - 6)
             self.assertEqual((meta["width"], meta["height"]), (1920, 1080))
+
+    def test_navigate_to_habitat_rescues_blurry_map_z_with_quick_and_fine_focus(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            client = MockAutoScopeClient()
+            client.frame_sharpness = 18.0  # Simulates arriving at blurry lower-wall map Z!
+            wd = HardwareSafetyWatchdog(client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0))
+            cfg = ShiftConfig(
+                hours=0.1,
+                max_cycles=1,
+                map_on_first_cycle=False,
+                pump_on_first_cycle=False,
+                data_dir=Path(td),
+            )
+            director = UnsupervisedObservatoryDirector(
+                client=client,
+                config=cfg,
+                watchdog=wd,
+                sleep_fn=lambda _s: None,
+            )
+            z0 = client.axis_pos["Z"]
+            xyz = director._navigate_to_habitat(
+                {"scan_id": "scan_test", "norm_x": 0.4, "norm_y": 0.5, "x_deg": -45.0, "y_deg": -300.0, "z_deg": -3118.0}
+            )
+            call_names = [n for n, _ in client.calls]
+            self.assertIn("quick_focus", call_names, "Blurry map arrival MUST trigger wide local quick_focus!")
+            self.assertIn("fine_focus", call_names, "Habitat arrival MUST finish with fine_focus polish!")
+            self.assertGreater(xyz["z_deg"], z0 + 15.0)
 
 
 if __name__ == "__main__":
