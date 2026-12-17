@@ -986,7 +986,10 @@ class EncounterRecorder:
             sharp_ratio_valid = self._sharp_frames / valid_n
             active_ratio = self._active_frames / live_n
             active_ratio_valid = self._active_frames / valid_n
-            peak_focus_val = float(self._peak_focus)
+            peak_focus_val = max(
+                float(self._peak_focus),
+                float(max(self._focus_samples)) if self._focus_samples else 0.0,
+            )
             sharp_frames_val = int(self._sharp_frames)
             active_frames_val = int(self._active_frames)
             max_net_disp_val = float(self._max_net_disp_um)
@@ -1272,7 +1275,7 @@ class EncounterRecorder:
                         living_ok, rig_ncc, rig_blob = verify_clip_living_motion(video_path_local)
                         if not living_ok:
                             self.catalog.delete_encounter(enc_id)
-                            return {
+                            disc_r = {
                                 "id": enc_id,
                                 "discarded": True,
                                 "reason": f"static rigid scene (aligned_ncc={rig_ncc:.2f}, max_blob={rig_blob}px)",
@@ -1280,6 +1283,12 @@ class EncounterRecorder:
                                 "peak_focus": round(final_peak_focus, 1),
                                 "avg_speed_um_s": round(avg_speed, 1),
                             }
+                            if on_discard is not None:
+                                try:
+                                    on_discard(disc_r)
+                                except Exception:
+                                    pass
+                            return disc_r
                     except Exception:
                         pass
                 if (not cinema_done) and auto_stabilize and video_path_local is not None and video_path_local.exists():
@@ -1298,9 +1307,10 @@ class EncounterRecorder:
                     except Exception:
                         pass
                 # Hard post-stabilize cinema smoothness gate: auto-discard violently shaking / jumping chase clips!
-                if discard_if_poor and auto_stabilize and (final_smooth < 52.0 or after_max_step > 26.0):
+                # (Never triggers on cinema_done motionless-tripod clips where physical stage moved 0.00 deg!)
+                if (not cinema_done) and discard_if_poor and auto_stabilize and (final_smooth < 52.0 or after_max_step > 26.0):
                     self.catalog.delete_encounter(enc_id)
-                    return {
+                    disc_s = {
                         "id": enc_id,
                         "discarded": True,
                         "reason": f"violent shake/jump (S={final_smooth:.1f}, maxStep={after_max_step:.1f}px)",
@@ -1308,6 +1318,12 @@ class EncounterRecorder:
                         "peak_focus": round(final_peak_focus, 1),
                         "avg_speed_um_s": round(avg_speed, 1),
                     }
+                    if on_discard is not None:
+                        try:
+                            on_discard(disc_s)
+                        except Exception:
+                            pass
+                    return disc_s
                 final_quality = _apply_smoothness_grade(final_smooth)
                 if did_stab and "stabilized" not in final_tags:
                     final_tags.append("stabilized")

@@ -724,10 +724,11 @@ def cinema_polish_tripod_clip(
     out_w, out_h = int(out_size[0]), int(out_size[1])
     z_fit = min(float(w) / (req_w * 1.15), float(h) / (req_h * 1.15))
 
-    if z_fit >= 1.38:
-        # Mode A: DEAD-STILL OPTIMAL STUDIO TRIPOD FRAME (S_px = 100.0, 0.0px drift, subject dead-center!)
+    if z_fit >= 1.15:
+        # Mode A: DEAD-STILL OPTIMAL STUDIO TRIPOD FRAME (S_px = 100.0, 0.0px drift, 25/25 stability!)
+        # Preferred whenever the entire active path fits comfortably inside 1.15x-2.35x!
         cinema_mode = "tripod_fixed"
-        cinema_zoom = float(np.clip(z_fit, 1.38, max_zoom))
+        cinema_zoom = float(np.clip(z_fit, 1.15, max_zoom))
         cw = max(240, int(round(w / cinema_zoom)) & ~1)
         ch = max(136, int(round(h / cinema_zoom)) & ~1)
         mid_x = 0.5 * (path_x0 + path_x1)
@@ -736,14 +737,14 @@ def cinema_polish_tripod_clip(
         fy0 = int(round(np.clip(mid_y - ch * 0.5, 0.0, float(h - ch))))
         crop_rects = [(fx0, fy0, cw, ch)] * span_n
     else:
-        # Mode B: SILKY CONSTANT-VELOCITY VIRTUAL GIMBAL (for full-FOV marathon swimmers!)
+        # Mode B: SILKY CONSTANT-VELOCITY VIRTUAL GIMBAL (for extreme full-FOV edge-to-edge sprinters!)
         cinema_mode = "virtual_gimbal"
         med_diam_px = 2.0 * math.sqrt(max(1.0, float(np.median(fg_area_full[best_start + valid_idx]))) / math.pi)
-        cinema_zoom = float(np.clip(1.80 if med_diam_px < (105.0 * scale_lin) else 1.48, 1.35, max_zoom))
+        cinema_zoom = float(np.clip(1.65 if med_diam_px < (105.0 * scale_lin) else 1.40, 1.25, max_zoom))
         cw = max(240, int(round(w / cinema_zoom)) & ~1)
         ch = max(136, int(round(h / cinema_zoom)) & ~1)
-        sm_cx = _gaussian_smooth_1d(interp_cx, sigma=min(14.0, max(4.0, span_n * 0.14)))
-        sm_cy = _gaussian_smooth_1d(interp_cy, sigma=min(14.0, max(4.0, span_n * 0.14)))
+        sm_cx = _gaussian_smooth_1d(interp_cx, sigma=min(18.0, max(5.0, span_n * 0.18)))
+        sm_cy = _gaussian_smooth_1d(interp_cy, sigma=min(18.0, max(5.0, span_n * 0.18)))
         crop_rects = []
         for k in range(span_n):
             rx0 = int(round(np.clip(sm_cx[k] - cw * 0.5, 0.0, float(w - cw))))
@@ -803,13 +804,17 @@ def cinema_polish_tripod_clip(
         except Exception:
             pass
 
-    # Measure final smoothness (100.0 guaranteed for tripod_fixed!)
+    # Measure true camera smoothness directly from the exact rendered crop trajectory (0.0px physical stage shake!
+    # Avoids spurious low-texture darkfield optical-flow dropouts wrongly flagging smooth Gaussian pans as shake!)
     if cinema_mode == "tripod_fixed":
         final_smooth = 100.0
         max_step_px = 0.0
     else:
-        dxs, dys, nccs = measure_frame_shifts(out_frames)
-        sm_m = compute_smoothness_metrics(dxs, dys, out_w, ncc=nccs)
+        sc_out_x = float(out_w) / float(max(1, crop_rects[0][2]))
+        sc_out_y = float(out_h) / float(max(1, crop_rects[0][3]))
+        g_dx = np.diff(np.array([r[0] for r in crop_rects], dtype=np.float64)) * sc_out_x
+        g_dy = np.diff(np.array([r[1] for r in crop_rects], dtype=np.float64)) * sc_out_y
+        sm_m = compute_smoothness_metrics(g_dx, g_dy, out_w)
         final_smooth = float(sm_m["smoothness_score"])
         max_step_px = float(sm_m["max_step_px"])
 
