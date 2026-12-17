@@ -812,10 +812,11 @@ def cinema_polish_tripod_clip(
         if med_sh < (eff_min_sharp * 1.20) or pk_sh < (eff_min_sharp * 1.80) or med_pres < 26.0:
             return None, f"soft/dim foreground (medFG={med_sh:.0f}, peakFG={pk_sh:.0f}, medRes={med_pres:.0f})"
 
-        # 6-Anchor Sharpness & Contrast Gate (proven Wave 14 93/100 HERO thresholds!)
+        # 6-Anchor Sharpness & Contrast Gate: require sustained focus across F1..F6 (not a 1-frame flash
+        # with blurry olive puffs on the other 5 frames!)
         anchor_ok: list[bool] = []
-        rel_sh_thr = max(eff_min_sharp * 0.90, min(3200.0, 0.14 * p80_sh))
-        rel_pres_thr = max(24.0, 0.30 * med_pres)
+        rel_sh_thr = max(eff_min_sharp * 1.10, min(9000.0, 0.26 * p80_sh))
+        rel_pres_thr = max(24.0, 0.34 * med_pres)
         for frac in (0.05, 0.23, 0.41, 0.59, 0.77, 0.95):
             ak = int(round(frac * max(1, span_n_loc - 1)))
             w0 = max(0, ak - 2)
@@ -863,10 +864,13 @@ def cinema_polish_tripod_clip(
         req_w = max(160.0, px1 - px0)
         req_h = max(90.0, py1 - py0)
         z_fit = min(float(w) / (req_w * 1.07), float(h) / (req_h * 1.07))
-        # Allow full-wide 1.00x framing when organism is bold (>=38px full-res) OR on longer scenic journeys
-        # (>=6.0s), while still zooming cleanly (min_zoom..max_zoom) on shorter solo takes of smaller protists!
-        if med_diam_full >= (38.0 * scale_lin) or span_dur_loc >= 6.0:
+        # Reserve true wide 1.00x framing for multi-organism ensembles (Section 3b) or bold large hero specimens
+        # (>=82px full-res, or >=64px on a >=6.5s scenic journey). Solo smaller ciliates (38-63px) MUST stay
+        # zoomed (min_zoom..max_zoom, Lanczos4 upscaled to 1920x1080) so they aren't lost as 3% specks!
+        if med_diam_full >= (82.0 * scale_lin) or (med_diam_full >= (64.0 * scale_lin) and span_dur_loc >= 6.5):
             eff_min_z = 1.00
+        elif med_diam_full >= (54.0 * scale_lin) and span_dur_loc >= 6.0:
+            eff_min_z = 1.25
         else:
             eff_min_z = float(min_zoom)
         if z_fit < eff_min_z:

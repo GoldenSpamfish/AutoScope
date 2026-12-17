@@ -3116,8 +3116,8 @@ class TestVisionPipeline(unittest.TestCase):
                 fr = np.full((1080, 1920, 3), (3, 4, 3), dtype=np.uint8)
                 cx = int(180 + k * 8.5)
                 cy = int(540 + int(240 * np.sin(k * 0.045)))
-                cv2.ellipse(fr, (cx, cy), (34, 18), 10, 0, 360, (85, 225, 115), -1)
-                cv2.ellipse(fr, (cx, cy), (34, 18), 10, 0, 360, (180, 245, 190), 2)
+                cv2.ellipse(fr, (cx, cy), (48, 28), 10, 0, 360, (85, 225, 115), -1)
+                cv2.ellipse(fr, (cx, cy), (48, 28), 10, 0, 360, (180, 245, 190), 2)
                 vw.write(fr)
             vw.release()
 
