@@ -4164,8 +4164,10 @@ class AutonomyController:
                             border_clip_streak = 0
                             self.z_chaser.reset()
                             if camp_xy_exit and self.recorder.is_recording and self.recorder.active_duration_s < 10.0:
-                                # Ultra-tight graceful tripod outro (0.30s): clean exit without adding empty tail!
-                                self._habitat_outro_until = now_mono + 0.30
+                                # Cinema Tripod post-trims exact empty tails with zero penalty, so roll 3.5s
+                                # to keep filming giant organisms through brief tracker occlusions instead of chopping at 1-2s!
+                                outro_s = 3.5 if (self._zoom_setting == "auto" and w >= 1600) else 0.30
+                                self._habitat_outro_until = now_mono + outro_s
                             else:
                                 self._habitat_outro_until = 0.0
                                 self._finish_auto_recording()
@@ -4817,7 +4819,10 @@ class AutonomyController:
                         try:
                             preroll_bgr = self.camera.get_preroll_frames(max_seconds=2.0) if hasattr(self.camera, "get_preroll_frames") else None
                             preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=2.0)
-                            if self._zoom_setting == "auto":
+                            use_cinema_dramatic = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
+                            if use_cinema_dramatic:
+                                self._clip_locked_zoom = 1.0
+                            elif self._zoom_setting == "auto":
                                 self._clip_locked_zoom = 1.25
                             else:
                                 try:
@@ -4826,8 +4831,11 @@ class AutonomyController:
                                     self._clip_locked_zoom = 1.0
                             clip_z = float(self._clip_locked_zoom)
                             clip_look = self._look_mode if self._contrast_enhance else "raw"
-                            clip_enh_fn = lambda img, _z=clip_z, _lk=clip_look: self._render_clip_frame_bgr(img, fixed_zoom=_z, fixed_look=_lk)
                             clip_still_fn = lambda img, _lk=clip_look: self._enhance_clip_still_bgr(img, fixed_look=_lk)
+                            if use_cinema_dramatic:
+                                clip_enh_fn = clip_still_fn
+                            else:
+                                clip_enh_fn = lambda img, _z=clip_z, _lk=clip_look: self._render_clip_frame_bgr(img, fixed_zoom=_z, fixed_look=_lk)
                             enc_id = self.recorder.start(
                                 frame_shape=(h, w),
                                 fps=20.0,
@@ -4839,6 +4847,7 @@ class AutonomyController:
                                 enhance_fn=clip_enh_fn,
                                 enhance_still_fn=clip_still_fn,
                                 max_encode_fps=20.0,
+                                cinema_tripod_1080p=use_cinema_dramatic,
                             )
                             self._dramatic_rec_active = True
                             self._dramatic_quiet_since = 0.0

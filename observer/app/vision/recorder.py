@@ -1261,11 +1261,10 @@ class EncounterRecorder:
                     if int(c_res.get("max_blobs", 1)) >= 2 and "multi_fg" not in final_tags:
                         final_tags.append("multi_fg")
 
-                # Pixel-level pre-save rigid-alignment check on real stationary/habitat clips (>=1.5s):
-                # rejects static darkfield debris clips fooled by non-telecentric Z-step parallax or stage settle!
+                # Pixel-level pre-save rigid-alignment check on ALL stationary/habitat clips (>=1.5s, including cinema_done!):
+                # rejects static darkfield debris / faint filament clips (e.g. ncc=0.95, blob=8px) before saving!
                 if (
-                    (not cinema_done)
-                    and discard_if_poor
+                    discard_if_poor
                     and final_duration_s >= 1.5
                     and stage_travel_local < 1.5
                     and video_path_local is not None
