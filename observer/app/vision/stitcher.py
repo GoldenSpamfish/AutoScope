@@ -1445,8 +1445,8 @@ class SlideMosaicScanner:
             z_mn = ax_map["Z"].get("min_deg")
             z_mx = ax_map["Z"].get("max_deg")
             band = obj_cfg.get("focus_band_deg")
-            z_lo = float(z_mn) if z_mn is not None else (cur_z - 120.0)
-            z_hi = float(z_mx) if z_mx is not None else (cur_z + 120.0)
+            z_lo = (float(z_mn) + 1.5) if z_mn is not None else (cur_z - 120.0)
+            z_hi = (float(z_mx) - 1.5) if z_mx is not None else (cur_z + 120.0)
             if isinstance(band, list) and len(band) == 2 and band[1] > band[0] + 10.0:
                 b_lo = max(z_lo, float(band[0]) - 25.0)
                 b_hi = min(z_hi, float(band[1]) + 25.0)
@@ -1573,6 +1573,7 @@ class SlideMosaicScanner:
                 def _sweep_anchor_10x(z_center_sw: float, s_lo: float, s_hi: float) -> tuple[float, float, float, float, Optional[np.ndarray]]:
                     """Unidirectional 12-step Z-sweep scored by Vollath F4 + compute_focus_metrics.
                     Returns (best_z, best_sc, best_vf4, peak_ratio, best_frame)."""
+                    z_center_sw = float(np.clip(z_center_sw, s_lo, s_hi))
                     sw_lo = float(np.clip(z_center_sw - 48.0, s_lo, s_hi))
                     sw_hi = float(np.clip(z_center_sw + 26.0, s_lo, s_hi))
                     sw_pts = np.linspace(sw_lo, sw_hi, 12).tolist() if (sw_hi > sw_lo + 4.0) else [z_center_sw]
@@ -1607,10 +1608,10 @@ class SlideMosaicScanner:
                     _safe_move("X", ctx)
                     _safe_move("Y", cty)
                     self._wait_stage_idle(6.0)
-                    # Seed from nearest already-locked anchor (or plane prediction once >=3 anchors locked!)
-                    if len(focus_anchors) >= 3:
-                        tmp_p, _ = fit_ransac_focus_surface(focus_anchors, inlier_tol_deg=11.0)
-                        if tmp_p is not None:
+                    # Seed from nearest already-locked anchor (or RANSAC plane once >=4 solid inliers locked!)
+                    if len(focus_anchors) >= 4:
+                        tmp_p, tmp_inl = fit_ransac_focus_surface(focus_anchors, inlier_tol_deg=11.0)
+                        if tmp_p is not None and len(tmp_inl) >= 4:
                             z_seed_c = float(tmp_p[0] * ctx + tmp_p[1] * cty + tmp_p[2])
                         else:
                             z_seed_c = min(focus_anchors, key=lambda p: math.hypot(ctx - p[0], cty - p[1]))[2]
@@ -1625,7 +1626,8 @@ class SlideMosaicScanner:
                     surf_hi_pad = 70.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 36.0)
                     surf_lo = max(z_lo, cur_z - surf_lo_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_lo
                     surf_hi = min(z_hi, cur_z + surf_hi_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_hi
-                    best_zc, sc_c = float(np.clip(z_seed_c, surf_lo, surf_hi)), 0.0
+                    z_seed_c = float(np.clip(z_seed_c, surf_lo, surf_hi))
+                    best_zc, sc_c = z_seed_c, 0.0
                     vf4_c, peak_ratio_c = 0.0, 1.0
                     best_im_c = None
                     # If an anchor on a full-slide scan lands on an air bubble, step off-bubble
