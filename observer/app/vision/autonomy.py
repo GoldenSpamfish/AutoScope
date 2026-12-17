@@ -734,6 +734,7 @@ class AutonomyController:
         self._aoi_info: dict = {"score": 0.0, "is_rich": False, "clump_pct": 0.0, "structure_sharp": 0.0, "active_n": 0}
         self._dramatic_event: dict = {"active": False, "changed_pct": 0.0, "max_blob_pct": 0.0, "sharpness": 0.0, "bbox": None}
         self._dramatic_rec_active: bool = False
+        self._manual_direct_rec: bool = False
         self._dramatic_quiet_since: float = 0.0
         self._last_dramatic_clip_mono: float = 0.0
         self._habitat_outro_until: float = 0.0
@@ -2136,35 +2137,39 @@ class AutonomyController:
             if (pre > 0.05 and hasattr(self.camera, "get_preroll_frames"))
             else None
         )
-        enc_id = self.recorder.start(
-            frame_shape=(h, w),
-            fps=20.0,
-            objective=obj_name,
-            track_id=0,
-            preroll_frames=preroll_bgr,
-            sharp_frame_thresh=1800.0,
-            enhance_fn=clip_still_fn,
-            enhance_still_fn=clip_still_fn,
-            max_encode_fps=20.0,
-            cinema_tripod_1080p=True,
-        )
-        self._log("ok", f"Direct Cinema Tripod capture {enc_id} ({dur:.1f}s @ 1080p {clip_look})")
-        t_end = time.monotonic() + dur
-        last_seq = -1
-        pos_snap = self.stage.get_positions_snapshot()
-        while time.monotonic() < t_end:
-            seq, _ts, bgr = self.camera.get_latest_bgr()
-            if bgr is not None and seq != last_seq:
-                last_seq = seq
-                self.recorder.write_frame(bgr, None, pos_snap)
-            time.sleep(0.025)
+        self._manual_direct_rec = True
+        try:
+            enc_id = self.recorder.start(
+                frame_shape=(h, w),
+                fps=20.0,
+                objective=obj_name,
+                track_id=0,
+                preroll_frames=preroll_bgr,
+                sharp_frame_thresh=1800.0,
+                enhance_fn=clip_still_fn,
+                enhance_still_fn=clip_still_fn,
+                max_encode_fps=20.0,
+                cinema_tripod_1080p=True,
+            )
+            self._log("ok", f"Direct Cinema Tripod capture {enc_id} ({dur:.1f}s @ 1080p {clip_look})")
+            t_end = time.monotonic() + dur
+            last_seq = -1
+            pos_snap = self.stage.get_positions_snapshot()
+            while time.monotonic() < t_end:
+                seq, _ts, bgr = self.camera.get_latest_bgr()
+                if bgr is not None and seq != last_seq:
+                    last_seq = seq
+                    self.recorder.write_frame(bgr, None, pos_snap)
+                time.sleep(0.025)
 
-        res = self.recorder.stop(
-            discard_if_poor=False,
-            min_duration_s=2.4,
-            async_finalize=False,
-            auto_stabilize=False,
-        )
+            res = self.recorder.stop(
+                discard_if_poor=False,
+                min_duration_s=2.4,
+                async_finalize=False,
+                auto_stabilize=False,
+            )
+        finally:
+            self._manual_direct_rec = False
         if not res or res.get("discarded"):
             reason = str((res or {}).get("reason") or "cinema_polish_rejected")
             self._log("info", f"Direct capture {enc_id} discarded: {reason}")
@@ -4934,7 +4939,7 @@ class AutonomyController:
                             self.recorder.write_frame(bgr, d_track_dict, self.stage.get_positions_snapshot(), scene_dict=scene_info)
                         except Exception as exc:
                             self._log("error", f"Dramatic recorder start failed: {exc}")
-                elif self.recorder.is_recording and (locked is None or not auto_record):
+                elif self.recorder.is_recording and (not self._manual_direct_rec) and (locked is None or not auto_record):
                     if auto_record and camp_xy_mode and (now_mono < self._habitat_outro_until) and (not is_suppressed) and self.recorder.active_duration_s < 16.0:
                         # Roll peaceful tripod habitat outro frames (and catch any new swimmer entering frame!)
                         self.recorder.write_frame(
