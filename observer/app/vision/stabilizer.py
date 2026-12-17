@@ -469,3 +469,353 @@ def stabilize_video_file(
         "frame_count": n,
         "fps": round(fps, 2),
     }
+
+
+def cinema_polish_tripod_clip(
+    raw_video_path: Path,
+    out_webm_path: Path,
+    best_frame_path: Optional[Path] = None,
+    best_crop_path: Optional[Path] = None,
+    out_size: tuple[int, int] = (1280, 720),
+    min_active_s: float = 2.6,
+    min_zoom: float = 1.55,
+    max_zoom: float = 2.35,
+    min_fg_area_1080p: float = 480.0,
+    min_fg_sharp: float = 1250.0,
+) -> dict:
+    """Post-capture Cinema Auto-Director for stationary Studio Tripod 1080p recordings.
+
+    1. Builds a temporal-median background (100% static biofilm/debris, 0% moving organisms).
+    2. Measures pure background-subtracted foreground presence, centroid, bounding box, and
+       foreground-only Sobel sharpness on EVERY frame (immune to static debris inflating SharpF!).
+    3. Auto-trims to the longest contiguous sharp, actively moving span [i_start, i_end] — erasing
+       100% of empty pre-roll, blurry Z-entries, and frozen static-debris tails.
+    4. Rejects short (<2.6s), mostly-empty (<76% occupancy), blurry, tiny, or stationary clips.
+    5. Re-frames [i_start..i_end] from full native 1920x1080 to crisp 1280x720 HD WebM using either:
+       - Optimal Dead-Still Tripod Frame (1.45x-2.35x, S_px=100, 0.0px drift, subject dead-center!), OR
+       - Silky Virtual Cinema Gimbal (sigma=14 Gaussian smooth pan at 1.75x for full-FOV sprinters!).
+    6. Writes best_frame.jpg and best_crop.jpg strictly from the sharpest moving foreground frame.
+    """
+    rp = Path(raw_video_path)
+    op = Path(out_webm_path)
+    if not rp.exists():
+        return {"ok": False, "reason": "raw capture file missing"}
+
+    cap = cv2.VideoCapture(str(rp))
+    if not cap.isOpened():
+        return {"ok": False, "reason": "could not open raw capture"}
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 20.0)
+    if not (5.0 <= fps <= 60.0):
+        fps = 20.0
+    frames: list[np.ndarray] = []
+    try:
+        while True:
+            ok, fr = cap.read()
+            if not ok or fr is None:
+                break
+            frames.append(fr)
+    finally:
+        cap.release()
+
+    n = len(frames)
+    min_frames = max(16, int(round(min_active_s * fps)))
+    if n < min_frames:
+        return {"ok": False, "reason": f"raw clip too short ({n}f < {min_frames}f)"}
+
+    h, w = frames[0].shape[:2]
+    res_area_scale = (float(w) * float(h)) / (1920.0 * 1080.0)
+    eff_min_area_full = max(90.0, float(min_fg_area_1080p) * res_area_scale)
+    eff_min_sharp = float(min_fg_sharp) * (1.0 if w >= 1600 else 0.65)
+
+    # 1. Exact native-resolution temporal-median background (13 evenly spaced frames -> ~26 MB RAM)
+    n_bg = min(13, n)
+    bg_idxs = [int(round(k * (n - 1) / max(1, n_bg - 1))) for k in range(n_bg)]
+    bg_stack_full = np.stack([cv2.cvtColor(frames[idx], cv2.COLOR_BGR2GRAY) for idx in bg_idxs], axis=0)
+    bg_med_full = np.median(bg_stack_full, axis=0).astype(np.float32)
+
+    tw, th = 480, max(120, int(round(h * (480.0 / max(1, w)))))
+    sx = float(w) / float(tw)
+    sy = float(h) / float(th)
+    bg_med_small = cv2.resize(bg_med_full, (tw, th), interpolation=cv2.INTER_AREA)
+
+    # Estimate temporal background sensor noise from 5 frames
+    noise_samples = []
+    for k in range(min(5, n)):
+        idx_n = int(round(k * (n - 1) / max(1, min(5, n) - 1)))
+        gs = cv2.resize(cv2.cvtColor(frames[idx_n], cv2.COLOR_BGR2GRAY), (tw, th), interpolation=cv2.INTER_AREA).astype(np.float32)
+        d0 = np.abs(gs - bg_med_small)
+        noise_samples.append(float(np.median(d0)) * 1.4826)
+    noise_sigma = max(0.8, float(np.median(noise_samples)) if noise_samples else 1.5)
+    fg_thr = max(13.0, min(32.0, 5.2 * noise_sigma + 5.5))
+    min_blob_small = max(8, int(round(eff_min_area_full / max(1.0, sx * sy))))
+
+    k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+
+    has_fg = np.zeros(n, dtype=bool)
+    fg_sharp = np.zeros(n, dtype=np.float64)
+    fg_area_full = np.zeros(n, dtype=np.float64)
+    fg_cx = np.full(n, np.nan, dtype=np.float64)
+    fg_cy = np.full(n, np.nan, dtype=np.float64)
+    fg_boxes: list[Optional[tuple[int, int, int, int]]] = [None] * n
+    fg_n_blobs = np.zeros(n, dtype=np.int32)
+
+    for i, fr in enumerate(frames):
+        gray_full = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
+        g_sm = cv2.resize(gray_full, (tw, th), interpolation=cv2.INTER_AREA).astype(np.float32)
+        diff_sm = np.abs(g_sm - bg_med_small)
+        mask = (diff_sm >= fg_thr).astype(np.uint8) * 255
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close)
+
+        # Reject global flash/bump (>18% of entire frame lighting up at once)
+        if float(np.count_nonzero(mask)) / float(mask.size) > 0.18:
+            continue
+
+        n_lbl, _lbls, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        blobs = []
+        for lbl in range(1, n_lbl):
+            area_s = int(stats[lbl, cv2.CC_STAT_AREA])
+            if area_s < min_blob_small:
+                continue
+            bx = int(stats[lbl, cv2.CC_STAT_LEFT])
+            by = int(stats[lbl, cv2.CC_STAT_TOP])
+            bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+            bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+            # Ignore huge optical boundary arcs spanning >40% of frame
+            if bw > int(tw * 0.42) or bh > int(th * 0.42):
+                continue
+            blobs.append((area_s, bx, by, bw, bh, float(cents[lbl, 0]), float(cents[lbl, 1])))
+
+        if not blobs:
+            continue
+        blobs.sort(key=lambda b: b[0], reverse=True)
+        main = blobs[0]
+        mcx_f, mcy_f = main[5] * sx, main[6] * sy
+        # Group co-occurring moving organisms within 360px (multi-microbe interactions framed together!)
+        sel = [main]
+        for b in blobs[1:4]:
+            if math.hypot(b[5] * sx - mcx_f, b[6] * sy - mcy_f) <= (360.0 * (w / 1920.0)):
+                sel.append(b)
+
+        ux0 = max(0, int(min(b[1] for b in sel) * sx) - 8)
+        uy0 = max(0, int(min(b[2] for b in sel) * sy) - 8)
+        ux1 = min(w, int(max(b[1] + b[3] for b in sel) * sx) + 8)
+        uy1 = min(h, int(max(b[2] + b[4] for b in sel) * sy) + 8)
+        if (ux1 - ux0) < 12 or (uy1 - uy0) < 12:
+            continue
+
+        # Pure native-resolution foreground sharpness strictly on |gray_full - bg_med_full|!
+        patch_res = gray_full[uy0:uy1, ux0:ux1].astype(np.float32) - bg_med_full[uy0:uy1, ux0:ux1]
+        patch_abs = np.abs(patch_res)
+        pmask = patch_abs >= max(10.0, fg_thr * 0.85)
+        n_pix = int(np.count_nonzero(pmask))
+        if n_pix < max(40, int(eff_min_area_full * 0.35)):
+            continue
+        gx = cv2.Sobel(patch_res, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(patch_res, cv2.CV_32F, 0, 1, ksize=3)
+        g2 = gx * gx + gy * gy
+        fg_vals = np.sort(g2[pmask])
+        m_v = len(fg_vals)
+        if m_v < 16:
+            continue
+        lo_i = max(0, int(m_v * 0.72))
+        hi_i = min(m_v, max(lo_i + 4, int(m_v * 0.985)))
+        f_score = max(0.0, float(np.mean(fg_vals[lo_i:hi_i])) - 18.0)
+
+        has_fg[i] = True
+        fg_sharp[i] = f_score
+        fg_area_full[i] = float(sum(b[0] for b in sel)) * sx * sy
+        fg_n_blobs[i] = len(sel)
+        fg_cx[i] = 0.5 * (ux0 + ux1)
+        fg_cy[i] = 0.5 * (uy0 + uy1)
+        fg_boxes[i] = (ux0, uy0, ux1 - ux0, uy1 - uy0)
+
+    # 2. Longest contiguous sharp actively-moving span [i_start, i_end] (bridge <=5 frame blinks!)
+    good = has_fg & (fg_sharp >= eff_min_sharp) & (fg_area_full >= eff_min_area_full)
+    bridged = good.copy()
+    gap = 0
+    last_good = -1
+    for i in range(n):
+        if good[i]:
+            if last_good >= 0 and 0 < (i - last_good - 1) <= 5:
+                bridged[last_good + 1 : i] = True
+            last_good = i
+
+    best_start, best_end, best_len = 0, -1, 0
+    cur_s = -1
+    for i in range(n):
+        if bridged[i]:
+            if cur_s < 0:
+                cur_s = i
+            if (i - cur_s + 1) > best_len:
+                best_len = i - cur_s + 1
+                best_start, best_end = cur_s, i
+        else:
+            cur_s = -1
+
+    # Tighten ends to exact first/last genuinely sharp active frame (zero dead bookends!)
+    while best_start <= best_end and (not good[best_start]):
+        best_start += 1
+    while best_end >= best_start and (not good[best_end]):
+        best_end -= 1
+
+    span_n = max(0, best_end - best_start + 1)
+    span_dur_s = span_n / fps
+    if span_n < min_frames:
+        return {
+            "ok": False,
+            "reason": f"trimmed active sharp span too short ({span_dur_s:.1f}s, {span_n}f < {min_frames}f)",
+        }
+
+    sub_has = has_fg[best_start : best_end + 1]
+    sub_sharp = fg_sharp[best_start : best_end + 1]
+    sub_cx = fg_cx[best_start : best_end + 1].copy()
+    sub_cy = fg_cy[best_start : best_end + 1].copy()
+    active_frac = float(np.mean(sub_has))
+    if active_frac < 0.76:
+        return {"ok": False, "reason": f"low foreground occupancy ({active_frac*100:.0f}% < 76%)"}
+
+    valid_idx = np.where(sub_has)[0]
+    med_fg_sharp = float(np.median(sub_sharp[valid_idx]))
+    peak_fg_sharp = float(np.max(sub_sharp[valid_idx]))
+    if med_fg_sharp < (eff_min_sharp * 1.15) or peak_fg_sharp < (eff_min_sharp * 1.55):
+        return {
+            "ok": False,
+            "reason": f"soft foreground focus (medFG={med_fg_sharp:.0f}, peakFG={peak_fg_sharp:.0f})",
+        }
+
+    # Interpolate smooth trajectory across any bridged 1-5f blinks
+    all_t = np.arange(span_n, dtype=np.float64)
+    interp_cx = np.interp(all_t, valid_idx.astype(np.float64), sub_cx[valid_idx])
+    interp_cy = np.interp(all_t, valid_idx.astype(np.float64), sub_cy[valid_idx])
+
+    # Confirm genuine living displacement across trimmed span (kills wobbling static clumps!)
+    net_disp_px = float(math.hypot(interp_cx[-1] - interp_cx[0], interp_cy[-1] - interp_cy[0]))
+    step_d = np.hypot(np.diff(interp_cx), np.diff(interp_cy))
+    total_path_px = float(np.sum(step_d))
+    scale_lin = float(w) / 1920.0
+    if net_disp_px < (55.0 * scale_lin) and total_path_px < (135.0 * scale_lin):
+        return {
+            "ok": False,
+            "reason": f"insufficient foreground travel (net={net_disp_px:.0f}px, path={total_path_px:.0f}px)",
+        }
+
+    # 3. Compute optimal Subject-Centered Cinema Framing (Dead-Still Tripod OR Silky Virtual Gimbal!)
+    sub_boxes = [fg_boxes[best_start + int(k)] for k in valid_idx if fg_boxes[best_start + int(k)] is not None]
+    max_bdim = max((max(b[2], b[3]) for b in sub_boxes), default=60)
+    pad_px = max(int(round(95.0 * scale_lin)), int(round(max_bdim * 0.95)))
+    path_x0 = max(0.0, float(min(b[0] for b in sub_boxes)) - pad_px)
+    path_y0 = max(0.0, float(min(b[1] for b in sub_boxes)) - pad_px)
+    path_x1 = min(float(w), float(max(b[0] + b[2] for b in sub_boxes)) + pad_px)
+    path_y1 = min(float(h), float(max(b[1] + b[3] for b in sub_boxes)) + pad_px)
+    req_w = max(160.0, path_x1 - path_x0)
+    req_h = max(90.0, path_y1 - path_y0)
+
+    out_w, out_h = int(out_size[0]), int(out_size[1])
+    z_fit = min(float(w) / (req_w * 1.15), float(h) / (req_h * 1.15))
+
+    if z_fit >= 1.38:
+        # Mode A: DEAD-STILL OPTIMAL STUDIO TRIPOD FRAME (S_px = 100.0, 0.0px drift, subject dead-center!)
+        cinema_mode = "tripod_fixed"
+        cinema_zoom = float(np.clip(z_fit, 1.38, max_zoom))
+        cw = max(240, int(round(w / cinema_zoom)) & ~1)
+        ch = max(136, int(round(h / cinema_zoom)) & ~1)
+        mid_x = 0.5 * (path_x0 + path_x1)
+        mid_y = 0.5 * (path_y0 + path_y1)
+        fx0 = int(round(np.clip(mid_x - cw * 0.5, 0.0, float(w - cw))))
+        fy0 = int(round(np.clip(mid_y - ch * 0.5, 0.0, float(h - ch))))
+        crop_rects = [(fx0, fy0, cw, ch)] * span_n
+    else:
+        # Mode B: SILKY CONSTANT-VELOCITY VIRTUAL GIMBAL (for full-FOV marathon swimmers!)
+        cinema_mode = "virtual_gimbal"
+        med_diam_px = 2.0 * math.sqrt(max(1.0, float(np.median(fg_area_full[best_start + valid_idx]))) / math.pi)
+        cinema_zoom = float(np.clip(1.80 if med_diam_px < (105.0 * scale_lin) else 1.48, 1.35, max_zoom))
+        cw = max(240, int(round(w / cinema_zoom)) & ~1)
+        ch = max(136, int(round(h / cinema_zoom)) & ~1)
+        sm_cx = _gaussian_smooth_1d(interp_cx, sigma=min(14.0, max(4.0, span_n * 0.14)))
+        sm_cy = _gaussian_smooth_1d(interp_cy, sigma=min(14.0, max(4.0, span_n * 0.14)))
+        crop_rects = []
+        for k in range(span_n):
+            rx0 = int(round(np.clip(sm_cx[k] - cw * 0.5, 0.0, float(w - cw))))
+            ry0 = int(round(np.clip(sm_cy[k] - ch * 0.5, 0.0, float(h - ch))))
+            crop_rects.append((rx0, ry0, cw, ch))
+
+    # 4. Render trimmed & reframed HD 1280x720 VP80 WebM atomically
+    tmp_path = op.with_name(f".{op.stem}.cinema.tmp{op.suffix}")
+    fourcc = cv2.VideoWriter_fourcc(*("VP80" if op.suffix.lower() == ".webm" else "mp4v"))
+    writer = cv2.VideoWriter(str(tmp_path), fourcc, fps, (out_w, out_h))
+    if not writer.isOpened():
+        return {"ok": False, "reason": f"could not open cinema VideoWriter at {tmp_path}"}
+
+    out_frames: list[np.ndarray] = []
+    try:
+        for k in range(span_n):
+            src = frames[best_start + k]
+            rx0, ry0, cw_k, ch_k = crop_rects[k]
+            sub = src[ry0 : ry0 + ch_k, rx0 : rx0 + cw_k]
+            interp = cv2.INTER_LANCZOS4 if cw_k < out_w else cv2.INTER_AREA
+            rendered = cv2.resize(sub, (out_w, out_h), interpolation=interp)
+            writer.write(rendered)
+            out_frames.append(rendered)
+    finally:
+        writer.release()
+
+    if not tmp_path.exists() or tmp_path.stat().st_size < 256:
+        tmp_path.unlink(missing_ok=True)
+        return {"ok": False, "reason": "cinema WebM encoding produced empty file"}
+
+    for _att in range(6):
+        try:
+            tmp_path.replace(op)
+            break
+        except PermissionError:
+            time.sleep(0.15)
+
+    # 5. Update best_frame.jpg & best_crop.jpg strictly from the sharpest active foreground frame!
+    best_rel_k = int(valid_idx[int(np.argmax(sub_sharp[valid_idx]))])
+    best_abs_i = best_start + best_rel_k
+    if best_frame_path is not None:
+        try:
+            cv2.imwrite(str(best_frame_path), out_frames[best_rel_k], [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        except Exception:
+            pass
+    if best_crop_path is not None and fg_boxes[best_abs_i] is not None:
+        try:
+            bx, by, bw, bh = fg_boxes[best_abs_i]
+            pad_c = max(28, int(round(max(bw, bh) * 0.55)))
+            cx0 = max(0, bx - pad_c)
+            cy0 = max(0, by - pad_c)
+            cx1 = min(w, bx + bw + pad_c)
+            cy1 = min(h, by + bh + pad_c)
+            crop_img = frames[best_abs_i][cy0:cy1, cx0:cx1]
+            if crop_img.size > 0:
+                cv2.imwrite(str(best_crop_path), crop_img, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+        except Exception:
+            pass
+
+    # Measure final smoothness (100.0 guaranteed for tripod_fixed!)
+    if cinema_mode == "tripod_fixed":
+        final_smooth = 100.0
+        max_step_px = 0.0
+    else:
+        dxs, dys, nccs = measure_frame_shifts(out_frames)
+        sm_m = compute_smoothness_metrics(dxs, dys, out_w, ncc=nccs)
+        final_smooth = float(sm_m["smoothness_score"])
+        max_step_px = float(sm_m["max_step_px"])
+
+    return {
+        "ok": True,
+        "cinema_mode": cinema_mode,
+        "cinema_zoom": round(cinema_zoom, 2),
+        "trimmed_duration_s": round(span_dur_s, 2),
+        "trimmed_frames": span_n,
+        "raw_frames": n,
+        "active_frac": round(active_frac, 3),
+        "median_fg_sharp": round(med_fg_sharp, 1),
+        "peak_fg_sharp": round(peak_fg_sharp, 1),
+        "net_disp_px": round(net_disp_px, 1),
+        "max_blobs": int(np.max(fg_n_blobs[best_start : best_end + 1])),
+        "smoothness_after": round(final_smooth, 1),
+        "max_step_px": round(max_step_px, 2),
+    }

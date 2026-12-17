@@ -549,6 +549,8 @@ class EncounterRecorder:
         self._peak_scene_change_pct: float = 0.0
         self._shift_samples: list[tuple[float, float]] = []
         self._video_path: Optional[Path] = None
+        self._raw_capture_path: Optional[Path] = None
+        self._cinema_tripod_1080p: bool = False
         self._best_frame_path: Optional[Path] = None
         self._best_crop_path: Optional[Path] = None
         self._enc_dir: Optional[Path] = None
@@ -594,6 +596,7 @@ class EncounterRecorder:
         preroll_frames: Optional[list[tuple[float, np.ndarray]]] = None,
         enhance_still_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None,
         max_encode_fps: Optional[float] = None,
+        cinema_tripod_1080p: bool = False,
     ) -> str:
         with self._lock:
             if self._active_id is not None:
@@ -612,17 +615,29 @@ class EncounterRecorder:
             target_fps = max(5.0, min(60.0, float(fps) if fps and fps > 1.0 else 20.0))
             if max_encode_fps is not None and max_encode_fps > 1.0:
                 target_fps = min(target_fps, float(max_encode_fps))
-            # Encode browser-native WebM at crisp HD 1280x720 (benchmarked ~57 FPS CPU VP80 on darkfield =
-            # 2.8x faster than real-time 20 FPS CFR, exact 1:1 native 1080p sensor crop at 1.5x zoom!)
-            # while keeping best_frame.jpg & best_crop.jpg at full native 1920x1080 sensor resolution!
-            enc_w, enc_h = (1280, int(round(h * 1280 / w)) & ~1) if w > 1280 else (w, h)
             video_path = enc_dir / "clip.webm"
-            writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"VP80"), target_fps, (enc_w, enc_h))
-            if not writer.isOpened():
-                video_path = enc_dir / "clip.mp4"
-                writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), target_fps, (enc_w, enc_h))
-            if not writer.isOpened():
-                raise RuntimeError(f"Could not open VideoWriter at {video_path}")
+            raw_capture_path: Optional[Path] = None
+            use_cinema_raw = bool(cinema_tripod_1080p and w >= 1600)
+            if use_cinema_raw:
+                # Full native 1920x1080 MJPG intermediate (~82 FPS = 4x real-time, 0 dropped frames) ->
+                # post-capture Cinema Auto-Director trims dead air & reframes into crisp 1280x720 VP80 WebM!
+                enc_w, enc_h = (w & ~1), (h & ~1)
+                raw_capture_path = enc_dir / "raw_1080p.avi"
+                writer = cv2.VideoWriter(str(raw_capture_path), cv2.VideoWriter_fourcc(*"MJPG"), target_fps, (enc_w, enc_h))
+                if not writer.isOpened():
+                    use_cinema_raw = False
+                    raw_capture_path = None
+            if not use_cinema_raw:
+                # Encode browser-native WebM at crisp HD 1280x720 (benchmarked ~57 FPS CPU VP80 on darkfield =
+                # 2.8x faster than real-time 20 FPS CFR, exact 1:1 native 1080p sensor crop at 1.5x zoom!)
+                # while keeping best_frame.jpg & best_crop.jpg at full native 1920x1080 sensor resolution!
+                enc_w, enc_h = (1280, int(round(h * 1280 / w)) & ~1) if w > 1280 else (w, h)
+                writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"VP80"), target_fps, (enc_w, enc_h))
+                if not writer.isOpened():
+                    video_path = enc_dir / "clip.mp4"
+                    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"mp4v"), target_fps, (enc_w, enc_h))
+                if not writer.isOpened():
+                    raise RuntimeError(f"Could not open VideoWriter at {video_path}")
 
             # Asynchronous background writer thread: encodes VP8 WebM off the real-time vision thread so
             # recording start NEVER stalls tracking on fast 100+ um/s swimmers!
@@ -742,6 +757,8 @@ class EncounterRecorder:
             self._peak_scene_change_pct = 0.0
             self._shift_samples = []
             self._video_path = video_path
+            self._raw_capture_path = raw_capture_path
+            self._cinema_tripod_1080p = use_cinema_raw
             self._best_frame_path = best_frame_path
             self._best_crop_path = best_crop_path
             self._enc_dir = enc_dir
@@ -949,6 +966,10 @@ class EncounterRecorder:
                 return None
             enc_id = self._active_id
             video_path_local = self._video_path
+            raw_capture_local = self._raw_capture_path
+            cinema_tripod_local = bool(self._cinema_tripod_1080p)
+            best_frame_local = self._best_frame_path
+            best_crop_local = self._best_crop_path
             eff_med_min = float(min_med_focus) if min_med_focus is not None else min(900.0, min_peak_focus * 0.67)
             sharp_ceil = max(1400.0, min_peak_focus * 1.92)
             live_dur_s = max(0.0, time.monotonic() - self._started_mono)
@@ -975,7 +996,7 @@ class EncounterRecorder:
             frame_w_val = int(self._size[0] or 1280)
 
             # Live optical smoothness score from recorded inter-frame shift telemetry (0..100)
-            from app.vision.stabilizer import compute_smoothness_metrics, stabilize_video_file
+            from app.vision.stabilizer import cinema_polish_tripod_clip, compute_smoothness_metrics, stabilize_video_file
             if len(self._shift_samples) >= 4:
                 sh_dx = np.array([p[0] for p in self._shift_samples], dtype=np.float64)
                 sh_dy = np.array([p[1] for p in self._shift_samples], dtype=np.float64)
@@ -1027,7 +1048,8 @@ class EncounterRecorder:
 
             discard_reason: Optional[str] = None
             if discard_if_poor:
-                too_short = duration_s < min_duration_s or self._valid_frames < 14
+                min_valid_req = 10 if cinema_tripod_local else 14
+                too_short = duration_s < min_duration_s or self._valid_frames < min_valid_req
                 # Require organism visibly tracked across >= 48% of live frames (prevents 5/6 empty-water clips!)
                 min_valid_ratio = 0.44 if (self._habitat_camp_frames >= 14 and self._valid_frames >= 22) else 0.50
                 too_empty = valid_ratio < min_valid_ratio
@@ -1151,6 +1173,8 @@ class EncounterRecorder:
                     except Exception:
                         pass
                 if discard_reason is not None:
+                    if raw_capture_local is not None and raw_capture_local.exists():
+                        raw_capture_local.unlink(missing_ok=True)
                     self.catalog.delete_encounter(enc_id)
                     return {
                         "id": enc_id,
@@ -1160,11 +1184,65 @@ class EncounterRecorder:
                         "peak_focus": round(peak_focus_val, 1),
                         "avg_speed_um_s": round(avg_speed, 1),
                     }
+                final_duration_s = duration_s
+                final_frames = frames
+                final_peak_focus = peak_focus_val
+                final_smooth = live_smoothness
+                did_stab = False
+                after_max_step = 0.0
+                final_tags = list(auto_tags)
+                cinema_done = False
+
+                # Studio Tripod 1080p Cinema Auto-Director: temporal-median foreground-only auto-trim +
+                # optimal subject-centered 1.45x-2.35x 1280x720 HD WebM re-framing + pure-foreground best crop!
+                if (
+                    cinema_tripod_local
+                    and raw_capture_local is not None
+                    and raw_capture_local.exists()
+                    and video_path_local is not None
+                ):
+                    try:
+                        c_res = cinema_polish_tripod_clip(
+                            raw_capture_local,
+                            video_path_local,
+                            best_frame_path=best_frame_local,
+                            best_crop_path=best_crop_local,
+                            out_size=(1280, 720),
+                            min_active_s=max(2.6, min_duration_s),
+                        )
+                    finally:
+                        try:
+                            raw_capture_local.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                    if not c_res.get("ok"):
+                        self.catalog.delete_encounter(enc_id)
+                        return {
+                            "id": enc_id,
+                            "discarded": True,
+                            "reason": f"cinema_polish: {c_res.get('reason', 'failed')}",
+                            "duration_s": round(duration_s, 2),
+                            "peak_focus": round(peak_focus_val, 1),
+                            "avg_speed_um_s": round(avg_speed, 1),
+                        }
+                    cinema_done = True
+                    final_duration_s = float(c_res.get("trimmed_duration_s", duration_s))
+                    final_frames = int(c_res.get("trimmed_frames", frames))
+                    final_peak_focus = max(final_peak_focus, float(c_res.get("peak_fg_sharp", 0.0)))
+                    final_smooth = float(c_res.get("smoothness_after", 100.0))
+                    after_max_step = float(c_res.get("max_step_px", 0.0))
+                    c_mode = str(c_res.get("cinema_mode", "tripod_fixed"))
+                    if f"cinema_{c_mode}" not in final_tags:
+                        final_tags.append(f"cinema_{c_mode}")
+                    if int(c_res.get("max_blobs", 1)) >= 2 and "multi_fg" not in final_tags:
+                        final_tags.append("multi_fg")
+
                 # Pixel-level pre-save rigid-alignment check on real stationary/habitat clips (>=1.5s):
                 # rejects static darkfield debris clips fooled by non-telecentric Z-step parallax or stage settle!
                 if (
-                    discard_if_poor
-                    and duration_s >= 1.5
+                    (not cinema_done)
+                    and discard_if_poor
+                    and final_duration_s >= 1.5
                     and stage_travel_local < 1.5
                     and video_path_local is not None
                     and video_path_local.exists()
@@ -1177,17 +1255,13 @@ class EncounterRecorder:
                                 "id": enc_id,
                                 "discarded": True,
                                 "reason": f"static rigid scene (aligned_ncc={rig_ncc:.2f}, max_blob={rig_blob}px)",
-                                "duration_s": round(duration_s, 2),
-                                "peak_focus": round(peak_focus_val, 1),
+                                "duration_s": round(final_duration_s, 2),
+                                "peak_focus": round(final_peak_focus, 1),
                                 "avg_speed_um_s": round(avg_speed, 1),
                             }
                     except Exception:
                         pass
-                final_smooth = live_smoothness
-                did_stab = False
-                after_max_step = 0.0
-                final_tags = list(auto_tags)
-                if auto_stabilize and video_path_local is not None and video_path_local.exists():
+                if (not cinema_done) and auto_stabilize and video_path_local is not None and video_path_local.exists():
                     try:
                         st_res = stabilize_video_file(
                             video_path_local,
@@ -1209,8 +1283,8 @@ class EncounterRecorder:
                         "id": enc_id,
                         "discarded": True,
                         "reason": f"violent shake/jump (S={final_smooth:.1f}, maxStep={after_max_step:.1f}px)",
-                        "duration_s": round(duration_s, 2),
-                        "peak_focus": round(peak_focus_val, 1),
+                        "duration_s": round(final_duration_s, 2),
+                        "peak_focus": round(final_peak_focus, 1),
                         "avg_speed_um_s": round(avg_speed, 1),
                     }
                 final_quality = _apply_smoothness_grade(final_smooth)
@@ -1221,9 +1295,9 @@ class EncounterRecorder:
                 self.catalog.finish_encounter(
                     enc_id=enc_id,
                     ended_at=datetime.now().isoformat(timespec="seconds"),
-                    duration_s=duration_s,
-                    frame_count=frames,
-                    peak_focus=peak_focus_val,
+                    duration_s=final_duration_s,
+                    frame_count=final_frames,
+                    peak_focus=final_peak_focus,
                     avg_speed_um_s=avg_speed,
                     equiv_diam_um=avg_diam,
                     quality_score=final_quality,

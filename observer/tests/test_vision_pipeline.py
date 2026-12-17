@@ -2779,6 +2779,58 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertTrue(ok_l, f"Real living swimmer VP80 clip MUST be accepted: ncc={ncc_l}, blob={blob_l}")
             self.assertGreater(blob_l, 80)
 
+    def test_cinema_polish_tripod_trims_reframes_and_rejects_static_tail(self) -> None:
+        """Cinema Auto-Director must trim empty intro/frozen tail, center off-axis swimmer at 1.5-2.35x, and reject 1s fly-by+static debris."""
+        from app.vision.stabilizer import cinema_polish_tripod_clip
+
+        rng = np.random.default_rng(19)
+        bg = np.full((1080, 1920, 3), 10, dtype=np.uint8)
+        for _ in range(55):
+            cv2.circle(bg, (int(rng.integers(60, 1860)), int(rng.integers(60, 1020))), int(rng.integers(4, 16)), (170, 178, 192), -1)
+
+        with tempfile.TemporaryDirectory() as td:
+            # Case 1: Off-axis swimmer in lower-right quadrant with 1.5s empty intro + 3.5s active sharp swim + 1.5s empty tail!
+            raw_good = Path(td) / "raw_good.avi"
+            out_good = Path(td) / "good.webm"
+            bf_p = Path(td) / "best_frame.jpg"
+            bc_p = Path(td) / "best_crop.jpg"
+            vw = cv2.VideoWriter(str(raw_good), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            for k in range(130):  # 6.5s raw (frames 0..29 empty, 30..99 active sharp swim, 100..129 empty)
+                fr = bg.copy()
+                if 30 <= k <= 99:
+                    t = k - 30
+                    cx = int(1260 + t * 4.5)
+                    cy = int(680 + int(65 * np.sin(t * 0.08)))
+                    cv2.ellipse(fr, (cx, cy), (34, 18), 18, 0, 360, (225, 220, 175), -1)
+                    cv2.circle(fr, (cx - 8, cy), 6, (95, 110, 80), -1)  # internal vacuole detail!
+                vw.write(fr)
+            vw.release()
+
+            res = cinema_polish_tripod_clip(raw_good, out_good, best_frame_path=bf_p, best_crop_path=bc_p, min_active_s=2.6)
+            self.assertTrue(res.get("ok"), f"Good off-axis swimmer must pass cinema polish: {res}")
+            self.assertTrue(out_good.exists() and out_good.stat().st_size > 1000)
+            self.assertTrue(bf_p.exists() and bc_p.exists())
+            # Must trim off the ~3.0s of empty head + tail (6.5s raw -> ~3.5s trimmed!)
+            self.assertGreaterEqual(res["trimmed_duration_s"], 3.0)
+            self.assertLessEqual(res["trimmed_duration_s"], 4.0)
+            self.assertGreaterEqual(res["cinema_zoom"], 1.40)
+            self.assertGreaterEqual(res["smoothness_after"], 95.0)
+            self.assertGreaterEqual(res["active_frac"], 0.90)
+
+            # Case 2: Classic static-debris dead-tail clip (1.0s brief fly-by + 4.5s frozen bright static debris -> MUST REJECT!)
+            raw_bad = Path(td) / "raw_bad.avi"
+            out_bad = Path(td) / "bad.webm"
+            vw2 = cv2.VideoWriter(str(raw_bad), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            for k in range(110):
+                fr = bg.copy()
+                if 15 <= k <= 34:  # only 1.0s fly-by
+                    cv2.ellipse(fr, (700 + (k - 15) * 14, 520), (26, 14), 0, 0, 360, (235, 230, 190), -1)
+                vw2.write(fr)
+            vw2.release()
+
+            res2 = cinema_polish_tripod_clip(raw_bad, out_bad, min_active_s=2.6)
+            self.assertFalse(res2.get("ok"), f"1s fly-by + 4.5s static debris MUST be rejected: {res2}")
+
 
 if __name__ == "__main__":
     unittest.main()

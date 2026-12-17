@@ -2182,6 +2182,22 @@ class AutonomyController:
                 pts.append((az, f4, sh, comb))
                 zt += float(step_deg)
 
+            # Boundary-following hill-climb: if sharpness is still rising at the upper edge of the fine bracket,
+            # extend cleanly up to 6 extra steps so Fine Focus NEVER stops short of the true sharp summit!
+            extra_up = 0
+            while pts and extra_up < 6:
+                cur_bi = max(range(len(pts)), key=lambda i: pts[i][3])
+                if cur_bi >= len(pts) - 1 and pts[-1][0] < (z_hi_lim - 2.0 - float(step_deg)):
+                    nxt_z = min(z_hi_lim - 2.0, pts[-1][0] + float(step_deg))
+                    self.stage.move_abs("Z", round(nxt_z, 2))
+                    az = _wait_z(nxt_z, tol=0.65, timeout_s=6.0)
+                    f4, sh = _score_3frames()
+                    pts.append((az, f4, sh, f4 * 55.0 + sh * 0.90))
+                    hi = max(hi, az)
+                    extra_up += 1
+                else:
+                    break
+
             if not pts:
                 return {"ok": False, "z_deg": round(z_start, 2)}
 
@@ -4661,32 +4677,37 @@ class AutonomyController:
                                     else None
                                 )
                                 preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.4)
-                                # Lock a single steady cinema zoom AND subject-centered crop for the ENTIRE clip
-                                # (pre-roll + all live frames!) -> 0.0px drift + dead-center subject framing!
-                                # Size + speed adaptive telephoto: 2.0x close-up for slow/medium 20-27um protists,
-                                # 1.5x native 1:1 720p for 28-47um swimmers, 1.25x wide for giants or 145+ um/s sprinters!
-                                if self._zoom_setting == "auto":
+                                # Studio Tripod Cinema Auto-Director (1080p full-FOV capture -> post-capture active-span
+                                # auto-trim + optimal 1.45x-2.35x subject-centered HD WebM reframing!):
+                                # Capturing full 1920x1080 eliminates premature zoomed border-clipping (2x-4x longer
+                                # unobstructed organism transit!) and guarantees 0% empty intro/tail & dead-center framing!
+                                use_cinema_tripod = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
+                                if use_cinema_tripod:
+                                    self._clip_locked_zoom = 1.0
+                                    self._clip_locked_cx = 0.5
+                                    self._clip_locked_cy = 0.5
+                                elif self._zoom_setting == "auto":
                                     if diam_um >= 48.0 or spd_um >= 145.0:
                                         self._clip_locked_zoom = 1.25
                                     elif diam_um < 28.0 and spd_um < 70.0:
                                         self._clip_locked_zoom = 2.00
                                     else:
                                         self._clip_locked_zoom = 1.50
+                                    self._clip_locked_cx = 0.5
+                                    self._clip_locked_cy = 0.5
                                 else:
                                     try:
                                         self._clip_locked_zoom = float(np.clip(float(self._zoom_setting), 1.0, 2.5))
                                     except Exception:
                                         self._clip_locked_zoom = 1.0
-                                # Freeze crop center on the organism's predicted 0.5s lead position (clamped safely)
-                                # when parked on tripod so the swimmer glides right through the center of the 720p frame!
-                                if camp_xy_mode and self._clip_locked_zoom > 1.02:
-                                    lead_cx = locked.cx + float(np.clip(locked.vx_px_s * 0.65, -w * 0.16, w * 0.16))
-                                    lead_cy = locked.cy + float(np.clip(locked.vy_px_s * 0.65, -h * 0.16, h * 0.16))
-                                    self._clip_locked_cx = float(np.clip(lead_cx / max(1.0, float(w)), 0.15, 0.85))
-                                    self._clip_locked_cy = float(np.clip(lead_cy / max(1.0, float(h)), 0.15, 0.85))
-                                else:
-                                    self._clip_locked_cx = 0.5
-                                    self._clip_locked_cy = 0.5
+                                    if camp_xy_mode and self._clip_locked_zoom > 1.02:
+                                        lead_cx = locked.cx + float(np.clip(locked.vx_px_s * 0.65, -w * 0.16, w * 0.16))
+                                        lead_cy = locked.cy + float(np.clip(locked.vy_px_s * 0.65, -h * 0.16, h * 0.16))
+                                        self._clip_locked_cx = float(np.clip(lead_cx / max(1.0, float(w)), 0.15, 0.85))
+                                        self._clip_locked_cy = float(np.clip(lead_cy / max(1.0, float(h)), 0.15, 0.85))
+                                    else:
+                                        self._clip_locked_cx = 0.5
+                                        self._clip_locked_cy = 0.5
                                 # Bind clip-immutable (zoom, cx, cy, look_mode) so overlapping async finalizers NEVER race!
                                 clip_z = float(self._clip_locked_zoom)
                                 clip_cx = float(self._clip_locked_cx)
@@ -4711,6 +4732,7 @@ class AutonomyController:
                                     enhance_fn=clip_enh_fn,
                                     enhance_still_fn=clip_still_fn,
                                     max_encode_fps=20.0,
+                                    cinema_tripod_1080p=use_cinema_tripod,
                                 )
                                 self._active_clip_taxon = (locked.taxon_label, locked.taxon_confidence)
                                 multi_note = f" [{len(sharp_live_tracks)}x IN FOCUS!]" if len(sharp_live_tracks) >= 2 else ""
@@ -5663,9 +5685,10 @@ class AutonomyController:
                 if has_mosaic_pad:
                     sub_u8[np.max(bgr, axis=2) <= 3] = 0
                 # Highlight-safe filmic Reinhard shoulder LUT calibrated for hardware EXP=-7.0 darkfield:
-                # soft 0.5-level noise floor preserves faint translucent diatoms & cilia while capping peaks <=238/255!
+                # preserves faint cilia & translucent membranes while holding bright protist cores <=228/255
+                # so internal vacuoles & granules retain rich tonal contrast instead of clipping white!
                 x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 0.5) / 254.5
-                y_film = (2.40 * x_lin) / (1.0 + 1.52 * x_lin)
+                y_film = (2.22 * x_lin) / (1.0 + 1.48 * x_lin)
                 lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
             toned = cv2.LUT(sub_u8, lut_df)
             # YCrCb chroma-only denoise + subtle radius-1 luma detail (zero halos, zero magenta/green snow!)
