@@ -664,7 +664,14 @@ class MicrobeTracker:
             tr.rel_disp_1s_px = float(rel_1s)
             tr.rel_disp_valid = True
             diam_px = 2.0 * math.sqrt(max(1.0, tr.area_px) / math.pi)
-            static_thr = max(18.0 * res_scale, 0.72 * diam_px)
+            bg_shift_px = math.hypot(bg_dx_full, bg_dy_full)
+            if bg_shift_px < 6.0 * res_scale:
+                # Stationary tripod/stage: background is rock-still (0-6 px/s); cap static_thr at 42*res_scale
+                # (~16 um/s at 10x 1080p) so 45-150 um grazing rotifers, amoebae & slow ciliates are NEVER
+                # misclassified as static background while rigid debris (0-8 px/s) is still 100% rejected!
+                static_thr = max(15.0 * res_scale, min(42.0 * res_scale, 0.35 * diam_px))
+            else:
+                static_thr = max(20.0 * res_scale, min(72.0 * res_scale, 0.52 * diam_px))
             tr.is_static_bg = bool(rel_1s < static_thr)
 
     def process(

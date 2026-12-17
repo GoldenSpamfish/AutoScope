@@ -2743,6 +2743,42 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertLess(float(np.max(ys)), 680.0)
             auto.shutdown()
 
+    def test_verify_clip_living_motion_rejects_static_vp80_webm_and_accepts_swimmer(self) -> None:
+        """Sequential VP80 WebM decoder must reject static debris flocs (no CAP_PROP_FRAME_COUNT fail-open) and accept real swimmers."""
+        from app.vision.recorder import verify_clip_living_motion
+
+        rng = np.random.default_rng(42)
+        bg = np.full((360, 640, 3), 12, dtype=np.uint8)
+        for _ in range(30):
+            cv2.circle(bg, (int(rng.integers(50, 590)), int(rng.integers(50, 310))), int(rng.integers(6, 22)), (190, 200, 215), -1)
+
+        with tempfile.TemporaryDirectory() as td:
+            p_static = Path(td) / "static.webm"
+            vw = cv2.VideoWriter(str(p_static), cv2.VideoWriter_fourcc(*"VP80"), 20.0, (640, 360))
+            for k in range(50):
+                # Tiny sub-pixel shimmer on static floc (like t810!)
+                fr = bg.copy()
+                if k % 2 == 0:
+                    cv2.circle(fr, (320, 180), 2, (235, 240, 250), -1)
+                vw.write(fr)
+            vw.release()
+            ok_s, ncc_s, blob_s = verify_clip_living_motion(p_static)
+            self.assertFalse(ok_s, f"Static VP80 debris clip MUST be rejected: ncc={ncc_s}, blob={blob_s}")
+
+            p_live = Path(td) / "live.webm"
+            vw2 = cv2.VideoWriter(str(p_live), cv2.VideoWriter_fourcc(*"VP80"), 20.0, (640, 360))
+            for k in range(50):
+                fr = bg.copy()
+                # Real 30um organism swimming smoothly across center
+                cx = int(120 + k * 7)
+                cy = int(180 + int(22 * np.sin(k * 0.25)))
+                cv2.ellipse(fr, (cx, cy), (18, 9), 12, 0, 360, (245, 240, 210), -1)
+                vw2.write(fr)
+            vw2.release()
+            ok_l, ncc_l, blob_l = verify_clip_living_motion(p_live)
+            self.assertTrue(ok_l, f"Real living swimmer VP80 clip MUST be accepted: ncc={ncc_l}, blob={blob_l}")
+            self.assertGreater(blob_l, 80)
+
 
 if __name__ == "__main__":
     unittest.main()

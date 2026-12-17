@@ -22,45 +22,51 @@ DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
 def verify_clip_living_motion(video_path: Path) -> tuple[bool, float, int]:
     """Pixel-level pre-save verifier that catches static-debris clips fooled by Z-step or stage rigid shifts.
 
-    Compares early (~18%), middle (~50%), and late (~82%) frames after global rigid phase-correlation
+    Decodes frames sequentially (immune to unindexed VP80/WebM CAP_PROP_FRAME_COUNT=0 or bad seeks) and
+    compares 5 temporal anchor points (~15%, 34%, 50%, 67%, 85%) after global rigid phase-correlation
     alignment: returns (has_living_motion, worst_aligned_ncc, max_moving_blob_px).
     A static debris scene shifted rigidly by 4-5% aligns to NCC >= 0.86 across ALL pairs with near-zero
-    moving blob area, whereas a real living swimmer (even one that crosses and exits before 82%) leaves
-    a crisp >= 24px non-rigid moving silhouette in at least one pair!
+    moving blob area, whereas a real living swimmer (even one that crosses briefly and exits) leaves
+    a crisp moving silhouette in at least one pair!
     """
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return True, 0.0, 999
+    w_s, h_s = 480, 270
+    thumbs: list[np.ndarray] = []
+    stride = 1
+    idx = 0
     try:
-        n_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        if n_total < 8:
-            return True, 0.0, 999
-        idx1 = max(1, int(round(n_total * 0.18)))
-        idxm = max(idx1 + 2, int(round(n_total * 0.50)))
-        idx2 = min(n_total - 2, max(idxm + 2, int(round(n_total * 0.82))))
-        cap.set(cv2.CAP_PROP_POS_FRAMES, idx1)
-        ok1, f1 = cap.read()
-        cap.set(cv2.CAP_PROP_POS_FRAMES, idxm)
-        okm, fm = cap.read()
-        cap.set(cv2.CAP_PROP_POS_FRAMES, idx2)
-        ok2, f2 = cap.read()
-        if (not ok1) or (not ok2) or f1 is None or f2 is None:
-            return True, 0.0, 999
+        while True:
+            ok, fr = cap.read()
+            if not ok or fr is None:
+                break
+            if (idx % stride) == 0:
+                g = cv2.cvtColor(
+                    cv2.resize(fr, (w_s, h_s), interpolation=cv2.INTER_AREA),
+                    cv2.COLOR_BGR2GRAY,
+                ).astype(np.float32)
+                thumbs.append(g[36:234, 16:464])
+                if len(thumbs) >= 64:
+                    thumbs = thumbs[::2]
+                    stride *= 2
+            idx += 1
     finally:
         cap.release()
 
-    w_s, h_s = 480, 270
-    def _prep_roi(frame: np.ndarray) -> np.ndarray:
-        g = cv2.cvtColor(cv2.resize(frame, (w_s, h_s), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
-        return g[36:234, 16:464]
-
-    r1 = _prep_roi(f1)
-    r2 = _prep_roi(f2)
-    rm = _prep_roi(fm) if (okm and fm is not None) else None
-    if float(np.std(r1)) < 1.5 or float(np.std(r2)) < 1.5:
+    if len(thumbs) < 6:
         return True, 0.0, 999
 
-    win = cv2.createHanningWindow((r1.shape[1], r1.shape[0]), cv2.CV_32F)
+    n_t = len(thumbs)
+    r0 = thumbs[max(0, int(round((n_t - 1) * 0.15)))]
+    r1 = thumbs[max(0, int(round((n_t - 1) * 0.34)))]
+    r2 = thumbs[max(0, int(round((n_t - 1) * 0.50)))]
+    r3 = thumbs[max(0, int(round((n_t - 1) * 0.67)))]
+    r4 = thumbs[min(n_t - 1, int(round((n_t - 1) * 0.85)))]
+    if float(np.std(r0)) < 1.5 or float(np.std(r4)) < 1.5:
+        return True, 0.0, 999
+
+    win = cv2.createHanningWindow((r0.shape[1], r0.shape[0]), cv2.CV_32F)
 
     def _pair_check(roi_a: np.ndarray, roi_b: np.ndarray) -> tuple[float, int]:
         hp_a = roi_a - cv2.GaussianBlur(roi_a, (21, 21), 0)
@@ -88,9 +94,11 @@ def verify_clip_living_motion(video_path: Path) -> tuple[bool, float, int]:
         m_blob = max((int(stats[i, cv2.CC_STAT_AREA]) for i in range(1, n_l)), default=0)
         return ncc_v, m_blob
 
-    pairs = [(r1, r2)]
-    if rm is not None and float(np.std(rm)) >= 1.5:
-        pairs.extend([(r1, rm), (rm, r2)])
+    pairs: list[tuple[np.ndarray, np.ndarray]] = [(r0, r4)]
+    if float(np.std(r2)) >= 1.5:
+        pairs.extend([(r0, r2), (r2, r4)])
+    if float(np.std(r1)) >= 1.5 and float(np.std(r3)) >= 1.5:
+        pairs.append((r1, r3))
 
     ncc_vals: list[float] = []
     blob_vals: list[int] = []
@@ -101,7 +109,7 @@ def verify_clip_living_motion(video_path: Path) -> tuple[bool, float, int]:
 
     min_ncc = float(min(ncc_vals))
     max_blob = int(max(blob_vals))
-    # Reject BOTH pure static rigid scenes (blob < 28) AND static starfields with only tiny unresolvable <75px specks!
+    # Reject BOTH pure static rigid scenes (blob < 28) AND static starfields with only tiny unresolvable <78px specks!
     is_static_rigid = (min_ncc >= 0.86 and max_blob < 28) or (min_ncc >= 0.92 and max_blob < 78)
     return (not is_static_rigid), round(min_ncc, 3), int(max_blob)
 
@@ -589,7 +597,7 @@ class EncounterRecorder:
     ) -> str:
         with self._lock:
             if self._active_id is not None:
-                self.stop()
+                self.stop(discard_if_poor=True)
 
             h, w = frame_shape
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -963,6 +971,7 @@ class EncounterRecorder:
             max_sharp_val = max(1, int(self._max_sharp_microbes))
             multi_frames_val = int(self._multi_frames)
             interact_val = int(self._interaction_events)
+            stage_travel_local = float(self._stage_travel_deg)
             frame_w_val = int(self._size[0] or 1280)
 
             # Live optical smoothness score from recorded inter-frame shift telemetry (0..100)
@@ -1141,7 +1150,7 @@ class EncounterRecorder:
                 if (
                     discard_if_poor
                     and duration_s >= 1.5
-                    and self._stage_travel_deg < 1.5
+                    and stage_travel_local < 1.5
                     and video_path_local is not None
                     and video_path_local.exists()
                 ):
