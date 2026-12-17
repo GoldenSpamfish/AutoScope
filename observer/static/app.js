@@ -4203,7 +4203,8 @@
 
     const mm = Array.isArray(meta.physical_mm) ? `${meta.physical_mm[0]}×${meta.physical_mm[1]} mm` : "";
     const grid = Array.isArray(meta.grid) ? `${meta.grid[0]}×${meta.grid[1]}` : "";
-    if (el.scanMapTitle) el.scanMapTitle.textContent = `${meta.id} (${meta.objective || "?"})`;
+    const qLbl = meta.quality_label ? ` · ${meta.quality_label}` : "";
+    if (el.scanMapTitle) el.scanMapTitle.textContent = `${meta.id} (${meta.objective || "?"})${qLbl}`;
     if (el.scanMapMeta) {
       el.scanMapMeta.textContent = `${meta.width_px}×${meta.height_px} (${meta.megapixels} MP) · ${mm} · ${grid} · ${(meta.autofocus_mode || "").toUpperCase()}`;
     }
@@ -4230,6 +4231,11 @@
       card.className = `scan-item-card${sc.id === selectedScanId ? " active" : ""}`;
       const grid = Array.isArray(sc.grid) ? `${sc.grid[0]}×${sc.grid[1]}` : "";
       const mm = Array.isArray(sc.physical_mm) ? `${sc.physical_mm[0]}×${sc.physical_mm[1]}mm` : "";
+      const verdict = String(sc.blind_verdict || "").toUpperCase();
+      const qColor = verdict === "PASS" ? "#34d399" : (verdict === "MARGINAL" ? "#fbbf24" : "#f87171");
+      const qHtml = sc.quality_label
+        ? `<div class="scan-item-sub" style="color:${qColor};font-weight:600;margin-top:2px;">${escapeHtml(sc.quality_label)}</div>`
+        : "";
       card.innerHTML = `
         <div class="scan-item-top">
           <strong>${sc.id.replace(/^scan_/, "")}</strong>
@@ -4239,6 +4245,7 @@
           <span>${grid} · ${(sc.autofocus_mode || "").toUpperCase()} · ${sc.look_mode || ""}</span>
           <span>${mm}</span>
         </div>
+        ${qHtml}
       `;
       card.addEventListener("click", () => selectScan(sc.id));
       el.scanHistoryList.appendChild(card);

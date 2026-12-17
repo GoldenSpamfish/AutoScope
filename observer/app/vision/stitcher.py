@@ -328,16 +328,28 @@ def stitch_grid_tiles(
                         nom_by_rc[(r, c)] = (pos_by_rc[(r, c)][0], pos_by_rc[(r, c)][1])
 
         # PASS 2: Tight Anti-Tear Local Seam Refinement!
-        # On huge grids (>120 tiles) after global serpentine parity lock, strictly cap individual tile shifts
-        # to <=20px so a single bubble tile can NEVER jump 70px away from its neighbor and tear/double rims!
-        ov_cap_x = 20.0 if is_huge_grid else max(24.0, 0.45 * overlap_frac * tile_w)
-        ov_cap_y = 16.0 if is_huge_grid else max(20.0, 0.45 * overlap_frac * tile_h)
-        max_shift = 24.0 if is_huge_grid else min(140.0, max(ov_cap_x, ov_cap_y))
-        max_global_drift_x = 22.0 if is_huge_grid else min(90.0, ov_cap_x)
-        max_global_drift_y = 18.0 if is_huge_grid else min(65.0, ov_cap_y)
-        min_ncc = 0.52 if is_huge_grid else 0.36
+        # On huge unidirectional grids (>120 tiles), stage encoders are already globally coherent:
+        # strictly cap shifts to <=10px and SKIP bubble-contaminated tiles (aoi_score==0) so
+        # curved 3D bubble reflections can NEVER tear a tile off its calibrated encoder coordinate!
+        if is_huge_grid and unidirectional:
+            ov_cap_x, ov_cap_y = 10.0, 8.0
+            max_shift = 12.0
+            max_global_drift_x, max_global_drift_y = 12.0, 10.0
+            min_ncc = 0.56
+        else:
+            ov_cap_x = 20.0 if is_huge_grid else max(24.0, 0.45 * overlap_frac * tile_w)
+            ov_cap_y = 16.0 if is_huge_grid else max(20.0, 0.45 * overlap_frac * tile_h)
+            max_shift = 24.0 if is_huge_grid else min(140.0, max(ov_cap_x, ov_cap_y))
+            max_global_drift_x = 22.0 if is_huge_grid else min(90.0, ov_cap_x)
+            max_global_drift_y = 18.0 if is_huge_grid else min(65.0, ov_cap_y)
+            min_ncc = 0.52 if is_huge_grid else 0.36
 
         for r, c in ordered_rcs:
+            if is_huge_grid and unidirectional:
+                # Skip tiles flagged as air-bubble / empty water (keep exact stationary encoder prior!)
+                t_info = tile_by_rc[(r, c)]
+                if float(t_info.get("aoi_score", 0.0)) <= 0.0 and float(t_info.get("sharpness", 0.0)) > 0.0:
+                    continue
             cur_px, cur_py = pos_by_rc[(r, c)]
             estimates: list[tuple[float, float, float]] = []
             for nr, nc in ((r, c - 1), (r - 1, c)):
@@ -377,22 +389,16 @@ def stitch_grid_tiles(
 
     tw_s = max(16, int(round(tile_w * scale)))
     th_s = max(16, int(round(tile_h * scale)))
-    feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.18, min(0.35, overlap_frac * 1.15)))
-    # Trim faint outer 1-2% raw sensor border haze on multi-tile scans
-    btrim_x = max(0, int(round(tw_s * 0.015))) if len(tile_by_rc) >= 4 else 0
-    btrim_y = max(0, int(round(th_s * 0.015))) if len(tile_by_rc) >= 4 else 0
-    if btrim_x >= 1:
-        feather[:, :btrim_x] = 0.0
-        feather[:, -btrim_x:] = 0.0
-    if btrim_y >= 1:
-        feather[:btrim_y, :] = 0.0
-        feather[-btrim_y:, :] = 0.0
+    # Wide smooth raised-cosine feather across full overlap with ZERO border trim so rotated tile
+    # corners NEVER leave pinprick black holes at grid intersections!
+    feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.24, min(0.42, overlap_frac * 1.45)))
 
-    # 2-Stage Bubble-Immune Empirical Flat-Field & Exposure Equalizer:
-    #   Stage A: Per-pixel median across tiles recovers exact static condenser/darkfield-puck shading gradient.
-    #   Stage B: Clean-water-masked background equalization (STRICTLY excluding dark bubble voids & glare!)
-    #            so air-bubble interiors NEVER lift a tile by +24 gray levels into a rectangular block!
-    shade_delta: Optional[np.ndarray] = None
+    # 2-Stage Bubble-Immune Multiplicative Flat-Field & Exposure Equalizer:
+    #   Stage A: Multiplicative per-pixel gain (chan_mean / med_shade) flattens open-water condenser
+    #            vignetting & darkfield puck ribs WITHOUT stamping inverted +/-6 additive checkerboard
+    #            waves into pitch-black air-bubble interiors!
+    #   Stage B: Clean-water-masked pedestal equalization (strictly excluding dark bubble voids & glare).
+    shade_gain: Optional[np.ndarray] = None
     global_bg_bgr: Optional[np.ndarray] = None
     if len(tile_by_rc) >= 4 and tw_s >= 32 and th_s >= 32:
         tile_imgs = list(tile_by_rc.values())
@@ -407,8 +413,11 @@ def stitch_grid_tiles(
         chan_mean = np.mean(med_shade, axis=(0, 1), keepdims=True)
         delta_small = med_shade - chan_mean
         if float(np.std(delta_small)) >= 0.8:
-            shade_delta = cv2.resize(delta_small, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
-        flat_stack = small_stack - delta_small[None, :, :, :]
+            gain_small = np.clip(chan_mean / np.maximum(med_shade, 10.0), 0.72, 1.38)
+            shade_gain = cv2.resize(gain_small, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
+            flat_stack = small_stack * gain_small[None, :, :, :]
+        else:
+            flat_stack = small_stack
         global_bg_bgr = np.percentile(flat_stack, 45, axis=(0, 1, 2)).astype(np.float32)
 
     accum = np.zeros((out_h, out_w, 3), dtype=np.float32)
@@ -424,8 +433,8 @@ def stitch_grid_tiles(
         if img.shape[1] != tw_s or img.shape[0] != th_s:
             img = cv2.resize(img, (tw_s, th_s), interpolation=cv2.INTER_AREA)
         img_f = img.astype(np.float32)
-        if shade_delta is not None:
-            img_f = img_f - shade_delta
+        if shade_gain is not None:
+            img_f = img_f * shade_gain
         if global_bg_bgr is not None:
             sub = img_f[::4, ::4, :]
             sub_luma = np.mean(sub, axis=2)
@@ -862,17 +871,22 @@ class SlideMosaicScanner:
                 patch = raw_img[y0:y1, x0:x1]
                 if patch.size >= 256:
                     aoi_s, clump_p, sharp_v = self._fast_tile_habitat_score(patch)
-            # Exclude tiles sitting INSIDE a giant dark air-bubble pocket or clipping a bright bubble rim!
+            # Exclude tiles sitting INSIDE or ADJACENT TO even small air bubbles (black refraction voids
+            # or bright >175 specular crescents!) across a 1.35x window so hotspots ALWAYS target real biology!
             if raw_img is not None and global_raw_med is not None:
                 ih, iw = raw_img.shape[:2]
-                bx0 = max(0, int(round(cx_p - tw_eff * 0.45)))
-                by0 = max(0, int(round(cy_p - th_eff * 0.45)))
-                bx1 = min(iw, int(round(cx_p + tw_eff * 0.45)))
-                by1 = min(ih, int(round(cy_p + th_eff * 0.45)))
+                bx0 = max(0, int(round(cx_p - tw_eff * 0.68)))
+                by0 = max(0, int(round(cy_p - th_eff * 0.68)))
+                bx1 = min(iw, int(round(cx_p + tw_eff * 0.68)))
+                by1 = min(ih, int(round(cy_p + th_eff * 0.68)))
                 bpatch = raw_img[by0:by1, bx0:bx1]
                 if bpatch.size >= 256:
                     bg_p = cv2.cvtColor(bpatch, cv2.COLOR_BGR2GRAY)
-                    if float(np.median(bg_p)) < (global_raw_med - 5.5) or float(np.mean(bg_p < (global_raw_med - 11.0))) >= 0.08:
+                    if (
+                        float(np.median(bg_p)) < (global_raw_med - 4.5)
+                        or float(np.mean(bg_p < (global_raw_med - 12.0))) >= 0.015
+                        or float(np.percentile(bg_p, 99.6)) >= 175.0
+                    ):
                         continue
             # Exclude huge bubble walls (>28% clump), bubble-rim glare spikes (sharp > 12000), and pure empty water
             if clump_p > 28.0 or aoi_s < 14.0 or sharp_v > 12000.0:
@@ -929,15 +943,15 @@ class SlideMosaicScanner:
             return False
         med = float(np.median(valid))
         if med < 20.0:
-            # Already post-darkfield jet-black background: detect thick chrome ring arcs (>205)
-            return float(np.mean(inner > 205)) >= 0.008
-        dark_void = float(np.mean(inner < (med - 14.0)))
-        chrome_glare = float(np.mean(inner > 165))
-        severe_glare = float(np.mean(inner > 210))
+            # Already post-darkfield jet-black background: detect thick chrome ring arcs (>195)
+            return float(np.mean(inner > 195)) >= 0.005
+        dark_void = float(np.mean(inner < (med - 12.0)))
+        chrome_glare = float(np.mean(inner > 160))
+        severe_glare = float(np.percentile(inner, 99.6)) >= 180.0
         return bool(
-            (dark_void >= 0.020 and chrome_glare >= 0.0015)
-            or dark_void >= 0.085
-            or severe_glare >= 0.004
+            (dark_void >= 0.012 and chrome_glare >= 0.0010)
+            or dark_void >= 0.045
+            or severe_glare
         )
 
     @staticmethod
@@ -1238,7 +1252,7 @@ class SlideMosaicScanner:
             grid_plan: list[tuple[int, int, float, float]] = []
             c_mid = (cols - 1) * 0.5
             r_mid = (rows - 1) * 0.5
-            if af_mode in ("fly", "fly_fast"):
+            if af_mode in ("fly", "fly_fast") or (af_mode == "tilt3" and scope_mode == "full_slide"):
                 if abs(float(d_col[1])) >= abs(float(d_col[0])):
                     step_col_vec = np.array([0.0, float(d_col[1])], dtype=np.float64)
                     step_row_vec = np.array([float(d_row[0]), 0.0], dtype=np.float64)
@@ -1332,12 +1346,13 @@ class SlideMosaicScanner:
                         z_seed_c = min(focus_anchors, key=lambda p: math.hypot(ctx - p[0], cty - p[1]))[2]
                     else:
                         z_seed_c = z_running
-                    # For Fly-Through modes started on a confirmed center microbe plane, allow ±48 deg on 10x
-                    # so real glass tilt across a 28mm slide (~55-65 deg corner-to-corner) tracks razor-sharp
-                    # while still blocking far top/bottom bubble rims 100+ deg away!
-                    surf_pad = 70.0 if obj_name == "4x" else (18.0 if obj_name in ("40x", "100x") else 48.0)
-                    surf_lo = max(z_lo, cur_z - surf_pad) if af_mode in ("fly", "fly_fast") else z_lo
-                    surf_hi = min(z_hi, cur_z + surf_pad) if af_mode in ("fly", "fly_fast") else z_hi
+                    # Asymmetric biological focus-surface clamp on 10x: allow up to -42 deg downward for
+                    # real slide tilt, while STRICTLY capping upward climb at +18 deg so anchors NEVER walk
+                    # +40..50 deg up onto the empty top coverslip glass/dust plane!
+                    surf_lo_pad = 70.0 if obj_name == "4x" else (16.0 if obj_name in ("40x", "100x") else 42.0)
+                    surf_hi_pad = 70.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 18.0)
+                    surf_lo = max(z_lo, cur_z - surf_lo_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_lo
+                    surf_hi = min(z_hi, cur_z + surf_hi_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_hi
                     best_zc, sc_c = float(np.clip(z_seed_c, surf_lo, surf_hi)), 0.0
                     best_im_c = None
                     # If an anchor lands directly on an air bubble, nudge 6 deg off-bubble once before focusing
@@ -1737,60 +1752,140 @@ class SlideMosaicScanner:
                             break
                         raise last_row_exc
             else:
+                # Stationary Step-and-Shoot (`tilt3` / `off` / `fast` / `edf3`):
+                # ZERO motion blur, ZERO UVC/encoder timing jitter, and unidirectional +Y rows -> ZERO comb teeth!
+                def _wait_bus_online_step(timeout_s: float = 20.0) -> bool:
+                    t_w0 = time.monotonic()
+                    while (time.monotonic() - t_w0) < timeout_s and not self._stop_event.is_set():
+                        st_b = self.stage.get_status()
+                        axes_b = st_b.get("axes") or []
+                        if st_b.get("connected") and axes_b and all(a.get("online", True) for a in axes_b):
+                            return True
+                        time.sleep(0.4)
+                    return False
+
+                def _wait_step_settled(tx_t: float, ty_t: float, tz_t: Optional[float], fast: bool) -> None:
+                    if not fast:
+                        self._wait_stage_idle(6.0)
+                        return
+                    time.sleep(0.11)
+                    t0_s = time.monotonic()
+                    while (time.monotonic() - t0_s) < 6.0 and not self._stop_event.is_set():
+                        pos_s = self.stage.get_positions_snapshot()
+                        flg_s = self.stage.get_motion_flags()
+                        rx_s = float(pos_s.get("X") if pos_s.get("X") is not None else tx_t)
+                        ry_s = float(pos_s.get("Y") if pos_s.get("Y") is not None else ty_t)
+                        rz_s = float(pos_s.get("Z") if pos_s.get("Z") is not None else (tz_t or 0.0))
+                        z_ok = True if tz_t is None else (abs(rz_s - tz_t) <= 1.5 and not flg_s.get("Z"))
+                        if abs(rx_s - tx_t) <= 0.65 and abs(ry_s - ty_t) <= 0.65 and not (flg_s.get("X") or flg_s.get("Y")) and z_ok:
+                            time.sleep(0.08)
+                            return
+                        time.sleep(0.05)
+
+                is_fast_tilt3 = (af_mode == "tilt3" and len(grid_plan) >= 80)
+                last_z_step = z_running
                 for idx, (r, c, tx, ty) in enumerate(grid_plan, 1):
                     if self._stop_event.is_set():
                         break
                     with self._lock:
                         self._tile_idx = idx - 1
                         elapsed = time.monotonic() - self._started_mono
-                        rate = elapsed / max(1, idx - 1) if idx > 1 else (1.3 if af_mode in ("off", "tilt3") else 2.8)
+                        rate = elapsed / max(1, idx - 1) if idx > 1 else (0.72 if is_fast_tilt3 else (1.3 if af_mode in ("off", "tilt3") else 2.8))
                         self._eta_s = max(0.0, rate * (len(grid_plan) - (idx - 1)))
-                        self._message = f"Tile {idx}/{len(grid_plan)} (R{r + 1}·C{c + 1}) -> ({tx:+.1f}°, {ty:+.1f}°)"
+                        self._message = f"Stationary Tile {idx}/{len(grid_plan)} (R{r + 1}·C{c + 1}) -> ({tx:+.1f}°, {ty:+.1f}°)"
 
-                    try:
-                        # Unidirectional +X/+Y anti-backlash approach whenever an axis reverses!
-                        p_cur = self.stage.get_positions_snapshot()
-                        pre_x = float(p_cur.get("X") if p_cur.get("X") is not None else tx)
-                        pre_y = float(p_cur.get("Y") if p_cur.get("Y") is not None else ty)
-                        pre_z = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
-                        need_pre = False
-                        if tx < pre_x - 0.15 and (tx - xy_bl_pad) >= x_lo:
-                            _safe_move("X", tx - xy_bl_pad)
-                            need_pre = True
-                        if ty < pre_y - 0.15 and (ty - xy_bl_pad) >= y_lo:
-                            _safe_move("Y", ty - xy_bl_pad)
-                            need_pre = True
-                        z_plane_target: Optional[float] = None
-                        if af_mode == "tilt3":
-                            z_plane_target = _eval_focus_surface(tx, ty)
-                            if z_plane_target < pre_z - 1.0:
-                                _safe_move("Z", z_plane_target - 7.0)
-                                need_pre = True
-                        if need_pre:
-                            self._wait_stage_idle(4.5)
-
-                        _safe_move("X", tx)
-                        _safe_move("Y", ty)
-                        if z_plane_target is not None:
-                            _safe_move("Z", z_plane_target)
-                        self._wait_stage_idle(6.0)
-                    except Exception as tile_exc:
-                        scan_loop_error = str(tile_exc)
+                    step_ok = False
+                    last_step_exc: Optional[Exception] = None
+                    z_plane_target: Optional[float] = _eval_focus_surface(tx, ty) if af_mode == "tilt3" else None
+                    for step_try in range(3):
+                        if self._stop_event.is_set():
+                            break
+                        if step_try > 0:
+                            _wait_bus_online_step(20.0)
+                            time.sleep(0.5)
+                        try:
+                            p_cur = self.stage.get_positions_snapshot()
+                            pre_x = float(p_cur.get("X") if p_cur.get("X") is not None else tx)
+                            pre_y = float(p_cur.get("Y") if p_cur.get("Y") is not None else ty)
+                            pre_z = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
+                            # Smooth fast carriage return + full +Y backlash preload at start of each unidirectional row!
+                            if is_fast_tilt3 and math.hypot(tx - pre_x, ty - pre_y) >= 25.0:
+                                ret_x = float(np.clip(tx - (xy_bl_pad if tx < pre_x - 0.15 else 0.0), x_lo, x_hi))
+                                ret_y = float(np.clip(ty - max(3.2, xy_bl_pad), y_lo, y_hi))
+                                try:
+                                    self.stage.start_synchronized_glide(
+                                        {"X": ret_x, "Y": ret_y}, {"X": 20, "Y": 22}, accel=12
+                                    )
+                                    t_r0 = time.monotonic()
+                                    time.sleep(0.35)
+                                    while (time.monotonic() - t_r0) < 18.0 and not self._stop_event.is_set():
+                                        pr = self.stage.get_positions_snapshot()
+                                        fr = self.stage.get_motion_flags()
+                                        if abs(float(pr.get("X", ret_x)) - ret_x) <= 2.0 and abs(float(pr.get("Y", ret_y)) - ret_y) <= 2.0 and not (fr.get("X") or fr.get("Y")):
+                                            break
+                                        time.sleep(0.08)
+                                finally:
+                                    try:
+                                        self.stage.restore_axis_profiles(("X", "Y"))
+                                    except Exception:
+                                        pass
+                                if z_plane_target is not None and z_plane_target < pre_z - 1.5:
+                                    _safe_move("Z", max(z_lo, z_plane_target - 7.0))
+                                    self._wait_stage_idle(3.0)
+                                _safe_move("X", tx)
+                                _safe_move("Y", ty)
+                                if z_plane_target is not None:
+                                    _safe_move("Z", z_plane_target)
+                                    last_z_step = z_plane_target
+                                _wait_step_settled(tx, ty, z_plane_target, fast=True)
+                            else:
+                                need_pre = False
+                                if tx < pre_x - 0.25 and (tx - xy_bl_pad) >= x_lo:
+                                    _safe_move("X", tx - xy_bl_pad)
+                                    need_pre = True
+                                if ty < pre_y - 0.25 and (ty - xy_bl_pad) >= y_lo:
+                                    _safe_move("Y", ty - xy_bl_pad)
+                                    need_pre = True
+                                move_z_now = z_plane_target is not None and (abs(z_plane_target - last_z_step) >= 1.5 or idx == 1)
+                                if move_z_now and z_plane_target is not None and z_plane_target < pre_z - 1.5:
+                                    _safe_move("Z", max(z_lo, z_plane_target - 7.0))
+                                    need_pre = True
+                                if need_pre:
+                                    self._wait_stage_idle(4.5)
+                                if abs(tx - pre_x) >= 0.15 or need_pre:
+                                    _safe_move("X", tx)
+                                _safe_move("Y", ty)
+                                if move_z_now and z_plane_target is not None:
+                                    _safe_move("Z", z_plane_target)
+                                    last_z_step = z_plane_target
+                                _wait_step_settled(tx, ty, z_plane_target if move_z_now else None, fast=is_fast_tilt3)
+                            step_ok = True
+                            break
+                        except Exception as tile_exc:
+                            last_step_exc = tile_exc
+                    if not step_ok and last_step_exc is not None:
+                        scan_loop_error = str(last_step_exc)
                         if len(tiles) >= 4:
                             with self._lock:
-                                self._message = f"Bus error at tile {idx}/{len(grid_plan)} ({tile_exc}) — salvaging {len(tiles)} tiles!"
+                                self._message = f"Bus error at tile {idx}/{len(grid_plan)} ({last_step_exc}) — salvaging {len(tiles)} tiles!"
                             break
-                        raise
+                        raise last_step_exc
 
                     if af_mode == "tilt3":
-                        styled_full, best_z, sharp = self._micro_focus_tile(
-                            z_plane_target if z_plane_target is not None else z_running,
-                            z_lo,
-                            z_hi,
-                            obj_name,
-                            "off",
-                            look_mode,
-                        )
+                        if is_fast_tilt3:
+                            raw_frm = self._grab_clean_frame(0.06)
+                            styled_full = raw_frm if look_mode == "raw" else AutonomyController._enhance_frame_bgr(raw_frm, clip_limit=1.70, look_mode=look_mode)
+                            best_z = z_plane_target if z_plane_target is not None else z_running
+                            sharp = 0.0
+                        else:
+                            styled_full, best_z, sharp = self._micro_focus_tile(
+                                z_plane_target if z_plane_target is not None else z_running,
+                                z_lo,
+                                z_hi,
+                                obj_name,
+                                "off",
+                                look_mode,
+                            )
                     else:
                         # Seed Z from nearest already-focused tile for smooth slide-tilt tracking!
                         if tiles:
@@ -1801,7 +1896,7 @@ class SlideMosaicScanner:
                         )
                     z_running = best_z
 
-                    # Read ACTUAL settled stage encoders for accurate kinematic prior placement
+                    # Read ACTUAL settled stationary stage encoders for exact zero-jitter placement!
                     pos_now = self.stage.get_positions_snapshot()
                     ax_x = float(pos_now.get("X") if pos_now.get("X") is not None else tx)
                     ax_y = float(pos_now.get("Y") if pos_now.get("Y") is not None else ty)
@@ -1829,7 +1924,7 @@ class SlideMosaicScanner:
                 overlap_frac=overlap,
                 max_canvas_dim=canvas_cap,
                 refine_phase=True,
-                unidirectional=(af_mode == "fly"),
+                unidirectional=(af_mode in ("fly", "tilt3")),
             )
             raw_path = scan_dir / "mosaic_raw.jpg"
             raw_prev_path = scan_dir / "preview_raw.jpg"

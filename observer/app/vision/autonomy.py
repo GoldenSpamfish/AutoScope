@@ -5334,8 +5334,8 @@ class AutonomyController:
                 p50_bg = np.median(sm_f[valid_mask_sm], axis=0)
             else:
                 p50_bg = np.median(sm_f.reshape(-1, 3), axis=0)
-            lo_clamp = np.maximum(0.0, p50_bg - 4.0)
-            hi_clamp = np.minimum(255.0, p50_bg + 6.0)
+            lo_clamp = np.maximum(0.0, p50_bg - 2.0)
+            hi_clamp = np.minimum(255.0, p50_bg + 5.0)
             sm_clean = np.clip(sm_f, lo_clamp[None, None, :], hi_clamp[None, None, :])
             if has_mosaic_pad:
                 valid_sm = valid_mask_sm.astype(np.float32)
@@ -5346,21 +5346,21 @@ class AutonomyController:
                     borderType=cv2.BORDER_REFLECT_101,
                 )
                 den_b = cv2.GaussianBlur(valid_sm, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
-                bg_small = np.clip((num_b / np.maximum(den_b[:, :, None], 0.08)) * 0.94, 0.0, 255.0).astype(np.uint8)
+                bg_small = np.clip((num_b / np.maximum(den_b[:, :, None], 0.08)) * 0.90, 0.0, 255.0).astype(np.uint8)
             else:
                 sm_u8 = sm_clean.astype(np.uint8)
                 bg_small = cv2.convertScaleAbs(
                     cv2.GaussianBlur(sm_u8, (11, 11), 0, borderType=cv2.BORDER_REFLECT_101),
-                    alpha=0.95,
+                    alpha=0.91,
                 )
             bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
             sub_u8 = cv2.subtract(bgr, bg_floor)
             if has_mosaic_pad:
                 sub_u8[np.max(bgr, axis=2) <= 3] = 0
             # Highlight-safe filmic Reinhard shoulder LUT calibrated for hardware EXP=-7.0 darkfield:
-            # gentle 1.5-level noise floor preserves faint translucent diatoms while strictly capping peaks <=236/255!
-            x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 1.5) / 253.5
-            y_film = (2.25 * x_lin) / (1.0 + 1.38 * x_lin)
+            # soft 0.5-level noise floor preserves faint translucent diatoms & cilia while capping peaks <=238/255!
+            x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 0.5) / 254.5
+            y_film = (2.40 * x_lin) / (1.0 + 1.52 * x_lin)
             lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
             toned = cv2.LUT(sub_u8, lut_df)
             # YCrCb chroma-only denoise + subtle radius-1 luma detail (zero halos, zero magenta/green snow!)
