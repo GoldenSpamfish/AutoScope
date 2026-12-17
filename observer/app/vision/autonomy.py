@@ -900,10 +900,10 @@ class AutonomyController:
 
         obj_name = self.stage.get_calibration().get("active_objective", "10x")
         is_1080p_df_10x = (self._last_frame_w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
-        # Hardware EXP=-7.0 cuts raw darkfield gain ~0.55x (G^2 ~0.30x), eliminating 255 blowout while
-        # keeping sharp in-focus translucent ciliates & rotifers around F=1,800-14,000 vs bokeh blur <700!
-        min_peak_f = 1800.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
-        min_med_f = 1050.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
+        # Hardware EXP=-7.0 darkfield: require crisp resolved organisms (F>=3,000 peak, >=1,650 med —
+        # matching F=5,900-13,000 sharp specimens and blocking F=1,800 soft bokeh smears!).
+        min_peak_f = 3000.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
+        min_med_f = 1650.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
         min_dur_s = 2.6 if bool(self._mission.get("camp_xy", False)) else 3.2
         res = self.recorder.stop(
             discard_if_poor=True,
@@ -3851,6 +3851,7 @@ class AutonomyController:
         last_frame_mono = time.monotonic()
         border_clip_streak = 0
         rec_soft_streak = 0
+        rec_idle_streak = 0
         z_rec_soft_streak = 0
         recent_recorded_tracks: dict[int, float] = {}  # track_id -> mono_ts cooldown (prevents duplicate fragments!)
         prev_headings: dict[int, tuple[float, float]] = {}  # track_id -> (heading_rad, last_turn_mono)
@@ -4006,9 +4007,9 @@ class AutonomyController:
 
             is_1080p_df_10x = (w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
             z_chase_base_min = float(obj_prof.get("sharp_track_min", 950.0))
-            sharp_track_min = 1400.0 if is_1080p_df_10x else z_chase_base_min
-            clip_start_solo = 1650.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_solo", 1100.0))
-            clip_start_multi = 1350.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_multi", 950.0))
+            sharp_track_min = 2300.0 if is_1080p_df_10x else z_chase_base_min
+            clip_start_solo = 2800.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_solo", 1100.0))
+            clip_start_multi = 2100.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_multi", 950.0))
             close_enc_um = float(obj_prof.get("close_encounter_um", 125.0))
             group_frame_um = float(obj_prof.get("group_frame_um", 220.0))
             min_diam_um = float(obj_prof.get("min_diam_um", 14.5))
@@ -4133,8 +4134,8 @@ class AutonomyController:
                             border_clip_streak = 0
                             self.z_chaser.reset()
                             if camp_xy_exit and self.recorder.is_recording and self.recorder.active_duration_s < 10.0:
-                                # Tight graceful tripod habitat outro (0.55s): clean exit without dead empty water!
-                                self._habitat_outro_until = now_mono + 0.55
+                                # Ultra-tight graceful tripod outro (0.30s): clean exit without adding empty tail!
+                                self._habitat_outro_until = now_mono + 0.30
                             else:
                                 self._habitat_outro_until = 0.0
                                 self._finish_auto_recording()
@@ -4546,12 +4547,17 @@ class AutonomyController:
                             rec_soft_streak += 1
                         else:
                             rec_soft_streak = 0
-                        # Clean documentary take cap (16.0s active + 2.0s preroll = 18.0s max -> 100% 1.00x CFR!),
-                        # border pin (>0.55s), OR sustained soft/missed tail (~0.65s cut before blur enters clip!)
-                        soft_tail_cut = (rec_soft_streak >= 18) and (self.recorder.active_duration_s >= 3.2)
-                        if border_clip_streak >= 16 or soft_tail_cut or self.recorder.active_duration_s >= 16.0:
+                        if (locked.speed_px_s * um_per_px) < 6.0 and len(sharp_live_tracks) < 2:
+                            rec_idle_streak += 1
+                        else:
+                            rec_idle_streak = 0
+                        # Tight cinema tail cuts: exit cleanly after 6 clipped frames (~0.28s), 10 soft/missed
+                        # frames (~0.45s), or 42 idle frames (~2.0s) so clips stay packed with living action!
+                        soft_tail_cut = (rec_soft_streak >= 10) and (self.recorder.active_duration_s >= 2.6)
+                        idle_tail_cut = (rec_idle_streak >= 42) and (self.recorder.active_duration_s >= 3.5)
+                        if border_clip_streak >= 6 or soft_tail_cut or idle_tail_cut or self.recorder.active_duration_s >= 14.0:
                             relay_peer = None
-                            if (border_clip_streak >= 16 or soft_tail_cut) and self.recorder.active_duration_s < 16.0:
+                            if (border_clip_streak >= 6 or soft_tail_cut or idle_tail_cut) and self.recorder.active_duration_s < 14.0:
                                 relay_peer = next(
                                     (
                                         t for t in sharp_live_tracks
@@ -4565,12 +4571,14 @@ class AutonomyController:
                             if relay_peer is not None:
                                 border_clip_streak = 0
                                 rec_soft_streak = 0
+                                rec_idle_streak = 0
                                 self._locked_id = relay_peer.track_id
                                 locked = relay_peer
                                 self._log("ok", f"Relay handoff -> #{relay_peer.track_id}")
                             else:
                                 border_clip_streak = 0
                                 rec_soft_streak = 0
+                                rec_idle_streak = 0
                                 rec_tid = locked.track_id
                                 done = self._finish_auto_recording()
                                 if done and (not done.get("discarded") or "static" in str(done.get("reason", ""))):
@@ -4655,8 +4663,15 @@ class AutonomyController:
                                 preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.0)
                                 # Lock a single steady cinema zoom AND subject-centered crop for the ENTIRE clip
                                 # (pre-roll + all live frames!) -> 0.0px drift + dead-center subject framing!
+                                # Size + speed adaptive telephoto: 2.0x close-up for slow/medium 20-27um protists,
+                                # 1.5x native 1:1 720p for 28-47um swimmers, 1.25x wide for giants or 145+ um/s sprinters!
                                 if self._zoom_setting == "auto":
-                                    self._clip_locked_zoom = 1.50 if diam_um < 42.0 else 1.25
+                                    if diam_um >= 48.0 or spd_um >= 145.0:
+                                        self._clip_locked_zoom = 1.25
+                                    elif diam_um < 28.0 and spd_um < 70.0:
+                                        self._clip_locked_zoom = 2.00
+                                    else:
+                                        self._clip_locked_zoom = 1.50
                                 else:
                                     try:
                                         self._clip_locked_zoom = float(np.clip(float(self._zoom_setting), 1.0, 2.5))
@@ -4684,6 +4699,7 @@ class AutonomyController:
                                 # Fixed honest 20.0 FPS CFR matches drift-free phase accumulator for exact 1.00x playback!
                                 rec_fps = 20.0
                                 rec_soft_streak = 0
+                                rec_idle_streak = 0
                                 enc_id = self.recorder.start(
                                     frame_shape=(h, w),
                                     fps=rec_fps,

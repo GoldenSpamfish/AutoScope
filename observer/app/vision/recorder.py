@@ -1072,7 +1072,13 @@ class EncounterRecorder:
                 if has_dramatic_arrival and peak_focus_val >= (min_peak_focus * 0.50):
                     too_blurry = False
                 too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35 and (not has_dramatic_arrival)
-                too_static = too_static_hijack or (not (has_swim_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival))
+                too_idle = (
+                    active_ratio_valid < 0.45
+                    and (not has_amoeba_motion)
+                    and (not has_dramatic_arrival)
+                    and self._multi_frames < 16
+                )
+                too_static = too_static_hijack or too_idle or (not (has_swim_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival))
                 if too_short or too_empty or too_blurry or tiny_phantom or too_static:
                     if too_short:
                         discard_reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
