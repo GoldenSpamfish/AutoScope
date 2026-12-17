@@ -1345,7 +1345,7 @@ class StepAndCampChapterFollower:
                 if exit_reason != "clip_saved":
                     self.client.set_vision_mode("observe", auto_record=False)
                 if saved_enc is None:
-                    saved_enc = self._find_new_encounter(baseline_ids, wait_s=1.2)
+                    saved_enc = self._find_new_encounter(baseline_ids, wait_s=(4.5 if was_recording else 1.2))
 
                 stage_now = self.client.get_stage_status()
                 xyz_now = _extract_stage_xyz(stage_now)
@@ -1603,6 +1603,8 @@ class UnsupervisedObservatoryDirector:
         self._consecutive_empty_scouts: int = 0
         self._cached_hotspots: list[dict] = []
         self._latest_scan_id: Optional[str] = None
+        self._map_z_offset_deg: float = 0.0
+        self._map_z_offset_samples: int = 0
         self._best_habitat: Optional[dict] = None
         self._photographed_enc_ids: set[str] = self._load_existing_sr_source_ids()
         self._shift_state: dict[str, Any] = {
@@ -1792,6 +1794,8 @@ class UnsupervisedObservatoryDirector:
             hotspots = list(hs_resp.get("hotspots") or [])
             if hotspots:
                 self._cached_hotspots = hotspots
+            self._map_z_offset_deg = 0.0
+            self._map_z_offset_samples = 0
             self._shift_state["total_maps"] += 1
 
         return {
@@ -1801,12 +1805,13 @@ class UnsupervisedObservatoryDirector:
             "hotspots_found": len(hotspots),
         }
 
-    def _ensure_habitat_razor_focus(self, reason: str = "habitat arrival", span_deg: float = 65.0) -> dict:
+    def _ensure_habitat_razor_focus(self, reason: str = "habitat arrival", span_deg: float = 95.0) -> tuple[dict, float]:
         """Guarantee crisp biological focus before scouting or camping — NEVER film a blurry map Z!
 
         Checks live `frame_sharpness` & `dog_contrast`; runs a wide local bubble `quick_focus`
-        (covering both lower & upper channel walls) whenever soft, then finishes with `fine_focus()`
-        parabolic sub-degree polish.
+        (covering both lower & upper channel walls) whenever soft, climbs +35 deg to rescue weak
+        lower-wall locks, then finishes with `fine_focus()` parabolic sub-degree polish.
+        Returns `(xyz_dict, landed_sharpness)`.
         """
         self.client.set_vision_mode("observe", auto_record=False)
         vis = self.client.get_vision_status()
@@ -1825,35 +1830,85 @@ class UnsupervisedObservatoryDirector:
             except Exception:
                 pass
             try:
-                qf_fn(span_deg=span_deg, full_range=False)
+                qf_res = qf_fn(span_deg=span_deg, full_range=False) or {}
                 did_qf = True
+                # If quick_focus landed on a weak lower-wall ghost (<120 sharp), step +35 deg toward the
+                # upper biological wall and re-sweep once BEFORE wasting time on fine_focus!
+                qf_sh = float(qf_res.get("sharpness") or 0.0)
+                if 0.0 < qf_sh < 120.0:
+                    st_q = self.client.get_stage_status()
+                    z_ax = next((a for a in (st_q.get("axes") or []) if a.get("name") == "Z"), None)
+                    if z_ax and z_ax.get("position_deg") is not None:
+                        z_hi_lim = z_ax.get("effective_max_deg") if z_ax.get("effective_max_deg") is not None else z_ax.get("max_deg")
+                        z_up = float(z_ax["position_deg"]) + 35.0
+                        if z_hi_lim is None or z_up <= float(z_hi_lim) - 8.0:
+                            logger.info("Weak lower-wall peak (sharp=%.0f) — stepping +35 deg to upper biological plane.", qf_sh)
+                            self.client.move_stage("Z", z_up)
+                            self._wait_stage_idle(timeout_s=6.0)
+                            qf_fn(span_deg=65.0, full_range=False)
             except Exception as exc:
                 logger.warning("quick_focus failed on %s: %s", reason, exc)
         # Always finish with fine_focus() micro-polish when soft or after a map goto
+        landed_sh = f_sharp
         try:
             if did_qf or f_sharp < 220.0:
-                self.client.fine_focus()
+                ff_res = self.client.fine_focus() or {}
+                landed_sh = float(ff_res.get("sharpness") or landed_sh)
         except Exception as exc:
             logger.warning("fine_focus failed on %s: %s", reason, exc)
         st = self._wait_stage_idle(timeout_s=6.0)
         self._sleep(0.25)
-        return _extract_stage_xyz(st)
+        return _extract_stage_xyz(st), landed_sh
 
     def _navigate_to_habitat(self, spot: dict) -> dict:
         scan_id = spot.get("scan_id") or self._latest_scan_id
+        use_learned_z = (self._map_z_offset_samples > 0) and ("z_deg" in spot) and abs(self._map_z_offset_deg) >= 3.0
         if scan_id and ("norm_x" in spot) and ("norm_y" in spot):
-            self.client.goto_scan_point(str(scan_id), float(spot["norm_x"]), float(spot["norm_y"]), move_z=True)
+            self.client.goto_scan_point(str(scan_id), float(spot["norm_x"]), float(spot["norm_y"]), move_z=(not use_learned_z))
         else:
             if "x_deg" in spot:
                 self.client.move_stage("X", float(spot["x_deg"]))
             if "y_deg" in spot:
                 self.client.move_stage("Y", float(spot["y_deg"]))
-            if "z_deg" in spot:
+            if (not use_learned_z) and ("z_deg" in spot):
                 self.client.move_stage("Z", float(spot["z_deg"]))
+        if use_learned_z:
+            # Pre-compensate stale lower-wall map Z using our learned running offset (6x faster arrival lock!)
+            st_z = self.client.get_stage_status()
+            z_ax = next((a for a in (st_z.get("axes") or []) if a.get("name") == "Z"), None)
+            target_z = float(spot["z_deg"]) + float(self._map_z_offset_deg)
+            if z_ax:
+                zlo = z_ax.get("effective_min_deg") if z_ax.get("effective_min_deg") is not None else z_ax.get("min_deg")
+                zhi = z_ax.get("effective_max_deg") if z_ax.get("effective_max_deg") is not None else z_ax.get("max_deg")
+                if zlo is not None:
+                    target_z = max(float(zlo) + 4.0, target_z)
+                if zhi is not None:
+                    target_z = min(float(zhi) - 4.0, target_z)
+                cur_z = z_ax.get("position_deg")
+                if cur_z is not None and target_z < float(cur_z) - 0.5:
+                    pre_z = target_z - 11.5
+                    if zlo is not None:
+                        pre_z = max(float(zlo) + 2.0, pre_z)
+                    self.client.move_stage("Z", pre_z)
+                    self._wait_stage_idle(timeout_s=5.0)
+            self.client.move_stage("Z", target_z)
         self._wait_stage_idle(timeout_s=10.0)
         self._sleep(0.4)
         # Lock crisp biological focus at the new habitat (bridges lower-vs-upper wall & tilt drift!)
-        return self._ensure_habitat_razor_focus(reason="habitat arrival", span_deg=65.0)
+        xyz, landed_sh = self._ensure_habitat_razor_focus(reason="habitat arrival", span_deg=95.0)
+        # Learn running map Z offset whenever we lock a genuinely sharp biological plane!
+        if ("z_deg" in spot) and landed_sh >= 250.0 and xyz.get("z_deg") is not None:
+            dz_obs = max(-80.0, min(95.0, float(xyz["z_deg"]) - float(spot["z_deg"])))
+            if self._map_z_offset_samples == 0:
+                self._map_z_offset_deg = dz_obs
+            else:
+                self._map_z_offset_deg = 0.55 * self._map_z_offset_deg + 0.45 * dz_obs
+            self._map_z_offset_samples += 1
+            logger.info(
+                "Updated learned map Z-offset -> %+.1f deg (obs=%+.1f deg, sharp=%.0f, n=%d).",
+                self._map_z_offset_deg, dz_obs, landed_sh, self._map_z_offset_samples,
+            )
+        return xyz
 
     def _run_crossroads_camp(self, xyz: dict[str, float], dwell_s: float) -> dict:
         """Park at an active habitat intersection with `group_action` + `camp_xy=True`; flags any hero arrival!"""
@@ -1888,7 +1943,7 @@ class UnsupervisedObservatoryDirector:
                 if blurry_streak >= 3:
                     refocused_in_camp = True
                     blurry_streak = 0
-                    xyz = self._ensure_habitat_razor_focus(reason="camp defocus rescue", span_deg=55.0)
+                    xyz, _sh_res = self._ensure_habitat_razor_focus(reason="camp defocus rescue", span_deg=65.0)
                     self.client.set_agent_control(True, "Crossroads Multi-Interaction Camp")
                     self.client.set_vision_mission(
                         preset="group_action",

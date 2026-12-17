@@ -1171,6 +1171,27 @@ class TestStoryStitcher(unittest.TestCase):
         self.assertFalse(rep.halted)
         self.assertGreaterEqual(calls["n"], 2)
 
+    def test_learned_map_z_offset_pre_compensates_subsequent_habitats(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            client = MockAutoScopeClient()
+            client.axis_pos["Z"] = -3120.0
+            client.frame_sharpness = 18.0
+            wd = HardwareSafetyWatchdog(client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0))
+            cfg = ShiftConfig(hours=0.1, max_cycles=1, map_on_first_cycle=False, pump_on_first_cycle=False, data_dir=Path(td))
+            director = UnsupervisedObservatoryDirector(client=client, config=cfg, watchdog=wd, sleep_fn=lambda _s: None)
+            # Spot #1: arrives at -3120 (blurry), quick_focus shifts Z +24 deg -> -3096 (sharp=2650) -> learns +24 deg offset!
+            director._navigate_to_habitat({"scan_id": "s1", "norm_x": 0.2, "norm_y": 0.3, "x_deg": -50.0, "y_deg": -300.0, "z_deg": -3120.0})
+            self.assertGreater(director._map_z_offset_deg, 15.0)
+            self.assertEqual(director._map_z_offset_samples, 1)
+            # Spot #2: map says z=-3115, director MUST drive Z directly to ~-3091 with move_z=False on goto!
+            client.calls.clear()
+            director._navigate_to_habitat({"scan_id": "s1", "norm_x": 0.5, "norm_y": 0.6, "x_deg": -40.0, "y_deg": -250.0, "z_deg": -3115.0})
+            goto_calls = [kw for n, kw in client.calls if n == "goto_scan_point"]
+            self.assertEqual(len(goto_calls), 1)
+            self.assertFalse(goto_calls[0]["move_z"], "Second habitat must use learned Z offset instead of stale map Z")
+            z_moves = [kw["target_deg"] for n, kw in client.calls if n == "move_stage" and kw.get("axis") == "Z"]
+            self.assertTrue(any(-3096.0 <= z <= -3086.0 for z in z_moves), f"Expected pre-compensated Z move ~-3091, got {z_moves}")
+
 
 if __name__ == "__main__":
     unittest.main()
