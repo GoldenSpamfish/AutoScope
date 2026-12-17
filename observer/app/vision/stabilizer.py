@@ -725,18 +725,6 @@ def cinema_polish_tripod_clip(
             bs += 1
         while be >= bs and (not t_has[be] or _touches_raw_edge(t_box[be])):
             be -= 1
-        if (be - bs + 1) >= min_frames:
-            span_sh = t_sharp[bs : be + 1]
-            span_ok = t_has[bs : be + 1]
-            if np.any(span_ok):
-                end_p80_sh = float(np.percentile(span_sh[span_ok], 80))
-                # Gentle p80-capped end trim (<=3800): removes blurry Z-defocus tails while preserving
-                # crisp edge-on tumbling colony entries like 93/100 Gonium pectorale!
-                end_sh_thr = max(eff_min_sharp, min(3800.0, 0.18 * end_p80_sh))
-                while bs <= be and (not t_has[bs] or t_sharp[bs] < end_sh_thr):
-                    bs += 1
-                while be >= bs and (not t_has[be] or t_sharp[be] < end_sh_thr):
-                    be -= 1
         span_n_loc = be - bs + 1
         span_dur_loc = span_n_loc / fps
         if span_n_loc < min_frames:
@@ -757,13 +745,13 @@ def cinema_polish_tripod_clip(
         pk_sh = float(np.max(sub_sharp[valid_idx]))
         p80_sh = float(np.percentile(sub_sharp[valid_idx], 80))
         med_pres = float(np.median(sub_pres[valid_idx]))
-        if med_sh < (eff_min_sharp * 1.25) or pk_sh < (eff_min_sharp * 1.85) or med_pres < 28.0:
+        if med_sh < (eff_min_sharp * 1.20) or pk_sh < (eff_min_sharp * 1.80) or med_pres < 26.0:
             return None, f"soft/dim foreground (medFG={med_sh:.0f}, peakFG={pk_sh:.0f}, medRes={med_pres:.0f})"
 
-        # 6-Anchor Sharpness & Contrast Gate (p80-capped at 4200 so tumbling colonies always pass!)
+        # 6-Anchor Sharpness & Contrast Gate (proven Wave 14 93/100 HERO thresholds!)
         anchor_ok: list[bool] = []
-        rel_sh_thr = max(eff_min_sharp * 0.90, min(4200.0, 0.16 * p80_sh))
-        rel_pres_thr = max(25.0, 0.32 * med_pres)
+        rel_sh_thr = max(eff_min_sharp * 0.90, min(3200.0, 0.14 * p80_sh))
+        rel_pres_thr = max(24.0, 0.30 * med_pres)
         for frac in (0.05, 0.23, 0.41, 0.59, 0.77, 0.95):
             ak = int(round(frac * max(1, span_n_loc - 1)))
             w0 = max(0, ak - 2)
