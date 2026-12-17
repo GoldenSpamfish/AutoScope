@@ -1049,67 +1049,81 @@ class EncounterRecorder:
 
             discard_reason: Optional[str] = None
             if discard_if_poor:
-                min_valid_req = 10 if cinema_tripod_local else 14
-                too_short = duration_s < min_duration_s or self._valid_frames < min_valid_req
-                # Require organism visibly tracked across >= 48% of live frames (prevents 5/6 empty-water clips!)
-                min_valid_ratio = 0.44 if (self._habitat_camp_frames >= 14 and self._valid_frames >= 22) else 0.50
-                too_empty = valid_ratio < min_valid_ratio
-                too_blurry = (
-                    peak_focus_val < min_peak_focus
-                    or med_focus < eff_med_min
-                    or self._sharp_frames < 14
-                    or sharp_ratio_valid < 0.45
-                )
-                # Kill sub-resolution pinpoint specks (<17.5um solo or <15um multi) so saved clips show clear morphology!
-                tiny_phantom = (
-                    (avg_diam < 15.0 and self._peak_diam_um < 18.0)
-                    or (avg_diam < 17.5 and self._peak_diam_um < 20.5 and self._max_sharp_microbes < 2)
-                )
-                # Body-diameter-scaled net-displacement gate: kills shimmering large debris flocs (where a 45um
-                # clump wobbles 20-35um on its own rim = <0.8x diameter) while capping at 68um so 70-150um giant
-                # organisms moving 70+ um cleanly across the FOV are never falsely rejected as static!
-                min_body_disp_um = max(24.0, min(68.0, avg_diam * 1.15))
-                has_swim_motion = (
-                    self._active_frames >= 12
-                    and avg_speed >= 7.5
-                    and (self._max_net_disp_um >= min_body_disp_um or self._stage_travel_deg >= 1.2)
-                )
-                has_grazing_motion = (
-                    self._active_frames >= 24
-                    and avg_speed >= 3.8
-                    and med_focus >= eff_med_min
-                    and self._sharp_frames >= 22
-                    and self._max_net_disp_um >= max(45.0, min(85.0, avg_diam * 1.35))
-                )
-                has_amoeba_motion = (
-                    avg_diam >= 36.0
-                    and med_focus >= (eff_med_min * 1.15)
-                    and self._sharp_frames >= 25
-                    and self._active_frames >= 10
-                    and self._max_net_disp_um >= max(28.0, min(68.0, avg_diam * 1.15))
-                )
-                has_multi_scene = (
-                    self._max_sharp_microbes >= 2
-                    and self._multi_frames >= 14
-                    and avg_speed >= 4.5
-                    and (self._max_net_disp_um >= max(20.0, avg_diam * 1.20) or self._interaction_events >= 1)
-                )
-                has_dramatic_arrival = (
-                    self._dramatic_frames >= 6
-                    and self._peak_scene_change_pct >= 1.5
-                    and self._valid_frames >= 12
-                )
-                if has_dramatic_arrival and peak_focus_val >= (min_peak_focus * 0.50):
-                    too_blurry = False
-                too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35 and (not has_dramatic_arrival)
-                too_idle = (
-                    active_ratio_valid < 0.35
-                    and self._max_net_disp_um < 80.0
-                    and (not has_amoeba_motion)
-                    and (not has_dramatic_arrival)
-                    and self._multi_frames < 14
-                )
-                too_static = too_static_hijack or too_idle or (not (has_swim_motion or has_grazing_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival))
+                if cinema_tripod_local:
+                    # Studio Tripod 1080p Cinema Auto-Director evaluates ALL pre-roll + live native 1080p pixels
+                    # directly via p15 foreground segmentation & auto-trimming — do NOT pre-discard razor-sharp
+                    # high-displacement swimmers (e.g. F=13,980, disp=240um) just because half their transit
+                    # occurred inside the 2.2s pre-roll before trigger!
+                    too_short = duration_s < min_duration_s or self._valid_frames < 4
+                    too_empty = False
+                    too_blurry = peak_focus_val < min_peak_focus
+                    tiny_phantom = avg_diam < 14.5 and self._peak_diam_um < 17.5
+                    too_static = (
+                        self._max_net_disp_um < max(24.0, min(65.0, avg_diam * 1.10))
+                        and self._stage_travel_deg < 1.2
+                        and self._dramatic_frames < 6
+                    )
+                else:
+                    too_short = duration_s < min_duration_s or self._valid_frames < 14
+                    # Require organism visibly tracked across >= 48% of live frames (prevents 5/6 empty-water clips!)
+                    min_valid_ratio = 0.44 if (self._habitat_camp_frames >= 14 and self._valid_frames >= 22) else 0.50
+                    too_empty = valid_ratio < min_valid_ratio
+                    too_blurry = (
+                        peak_focus_val < min_peak_focus
+                        or med_focus < eff_med_min
+                        or self._sharp_frames < 14
+                        or sharp_ratio_valid < 0.45
+                    )
+                    # Kill sub-resolution pinpoint specks (<17.5um solo or <15um multi) so saved clips show clear morphology!
+                    tiny_phantom = (
+                        (avg_diam < 15.0 and self._peak_diam_um < 18.0)
+                        or (avg_diam < 17.5 and self._peak_diam_um < 20.5 and self._max_sharp_microbes < 2)
+                    )
+                    # Body-diameter-scaled net-displacement gate: kills shimmering large debris flocs (where a 45um
+                    # clump wobbles 20-35um on its own rim = <0.8x diameter) while capping at 68um so 70-150um giant
+                    # organisms moving 70+ um cleanly across the FOV are never falsely rejected as static!
+                    min_body_disp_um = max(24.0, min(68.0, avg_diam * 1.15))
+                    has_swim_motion = (
+                        self._active_frames >= 12
+                        and avg_speed >= 7.5
+                        and (self._max_net_disp_um >= min_body_disp_um or self._stage_travel_deg >= 1.2)
+                    )
+                    has_grazing_motion = (
+                        self._active_frames >= 24
+                        and avg_speed >= 3.8
+                        and med_focus >= eff_med_min
+                        and self._sharp_frames >= 22
+                        and self._max_net_disp_um >= max(45.0, min(85.0, avg_diam * 1.35))
+                    )
+                    has_amoeba_motion = (
+                        avg_diam >= 36.0
+                        and med_focus >= (eff_med_min * 1.15)
+                        and self._sharp_frames >= 25
+                        and self._active_frames >= 10
+                        and self._max_net_disp_um >= max(28.0, min(68.0, avg_diam * 1.15))
+                    )
+                    has_multi_scene = (
+                        self._max_sharp_microbes >= 2
+                        and self._multi_frames >= 14
+                        and avg_speed >= 4.5
+                        and (self._max_net_disp_um >= max(20.0, avg_diam * 1.20) or self._interaction_events >= 1)
+                    )
+                    has_dramatic_arrival = (
+                        self._dramatic_frames >= 6
+                        and self._peak_scene_change_pct >= 1.5
+                        and self._valid_frames >= 12
+                    )
+                    if has_dramatic_arrival and peak_focus_val >= (min_peak_focus * 0.50):
+                        too_blurry = False
+                    too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35 and (not has_dramatic_arrival)
+                    too_idle = (
+                        active_ratio_valid < 0.35
+                        and self._max_net_disp_um < 80.0
+                        and (not has_amoeba_motion)
+                        and (not has_dramatic_arrival)
+                        and self._multi_frames < 14
+                    )
+                    too_static = too_static_hijack or too_idle or (not (has_swim_motion or has_grazing_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival))
                 if too_short or too_empty or too_blurry or tiny_phantom or too_static:
                     if too_short:
                         discard_reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
@@ -1119,7 +1133,7 @@ class EncounterRecorder:
                         discard_reason = f"tiny speck/phantom (D={avg_diam:.1f}um, avgV={avg_speed:.1f})"
                     elif too_blurry:
                         discard_reason = f"soft/blurry (medF={med_focus:.0f}, peakF={peak_focus_val:.0f}, sharpF={self._sharp_frames}/{live_n})"
-                    elif too_static_hijack:
+                    elif (not cinema_tripod_local) and too_static_hijack:
                         discard_reason = f"static debris hijack ({self._static_bg_frames}/{live_n}f rigid bg)"
                     else:
                         discard_reason = f"static (activeF={self._active_frames}, avgV={avg_speed:.1f}, disp={self._max_net_disp_um:.1f}um)"
@@ -1209,7 +1223,7 @@ class EncounterRecorder:
                             best_frame_path=best_frame_local,
                             best_crop_path=best_crop_local,
                             out_size=(1280, 720),
-                            min_active_s=max(2.2, min_duration_s),
+                            min_active_s=max(2.0, min_duration_s),
                         )
                     finally:
                         try:

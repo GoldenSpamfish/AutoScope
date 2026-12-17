@@ -4684,18 +4684,21 @@ class AutonomyController:
                             and is_sharp
                         ):
                             try:
-                                # 1.4s pre-roll captures full clean entrance of fast 250-350um/s ciliates without dead air!
+                                # 2.2s pre-roll on Cinema Tripod captures 100% of the organism's entrance from frame 0
+                                # (cinema_polish_tripod_clip automatically trims any empty leading frames with 0 penalty!);
+                                # 1.4s on direct chase clips.
+                                use_cinema_tripod = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
+                                pre_sec = 2.2 if use_cinema_tripod else 1.4
                                 preroll_bgr = (
-                                    self.camera.get_preroll_frames(max_seconds=1.4)
+                                    self.camera.get_preroll_frames(max_seconds=pre_sec)
                                     if hasattr(self.camera, "get_preroll_frames")
                                     else None
                                 )
-                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.4)
+                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=pre_sec)
                                 # Studio Tripod Cinema Auto-Director (1080p full-FOV capture -> post-capture active-span
                                 # auto-trim + optimal 1.45x-2.35x subject-centered HD WebM reframing!):
                                 # Capturing full 1920x1080 eliminates premature zoomed border-clipping (2x-4x longer
                                 # unobstructed organism transit!) and guarantees 0% empty intro/tail & dead-center framing!
-                                use_cinema_tripod = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
                                 if use_cinema_tripod:
                                     self._clip_locked_zoom = 1.0
                                     self._clip_locked_cx = 0.5
