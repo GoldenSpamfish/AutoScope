@@ -3201,6 +3201,40 @@ class TestVisionPipeline(unittest.TestCase):
         roi_box = pub_img[295:355, 475:560]
         self.assertGreater(float(np.max(roi_box[:, :, 1])), 180.0, "Public showcase must draw visible green/mint CV box")
 
+        # Also test full _render_overlay_hook aliasing guard when admin HUD is OFF & AI IN CONTROL is ON!
+        class _MiniCam:
+            def __init__(self):
+                self.pub_cv = None
+                self.pub_clean = None
+            def set_overlay_renderer(self, fn): pass
+            def set_public_display_frames(self, cv_bgr, clean_bgr):
+                self.pub_cv = cv_bgr
+                self.pub_clean = clean_bgr
+            def get_status(self): return {"streaming": True}
+
+        class _MiniStage:
+            def get_calibration(self): return {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.5}}}
+            def get_status(self): return {"connected": True, "axes": []}
+
+        from app.vision.autonomy import AutonomyController
+        from app.vision.recorder import EncounterCatalog
+        with tempfile.TemporaryDirectory() as td:
+            mcam = _MiniCam()
+            auto = AutonomyController(mcam, _MiniStage(), relay=None, catalog=EncounterCatalog(Path(td)))
+            auto._overlay_enabled = False
+            auto._ai_control_active = True
+            auto._ai_control_task = "Alias Test"
+            auto._look_mode = "raw"
+            auto._contrast_enhance = False
+            admin_out = auto._render_overlay_hook(base)
+            # Admin MUST have orange banner; public_cv & public_clean MUST have ZERO orange banner pixels!
+            adm_top = admin_out[4:38, 320:960]
+            pub_top = mcam.pub_cv[4:38, 320:960]
+            cln_top = mcam.pub_clean[4:38, 320:960]
+            self.assertGreater(int(np.count_nonzero((adm_top[:, :, 2] > 180) & (adm_top[:, :, 0] < 90))), 100)
+            self.assertEqual(int(np.count_nonzero((pub_top[:, :, 2] > 180) & (pub_top[:, :, 0] < 90))), 0)
+            self.assertEqual(int(np.count_nonzero((cln_top[:, :, 2] > 180) & (cln_top[:, :, 0] < 90))), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

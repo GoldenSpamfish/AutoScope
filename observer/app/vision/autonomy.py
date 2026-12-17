@@ -6099,13 +6099,15 @@ class AutonomyController:
             disp_src = cv2.resize(bgr, (out_w, out_h), interpolation=cv2.INTER_LINEAR) if orig_w > out_w else bgr
             out = self._enhance_frame_bgr(disp_src, clip_limit=1.75, look_mode=look_mode) if look_mode != "raw" else disp_src
 
-        clean_styled_bgr = out.copy() if out is bgr else out
+        # Dedicated immutable copy for Clean Public View & Public CV Boxes (NEVER mutated by admin banners!)
+        clean_styled_bgr = out.copy()
         public_cv_bgr = clean_styled_bgr
+        out = clean_styled_bgr.copy()
 
         sx = out_w / float(max(1, zcw))
         sy = out_h / float(max(1, zch))
 
-        if overlay_on and mode != "off":
+        if mode != "off":
             cal = self.stage.get_calibration()
             base_um_per_px = float(cal["objectives"][cal["active_objective"]].get("um_per_px", 0.65)) / max(0.25, orig_w / 1280.0)
             # Effective um/px on the displayed output image (scales accurately with digital zoom!)
@@ -6150,6 +6152,7 @@ class AutonomyController:
                 vis_tracks = tracks
 
             # Clean public showcase CV frame (pale-mint boxes + trails + scale bar, ZERO orange/debug bars!)
+            # Always generated independently of the admin HUD toggle so /live & :8001 viewers control CV Boxes themselves!
             public_cv_bgr = draw_tracking_overlay(
                 clean_styled_bgr,
                 vis_tracks,
@@ -6164,19 +6167,20 @@ class AutonomyController:
                 public_showcase=True,
             )
 
-            out = draw_tracking_overlay(
-                clean_styled_bgr,
-                vis_tracks,
-                locked_id,
-                mode,
-                state_label,
-                z_trend,
-                recording,
-                disp_um_per_px,
-                suppressed=suppressed,
-                species_summary=self.diversity.summary_items(limit=3),
-                public_showcase=False,
-            )
+            if overlay_on:
+                out = draw_tracking_overlay(
+                    clean_styled_bgr,
+                    vis_tracks,
+                    locked_id,
+                    mode,
+                    state_label,
+                    z_trend,
+                    recording,
+                    disp_um_per_px,
+                    suppressed=suppressed,
+                    species_summary=self.diversity.summary_items(limit=3),
+                    public_showcase=False,
+                )
 
         if hasattr(self.camera, "set_public_display_frames"):
             self.camera.set_public_display_frames(public_cv_bgr, clean_styled_bgr)
