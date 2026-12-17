@@ -1160,14 +1160,22 @@ class StepAndCampChapterFollower:
                 return None
             self._sleep(max(0.02, float(poll_interval_s)))
 
-    def _find_new_encounter(self, baseline_ids: set[str], wait_s: float = 2.0) -> Optional[dict]:
-        """Return the newest encounter created after `baseline_ids` (waiting briefly for finalize)."""
+    def _find_new_encounter(
+        self,
+        baseline_ids: set[str],
+        wait_s: float = 2.0,
+        exclude_ids: Optional[set[str]] = None,
+    ) -> Optional[dict]:
+        """Return the newest encounter strictly absent from the full baseline catalog (never sliding-window ghosts!)."""
+        skip = set(baseline_ids)
+        if exclude_ids:
+            skip.update(exclude_ids)
         deadline = self._monotonic() + max(0.0, float(wait_s))
         while True:
-            encs = (self.client.list_encounters(limit=25) or {}).get("encounters") or []
+            encs = (self.client.list_encounters(limit=500) or {}).get("encounters") or []
             for enc in encs:
                 eid = enc.get("id")
-                if eid and eid not in baseline_ids:
+                if eid and str(eid) not in skip:
                     return enc
             if self._monotonic() >= deadline:
                 return None
@@ -1233,6 +1241,7 @@ class StepAndCampChapterFollower:
         self.cooldown_ledger.record_visit(xyz0["x_deg"], xyz0["y_deg"], story_id=story_id, label=taxon_label)
 
         chapters: list[ChapterRecord] = []
+        claimed_enc_ids: set[str] = set()
         stop_reason = "max_chapters_reached"
         last_pan_delta = [0.0, 0.0]
 
@@ -1279,8 +1288,8 @@ class StepAndCampChapterFollower:
                         current_hero = reacq
 
                 # ---- Step 2: Dead-Still Tripod Chapter Filming ----
-                baseline_encs = (self.client.list_encounters(limit=25) or {}).get("encounters") or []
-                baseline_ids = {str(e.get("id")) for e in baseline_encs if e.get("id")}
+                baseline_encs = (self.client.list_encounters(limit=500) or {}).get("encounters") or []
+                baseline_ids = {str(e.get("id")) for e in baseline_encs if e.get("id")} | claimed_enc_ids
 
                 self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
                 self.client.set_vision_mission(mode="track_live", camp_xy=True, auto_record=True)
@@ -1329,14 +1338,14 @@ class StepAndCampChapterFollower:
 
                     # Trigger A: a new Cinema v6.0 clip just finished saving!
                     if was_recording and not is_rec:
-                        cand_enc = self._find_new_encounter(baseline_ids, wait_s=0.0)
+                        cand_enc = self._find_new_encounter(baseline_ids, wait_s=0.0, exclude_ids=claimed_enc_ids)
                         if cand_enc is not None:
                             saved_enc = cand_enc
                             exit_reason = "clip_saved"
                             break
                     else:
                         # Also detect quick synchronous/completed saves without catching recording=True
-                        cand_enc = self._find_new_encounter(baseline_ids, wait_s=0.0)
+                        cand_enc = self._find_new_encounter(baseline_ids, wait_s=0.0, exclude_ids=claimed_enc_ids)
                         if cand_enc is not None and cand_enc.get("ended_at") and not is_rec:
                             saved_enc = cand_enc
                             exit_reason = "clip_saved"
@@ -1366,15 +1375,18 @@ class StepAndCampChapterFollower:
                 if exit_reason != "clip_saved":
                     self.client.set_vision_mode("observe", auto_record=False)
                 if saved_enc is None:
-                    saved_enc = self._find_new_encounter(baseline_ids, wait_s=(4.5 if was_recording else 1.2))
+                    saved_enc = self._find_new_encounter(
+                        baseline_ids, wait_s=(4.5 if was_recording else 1.2), exclude_ids=claimed_enc_ids
+                    )
 
                 stage_now = self.client.get_stage_status()
                 xyz_now = _extract_stage_xyz(stage_now)
                 self.cooldown_ledger.record_visit(xyz_now["x_deg"], xyz_now["y_deg"], story_id=story_id, label=taxon_label)
 
                 # ---- Step 3: Link & Annotate Chapter in Encounter Catalog ----
-                if saved_enc is not None and saved_enc.get("id"):
+                if saved_enc is not None and saved_enc.get("id") and str(saved_enc["id"]) not in claimed_enc_ids:
                     enc_id = str(saved_enc["id"])
+                    claimed_enc_ids.add(enc_id)
                     existing_tags = list(saved_enc.get("behavior_tags") or [])
                     new_tags = list(existing_tags)
                     for tg in (story_id, f"chapter_{ch_num}", "story_follow"):
@@ -1869,14 +1881,28 @@ class UnsupervisedObservatoryDirector:
                             qf_fn(span_deg=65.0, full_range=False)
             except Exception as exc:
                 logger.warning("quick_focus failed on %s: %s", reason, exc)
-        # Always finish with fine_focus() micro-polish when soft or after a map goto
+        # Always finish with fine_focus() micro-polish on every habitat arrival!
+        # Slightly off-plane bright biofilm can read frame_sharpness=500..1200 on the shoulder (below
+        # clip_start_solo=850) while the true upper bio-plane summit is 3,500..8,000!
         landed_sh = f_sharp
         try:
-            if did_qf or f_sharp < 220.0:
-                ff_res = self.client.fine_focus() or {}
-                landed_sh = float(ff_res.get("sharpness") or landed_sh)
+            ff_res = self.client.fine_focus() or {}
+            landed_sh = float(ff_res.get("sharpness") or landed_sh)
         except Exception as exc:
             logger.warning("fine_focus failed on %s: %s", reason, exc)
+        # If fine_focus still sits on a soft tilt shoulder (<1500) and we skipped quick_focus, run a
+        # focused +-27.5 deg local sweep + fine_focus to bridge steeper slide-tilt slopes!
+        if (not did_qf) and landed_sh < 1500.0 and callable(qf_fn):
+            logger.info(
+                "Post-fine-focus shoulder still soft on %s (sharp=%.0f < 1500) — running local quick_focus(span=55 deg).",
+                reason, landed_sh,
+            )
+            try:
+                qf_fn(span_deg=55.0, full_range=False)
+                ff_res2 = self.client.fine_focus() or {}
+                landed_sh = float(ff_res2.get("sharpness") or landed_sh)
+            except Exception as exc:
+                logger.warning("Local tilt rescue focus failed on %s: %s", reason, exc)
         st = self._wait_stage_idle(timeout_s=6.0)
         self._sleep(0.25)
         return _extract_stage_xyz(st), landed_sh
@@ -2102,7 +2128,7 @@ class UnsupervisedObservatoryDirector:
         sr_photos: list[dict] = []
         regraded = False
 
-        all_encs = (self.client.list_encounters(limit=100) or {}).get("encounters") or []
+        all_encs = (self.client.list_encounters(limit=500) or {}).get("encounters") or []
         new_encs = [e for e in all_encs if e.get("id") and str(e["id"]) not in pre_cycle_enc_ids]
         if new_encs:
             new_ids = [str(e["id"]) for e in new_encs if e.get("id")]
@@ -2112,19 +2138,34 @@ class UnsupervisedObservatoryDirector:
                 except TypeError:
                     self.client.regrade_encounters()
                 regraded = True
-                all_encs = (self.client.list_encounters(limit=100) or {}).get("encounters") or []
+                all_encs = (self.client.list_encounters(limit=500) or {}).get("encounters") or []
                 new_encs = [e for e in all_encs if e.get("id") and str(e["id"]) not in pre_cycle_enc_ids]
             except Exception as exc:
                 logger.warning("Post-cycle regrade failed: %s", exc)
 
         # 1) Automatically stitch any completed >= 2-chapter stories into 1920x1080 VP80 WebMs
+        # Strictly verify unique, surviving, NEW-cycle chapters (never stitch discarded or old historical clips!).
+        live_new_ids = {str(e["id"]) for e in new_encs if e.get("id")}
         for story in cycle_stories:
             if len(story.chapters) < 2:
                 continue
-            clip_paths = [Path(c.video_path) for c in story.chapters if c.video_path and Path(c.video_path).exists()]
-            if len(clip_paths) < 2:
+            seen_ch_ids: set[str] = set()
+            valid_chapters: list[ChapterRecord] = []
+            for ch in story.chapters:
+                cid = str(ch.encounter_id or "")
+                if (
+                    cid
+                    and cid not in seen_ch_ids
+                    and cid in live_new_ids
+                    and ch.video_path
+                    and Path(ch.video_path).exists()
+                ):
+                    seen_ch_ids.add(cid)
+                    valid_chapters.append(ch)
+            if len(valid_chapters) < 2:
                 continue
-            labels = [c.chapter_label for c in story.chapters if c.video_path and Path(c.video_path).exists()]
+            clip_paths = [Path(c.video_path) for c in valid_chapters]
+            labels = [c.chapter_label for c in valid_chapters]
             self.stories_dir.mkdir(parents=True, exist_ok=True)
             out_webm = self.stories_dir / f"{story.story_id}.webm"
             try:
@@ -2194,7 +2235,7 @@ class UnsupervisedObservatoryDirector:
             self._shift_state["abort_reason"] = "; ".join(safety_rep.reasons)
             return cycle_rec
 
-        pre_encs = (self.client.list_encounters(limit=100) or {}).get("encounters") or []
+        pre_encs = (self.client.list_encounters(limit=500) or {}).get("encounters") or []
         pre_enc_ids = {str(e["id"]) for e in pre_encs if e.get("id")}
 
         # 2) Slide freshness & biological plane lock

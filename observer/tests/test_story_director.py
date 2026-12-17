@@ -1274,6 +1274,61 @@ class TestStoryStitcher(unittest.TestCase):
             director._navigate_to_habitat({"scan_id": "s1", "norm_x": 0.2, "norm_y": 0.3, "x_deg": -50.0, "y_deg": -300.0, "z_deg": -3120.0})
             self.assertGreater(director._map_z_offset_deg, 108.0, "Map Z-offset must track >95 deg shift cleanly!")
 
+    def test_habitat_arrival_always_polishes_shoulder_and_curation_blocks_old_duplicate_chapters(self) -> None:
+        from app.vision.story_director import ChapterRecord, StoryResult
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1) Arriving at a 650-sharpness tilt shoulder (above 220, dog>=28!) MUST still run fine_focus + local 55-deg rescue if <1500!
+            client = MockAutoScopeClient()
+            client.frame_sharpness = 650.0
+            orig_vis = client._vision_snapshot
+
+            def shoulder_vis():
+                snap = orig_vis()
+                snap["frame_metrics"]["dog_contrast"] = 65.0
+                return snap
+
+            client._vision_snapshot = shoulder_vis  # type: ignore[method-assign]
+            ff_calls = {"n": 0}
+
+            def shoulder_ff():
+                ff_calls["n"] += 1
+                client._rec("fine_focus")
+                if ff_calls["n"] == 1:
+                    client.frame_sharpness = 780.0  # Still stuck on tilt shoulder <1500!
+                    return {"sharpness": 780.0}
+                client.frame_sharpness = 4800.0  # After local 55-deg quick_focus -> true summit!
+                return {"sharpness": 4800.0}
+
+            client.fine_focus = shoulder_ff  # type: ignore[method-assign]
+            wd = HardwareSafetyWatchdog(client=client, disk_path=root, disk_usage_fn=FakeDiskUsage(free_gb=80.0))
+            cfg = ShiftConfig(hours=0.1, max_cycles=1, map_on_first_cycle=False, pump_on_first_cycle=False, data_dir=root)
+            director = UnsupervisedObservatoryDirector(client=client, config=cfg, watchdog=wd, sleep_fn=lambda _s: None)
+            _xyz, landed = director._ensure_habitat_razor_focus(reason="shoulder test")
+            self.assertGreaterEqual(landed, 4000.0)
+            qf_calls = [kw for n, kw in client.calls if n == "quick_focus"]
+            self.assertEqual(len(qf_calls), 1)
+            self.assertAlmostEqual(float(qf_calls[0]["span_deg"]), 55.0, delta=0.5)
+
+            # 2) Post-cycle curation MUST refuse to stitch duplicate or historical pre-cycle chapters!
+            old_clip = _make_synthetic_clip(root / "old_dec15.webm", n_frames=12, fps=20.0, size=(640, 360))
+            client.encounters = [
+                {"id": "enc_old_dec15", "video_path": str(old_clip), "quality_score": 86.7, "duration_s": 8.9},
+            ]
+            bad_story = StoryResult(
+                story_id="story_dup_bad",
+                title="Dup Story",
+                taxon_label="Large Ciliate",
+                chapters=[
+                    ChapterRecord(1, "story_dup_bad", "enc_old_dec15", str(old_clip), "Ch 1", "Large Ciliate", {}, [0, 0], "clip_saved", 8.9, 86.7),
+                    ChapterRecord(2, "story_dup_bad", "enc_old_dec15", str(old_clip), "Ch 2", "Large Ciliate", {}, [0, 0], "clip_saved", 8.9, 86.7),
+                ],
+                stop_reason="max_chapters_reached",
+            )
+            cur = director._run_post_cycle_curation(cycle_stories=[bad_story], pre_cycle_enc_ids={"enc_old_dec15"})
+            self.assertEqual(cur["stitched_stories"], [], "Old/duplicate chapters must NEVER be stitched into a story!")
+
 
 if __name__ == "__main__":
     unittest.main()
