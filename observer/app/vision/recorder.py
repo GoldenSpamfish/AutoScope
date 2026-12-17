@@ -952,7 +952,9 @@ class EncounterRecorder:
             med_focus = float(np.median(self._focus_samples)) if self._focus_samples else 0.0
             valid_ratio = self._valid_frames / live_n
             sharp_ratio = self._sharp_frames / live_n
+            sharp_ratio_valid = self._sharp_frames / valid_n
             active_ratio = self._active_frames / live_n
+            active_ratio_valid = self._active_frames / valid_n
             peak_focus_val = float(self._peak_focus)
             sharp_frames_val = int(self._sharp_frames)
             active_frames_val = int(self._active_frames)
@@ -974,8 +976,8 @@ class EncounterRecorder:
             # Honest documentary-readiness quality score (0..100):
             # Rewards razor-sharp focus, vigorous motility, multi-FOV active high-speed stage pursuit,
             # sustained duration, 2+ simultaneous sharp organisms interacting, AND cinema smoothness!
-            sharp_pts = min(36.0, (min(med_focus, sharp_ceil) / sharp_ceil) * 18.0 + sharp_ratio * 18.0)
-            motil_pts = min(24.0, (min(avg_speed, 45.0) / 45.0) * 12.0 + active_ratio * 12.0)
+            sharp_pts = min(36.0, (min(med_focus, sharp_ceil) / sharp_ceil) * 18.0 + sharp_ratio_valid * 18.0)
+            motil_pts = min(24.0, (min(avg_speed, 45.0) / 45.0) * 12.0 + active_ratio_valid * 12.0)
             dur_pts = min(14.0, (min(duration_s, 18.0) / 18.0) * 14.0)
             centered_ratio = self._centered_frames / max(1, valid_n)
             chase_pts = min(
@@ -1004,7 +1006,7 @@ class EncounterRecorder:
             def _apply_smoothness_grade(sm_val: float) -> float:
                 sf = 0.55 + 0.45 * (max(0.0, min(100.0, float(sm_val))) / 100.0)
                 q = min(100.0, base_quality * sf)
-                if peak_focus_val < min_peak_focus or med_focus < eff_med_min or sharp_ratio < 0.35:
+                if peak_focus_val < min_peak_focus or med_focus < eff_med_min or sharp_ratio_valid < 0.45:
                     if not (dramatic_frames_val >= 8 and peak_sc_pct_val >= 1.8 and peak_focus_val >= min_peak_focus * 0.55):
                         q = min(q, 28.0)
                 if active_frames_val < 10 and max_net_disp_val < 22.0 and dramatic_frames_val < 6:
@@ -1022,7 +1024,7 @@ class EncounterRecorder:
                     peak_focus_val < min_peak_focus
                     or med_focus < eff_med_min
                     or self._sharp_frames < 14
-                    or sharp_ratio < 0.35
+                    or sharp_ratio_valid < 0.45
                 )
                 tiny_phantom = (
                     (avg_diam < 12.0 and self._peak_diam_um < 15.0)

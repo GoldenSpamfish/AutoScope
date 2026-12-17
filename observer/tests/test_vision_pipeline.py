@@ -2636,6 +2636,43 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertAlmostEqual(res["z_deg"], -3192.4, delta=0.75, msg=f"Fine focus missed peak -3192.4: {res}")
             auto.shutdown()
 
+    def test_sharp_swimmer_with_habitat_outro_not_discarded_as_blurry(self) -> None:
+        """A razor-sharp fast swimmer (18/18 valid frames sharp, F=12000) followed by 35 peaceful outro frames MUST NOT be discarded as soft/blurry."""
+        from app.vision.recorder import EncounterCatalog, EncounterRecorder
+
+        with tempfile.TemporaryDirectory() as td:
+            rec = EncounterRecorder(EncounterCatalog(data_dir=Path(td)))
+            base = np.full((270, 480, 3), 12, dtype=np.uint8)
+            rec.start((270, 480), fps=20.0, objective="10x", track_id=77, sharp_frame_thresh=1400.0)
+            for k in range(18):
+                fr = base.copy()
+                cv2.ellipse(fr, (120 + k * 14, 135), (14, 7), 0, 0, 360, (230, 225, 190), -1)
+                rec.write_frame(
+                    fr,
+                    {
+                        "track_id": 77,
+                        "bbox": [106 + k * 14, 128, 28, 14],
+                        "focus_score": 12000.0,
+                        "speed_um_s": 140.0,
+                        "equiv_diam_um": 22.0,
+                        "net_disp_um": 85.0,
+                        "total_travel_um": 95.0,
+                        "misses": 0,
+                        "suppressed": False,
+                        "border_clipped": False,
+                        "is_static_bg": False,
+                    },
+                    {"X": -10.0, "Y": -340.0, "Z": -3199.0},
+                    scene_dict={"sharp_microbe_count": 1, "habitat_camp": True},
+                )
+            # 35 peaceful habitat outro frames after swimmer exits (track_dict=None)
+            for _ in range(35):
+                rec.write_frame(base, None, {"X": -10.0, "Y": -340.0, "Z": -3199.0}, scene_dict={"sharp_microbe_count": 0, "habitat_camp": True})
+            res = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=1800.0, min_med_focus=1050.0, auto_stabilize=False)
+            self.assertIsNotNone(res)
+            self.assertFalse(res.get("discarded", False), f"Razor-sharp swimmer with outro wrongly discarded: {res}")
+            self.assertGreater(res.get("quality_score", 0.0), 40.0)
+
 
 if __name__ == "__main__":
     unittest.main()

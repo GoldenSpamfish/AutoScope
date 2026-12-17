@@ -742,6 +742,7 @@ class AutonomyController:
         self._camp_last_activity_mono: float = 0.0
         self._camp_last_mover_mono: float = 0.0
         self._last_z_moving_mono: float = 0.0
+        self._rec_last_motile_mono: float = 0.0
 
         # Live tracking snapshot
         self._locked_id: Optional[int] = None
@@ -898,9 +899,9 @@ class AutonomyController:
         obj_name = self.stage.get_calibration().get("active_objective", "10x")
         is_1080p_df_10x = (self._last_frame_w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
         # Hardware EXP=-7.0 cuts raw darkfield gain ~0.55x (G^2 ~0.30x), eliminating 255 blowout while
-        # keeping sharp in-focus organisms around F=2,200-6,500 vs bokeh blur <1,400!
-        min_peak_f = 2400.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
-        min_med_f = 1350.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
+        # keeping sharp in-focus translucent ciliates & rotifers around F=1,800-14,000 vs bokeh blur <700!
+        min_peak_f = 1800.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
+        min_med_f = 1050.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
         min_dur_s = 2.6 if bool(self._mission.get("camp_xy", False)) else 3.2
         res = self.recorder.stop(
             discard_if_poor=True,
@@ -4003,9 +4004,9 @@ class AutonomyController:
 
             is_1080p_df_10x = (w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
             z_chase_base_min = float(obj_prof.get("sharp_track_min", 950.0))
-            sharp_track_min = 1800.0 if is_1080p_df_10x else z_chase_base_min
-            clip_start_solo = 2100.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_solo", 1100.0))
-            clip_start_multi = 1750.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_multi", 950.0))
+            sharp_track_min = 1400.0 if is_1080p_df_10x else z_chase_base_min
+            clip_start_solo = 1650.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_solo", 1100.0))
+            clip_start_multi = 1350.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_multi", 950.0))
             close_enc_um = float(obj_prof.get("close_encounter_um", 125.0))
             group_frame_um = float(obj_prof.get("group_frame_um", 220.0))
             min_diam_um = float(obj_prof.get("min_diam_um", 14.5))
@@ -4157,11 +4158,22 @@ class AutonomyController:
                         xy_settled_now = (not xy_moving) and (settled_frames_now >= 3)
                         # Direct 1-second pixel-space rigid background check: if mathematically proven stationary
                         # relative to the slide constellation (`is_static_bg`), drop IMMEDIATELY (never film dirt)!
-                        # In tripod Habitat Watch, an organism that ALREADY moved >=22um and pauses to graze on a
-                        # debris floc is NOT static debris — keep filming its natural feeding behavior!
+                        # In parked tripod Habitat Watch (`z_step_quiet`), an organism that ALREADY proved >=30um
+                        # net locomotion and pauses briefly (<=4.5s) to graze on biofilm is genuine feeding behavior!
                         camp_xy_here = bool(self._mission.get("camp_xy", False)) and (not is_user_pin)
-                        proved_motile_habitat = camp_xy_here and self.recorder.is_recording and (
-                            w_disp_um >= 24.0 and (locked.net_disp_px * um_per_px) >= 26.0
+                        z_quiet_here = (now_mono - max(self._last_z_moving_mono, self._camp_last_z_step_mono)) >= 2.5
+                        if cur_spd_l >= 10.0 or w_disp_um >= 18.0:
+                            self._rec_last_motile_mono = now_mono
+                        grazing_pause_ok = (
+                            camp_xy_here
+                            and (not xy_moving)
+                            and z_quiet_here
+                            and self.recorder.is_recording
+                            and (locked.net_disp_px * um_per_px) >= 30.0
+                            and (now_mono - self._rec_last_motile_mono) <= 4.5
+                        )
+                        proved_motile_habitat = camp_xy_here and self.recorder.is_recording and z_quiet_here and (
+                            grazing_pause_ok or (w_disp_um >= 24.0 and (locked.net_disp_px * um_per_px) >= 26.0)
                         )
                         proven_static_bg = bool(getattr(locked, "is_static_bg", False)) and (not proved_motile_habitat)
                         camp_rec_grace = (
@@ -4237,7 +4249,7 @@ class AutonomyController:
                     hint_active = hint is not None and (now_mono - float(hint.get("ts", 0.0))) < 2.5
                     min_acq_hits = 4 if hint_active else 6
                     edge_pad = int(round(110.0 * res_scale))
-                    min_acq_diam_um = 13.0 if (mode == "autonomous" and obj_name == "10x") else 0.0
+                    min_acq_diam_um = 13.0 if (mode in ("track_live", "autonomous") and obj_name == "10x") else 0.0
                     cands = [
                         t for t in tracks
                         if t.hits >= min_acq_hits
@@ -4247,7 +4259,7 @@ class AutonomyController:
                         and (
                             ((t.speed_px_s * um_per_px) >= 20.0 and (t.net_disp_px * um_per_px) >= 28.0)
                             or (
-                                mode == "autonomous"
+                                mode in ("track_live", "autonomous")
                                 and t.hits >= 10
                                 and t.focus_score >= sharp_track_min
                                 and (t.speed_px_s * um_per_px) >= 12.0
@@ -4255,7 +4267,7 @@ class AutonomyController:
                             )
                             or (
                                 # Large sharp grazing rotifers / paramecia / hypotrichs / amoebae moving steadily
-                                mode == "autonomous"
+                                mode in ("track_live", "autonomous")
                                 and t.hits >= 12
                                 and bool(getattr(t, "rel_disp_valid", False))
                                 and t.focus_score >= (sharp_track_min * 1.15)
@@ -4492,14 +4504,20 @@ class AutonomyController:
                     t_dict["err_px"] = round(math.hypot(locked.cx - cx0, locked.cy - cy0), 1)
                     t_dict["frame_w"] = w
                     t_dict["stage_shift_px"] = metrics.get("stage_shift_px") or [0.0, 0.0]
-                    # On a parked tripod Habitat Camp, an organism that ALREADY moved >=26um net and pauses to
-                    # feed on a debris floc is genuine grazing behavior — NOT a stage-pan static debris hijack!
-                    # HOWEVER, NEVER apply this override within 2.5s of ANY Z move or Habitat Z-step
-                    # (non-telecentric Z parallax shifts the entire scene rigidly by ~4-5%!).
+                    # On a parked tripod Habitat Camp, an organism that ALREADY moved >=26um net and pauses (<=4.5s)
+                    # to feed on a debris floc is genuine grazing behavior — NOT a stage-pan static debris hijack!
+                    # HOWEVER, NEVER apply this override within 2.5s of ANY Z move or Habitat Z-step!
                     z_step_quiet = (now_mono - max(float(getattr(self, "_last_z_moving_mono", 0.0)), float(getattr(self, "_camp_last_z_step_mono", 0.0)))) >= 2.5
                     if camp_xy_mode and (not xy_moving) and z_step_quiet and (
-                        float(t_dict.get("net_disp_um", 0.0)) >= 26.0
-                        and (locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= 22.0
+                        (
+                            float(t_dict.get("net_disp_um", 0.0)) >= 26.0
+                            and (locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= 22.0
+                        )
+                        or (
+                            self.recorder.is_recording
+                            and float(t_dict.get("net_disp_um", 0.0)) >= 30.0
+                            and (now_mono - self._rec_last_motile_mono) <= 4.5
+                        )
                     ):
                         t_dict["is_static_bg"] = False
 
