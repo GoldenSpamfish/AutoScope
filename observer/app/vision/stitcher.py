@@ -809,6 +809,9 @@ class SlideMosaicScanner:
             try:
                 data = json.loads(mp.read_text(encoding="utf-8"))
                 data["id"] = d.name
+                # Omit massive per-tile coordinate lists (1,400+ entries) from summary list polling;
+                # full tile coordinates are loaded on demand by get_scan_meta() for Click-to-GoTo!
+                data.pop("tiles", None)
                 out.append(data)
                 if len(out) >= limit:
                     break

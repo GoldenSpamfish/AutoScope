@@ -1,4 +1,13 @@
 (() => {
+  function escapeHtml(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   const STORAGE_KEY_SECONDS = "observer.slideClearSeconds";
   const STORAGE_KEY_CAM_MODE = "observer.cameraMode";
   const STORAGE_KEY_JOG_STEP = "observer.stageJogStepDeg";
@@ -4278,9 +4287,14 @@
     applyScanMapLook(meta, initLook, true);
   }
 
-  function renderScanHistory() {
+  let lastScanHistorySig = "";
+
+  function renderScanHistory(force = false) {
     if (!el.scanHistoryList) return;
     if (el.scansCountBadge) el.scansCountBadge.textContent = String(allScans.length);
+    const sig = `${selectedScanId || ""}|${allScans.map((s) => `${s.id}:${s.quality_label || ""}:${s.blind_verdict || ""}`).join(",")}`;
+    if (!force && sig === lastScanHistorySig) return;
+    lastScanHistorySig = sig;
     if (!allScans.length) {
       el.scanHistoryList.innerHTML = `<div class="muted-cell" style="padding:14px;text-align:center;">No slide maps captured yet</div>`;
       return;
@@ -4298,15 +4312,20 @@
         ? `<div class="scan-item-sub" style="color:${qColor};font-weight:600;margin-top:2px;">${escapeHtml(sc.quality_label)}</div>`
         : "";
       card.innerHTML = `
-        <div class="scan-item-top">
-          <strong>${sc.id.replace(/^scan_/, "")}</strong>
-          <span class="mono-readout">${sc.objective || "?"} · ${sc.megapixels || "?"} MP</span>
+        <div class="scan-item-row">
+          <img class="scan-item-thumb" src="/api/scans/${encodeURIComponent(sc.id)}/image?preview=1&look=${encodeURIComponent(sc.look_mode === "raw" ? "darkfield" : (sc.look_mode || "darkfield"))}" alt="" loading="lazy" />
+          <div class="scan-item-body">
+            <div class="scan-item-title">
+              <strong>${escapeHtml(sc.id.replace(/^scan_/, ""))}</strong>
+              <span class="mono-readout">${escapeHtml(sc.objective || "?")} · ${escapeHtml(sc.megapixels || "?")} MP</span>
+            </div>
+            <div class="scan-item-sub">
+              <span>${escapeHtml(grid)} · ${escapeHtml((sc.autofocus_mode || "").toUpperCase())}</span>
+              <span>${escapeHtml(mm)}</span>
+            </div>
+            ${qHtml}
+          </div>
         </div>
-        <div class="scan-item-sub">
-          <span>${grid} · ${(sc.autofocus_mode || "").toUpperCase()} · ${sc.look_mode || ""}</span>
-          <span>${mm}</span>
-        </div>
-        ${qHtml}
       `;
       card.addEventListener("click", () => selectScan(sc.id));
       el.scanHistoryList.appendChild(card);
