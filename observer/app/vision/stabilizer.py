@@ -730,9 +730,9 @@ def cinema_polish_tripod_clip(
             span_ok = t_has[bs : be + 1]
             if np.any(span_ok):
                 end_p80_sh = float(np.percentile(span_sh[span_ok], 80))
-                # Cap relative threshold at 6500 so one blazing 80k frame NEVER trims crisp 15k frames,
-                # while genuinely blurry <2.5k Z-defocus tails ARE cleanly trimmed!
-                end_sh_thr = max(eff_min_sharp, min(6500.0, 0.24 * end_p80_sh))
+                # Gentle p80-capped end trim (<=3800): removes blurry Z-defocus tails while preserving
+                # crisp edge-on tumbling colony entries like 93/100 Gonium pectorale!
+                end_sh_thr = max(eff_min_sharp, min(3800.0, 0.18 * end_p80_sh))
                 while bs <= be and (not t_has[bs] or t_sharp[bs] < end_sh_thr):
                     bs += 1
                 while be >= bs and (not t_has[be] or t_sharp[be] < end_sh_thr):
@@ -748,22 +748,22 @@ def cinema_polish_tripod_clip(
         sub_cx = t_cx[bs : be + 1]
         sub_cy = t_cy[bs : be + 1]
         active_frac = float(np.mean(sub_has))
-        if active_frac < 0.78:
-            return None, f"low foreground occupancy ({active_frac * 100:.0f}% < 78%)"
+        if active_frac < 0.75:
+            return None, f"low foreground occupancy ({active_frac * 100:.0f}% < 75%)"
         valid_idx = np.where(sub_has)[0]
-        if len(valid_idx) < max(10, int(min_frames * 0.75)):
+        if len(valid_idx) < max(10, int(min_frames * 0.72)):
             return None, "too few valid track frames"
         med_sh = float(np.median(sub_sharp[valid_idx]))
         pk_sh = float(np.max(sub_sharp[valid_idx]))
         p80_sh = float(np.percentile(sub_sharp[valid_idx], 80))
         med_pres = float(np.median(sub_pres[valid_idx]))
-        if med_sh < (eff_min_sharp * 1.30) or pk_sh < (eff_min_sharp * 1.90) or med_pres < 30.0:
+        if med_sh < (eff_min_sharp * 1.25) or pk_sh < (eff_min_sharp * 1.85) or med_pres < 28.0:
             return None, f"soft/dim foreground (medFG={med_sh:.0f}, peakFG={pk_sh:.0f}, medRes={med_pres:.0f})"
 
-        # 6-Anchor Sharpness & Contrast Gate (p80-capped so crisp 12k frames never fail against 80k peaks!)
+        # 6-Anchor Sharpness & Contrast Gate (p80-capped at 4200 so tumbling colonies always pass!)
         anchor_ok: list[bool] = []
-        rel_sh_thr = max(eff_min_sharp, min(6000.0, 0.22 * p80_sh))
-        rel_pres_thr = max(26.0, 0.34 * med_pres)
+        rel_sh_thr = max(eff_min_sharp * 0.90, min(4200.0, 0.16 * p80_sh))
+        rel_pres_thr = max(25.0, 0.32 * med_pres)
         for frac in (0.05, 0.23, 0.41, 0.59, 0.77, 0.95):
             ak = int(round(frac * max(1, span_n_loc - 1)))
             w0 = max(0, ak - 2)
@@ -811,8 +811,9 @@ def cinema_polish_tripod_clip(
         req_w = max(160.0, px1 - px0)
         req_h = max(90.0, py1 - py0)
         z_fit = min(float(w) / (req_w * 1.07), float(h) / (req_h * 1.07))
-        # Reject overly wide 1.0x "Where's Waldo" crops for small/medium organisms (sub-window optimizer zooms in!)
-        eff_min_z = float(min_zoom) if med_diam_full < (68.0 * scale_lin) else 1.18
+        # Allow wider 1.10x framing for bold >=44px organisms (already >=32px on 720p!) while keeping
+        # 1.40x minimum zoom for smaller organisms so they never look tiny!
+        eff_min_z = float(min_zoom) if med_diam_full < (44.0 * scale_lin) else 1.10
         if z_fit < eff_min_z:
             return None, f"framing too wide (z_fit={z_fit:.2f}x < {eff_min_z:.2f}x, diam={med_diam_full:.0f}px)"
         c_zoom = float(np.clip(z_fit, eff_min_z, max_zoom))
