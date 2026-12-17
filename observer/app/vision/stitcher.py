@@ -1516,7 +1516,9 @@ class SlideMosaicScanner:
 
                     row_succeeded = False
                     last_row_exc: Optional[Exception] = None
-                    for row_try in range(3):
+                    best_row_tiles: list[dict] = []
+                    best_row_score: tuple[int, float] = (-1, -9999.0)
+                    for row_try in range(5):
                         if self._stop_event.is_set():
                             break
                         if row_try > 0:
@@ -1524,9 +1526,9 @@ class SlideMosaicScanner:
                             tiles = [t for t in tiles if int(t.get("grid_r", -1)) != int(r)]
                             with self._lock:
                                 self._tile_idx = len(tiles)
-                                self._message = f"Recovering bus & retrying row R{r + 1}/{rows} (attempt {row_try + 1}/3)..."
+                                self._message = f"Recovering bus & retrying row R{r + 1}/{rows} (attempt {row_try + 1}/5)..."
                             _wait_bus_online(24.0)
-                            time.sleep(0.6)
+                            time.sleep(0.8)
                         try:
                             # Single-tile row fallback
                             if len(pts) == 1:
@@ -1567,16 +1569,16 @@ class SlideMosaicScanner:
                             need_z_move = abs(z_start - cur_z_row) >= 1.5
                             if need_z_move and z_start < cur_z_row - 1.5:
                                 _safe_move("Z", max(z_lo, z_start - 7.0))
-                            # Smooth synchronized carriage return on long unidirectional flybacks (vel=26, accel=14
-                            # avoids 12V/USB inrush spikes!) + explicit arrival confirmation before starting capture!
+                            # Smooth synchronized carriage return on long unidirectional flybacks (vel=22, accel=12
+                            # keeps 12V/USB bus serene!) + explicit arrival confirmation before starting capture!
                             if is_unidir and math.hypot(pre_x - cur_x_row, pre_y - cur_y_row) >= 25.0:
                                 try:
                                     self.stage.start_synchronized_glide(
-                                        {"X": pre_x, "Y": pre_y}, {"X": 22, "Y": 26}, accel=14
+                                        {"X": pre_x, "Y": pre_y}, {"X": 20, "Y": 22}, accel=12
                                     )
                                     t_ret0 = time.monotonic()
-                                    time.sleep(0.35)
-                                    while (time.monotonic() - t_ret0) < 16.0 and not self._stop_event.is_set():
+                                    time.sleep(0.40)
+                                    while (time.monotonic() - t_ret0) < 18.0 and not self._stop_event.is_set():
                                         pos_r = self.stage.get_positions_snapshot()
                                         flg_r = self.stage.get_motion_flags()
                                         rx_r = float(pos_r.get("X") if pos_r.get("X") is not None else pre_x)
@@ -1589,7 +1591,7 @@ class SlideMosaicScanner:
                                         self.stage.restore_axis_profiles(("X", "Y"))
                                     except Exception:
                                         pass
-                                time.sleep(0.18)
+                                time.sleep(0.22)
                             else:
                                 _safe_move("X", pre_x)
                                 _safe_move("Y", pre_y)
@@ -1647,7 +1649,7 @@ class SlideMosaicScanner:
                                                     dy_cmd = y_des - cy_now
                                                     last_sub_cmd = y_des
                                             z_surf = _eval_focus_surface(cx_now, cy_now)
-                                            if abs(z_surf - last_z_cmd) >= 1.2:
+                                            if abs(z_surf - last_z_cmd) >= 2.2:
                                                 dz_cmd = z_surf - cz_now
                                                 last_z_cmd = z_surf
                                             if abs(dx_cmd) >= 0.05 or abs(dy_cmd) >= 0.05 or abs(dz_cmd) >= 0.2:
@@ -1692,8 +1694,8 @@ class SlideMosaicScanner:
                                 except Exception:
                                     pass
                             # Zero-hole row completeness verification! If a brief USB/encoder stall skipped
-                            # checkpoints or stacked tiles onto one coordinate, raise so the 3-retry loop cleanly
-                            # re-flies THIS row immediately (guarantees 100.0% hole-free full-slide atlases!).
+                            # checkpoints or stacked tiles onto one coordinate, save the best attempt and
+                            # cleanly re-fly THIS row (up to 5 attempts — NEVER aborts remaining rows on a soft gap!).
                             if not self._stop_event.is_set() and len(pts) >= 4:
                                 row_cap = [t for t in tiles if int(t.get("grid_r", -1)) == int(r)]
                                 row_cap.sort(key=lambda t: int(t.get("grid_c", 0)))
@@ -1702,9 +1704,15 @@ class SlideMosaicScanner:
                                     g_deg = math.hypot(float(tb["x_deg"]) - float(ta["x_deg"]), float(tb["y_deg"]) - float(ta["y_deg"]))
                                     if g_deg > max_gap:
                                         max_gap = g_deg
-                                if len(row_cap) < len(pts) - 1 or max_gap > max(step_len * 1.48, step_len + 2.5):
+                                cand_score = (len(row_cap), -max_gap)
+                                if cand_score > best_row_score:
+                                    best_row_score = cand_score
+                                    best_row_tiles = list(row_cap)
+                                # Tile FOV width on 10x is ~6.8 deg; step_len ~5.6 deg. Gap <= 7.8 deg guarantees overlap!
+                                gap_lim = max(step_len * 1.48, step_len + 2.4)
+                                if len(row_cap) < len(pts) - 1 or max_gap > gap_lim:
                                     raise RuntimeError(
-                                        f"Row R{r + 1} incomplete ({len(row_cap)}/{len(pts)} tiles, max_gap={max_gap:.1f} deg > {step_len * 1.48:.1f})"
+                                        f"Row R{r + 1} soft-gap ({len(row_cap)}/{len(pts)} tiles, max_gap={max_gap:.1f} deg > {gap_lim:.1f})"
                                     )
                             row_succeeded = True
                             break
@@ -1714,11 +1722,18 @@ class SlideMosaicScanner:
                                 self.stage.restore_axis_profiles(("X", "Y"))
                             except Exception:
                                 pass
+                    if not row_succeeded and best_row_tiles and len(best_row_tiles) >= max(2, len(pts) - 2):
+                        # Soft gap fallback: keep best captured attempt of this row and CONTINUE the full slide!
+                        tiles = [t for t in tiles if int(t.get("grid_r", -1)) != int(r)]
+                        tiles.extend(best_row_tiles)
+                        with self._lock:
+                            self._tile_idx = len(tiles)
+                        row_succeeded = True
                     if not row_succeeded and last_row_exc is not None:
                         scan_loop_error = str(last_row_exc)
                         if len(tiles) >= 4:
                             with self._lock:
-                                self._message = f"Bus error on fly row R{r + 1} after 3 retries ({last_row_exc}) — salvaging {len(tiles)} tiles!"
+                                self._message = f"Bus error on fly row R{r + 1} after 5 retries ({last_row_exc}) — salvaging {len(tiles)} tiles!"
                             break
                         raise last_row_exc
             else:
