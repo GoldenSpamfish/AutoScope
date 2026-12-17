@@ -204,17 +204,17 @@ def _highpass_gray(bgr: np.ndarray) -> np.ndarray:
 
 
 def _make_feather_mask(h: int, w: int, margin_frac: float = 0.22) -> np.ndarray:
-    """Smooth 2D raised-cosine feather mask (1.0 in center, smoothly tapering to 0.02 at edges)."""
+    """Smooth 2D raised-cosine feather mask (1.0 in center, smoothly tapering to 0.001 at edges)."""
     mx = max(8, int(round(w * margin_frac)))
     my = max(8, int(round(h * margin_frac)))
     wx = np.ones(w, dtype=np.float32)
     wy = np.ones(h, dtype=np.float32)
     ramp_x = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, mx, dtype=np.float32)))
     ramp_y = 0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, my, dtype=np.float32)))
-    wx[:mx] = np.maximum(0.02, ramp_x)
-    wx[-mx:] = np.maximum(0.02, ramp_x[::-1])
-    wy[:my] = np.maximum(0.02, ramp_y)
-    wy[-my:] = np.maximum(0.02, ramp_y[::-1])
+    wx[:mx] = np.maximum(0.001, ramp_x)
+    wx[-mx:] = np.maximum(0.001, ramp_x[::-1])
+    wy[:my] = np.maximum(0.001, ramp_y)
+    wy[-my:] = np.maximum(0.001, ramp_y[::-1])
     return np.outer(wy, wx)
 
 
@@ -494,49 +494,73 @@ def stitch_grid_tiles(
     feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.28, min(0.44, overlap_frac * 1.85)))
     feather = np.maximum(1e-4, np.power(feather, 1.6))
 
-    # 2x2 Quadrant Spatially-Varying Two-Medium Empirical Flat-Field & Stray-Light Equalizer (BaSiC-inspired):
-    #   Stage A1 (Water medium, n=1.33): Computes global + 2x2 quadrant clean-water empirical flat-fields
-    #            bilinearly interpolated across (r, c) so spatially-varying slide-edge vignetting vanishes
-    #            in BOTH mosaic_raw.jpg AND darkfield!
-    #   Stage A2 (Air medium, n=1.00): Recovers fixed-pattern dry-glass TIR reflection inside air pockets.
+    # BaSiC-Inspired 2-Component Continuous Shading Decomposition + 3x4 Spatial Water Flat-Field:
+    #   Stage A1 (Water medium, n=1.33): 3x4 spatially-varying clean-water flat-field cancels slide-edge
+    #            condenser shifts directly in mosaic_raw.jpg (including the far right third!).
+    #   Stage A2 (Air medium, n=1.00): Detects air-bubble interior tiles by their true optical signature
+    #            (low-frequency TIR wave std >= 2.1 & p95-p05 >= 7.5 around water median, WITHOUT crisp
+    #            meniscus glare) and extracts an orthogonal air-wave basis `delta_air_orth`.
+    #            Every tile projects smoothly onto `delta_air_orth` -> continuous alpha_air in [0, 1]
+    #            (ZERO binary switching cliff, erases repeating puck-rib waffles directly in RAW!).
     #   Stage B: Clean-water-masked per-tile pedestal equalization.
     shade_delta_water: Optional[np.ndarray] = None
-    shade_quads: Optional[list[list[np.ndarray]]] = None
-    shade_delta_air: Optional[np.ndarray] = None
+    shade_grid_maps: Optional[list[list[np.ndarray]]] = None
+    shade_grid_nr, shade_grid_nc = 3, 4
+    shade_air_orth_full: Optional[np.ndarray] = None
+    shade_air_orth_sm: Optional[np.ndarray] = None
+    shade_air_norm2: float = 0.0
+    sw_m, sh_m = min(240, tw_s), min(135, th_s)
     global_bg_bgr: Optional[np.ndarray] = None
     rc_keys = list(tile_by_rc.keys())
     r_min_g = min(k[0] for k in rc_keys)
     r_max_g = max(k[0] for k in rc_keys)
     c_min_g = min(k[1] for k in rc_keys)
     c_max_g = max(k[1] for k in rc_keys)
-    r_mid_g = 0.5 * (r_min_g + r_max_g)
-    c_mid_g = 0.5 * (c_min_g + c_max_g)
     if len(tile_by_rc) >= 4 and tw_s >= 32 and th_s >= 32:
         tile_items = list(tile_by_rc.items())
-        stride = max(1, len(tile_items) // 220)
-        sw_m, sh_m = min(240, tw_s), min(135, th_s)
+        stride = max(1, len(tile_items) // 260)
         sampled_rcs: list[tuple[int, int]] = []
         sampled: list[np.ndarray] = []
         for rc_s, t_s in tile_items[::stride]:
             sampled_rcs.append(rc_s)
             sampled.append(cv2.resize(_load_tile_bgr(t_s), (sw_m, sh_m), interpolation=cv2.INTER_AREA).astype(np.float32))
         small_stack = np.stack(sampled, axis=0)
-        tile_meds = np.median(np.mean(small_stack, axis=3), axis=(1, 2))
+        small_luma = np.mean(small_stack, axis=3)
+        tile_meds = np.median(small_luma, axis=(1, 2))
         global_luma_est = float(np.median(tile_meds))
-        # Separate clean water tiles from genuinely dark air-bubble-interior tiles (physical darkfield only)
+        # Measure per-tile smooth low-frequency wave std vs crisp meniscus glare
+        tile_lf_std = []
+        tile_p95_05 = []
+        tile_p99 = []
+        for i in range(len(sampled)):
+            bl = cv2.GaussianBlur(small_luma[i], (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
+            tile_lf_std.append(float(np.std(bl)))
+            p05, p95, p99 = np.percentile(small_luma[i], [5, 95, 99.5])
+            tile_p95_05.append(float(p95 - p05))
+            tile_p99.append(float(p99))
+        # Clean open-water tiles: no dark voids, no bright meniscus glare, and moderate/low spatial wave
         water_idx = [
             i for i in range(len(sampled))
             if tile_meds[i] >= (global_luma_est - 4.5)
-            and float(np.mean(np.mean(small_stack[i], axis=2) < (global_luma_est - 12.0))) < 0.06
+            and tile_p99[i] < (global_luma_est + 55.0)
+            and float(np.mean(small_luma[i] < (global_luma_est - 12.0))) < 0.04
+            and tile_lf_std[i] < 2.6
         ]
-        air_void_cut = min(31.0, global_luma_est - 7.5)
+        if len(water_idx) < 4:
+            water_idx = [
+                i for i in range(len(sampled))
+                if tile_meds[i] >= (global_luma_est - 4.5)
+                and float(np.mean(small_luma[i] < (global_luma_est - 12.0))) < 0.06
+            ]
+        # Air-bubble interior tiles in physical darkfield (global_luma 20..72): strong smooth TIR wave
+        # (lf_std >= 2.2 & p95-p05 >= 7.5) WITHOUT bright specular meniscus arcs (p99 < 155)!
         air_idx = (
             [
                 i for i in range(len(sampled))
-                if tile_meds[i] < (global_luma_est - 4.5)
-                or float(np.mean(np.mean(small_stack[i], axis=2) < air_void_cut)) >= 0.30
+                if (tile_lf_std[i] >= 2.2 and tile_p95_05[i] >= 7.5 and tile_p99[i] < 155.0)
+                or (tile_meds[i] < (global_luma_est - 4.5) and tile_p99[i] < 155.0)
             ]
-            if (len(tile_by_rc) >= 16 and 20.0 <= global_luma_est <= 72.0)
+            if (len(tile_by_rc) >= 24 and 20.0 <= global_luma_est <= 72.0)
             else []
         )
         w_stack = small_stack[water_idx] if len(water_idx) >= 4 else small_stack
@@ -544,40 +568,54 @@ def stitch_grid_tiles(
         med_w = cv2.GaussianBlur(med_w, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
         mean_w = np.mean(med_w, axis=(0, 1), keepdims=True)
         delta_w = med_w - mean_w
-        if float(np.std(delta_w)) >= 0.5:
+        if float(np.std(delta_w)) >= 0.45:
             shade_delta_water = cv2.resize(delta_w, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
-        # 2x2 Quadrant spatially-varying flat-field for large full-slide scans (cancels slide-edge condenser shift!)
-        if len(tile_by_rc) >= 60 and len(water_idx) >= 32 and shade_delta_water is not None:
-            q_maps: list[list[np.ndarray]] = [[shade_delta_water, shade_delta_water], [shade_delta_water, shade_delta_water]]
-            any_q = False
-            for qr in (0, 1):
-                for qc in (0, 1):
+        # 3x4 spatially-varying flat-field grid for huge full-slide scans (cancels right-third condenser shift!)
+        if len(tile_by_rc) >= 80 and len(water_idx) >= 36 and shade_delta_water is not None:
+            g_maps: list[list[np.ndarray]] = [
+                [shade_delta_water for _ in range(shade_grid_nc)] for _ in range(shade_grid_nr)
+            ]
+            any_g = False
+            r_span_f = max(1.0, float(r_max_g - r_min_g))
+            c_span_f = max(1.0, float(c_max_g - c_min_g))
+            for qr in range(shade_grid_nr):
+                r_ctr = r_min_g + (qr / max(1, shade_grid_nr - 1)) * r_span_f
+                r_rad = 0.65 * (r_span_f / max(1, shade_grid_nr - 1))
+                for qc in range(shade_grid_nc):
+                    c_ctr = c_min_g + (qc / max(1, shade_grid_nc - 1)) * c_span_f
+                    c_rad = 0.65 * (c_span_f / max(1, shade_grid_nc - 1))
                     q_idxs = [
                         i for i in water_idx
-                        if (sampled_rcs[i][0] <= r_mid_g if qr == 0 else sampled_rcs[i][0] >= r_mid_g)
-                        and (sampled_rcs[i][1] <= c_mid_g if qc == 0 else sampled_rcs[i][1] >= c_mid_g)
+                        if abs(sampled_rcs[i][0] - r_ctr) <= r_rad and abs(sampled_rcs[i][1] - c_ctr) <= c_rad
                     ]
-                    if len(q_idxs) >= 8:
+                    if len(q_idxs) >= 6:
                         mq = np.median(small_stack[q_idxs], axis=0)
                         mq = cv2.GaussianBlur(mq, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
-                        dq = 0.78 * (mq - np.mean(mq, axis=(0, 1), keepdims=True)) + 0.22 * delta_w
-                        q_maps[qr][qc] = cv2.resize(dq, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
-                        any_q = True
-            if any_q:
-                shade_quads = q_maps
+                        dq = 0.82 * (mq - np.mean(mq, axis=(0, 1), keepdims=True)) + 0.18 * delta_w
+                        g_maps[qr][qc] = cv2.resize(dq, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
+                        any_g = True
+            if any_g:
+                shade_grid_maps = g_maps
         flat_w = w_stack - delta_w[None, :, :, :]
         global_bg_bgr = np.percentile(flat_w, 45, axis=(0, 1, 2)).astype(np.float32)
 
-        if len(air_idx) >= 6 and len(air_idx) < int(len(sampled) * 0.75):
+        if len(air_idx) >= 6 and len(air_idx) < int(len(sampled) * 0.70):
             a_stack = small_stack[air_idx]
             med_a = np.median(a_stack, axis=0)
             med_a = cv2.GaussianBlur(med_a, (7, 7), 0, borderType=cv2.BORDER_REFLECT_101)
-            # Zero-mean per-tile empirical air flat-field cancels repeating dry-glass TIR puck-rib checkerboards
-            # directly in mosaic_raw.jpg while keeping average air brightness continuous across bubble boundaries!
-            mean_a = np.mean(med_a, axis=(0, 1), keepdims=True)
-            delta_a = np.clip(med_a - mean_a, -24.0, 24.0)
-            if float(np.std(delta_a)) >= 0.45:
-                shade_delta_air = cv2.resize(delta_a, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
+            delta_a = med_a - np.mean(med_a, axis=(0, 1), keepdims=True)
+            # Orthogonalize air-wave basis against water flat-field so water subtraction + alpha*air are independent!
+            dw_n2 = float(np.sum(delta_w * delta_w))
+            if dw_n2 > 1e-4:
+                delta_a_orth = delta_a - (float(np.sum(delta_a * delta_w)) / dw_n2) * delta_w
+            else:
+                delta_a_orth = delta_a
+            delta_a_orth = np.clip(delta_a_orth, -24.0, 24.0)
+            norm2 = float(np.sum(delta_a_orth * delta_a_orth))
+            if float(np.std(delta_a_orth)) >= 0.65 and norm2 > 1e-2:
+                shade_air_orth_sm = delta_a_orth.astype(np.float32)
+                shade_air_orth_full = cv2.resize(delta_a_orth, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
+                shade_air_norm2 = norm2
 
     accum = np.zeros((out_h, out_w, 3), dtype=np.float32)
     w_acc = np.zeros((out_h, out_w), dtype=np.float32)
@@ -592,33 +630,40 @@ def stitch_grid_tiles(
         if img.shape[1] != tw_s or img.shape[0] != th_s:
             img = cv2.resize(img, (tw_s, th_s), interpolation=cv2.INTER_AREA)
         img_f = img.astype(np.float32)
-        if shade_delta_water is not None or shade_delta_air is not None:
+        if shade_delta_water is not None or shade_air_orth_full is not None:
             luma_t = np.mean(img_f, axis=2)
-            # Smoothly blend water-medium vs air-medium empirical flat-field by local tile medium!
-            air_cut_loc = min(31.0, global_bg_luma - 7.5)
-            is_air_tile = shade_delta_air is not None and (20.0 <= global_bg_luma <= 72.0) and (
-                float(np.median(luma_t[::4, ::4])) < (global_bg_luma - 4.5)
-                or float(np.mean(luma_t[::4, ::4] < air_cut_loc)) >= 0.30
-            )
-            if is_air_tile and shade_delta_air is not None:
-                img_f = img_f - shade_delta_air
-            elif shade_delta_water is not None:
-                if shade_quads is not None:
-                    fr = float(np.clip((rc[0] - r_min_g) / max(1.0, float(r_max_g - r_min_g)), 0.0, 1.0))
-                    fc = float(np.clip((rc[1] - c_min_g) / max(1.0, float(c_max_g - c_min_g)), 0.0, 1.0))
-                    sd_loc = (
-                        (1.0 - fr) * ((1.0 - fc) * shade_quads[0][0] + fc * shade_quads[0][1])
-                        + fr * ((1.0 - fc) * shade_quads[1][0] + fc * shade_quads[1][1])
-                    )
-                else:
-                    sd_loc = shade_delta_water
+            sd_loc = shade_delta_water
+            if shade_grid_maps is not None:
+                fr_s = float(np.clip((rc[0] - r_min_g) / max(1.0, float(r_max_g - r_min_g)), 0.0, 1.0)) * (shade_grid_nr - 1)
+                fc_s = float(np.clip((rc[1] - c_min_g) / max(1.0, float(c_max_g - c_min_g)), 0.0, 1.0)) * (shade_grid_nc - 1)
+                r0_i = min(shade_grid_nr - 2, int(math.floor(fr_s)))
+                c0_i = min(shade_grid_nc - 2, int(math.floor(fc_s)))
+                tr_f = fr_s - r0_i
+                tc_f = fc_s - c0_i
+                sd_loc = (
+                    (1.0 - tr_f) * ((1.0 - tc_f) * shade_grid_maps[r0_i][c0_i] + tc_f * shade_grid_maps[r0_i][c0_i + 1])
+                    + tr_f * ((1.0 - tc_f) * shade_grid_maps[r0_i + 1][c0_i] + tc_f * shade_grid_maps[r0_i + 1][c0_i + 1])
+                )
+            if sd_loc is not None:
                 if 20.0 <= global_bg_luma <= 65.0:
-                    # Only attenuate open-water flat-field inside genuine pitch-black darkfield bubble voids!
                     void_cut = min(22.0, global_bg_luma - 14.0)
                     w_wat = np.clip((luma_t - (void_cut - 4.0)) / 8.0, 0.0, 1.0)
                     img_f = img_f - sd_loc * w_wat[:, :, None]
                 else:
                     img_f = img_f - sd_loc
+            # Continuous BaSiC 2nd-component projection removes dry-glass TIR puck-rib waffles seamlessly!
+            if shade_air_orth_full is not None and shade_air_orth_sm is not None and shade_air_norm2 > 1e-2:
+                sm_t = cv2.resize(img_f, (sw_m, sh_m), interpolation=cv2.INTER_AREA)
+                sm_med = np.median(sm_t.reshape(-1, 3), axis=0).reshape(1, 1, 3)
+                sm_cl = np.clip(sm_t - sm_med, -18.0, 18.0)
+                sm_bl = cv2.GaussianBlur(sm_cl, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
+                sm_bl = sm_bl - np.mean(sm_bl, axis=(0, 1), keepdims=True)
+                alpha_air = float(np.clip(np.sum(sm_bl * shade_air_orth_sm) / shade_air_norm2, 0.0, 1.15))
+                if alpha_air >= 0.08:
+                    # Also fade air correction smoothly away from pitch-black meniscus refraction rings
+                    void_cut = min(22.0, global_bg_luma - 14.0)
+                    w_air = np.clip((luma_t - (void_cut - 4.0)) / 8.0, 0.0, 1.0)
+                    img_f = img_f - (alpha_air * shade_air_orth_full) * w_air[:, :, None]
         if global_bg_bgr is not None:
             sub = img_f[::4, ::4, :]
             sub_luma = np.mean(sub, axis=2)
@@ -2136,9 +2181,9 @@ class SlideMosaicScanner:
                         rx_s = float(pos_s.get("X") if pos_s.get("X") is not None else tx_t)
                         ry_s = float(pos_s.get("Y") if pos_s.get("Y") is not None else ty_t)
                         rz_s = float(pos_s.get("Z") if pos_s.get("Z") is not None else (tz_t or 0.0))
-                        z_ok = True if tz_t is None else (abs(rz_s - tz_t) <= 1.5 and not flg_s.get("Z"))
-                        if abs(rx_s - tx_t) <= 0.65 and abs(ry_s - ty_t) <= 0.65 and not (flg_s.get("X") or flg_s.get("Y")) and z_ok:
-                            time.sleep(0.08)
+                        z_ok = True if tz_t is None else (abs(rz_s - tz_t) <= 1.2 and not flg_s.get("Z"))
+                        if abs(rx_s - tx_t) <= 0.22 and abs(ry_s - ty_t) <= 0.22 and not (flg_s.get("X") or flg_s.get("Y")) and z_ok:
+                            time.sleep(0.09)
                             return
                         time.sleep(0.05)
 

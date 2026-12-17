@@ -2395,6 +2395,34 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertTrue(pc.delete_photo(pid))
             self.assertEqual(len(pc.list_photos()), 0)
 
+    def test_stitcher_v6_basic_2comp_air_wave_flatfield(self) -> None:
+        """Stitcher v6 BaSiC 2-component continuous projection must cancel same-median TIR air-bubble waves directly in RAW."""
+        import math
+        from app.vision.stitcher import stitch_grid_tiles
+
+        tw, th = 240, 140
+        yy, xx = np.mgrid[0:th, 0:tw].astype(np.float32)
+        water_ramp = 39.0 + 2.5 * ((xx / tw) - 0.5) * 2.0
+        # Strong dry-glass TIR puck-rib wave centered around the EXACT SAME median (39.0) as water!
+        air_wave = 10.0 * np.sin(2.0 * math.pi * (yy / th)) * np.cos(math.pi * ((xx / tw) - 0.5))
+        tiles = []
+        step_x, step_y = tw * 0.78, th * 0.78
+        for r in range(6):
+            for c in range(6):
+                # Center 3x3 block simulates an air-bubble interior (same median=39, strong TIR wave!)
+                is_air = (1 <= r <= 3) and (2 <= c <= 4)
+                img = np.clip(water_ramp + (air_wave if is_air else 0.0), 0, 255).astype(np.uint8)
+                bgr = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+                tiles.append({
+                    "image": bgr, "grid_r": r, "grid_c": c,
+                    "nom_px_x": float(c * step_x), "nom_px_y": float(r * step_y),
+                    "x_deg": float(r), "y_deg": float(c), "z_deg": -3320.0,
+                })
+        canvas, _meta = stitch_grid_tiles(tiles, tw, th, overlap_frac=0.22, refine_phase=False)
+        # Interior of air-bubble region must be dramatically flattened (std < 2.2 vs ~6.5 unflattened wave!)
+        air_region = canvas[int(step_y * 1.4):int(step_y * 3.4), int(step_x * 2.4):int(step_x * 4.4), 0].astype(np.float32)
+        self.assertLess(float(np.std(air_region)), 2.2, f"Same-median air TIR wave leaked into RAW! std={float(np.std(air_region)):.2f}")
+
 
 if __name__ == "__main__":
     unittest.main()

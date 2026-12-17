@@ -5351,8 +5351,18 @@ class AutonomyController:
                 bg_f = cv2.GaussianBlur(sm_clean, (15 if max(w_df, h_df) >= 2500 else 11, 15 if max(w_df, h_df) >= 2500 else 11), 0, borderType=cv2.BORDER_REFLECT_101)
 
             if max(w_df, h_df) >= 2500:
+                # Clip bright biological flocs above +14 while keeping dark-void clamp so tight (9x9)
+                # rolling floor cancels 200px bubble glare halos & right-third smudges with ZERO dark-edge moat!
+                g_cl = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
+                v_cl = g_cl > 5
+                if np.any(v_cl):
+                    med_bgr_cl = np.median(small_bgr[v_cl], axis=0).astype(np.float32).reshape(1, 1, 3)
+                    sm_hi_cl = np.minimum(sm_clean, med_bgr_cl + 14.0)
+                else:
+                    sm_hi_cl = sm_clean
+                bg_f = cv2.GaussianBlur(sm_hi_cl, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
                 # Full-slide stitched mosaic polish:
-                # 1) Exact 1.01x background floor removes subtle +/-2 gray-level sub-floor tile residuals
+                # 1) Exact 1.02x local rolling floor erases sub-floor tile residuals & 200px bubble flare shadows
                 #    so open water is 100% checkerboard-free velvety obsidian while glowing biology pops!
                 # 2) Suppress spurious dry-glass TIR reflection waves strictly INSIDE eroded enclosed
                 #    large air-bubble cavities (leaving all pond water & crisp bubble rims 100% untouched!).
@@ -5367,7 +5377,6 @@ class AutonomyController:
                     for cnt in cnts:
                         if cv2.contourArea(cnt) >= 30.0:
                             cv2.drawContours(air_cav, [cnt], -1, 255, thickness=cv2.FILLED)
-                    # Also catch border-clipped large air cavities (which touch canvas edges so ring_cl isn't closed!)
                     dark_cav = ((g_sm > 4) & (g_sm < (med_g - 5.0))).astype(np.uint8) * 255
                     dark_cav = cv2.morphologyEx(dark_cav, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
                     dark_cav = cv2.morphologyEx(dark_cav, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
@@ -5377,9 +5386,9 @@ class AutonomyController:
                             cv2.drawContours(air_cav, [cnt], -1, 255, thickness=cv2.FILLED)
                     air_inner = cv2.erode(air_cav, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
                     air_soft = cv2.GaussianBlur(air_inner.astype(np.float32) / 255.0, (7, 7), 0)
-                    bg_small = np.clip(bg_f * 1.01 + air_soft[:, :, None] * 26.0, 0.0, 255.0).astype(np.uint8)
+                    bg_small = np.clip(bg_f * 1.02 + air_soft[:, :, None] * 26.0, 0.0, 255.0).astype(np.uint8)
                 else:
-                    bg_small = np.clip(bg_f * 1.01, 0.0, 255.0).astype(np.uint8)
+                    bg_small = np.clip(bg_f * 1.02, 0.0, 255.0).astype(np.uint8)
                 bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
                 sub_u8 = cv2.subtract(bgr, bg_floor)
                 if has_mosaic_pad:
