@@ -2423,6 +2423,40 @@ class TestVisionPipeline(unittest.TestCase):
         air_region = canvas[int(step_y * 1.4):int(step_y * 3.4), int(step_x * 2.4):int(step_x * 4.4), 0].astype(np.float32)
         self.assertLess(float(np.std(air_region)), 2.2, f"Same-median air TIR wave leaked into RAW! std={float(np.std(air_region)):.2f}")
 
+    def test_pre_save_rigid_alignment_rejects_z_shift_static_debris_and_keeps_swimmer(self) -> None:
+        """verify_clip_living_motion must reject static glowing debris shifted rigidly by 4-5% while keeping real swimmers."""
+        from app.vision.recorder import verify_clip_living_motion
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Static debris scene with a 24px (5%) rigid jump mid-clip (simulating 10x Z-step parallax!)
+            p_static = Path(tmp) / "static_shift.mp4"
+            wr = cv2.VideoWriter(str(p_static), cv2.VideoWriter_fourcc(*"mp4v"), 20.0, (480, 270))
+            base = np.zeros((270, 480, 3), dtype=np.uint8)
+            cv2.circle(base, (220, 135), 18, (140, 165, 200), -1)
+            cv2.circle(base, (238, 128), 10, (190, 205, 220), -1)
+            cv2.circle(base, (120, 95), 7, (120, 150, 170), -1)
+            for k in range(24):
+                dx = 22 if k >= 10 else 0
+                M = np.float32([[1, 0, dx], [0, 1, 0]])
+                wr.write(cv2.warpAffine(base, M, (480, 270)))
+            wr.release()
+            living_s, ncc_s, blob_s = verify_clip_living_motion(p_static)
+            self.assertFalse(living_s, f"Static Z-shifted debris was NOT rejected! ncc={ncc_s}, blob={blob_s}")
+
+            # 2) Real swimming ciliate moving across the exact same static debris + 5% rigid jump -> MUST KEEP!
+            p_live = Path(tmp) / "live_swimmer.mp4"
+            wr2 = cv2.VideoWriter(str(p_live), cv2.VideoWriter_fourcc(*"mp4v"), 20.0, (480, 270))
+            for k in range(24):
+                dx = 22 if k >= 10 else 0
+                M = np.float32([[1, 0, dx], [0, 1, 0]])
+                frm = cv2.warpAffine(base, M, (480, 270))
+                # Swimming ciliate gliding 95px diagonally independent of background!
+                cv2.ellipse(frm, (140 + k * 5 + dx, 185 - k * 3), (12, 6), -25, 0, 360, (215, 230, 240), -1)
+                wr2.write(frm)
+            wr2.release()
+            living_l, ncc_l, blob_l = verify_clip_living_motion(p_live)
+            self.assertTrue(living_l, f"Genuine swimming microbe was wrongly discarded! ncc={ncc_l}, blob={blob_l}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import queue
 import shutil
 import sqlite3
@@ -16,6 +17,72 @@ import cv2
 import numpy as np
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
+
+
+def verify_clip_living_motion(video_path: Path) -> tuple[bool, float, int]:
+    """Pixel-level pre-save verifier that catches static-debris clips fooled by Z-step or stage rigid shifts.
+
+    Compares early (~18%) and late (~82%) frames after global rigid phase-correlation alignment:
+    returns (has_living_motion, aligned_ncc, max_moving_blob_px).
+    A static debris scene shifted rigidly by 4-5% aligns to NCC >= 0.86 with near-zero moving blob area,
+    whereas a real living swimmer vacates its initial footprint and leaves a crisp >= 24px moving silhouette!
+    """
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return True, 0.0, 999
+    try:
+        n_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if n_total < 8:
+            return True, 0.0, 999
+        idx1 = max(1, int(round(n_total * 0.18)))
+        idx2 = min(n_total - 2, max(idx1 + 4, int(round(n_total * 0.82))))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, idx1)
+        ok1, f1 = cap.read()
+        cap.set(cv2.CAP_PROP_POS_FRAMES, idx2)
+        ok2, f2 = cap.read()
+        if (not ok1) or (not ok2) or f1 is None or f2 is None:
+            return True, 0.0, 999
+    finally:
+        cap.release()
+
+    w_s, h_s = 480, 270
+    g1 = cv2.cvtColor(cv2.resize(f1, (w_s, h_s), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    g2 = cv2.cvtColor(cv2.resize(f2, (w_s, h_s), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    roi1 = g1[36:234, 16:464]
+    roi2 = g2[36:234, 16:464]
+    if float(np.std(roi1)) < 1.5 or float(np.std(roi2)) < 1.5:
+        return True, 0.0, 999
+
+    hp1 = roi1 - cv2.GaussianBlur(roi1, (21, 21), 0)
+    hp2 = roi2 - cv2.GaussianBlur(roi2, (21, 21), 0)
+    win = cv2.createHanningWindow((hp1.shape[1], hp1.shape[0]), cv2.CV_32F)
+    (dx, dy), _resp = cv2.phaseCorrelate(hp1 * win, hp2 * win)
+    dx = float(np.clip(dx, -64.0, 64.0))
+    dy = float(np.clip(dy, -48.0, 48.0))
+    M = np.array([[1.0, 0.0, dx], [0.0, 1.0, dy]], dtype=np.float32)
+    warped1 = cv2.warpAffine(roi1, M, (roi1.shape[1], roi1.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+    mx = min(80, max(16, int(math.ceil(abs(dx))) + 8))
+    my = min(56, max(14, int(math.ceil(abs(dy))) + 8))
+    c1 = warped1[my:-my, mx:-mx]
+    c2 = roi2[my:-my, mx:-mx]
+    if c1.size < 400 or float(np.std(c1)) < 1.0 or float(np.std(c2)) < 1.0:
+        return True, 0.0, 999
+
+    c1_z = c1 - float(np.median(c1))
+    c2_z = c2 - float(np.median(c2))
+    denom = float(np.linalg.norm(c1_z) * np.linalg.norm(c2_z))
+    aligned_ncc = float(np.sum(c1_z * c2_z) / max(denom, 1e-6))
+
+    diff = np.abs(cv2.GaussianBlur(c2_z, (3, 3), 0) - cv2.GaussianBlur(c1_z, (3, 3), 0))
+    thr = max(22.0, float(np.percentile(diff, 98.5)) * 0.55)
+    mask = (diff >= thr).astype(np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    n_l, _lb, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    max_blob = max((int(stats[i, cv2.CC_STAT_AREA]) for i in range(1, n_l)), default=0)
+
+    is_static_rigid = (aligned_ncc >= 0.86 and max_blob < 24) or (aligned_ncc >= 0.93 and max_blob < 42)
+    return (not is_static_rigid), round(aligned_ncc, 3), int(max_blob)
 
 
 class EncounterCatalog:
@@ -1044,6 +1111,29 @@ class EncounterRecorder:
                         "peak_focus": round(peak_focus_val, 1),
                         "avg_speed_um_s": round(avg_speed, 1),
                     }
+                # Pixel-level pre-save rigid-alignment check on real stationary/habitat clips (>=1.5s):
+                # rejects static darkfield debris clips fooled by non-telecentric Z-step parallax or stage settle!
+                if (
+                    discard_if_poor
+                    and duration_s >= 1.5
+                    and self._stage_travel_deg < 1.5
+                    and video_path_local is not None
+                    and video_path_local.exists()
+                ):
+                    try:
+                        living_ok, rig_ncc, rig_blob = verify_clip_living_motion(video_path_local)
+                        if not living_ok:
+                            self.catalog.delete_encounter(enc_id)
+                            return {
+                                "id": enc_id,
+                                "discarded": True,
+                                "reason": f"static rigid scene (aligned_ncc={rig_ncc:.2f}, max_blob={rig_blob}px)",
+                                "duration_s": round(duration_s, 2),
+                                "peak_focus": round(peak_focus_val, 1),
+                                "avg_speed_um_s": round(avg_speed, 1),
+                            }
+                    except Exception:
+                        pass
                 final_smooth = live_smoothness
                 did_stab = False
                 final_tags = list(auto_tags)

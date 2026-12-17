@@ -4317,7 +4317,10 @@ class AutonomyController:
                     t_dict["stage_shift_px"] = metrics.get("stage_shift_px") or [0.0, 0.0]
                     # On a parked tripod Habitat Camp, an organism that ALREADY moved >=26um net and pauses to
                     # feed on a debris floc is genuine grazing behavior — NOT a stage-pan static debris hijack!
-                    if camp_xy_mode and (not xy_moving) and (
+                    # HOWEVER, NEVER apply this override within 2.5s of a Habitat Z fine-focus plane step
+                    # (non-telecentric Z parallax shifts the entire scene rigidly by ~4-5%!).
+                    z_step_quiet = (time.monotonic() - float(getattr(self, "_camp_last_z_step_mono", 0.0))) >= 2.5
+                    if camp_xy_mode and (not xy_moving) and z_step_quiet and (
                         float(t_dict.get("net_disp_um", 0.0)) >= 26.0
                         and (locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= 22.0
                     ):
