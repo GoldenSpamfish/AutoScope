@@ -1243,6 +1243,37 @@ class TestStoryStitcher(unittest.TestCase):
             self.assertEqual(len(regrade_calls), 1)
             self.assertEqual(regrade_calls[0]["enc_ids"], ["enc_new_01"])
 
+    def test_hero_selector_rejects_static_jitter_speck_and_z_offset_unclamped_past_95(self) -> None:
+        # Static biofilm speck with 1.1um net displacement and 6.8um/s jitter must NOT hijack Crossroads Camp!
+        jitter_speck = {
+            "track_id": 4237, "cx": 960.0, "cy": 540.0, "equiv_diam_um": 24.0,
+            "focus_score": 4500.0, "speed_um_s": 6.8, "net_disp_um": 1.1,
+            "total_travel_um": 16.0, "rel_disp_1s_px": 4.2, "confidence": 0.92,
+            "hits": 25, "taxon_label": "Micro-Organism", "is_static_bg": False,
+        }
+        picked = StepAndCampChapterFollower.select_hero_subject([jitter_speck])
+        self.assertIsNone(picked, "Stationary jitter speck (net_disp=1.1um) must NEVER be picked as hero!")
+
+        # Learned map Z-offset must learn +113 deg shift without clamping at +95 deg!
+        with tempfile.TemporaryDirectory() as td:
+            client = MockAutoScopeClient()
+            client.axis_pos["Z"] = -3120.0
+            client.frame_sharpness = 18.0
+            orig_qf = client.quick_focus
+
+            def big_shift_qf(span_deg=65.0, full_range=False):
+                res = orig_qf(span_deg=span_deg, full_range=full_range)
+                client.axis_pos["Z"] = -3007.0  # Real +113 deg shift!
+                client.frame_sharpness = 4800.0
+                return res
+
+            client.quick_focus = big_shift_qf  # type: ignore[method-assign]
+            wd = HardwareSafetyWatchdog(client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0))
+            cfg = ShiftConfig(hours=0.1, max_cycles=1, map_on_first_cycle=False, pump_on_first_cycle=False, data_dir=Path(td))
+            director = UnsupervisedObservatoryDirector(client=client, config=cfg, watchdog=wd, sleep_fn=lambda _s: None)
+            director._navigate_to_habitat({"scan_id": "s1", "norm_x": 0.2, "norm_y": 0.3, "x_deg": -50.0, "y_deg": -300.0, "z_deg": -3120.0})
+            self.assertGreater(director._map_z_offset_deg, 108.0, "Map Z-offset must track >95 deg shift cleanly!")
+
 
 if __name__ == "__main__":
     unittest.main()

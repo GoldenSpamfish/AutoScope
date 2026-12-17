@@ -962,11 +962,10 @@ class StepAndCampChapterFollower:
             is_feeding_taxon = any(k in taxon_raw for k in FEEDING_OR_FLEXING_TAXA)
 
             is_active = (
-                speed >= 6.0
-                or net_disp >= 10.0
-                or travel >= 15.0
-                or rel_disp >= 4.0
-                or (is_feeding_taxon and hits >= 3)
+                net_disp >= 12.0
+                or (speed >= 12.0 and travel >= 18.0 and net_disp >= 6.0)
+                or (rel_disp >= 6.0 and net_disp >= 6.0)
+                or (is_feeding_taxon and diam >= 30.0 and hits >= 5 and (rel_disp >= 3.0 or travel >= 10.0 or net_disp >= 5.0))
             )
             if not is_active:
                 continue
@@ -1920,7 +1919,7 @@ class UnsupervisedObservatoryDirector:
         xyz, landed_sh = self._ensure_habitat_razor_focus(reason="habitat arrival", span_deg=95.0)
         # Learn running map Z offset whenever we lock a genuinely sharp biological plane!
         if ("z_deg" in spot) and landed_sh >= 250.0 and xyz.get("z_deg") is not None:
-            dz_obs = max(-80.0, min(95.0, float(xyz["z_deg"]) - float(spot["z_deg"])))
+            dz_obs = max(-180.0, min(220.0, float(xyz["z_deg"]) - float(spot["z_deg"])))
             if self._map_z_offset_samples == 0:
                 self._map_z_offset_deg = dz_obs
             else:

@@ -4336,20 +4336,21 @@ class AutonomyController:
                             camp_xy_here
                             and self.recorder.is_recording
                             and (not proven_static_bg)
-                            and locked.misses == 0
+                            and locked.misses <= 3
                             and locked.focus_score >= (sharp_track_min * 0.65)
                             and (w_disp_um >= 12.0 or (locked.net_disp_px * um_per_px) >= 18.0 or proved_motile_habitat)
                         )
                         rec_alive_grace = camp_rec_grace or (
                             self.recorder.is_recording
                             and (not proven_static_bg)
-                            and locked.misses == 0
+                            and locked.misses <= 3
                             and locked.focus_score >= (sharp_track_min * 0.85)
                             and (cur_spd_l >= 10.0 or w_disp_um >= 14.0)
                         )
                         zombie_fast = (
                             (not rec_alive_grace)
                             and (not camp_rec_grace)
+                            and (not (self.recorder.is_recording and w_disp_um >= 25.0 and locked.focus_score >= 2000.0))
                             and (init_spd_ref >= 25.0)
                             and (acq_age_s >= 1.4)
                             and (

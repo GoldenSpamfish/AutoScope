@@ -2395,11 +2395,24 @@ class SlideMosaicScanner:
                 # ZERO motion blur, ZERO UVC/encoder timing jitter, and unidirectional +Y rows -> ZERO comb teeth!
                 def _wait_bus_online_step(timeout_s: float = 20.0) -> bool:
                     t_w0 = time.monotonic()
+                    nudged_x = False
                     while (time.monotonic() - t_w0) < timeout_s and not self._stop_event.is_set():
                         st_b = self.stage.get_status()
                         axes_b = st_b.get("axes") or []
                         if st_b.get("connected") and axes_b and all(a.get("online", True) for a in axes_b):
                             return True
+                        # If X (ID 1) is online while Y/Z dropped (cable-flex spot), gently nudge X +2.5 deg once!
+                        if (not nudged_x) and (time.monotonic() - t_w0) >= 3.5:
+                            ax_map = {a.get("name"): a for a in axes_b}
+                            ax_x_b = ax_map.get("X") or {}
+                            if ax_x_b.get("online") and ax_x_b.get("position_deg") is not None:
+                                nudged_x = True
+                                try:
+                                    nx_rec = float(np.clip(float(ax_x_b["position_deg"]) + 2.5, x_lo, x_hi))
+                                    self.stage.move_abs("X", nx_rec)
+                                    time.sleep(0.6)
+                                except Exception:
+                                    pass
                         time.sleep(0.4)
                     return False
 
@@ -2535,20 +2548,26 @@ class SlideMosaicScanner:
                                 sc0_d, _, _ = compute_focus_metrics(raw_frm, objective=obj_name)
                                 if sc0_d >= 90.0:
                                     last_drift_check_row = r
-                                    im_d, zd_best, sc_d_best = self._micro_focus_tile(
-                                        z_plane_target, z_lo, z_hi, obj_name, "fast", "raw", step_override_deg=2.2
-                                    )
-                                    if (
-                                        not self._is_bubble_contaminated(im_d)
-                                        and sc_d_best >= max(160.0, sc0_d * 1.12)
-                                        and abs(zd_best - z_plane_target) <= 4.5
-                                    ):
-                                        dz_meas = float(np.clip(zd_best - z_plane_target, -4.5, 4.5))
-                                        z_drift_offset = float(np.clip(z_drift_offset + 0.55 * dz_meas, -12.0, 12.0))
-                                        raw_frm = im_d
-                                        best_z = zd_best
-                                        last_z_step = zd_best
-                                        sharp = float(sc_d_best)
+                                    try:
+                                        im_d, zd_best, sc_d_best = self._micro_focus_tile(
+                                            z_plane_target, z_lo, z_hi, obj_name, "fast", "raw", step_override_deg=2.2
+                                        )
+                                        if (
+                                            not self._is_bubble_contaminated(im_d)
+                                            and sc_d_best >= max(160.0, sc0_d * 1.12)
+                                            and abs(zd_best - z_plane_target) <= 4.5
+                                        ):
+                                            dz_meas = float(np.clip(zd_best - z_plane_target, -4.5, 4.5))
+                                            z_drift_offset = float(np.clip(z_drift_offset + 0.55 * dz_meas, -12.0, 12.0))
+                                            raw_frm = im_d
+                                            best_z = zd_best
+                                            last_z_step = zd_best
+                                            sharp = float(sc_d_best)
+                                    except Exception as drift_exc:
+                                        # Never let a transient RS-485 glitch during periodic Z-drift check kill a 1,271-tile scan!
+                                        _wait_bus_online_step(10.0)
+                                        with self._lock:
+                                            self._message = f"Skipped R{r + 1} drift check ({drift_exc}) — continuing scan"
                             styled_full = raw_frm if look_mode == "raw" else AutonomyController._enhance_frame_bgr(raw_frm, clip_limit=1.70, look_mode=look_mode)
                         else:
                             styled_full, best_z, sharp = self._micro_focus_tile(
@@ -2651,6 +2670,11 @@ class SlideMosaicScanner:
                 "raw_captured": True,
                 "autofocus_mode": af_mode,
                 "scope": scope_mode,
+                "status": (
+                    f"PARTIAL ({len(tiles)}/{len(grid_plan)} tiles — {scan_loop_error})"
+                    if scan_loop_error
+                    else ("ABORTED_PARTIAL" if self._stop_event.is_set() else "DONE")
+                ),
                 "grid": [cols, rows],
                 "overlap": overlap,
                 "elapsed_s": elapsed_s,

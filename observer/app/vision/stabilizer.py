@@ -757,8 +757,9 @@ def cinema_polish_tripod_clip(
         cap_p1.release()
 
     n = len(frame_det_counts_list)
-    if n < min_frames:
-        return {"ok": False, "reason": f"raw clip too short ({n}f < {min_frames}f)"}
+    min_raw_frames = max(16, int(round(1.65 * fps)))
+    if n < min_raw_frames:
+        return {"ok": False, "reason": f"raw clip too short ({n}f < {min_raw_frames}f)"}
     frame_det_counts = np.asarray(frame_det_counts_list, dtype=np.int32)
 
     if not tracks:
@@ -806,9 +807,9 @@ def cinema_polish_tripod_clip(
         p80_sh = float(np.percentile(sub_sharp[valid_idx], 80))
         med_pres = float(np.median(sub_pres[valid_idx]))
         med_ar_pre = float(np.median(sub_area[valid_idx]))
-        # Fast bold giant swimmers (e.g. 140-185 um/s Large Ciliate, pkSh>=18k, area>=2200px) cross the
+        # Fast bold swimmers (e.g. 140-185 um/s Large Ciliate, pkSh>=7.5k, medSh>=3.5k, area>=1400px) cross the
         # 10x FOV quickly; allow 1.7s unobstructed sharp transit while keeping >=min_active_s for smaller specks!
-        is_bold_fast_hero = (pk_sh >= 18000.0 and med_sh >= 8000.0 and med_ar_pre >= 2200.0 * (scale_lin ** 2))
+        is_bold_fast_hero = (pk_sh >= 7500.0 and med_sh >= 3500.0 and med_ar_pre >= 1400.0 * (scale_lin ** 2))
         eff_min_frames_loc = min(min_frames, max(34, int(round(1.70 * fps)))) if is_bold_fast_hero else min_frames
         if span_n_loc < eff_min_frames_loc:
             return None, f"span too short ({span_dur_loc:.1f}s < {eff_min_frames_loc / fps:.1f}s)"
