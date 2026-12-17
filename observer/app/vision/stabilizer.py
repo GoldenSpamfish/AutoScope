@@ -697,11 +697,12 @@ def cinema_polish_tripod_clip(
             any_fg_frames += 1
             frame_det_counts_list[i] = len(dets)
 
-            # Velocity-extrapolated nearest-neighbor matching against active tracks (gap <= 14 frames)
+            # Velocity-extrapolated nearest-neighbor matching against active tracks (gap <= 20 frames / 1.0s
+            # so a bold ciliate briefly passing behind a bright biofilm floc stays stitched into one continuous track!)
             pairs = []
             for t_idx, tr in enumerate(tracks):
                 gap = i - tr["last_frame"]
-                if gap <= 0 or gap > 14:
+                if gap <= 0 or gap > 20:
                     continue
                 max_jump = min(
                     400.0 * scale_lin,
@@ -791,24 +792,32 @@ def cinema_polish_tripod_clip(
             be -= 1
         span_n_loc = be - bs + 1
         span_dur_loc = span_n_loc / fps
-        if span_n_loc < min_frames:
-            return None, f"span too short ({span_dur_loc:.1f}s < {min_active_s:.1f}s)"
         sub_has = t_has[bs : be + 1]
         sub_sharp = t_sharp[bs : be + 1]
         sub_pres = t_pres[bs : be + 1]
         sub_area = t_area[bs : be + 1]
         sub_cx = t_cx[bs : be + 1]
         sub_cy = t_cy[bs : be + 1]
-        active_frac = float(np.mean(sub_has))
-        if active_frac < 0.75:
-            return None, f"low foreground occupancy ({active_frac * 100:.0f}% < 75%)"
         valid_idx = np.where(sub_has)[0]
-        if len(valid_idx) < max(10, int(min_frames * 0.72)):
+        if len(valid_idx) < max(10, int(min_frames * 0.60)):
             return None, "too few valid track frames"
         med_sh = float(np.median(sub_sharp[valid_idx]))
         pk_sh = float(np.max(sub_sharp[valid_idx]))
         p80_sh = float(np.percentile(sub_sharp[valid_idx], 80))
         med_pres = float(np.median(sub_pres[valid_idx]))
+        med_ar_pre = float(np.median(sub_area[valid_idx]))
+        # Fast bold giant swimmers (e.g. 140-185 um/s Large Ciliate, pkSh>=18k, area>=2200px) cross the
+        # 10x FOV quickly; allow 1.7s unobstructed sharp transit while keeping >=min_active_s for smaller specks!
+        is_bold_fast_hero = (pk_sh >= 18000.0 and med_sh >= 8000.0 and med_ar_pre >= 2200.0 * (scale_lin ** 2))
+        eff_min_frames_loc = min(min_frames, max(34, int(round(1.70 * fps)))) if is_bold_fast_hero else min_frames
+        if span_n_loc < eff_min_frames_loc:
+            return None, f"span too short ({span_dur_loc:.1f}s < {eff_min_frames_loc / fps:.1f}s)"
+        active_frac = float(np.mean(sub_has))
+        min_occ_req = 0.62 if (pk_sh >= 12000.0 and len(valid_idx) >= max(24, int(eff_min_frames_loc * 0.62))) else 0.75
+        if active_frac < min_occ_req:
+            return None, f"low foreground occupancy ({active_frac * 100:.0f}% < {int(min_occ_req * 100)}%)"
+        if len(valid_idx) < max(10, int(eff_min_frames_loc * 0.62)):
+            return None, "too few valid track frames"
         if med_sh < (eff_min_sharp * 1.20) or pk_sh < (eff_min_sharp * 1.80) or med_pres < 26.0:
             return None, f"soft/dim foreground (medFG={med_sh:.0f}, peakFG={pk_sh:.0f}, medRes={med_pres:.0f})"
 
@@ -1018,7 +1027,7 @@ def cinema_polish_tripod_clip(
         last_good = -1
         for i in range(n):
             if good[i]:
-                if last_good >= 0 and 0 < (i - last_good - 1) <= 12:
+                if last_good >= 0 and 0 < (i - last_good - 1) <= 18:
                     bridged[last_good + 1 : i] = True
                 last_good = i
 
