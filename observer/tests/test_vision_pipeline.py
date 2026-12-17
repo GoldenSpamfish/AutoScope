@@ -2337,6 +2337,64 @@ class TestVisionPipeline(unittest.TestCase):
         self.assertLess(open_water_std, 1.5, f"Open-water darkfield checkerboard persisted! std={open_water_std:.2f}")
         self.assertGreater(floc_peak, 140.0, f"Biological floc dimmed too much in mosaic darkfield: peak={floc_peak:.1f}")
 
+    def test_zdive_lucky_focus_and_motion_gated_edf_photo_mode(self) -> None:
+        """Z-Dive Photo Mode must fuse multi-depth static organisms into all-in-focus EDF while motion-gating fast swimmers to zero ghost trails."""
+        import json
+        from app.vision.photo_capture import PhotoCapturer, fuse_motion_gated_edf
+
+        # Synthesize a 7-slice Z-dive burst:
+        # - Left diatom cluster sharp at slice 1 (z = -6 deg), blurred elsewhere
+        # - Right algal floc sharp at slice 5 (z = +6 deg), blurred elsewhere
+        # - Fast bright swimmer darts across the center ONLY in slice 2 (must NOT ghost into EDF!)
+        z_degs = [-9.0, -6.0, -3.0, 0.0, 3.0, 6.0, 9.0]
+        frames = []
+        base_left = np.full((240, 420, 3), 38, dtype=np.uint8)
+        for dx, dy in ((-12, -8), (0, 0), (14, 6), (-6, 12), (8, -10)):
+            cv2.circle(base_left, (105 + dx, 120 + dy), 4, (175, 205, 190), -1)
+        base_right = np.full((240, 420, 3), 38, dtype=np.uint8)
+        for dx, dy in ((-14, -6), (2, 4), (16, -8), (-4, 14), (10, 10)):
+            cv2.circle(base_right, (315 + dx, 120 + dy), 4, (145, 195, 225), -1)
+
+        for idx, zv in enumerate(z_degs):
+            sig_l = max(0.01, abs(zv - (-6.0)) * 0.85)
+            sig_r = max(0.01, abs(zv - 6.0) * 0.85)
+            l_img = cv2.GaussianBlur(base_left, (0, 0), sig_l) if sig_l > 0.4 else base_left.copy()
+            r_img = cv2.GaussianBlur(base_right, (0, 0), sig_r) if sig_r > 0.4 else base_right.copy()
+            frm = np.clip(l_img.astype(np.int16) + r_img.astype(np.int16) - 38, 0, 255).astype(np.uint8)
+            # Fast transient swimmer present ONLY at slice 2 in the middle (210, 120)
+            if idx == 2:
+                cv2.circle(frm, (210, 120), 7, (220, 230, 210), -1)
+            frames.append(frm)
+
+        best_raw, edf_raw, metrics = fuse_motion_gated_edf(frames, z_degs, objective="10x")
+        self.assertEqual(metrics["n_frames"], 7)
+        self.assertAlmostEqual(metrics["z_span_deg"], 18.0, delta=0.1)
+        # EDF must keep BOTH left & right depth clusters sharper than the single Lucky frame!
+        lap_edf_l = float(np.var(cv2.Laplacian(cv2.cvtColor(edf_raw[85:155, 65:145], cv2.COLOR_BGR2GRAY), cv2.CV_32F)))
+        lap_edf_r = float(np.var(cv2.Laplacian(cv2.cvtColor(edf_raw[85:155, 275:355], cv2.COLOR_BGR2GRAY), cv2.CV_32F)))
+        self.assertGreater(lap_edf_l, 80.0, f"Left depth cluster blurred in EDF: {lap_edf_l:.1f}")
+        self.assertGreater(lap_edf_r, 80.0, f"Right depth cluster blurred in EDF: {lap_edf_r:.1f}")
+        # Fast transient swimmer at (210, 120) from non-best slice 2 must be motion-gated away (no ghost blob!)
+        swimmer_center_val = float(np.mean(edf_raw[116:124, 206:214]))
+        self.assertLess(swimmer_center_val, 85.0, f"Transient fast swimmer ghosted into EDF! val={swimmer_center_val:.1f}")
+
+        # Verify PhotoCapturer lazy post-filter rendering & clean delete
+        with tempfile.TemporaryDirectory() as tmp:
+            pc = PhotoCapturer(camera=None, stage=None, autonomy=None, photos_dir=Path(tmp))
+            pid = "photo_test_001"
+            pdir = Path(tmp) / pid
+            pdir.mkdir(parents=True)
+            cv2.imwrite(str(pdir / "photo_best_raw.jpg"), best_raw)
+            cv2.imwrite(str(pdir / "photo_edf_raw.jpg"), edf_raw)
+            (pdir / "meta.json").write_text(json.dumps({"id": pid, "default_look": "darkfield", **metrics}), encoding="utf-8")
+            self.assertEqual(len(pc.list_photos()), 1)
+            for look in ("raw", "darkfield", "dic"):
+                p_img = pc.get_photo_image_path(pid, variant="edf", look=look)
+                self.assertIsNotNone(p_img)
+                self.assertTrue(p_img.exists())
+            self.assertTrue(pc.delete_photo(pid))
+            self.assertEqual(len(pc.list_photos()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

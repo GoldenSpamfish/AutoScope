@@ -253,6 +253,23 @@
     refreshCamerasBtn: document.getElementById("refresh-cameras-btn"),
     cameraToggleBtn: document.getElementById("camera-toggle-btn"),
     snapshotBtn: document.getElementById("snapshot-btn"),
+    zdivePhotoBtn: document.getElementById("zdive-photo-btn"),
+    photosCountBadge: document.getElementById("photos-count-badge"),
+    photosLibSummary: document.getElementById("photos-lib-summary"),
+    photosRefreshBtn: document.getElementById("photos-refresh-btn"),
+    photosCaptureBtn: document.getElementById("photos-capture-btn"),
+    photoSpanSelect: document.getElementById("photo-span-select"),
+    photoNoteInput: document.getElementById("photo-note-input"),
+    photosErrorBanner: document.getElementById("photos-error-banner"),
+    photosHistoryList: document.getElementById("photos-history-list"),
+    photoViewTitle: document.getElementById("photo-view-title"),
+    photoViewMeta: document.getElementById("photo-view-meta"),
+    photoDownloadLink: document.getElementById("photo-download-link"),
+    photoDeleteBtn: document.getElementById("photo-delete-btn"),
+    photoVariantPills: Array.from(document.querySelectorAll(".photo-variant-pill")),
+    photoLookPills: Array.from(document.querySelectorAll(".photo-look-pill")),
+    photoViewerImg: document.getElementById("photo-viewer-img"),
+    photoViewerEmpty: document.getElementById("photo-viewer-empty"),
     cameraLamp: document.getElementById("camera-lamp"),
     hudToggle: document.getElementById("hud-toggle"),
     enhanceToggle: document.getElementById("enhance-toggle"),
@@ -1405,7 +1422,7 @@
   }
 
   function switchWorkspaceView(view) {
-    let v = view === "watch" || view === "clips" || view === "scan" ? view : "home";
+    let v = view === "watch" || view === "clips" || view === "photos" || view === "scan" ? view : "home";
     if (isReadOnlyViewer && v === "home") v = "watch";
     currentView = v;
     el.ribbonTabs.forEach((t) => t.classList.toggle("active", (t.dataset.view || "home") === v));
@@ -1421,6 +1438,9 @@
       loadEncounters(selectedClipId);
     } else if (el.clipVideo && !el.clipVideo.paused) {
       el.clipVideo.pause();
+    }
+    if (v === "photos") {
+      loadPhotos(selectedPhotoId);
     }
     if (v === "scan") {
       loadScanStatus();
@@ -2269,6 +2289,7 @@
     el.camResVal.textContent = resText;
     el.camFpsVal.textContent = fpsText;
     el.snapshotBtn.disabled = !live;
+    if (el.zdivePhotoBtn) el.zdivePhotoBtn.disabled = !live;
 
     if (live) {
       el.cameraToggleBtn.textContent = "Stop";
@@ -4556,6 +4577,191 @@
     el.scanMapViewport.addEventListener("pointercancel", (evt) => releaseMapPointer(evt, false));
   }
 
+  // =========================================================================
+  // Z-Dive Lucky-Focus & Motion-Gated EDF Photo Mode
+  // =========================================================================
+  let allPhotos = [];
+  let selectedPhotoId = null;
+  let activePhotoVariant = "edf";
+  let activePhotoLook = "darkfield";
+
+  function showPhotosError(msg) {
+    if (!el.photosErrorBanner) return;
+    if (!msg) {
+      el.photosErrorBanner.classList.add("hidden");
+      el.photosErrorBanner.textContent = "";
+      return;
+    }
+    el.photosErrorBanner.textContent = msg;
+    el.photosErrorBanner.classList.remove("hidden");
+  }
+
+  function updatePhotoStageImage() {
+    const p = allPhotos.find((item) => item.id === selectedPhotoId);
+    const has = Boolean(p);
+    el.photoVariantPills.forEach((b) => {
+      b.disabled = !has;
+      b.classList.toggle("active", b.dataset.variant === activePhotoVariant);
+    });
+    el.photoLookPills.forEach((b) => {
+      b.disabled = !has;
+      b.classList.toggle("active", b.dataset.look === activePhotoLook);
+    });
+    if (el.photoDeleteBtn) el.photoDeleteBtn.disabled = !has || isReadOnlyViewer;
+    if (!has) {
+      if (el.photoViewerImg) {
+        el.photoViewerImg.classList.add("hidden");
+        el.photoViewerImg.removeAttribute("src");
+      }
+      if (el.photoViewerEmpty) el.photoViewerEmpty.classList.remove("hidden");
+      if (el.photoViewTitle) el.photoViewTitle.textContent = "Z-Dive High-Res Still";
+      if (el.photoViewMeta) el.photoViewMeta.textContent = "—";
+      if (el.photoDownloadLink) {
+        el.photoDownloadLink.href = "#";
+        el.photoDownloadLink.classList.add("disabled-link");
+      }
+      return;
+    }
+    const url = `/api/photos/${encodeURIComponent(p.id)}/image?variant=${encodeURIComponent(activePhotoVariant)}&look=${encodeURIComponent(activePhotoLook)}`;
+    if (el.photoViewerImg) {
+      el.photoViewerImg.src = url;
+      el.photoViewerImg.classList.remove("hidden");
+    }
+    if (el.photoViewerEmpty) el.photoViewerEmpty.classList.add("hidden");
+    const tsShort = p.created_at ? String(p.created_at).replace("T", " ") : p.id;
+    if (el.photoViewTitle) el.photoViewTitle.textContent = p.note ? `${p.note} · ${tsShort}` : `Z-Dive Still · ${tsShort}`;
+    if (el.photoViewMeta) {
+      el.photoViewMeta.textContent =
+        `${p.objective || "10x"} · Z=${p.best_z_deg}° (span ${p.z_span_deg}°, ${p.n_frames} frm) · F4=${p.peak_vollath_f4} · EDF ${p.edf_gain_pct >= 0 ? "+" : ""}${p.edf_gain_pct}%`;
+    }
+    if (el.photoDownloadLink) {
+      el.photoDownloadLink.href = url;
+      el.photoDownloadLink.download = `${p.id}_${activePhotoVariant}_${activePhotoLook}.jpg`;
+      el.photoDownloadLink.classList.remove("disabled-link");
+    }
+  }
+
+  function renderPhotosList() {
+    if (el.photosCountBadge) el.photosCountBadge.textContent = String(allPhotos.length);
+    if (el.photosLibSummary) el.photosLibSummary.textContent = `${allPhotos.length} photo${allPhotos.length === 1 ? "" : "s"}`;
+    if (!el.photosHistoryList) return;
+    if (!allPhotos.length) {
+      el.photosHistoryList.innerHTML = `<div class="muted-cell" style="padding:14px;text-align:center;">No Z-Dive photos captured yet</div>`;
+      return;
+    }
+    el.photosHistoryList.innerHTML = "";
+    for (const p of allPhotos) {
+      const card = document.createElement("div");
+      card.className = `scan-history-card${p.id === selectedPhotoId ? " active" : ""}`;
+      const ts = p.created_at ? String(p.created_at).replace("T", " ").slice(5) : p.id;
+      const gainStr = p.edf_gain_pct != null ? `EDF ${p.edf_gain_pct >= 0 ? "+" : ""}${p.edf_gain_pct}%` : "";
+      card.innerHTML = `
+        <div class="scan-card-top">
+          <span class="scan-card-title">${p.note || p.id}</span>
+          <span class="scan-card-badge">${p.objective || "10x"} · ${p.n_frames || 1}f</span>
+        </div>
+        <div class="scan-card-sub">${ts} · Z ${p.best_z_deg}° · F4 ${p.peak_vollath_f4} · ${gainStr}</div>
+      `;
+      card.addEventListener("click", () => {
+        selectedPhotoId = p.id;
+        activePhotoLook = p.default_look || "darkfield";
+        renderPhotosList();
+        updatePhotoStageImage();
+      });
+      el.photosHistoryList.appendChild(card);
+    }
+  }
+
+  async function loadPhotos(preferId = null) {
+    try {
+      const res = await fetch("/api/photos?limit=60");
+      const data = await res.json();
+      allPhotos = data.photos || [];
+      if (preferId && allPhotos.some((p) => p.id === preferId)) {
+        selectedPhotoId = preferId;
+      } else if (!selectedPhotoId || !allPhotos.some((p) => p.id === selectedPhotoId)) {
+        selectedPhotoId = allPhotos.length ? allPhotos[0].id : null;
+        if (allPhotos.length) activePhotoLook = allPhotos[0].default_look || "darkfield";
+      }
+      renderPhotosList();
+      updatePhotoStageImage();
+    } catch (err) {
+      showPhotosError(err.message);
+    }
+  }
+
+  async function triggerZDivePhoto() {
+    if (isReadOnlyViewer) return;
+    showPhotosError(null);
+    const spanDeg = Number(el.photoSpanSelect?.value || 18);
+    const note = (el.photoNoteInput?.value || "").trim();
+    const lookMode = el.lookSelect?.value || "darkfield";
+    const btns = [el.zdivePhotoBtn, el.photosCaptureBtn].filter(Boolean);
+    btns.forEach((b) => { b.disabled = true; });
+    if (el.zdivePhotoBtn) el.zdivePhotoBtn.textContent = "Diving…";
+    if (el.photosCaptureBtn) el.photosCaptureBtn.textContent = "Capturing Z-Dive…";
+    try {
+      const res = await apiPost("/api/photos/z-dive", {
+        span_deg: spanDeg,
+        look_mode: lookMode,
+        note,
+        return_to_best: true,
+      });
+      if (res.photos) allPhotos = res.photos;
+      if (res.photo?.id) {
+        selectedPhotoId = res.photo.id;
+        activePhotoLook = res.photo.default_look || lookMode;
+        activePhotoVariant = "edf";
+      }
+      if (el.photoNoteInput) el.photoNoteInput.value = "";
+      renderPhotosList();
+      updatePhotoStageImage();
+      if (el.footerStatus && res.photo) {
+        el.footerStatus.textContent = `Z-Dive Photo saved (${res.photo.n_frames} frames · Best Z=${res.photo.best_z_deg}° · F4=${res.photo.peak_vollath_f4})`;
+      }
+    } catch (err) {
+      showPhotosError(err.message);
+      showCameraError(err.message);
+    } finally {
+      if (el.zdivePhotoBtn) {
+        el.zdivePhotoBtn.textContent = "Z-Dive Photo";
+        el.zdivePhotoBtn.disabled = !cameraActive;
+      }
+      if (el.photosCaptureBtn) {
+        el.photosCaptureBtn.textContent = "Capture Z-Dive Photo";
+        el.photosCaptureBtn.disabled = false;
+      }
+    }
+  }
+
+  if (el.zdivePhotoBtn) el.zdivePhotoBtn.addEventListener("click", triggerZDivePhoto);
+  if (el.photosCaptureBtn) el.photosCaptureBtn.addEventListener("click", triggerZDivePhoto);
+  if (el.photosRefreshBtn) el.photosRefreshBtn.addEventListener("click", () => loadPhotos(selectedPhotoId));
+  el.photoVariantPills.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activePhotoVariant = btn.dataset.variant || "edf";
+      updatePhotoStageImage();
+    });
+  });
+  el.photoLookPills.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activePhotoLook = btn.dataset.look || "darkfield";
+      updatePhotoStageImage();
+    });
+  });
+  if (el.photoDeleteBtn) {
+    el.photoDeleteBtn.addEventListener("click", async () => {
+      if (!selectedPhotoId || isReadOnlyViewer) return;
+      try {
+        await apiDelete(`/api/photos/${encodeURIComponent(selectedPhotoId)}`);
+        selectedPhotoId = null;
+        await loadPhotos();
+      } catch (err) {
+        showPhotosError(err.message);
+      }
+    });
+  }
+
   // Initialize (detect LAN View-Only mode before attaching streams & views)
   async function initApp() {
     syncDurationControls();
@@ -4593,6 +4799,7 @@
       loadPorts();
     }
     loadEncounters();
+    loadPhotos();
     loadScanStatus();
 
     if (isReadOnlyViewer) {

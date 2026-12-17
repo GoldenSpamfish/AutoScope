@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=36" />
+  <link rel="stylesheet" href="/static/styles.css?v=37" />
 </head>
 <body>
   <div id="matlab-app" class="matlab-app app-view-home">
@@ -21,6 +21,7 @@
             <button type="button" class="ribbon-tab active" data-view="home">CONTROL</button>
             <button type="button" class="ribbon-tab" data-view="watch">WATCH</button>
             <button type="button" class="ribbon-tab" data-view="clips">CLIPS <span id="clips-count-badge" class="ribbon-count-badge">0</span></button>
+            <button type="button" class="ribbon-tab" data-view="photos">PHOTOS <span id="photos-count-badge" class="ribbon-count-badge">0</span></button>
             <button type="button" class="ribbon-tab" data-view="scan">SLIDE MAP <span id="scans-count-badge" class="ribbon-count-badge">0</span></button>
           </nav>
         </div>
@@ -106,6 +107,7 @@
             </button>
             <button id="camera-toggle-btn" class="ml-btn btn-run-sm" type="button">Start</button>
             <button id="snapshot-btn" class="ml-btn" type="button" disabled>Snapshot</button>
+            <button id="zdive-photo-btn" class="ml-btn btn-run-sm control-only" type="button" disabled title="Fast ~2.5s Z micro-dive burst capturing both Lucky-Focus sharpest frame and Motion-Gated EDF all-in-focus still">Z-Dive Photo</button>
           </div>
           <div class="tool-group-label">CAMERA</div>
         </div>
@@ -1013,6 +1015,81 @@
           </div>
         </div>
       </section>
+
+      <!-- Z-Dive Lucky-Focus & Motion-Gated EDF Photo Gallery View -->
+      <section id="photos-view" class="photos-view" aria-label="Z-Dive High-Res Photos">
+        <aside class="dock-panel photos-sidebar-panel">
+          <div class="dock-header">
+            <div class="dock-tabs">
+              <span class="dock-tab active"><span>Z-Dive Photos</span></span>
+            </div>
+            <div class="dock-header-right">
+              <span id="photos-lib-summary" class="mono-readout">0 photos</span>
+              <button id="photos-refresh-btn" class="ml-btn btn-xs" type="button">Refresh</button>
+            </div>
+          </div>
+          <div class="dock-content scan-controls-body">
+            <div class="panel-hint">
+              Runs a fast ~2.5s continuous Z micro-dive at 30 FPS to capture both the sharpest <strong>Lucky-Focus</strong> single frame and a <strong>Motion-Gated EDF</strong> all-in-focus composite.
+            </div>
+            <div class="scan-form-grid control-only">
+              <label class="scan-field">
+                <span>Z Dive Span</span>
+                <select id="photo-span-select" class="ml-select">
+                  <option value="12">±6° Fine (10×/40×)</option>
+                  <option value="18" selected>±9° Standard (10×)</option>
+                  <option value="28">±14° Deep Bio Stack</option>
+                </select>
+              </label>
+              <label class="scan-field">
+                <span>Caption / Note</span>
+                <input id="photo-note-input" class="ml-input" type="text" placeholder="Optional subject note..." />
+              </label>
+            </div>
+            <div class="scan-action-row control-only">
+              <button id="photos-capture-btn" class="ml-btn btn-run-sm" type="button">Capture Z-Dive Photo</button>
+            </div>
+            <div id="photos-error-banner" class="error-banner hidden" role="alert"></div>
+            <div id="photos-history-list" class="scan-history-list">
+              <div class="muted-cell" style="padding:14px;text-align:center;">No Z-Dive photos captured yet</div>
+            </div>
+          </div>
+        </aside>
+
+        <div class="dock-panel photos-stage-panel">
+          <div class="dock-header">
+            <div class="dock-tabs">
+              <span class="dock-tab active"><span id="photo-view-title">Z-Dive High-Res Still</span></span>
+            </div>
+            <div class="dock-header-right">
+              <span id="photo-view-meta" class="mono-readout">&mdash;</span>
+              <a id="photo-download-link" class="ml-btn btn-xs disabled-link" href="#" download>1080p JPG</a>
+              <button id="photo-delete-btn" class="ml-btn btn-xs tool-btn-danger control-only" type="button" disabled>Delete</button>
+            </div>
+          </div>
+          <div class="scan-post-filter-bar">
+            <span class="scan-filter-label">MASTER:</span>
+            <div class="scan-filter-pills" role="group" aria-label="Photo Master Variant">
+              <button type="button" class="chip-btn photo-variant-pill active" data-variant="edf" disabled>EDF All-Focus</button>
+              <button type="button" class="chip-btn photo-variant-pill" data-variant="best" disabled>Lucky Best Frame</button>
+            </div>
+            <span class="scan-filter-label" style="margin-left:8px;">LOOK:</span>
+            <div class="scan-filter-pills" role="group" aria-label="Photo Post-Filter">
+              <button type="button" class="chip-btn photo-look-pill active" data-look="darkfield" disabled>Darkfield</button>
+              <button type="button" class="chip-btn photo-look-pill" data-look="raw" disabled>Raw</button>
+              <button type="button" class="chip-btn photo-look-pill" data-look="brightfield" disabled>Brightfield</button>
+              <button type="button" class="chip-btn photo-look-pill" data-look="dic" disabled>DIC 3D</button>
+              <button type="button" class="chip-btn photo-look-pill" data-look="rheinberg" disabled>Rheinberg</button>
+            </div>
+          </div>
+          <div id="photo-viewer-canvas" class="photo-viewer-canvas">
+            <img id="photo-viewer-img" class="photo-viewer-img hidden" alt="Z-Dive microscope photograph" />
+            <div id="photo-viewer-empty" class="clip-empty-state">
+              <span>Click <strong>Z-Dive Photo</strong> to capture a multi-depth all-in-focus still on your current subject</span>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- Bottom Status Strip -->
@@ -1022,6 +1099,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=36"></script>
+  <script src="/static/app.js?v=37"></script>
 </body>
 </html>

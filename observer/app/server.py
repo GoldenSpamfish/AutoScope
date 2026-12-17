@@ -31,6 +31,7 @@ from app.hardware.relay import (
     list_serial_ports,
 )
 from app.vision.autonomy import AutonomyController, VisionMode
+from app.vision.photo_capture import PhotoCapturer
 from app.vision.stitcher import SlideMosaicScanner
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -40,6 +41,7 @@ stage = DynamixelStageController()
 camera = CameraController()
 autonomy = AutonomyController(camera=camera, stage=stage, relay=relay)
 scanner = SlideMosaicScanner(camera=camera, stage=stage, autonomy=autonomy)
+photo_capturer = PhotoCapturer(camera=camera, stage=stage, autonomy=autonomy)
 
 
 def _shutdown_all() -> None:
@@ -331,6 +333,14 @@ class AgentDirectiveRequest(BaseModel):
     note: Optional[str] = None
     taxon_label: Optional[str] = None
     behavior_tags: Optional[list[str]] = None
+
+
+class ZDivePhotoRequest(BaseModel):
+    span_deg: float = Field(default=18.0, ge=4.0, le=48.0)
+    look_mode: Optional[Literal["raw", "brightfield", "darkfield", "dic", "rheinberg"]] = None
+    roi_norm: Optional[list[float]] = None
+    note: str = Field(default="", max_length=200)
+    return_to_best: bool = True
 
 
 @asynccontextmanager
@@ -1115,6 +1125,56 @@ async def delete_slide_scan(scan_id: str) -> dict:
     if not ok:
         raise HTTPException(status_code=404, detail="Scan not found.")
     return {"deleted": True, "id": scan_id}
+
+
+# ------------------------------------------------------------------
+# Z-Dive Lucky-Focus & Motion-Gated EDF Photo Mode Endpoints
+# ------------------------------------------------------------------
+@app.get("/api/photos")
+async def list_zdive_photos(limit: int = Query(default=60, ge=1, le=200)) -> dict:
+    return {"photos": photo_capturer.list_photos(limit=limit)}
+
+
+@app.post("/api/photos/z-dive")
+async def capture_zdive_photo(body: ZDivePhotoRequest) -> dict:
+    roi_tuple = None
+    if isinstance(body.roi_norm, list) and len(body.roi_norm) == 4:
+        roi_tuple = tuple(float(v) for v in body.roi_norm)
+    try:
+        meta = await asyncio.to_thread(
+            photo_capturer.capture_z_dive,
+            body.span_deg,
+            body.look_mode,
+            roi_tuple,
+            body.note,
+            body.return_to_best,
+        )
+        return {"photo": meta, "photos": photo_capturer.list_photos(limit=60)}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/photos/{photo_id}/image")
+async def get_zdive_photo_image(
+    photo_id: str,
+    variant: Literal["edf", "best"] = Query(default="edf"),
+    look: Optional[str] = Query(default=None),
+) -> FileResponse:
+    p = await asyncio.to_thread(photo_capturer.get_photo_image_path, photo_id, variant=variant, look=look)
+    if p is None or not p.exists():
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    look_tag = f"_{look.lower()}" if look else ""
+    return FileResponse(p, media_type="image/jpeg", filename=f"{photo_id}_{variant}{look_tag}.jpg")
+
+
+@app.delete("/api/photos/{photo_id}")
+async def delete_zdive_photo(photo_id: str) -> dict:
+    ok = await asyncio.to_thread(photo_capturer.delete_photo, photo_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    return {"deleted": True, "id": photo_id}
 
 
 # ------------------------------------------------------------------

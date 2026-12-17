@@ -2421,12 +2421,62 @@ button.dock-tab:hover:not(.active) {
 .desktop-workspace.view-scan .left-column,
 .desktop-workspace.view-scan .feed-splitter,
 .desktop-workspace.view-scan .control-column,
-.desktop-workspace.view-scan .clips-view {
+.desktop-workspace.view-scan .clips-view,
+.desktop-workspace.view-scan .photos-view {
   display: none !important;
 }
 .desktop-workspace.view-scan .scan-view {
   display: grid;
   grid-template-columns: 330px minmax(0, 1fr);
+}
+.photos-view {
+  display: none;
+  flex: 1;
+  min-height: 0;
+  gap: 6px;
+}
+.desktop-workspace.view-photos {
+  grid-template-columns: 1fr;
+}
+.desktop-workspace.view-photos .left-column,
+.desktop-workspace.view-photos .feed-splitter,
+.desktop-workspace.view-photos .control-column,
+.desktop-workspace.view-photos .clips-view,
+.desktop-workspace.view-photos .scan-view {
+  display: none !important;
+}
+.desktop-workspace.view-photos .photos-view {
+  display: grid;
+  grid-template-columns: 330px minmax(0, 1fr);
+}
+.photos-sidebar-panel,
+.photos-stage-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.photo-variant-pill.active,
+.photo-look-pill.active {
+  background: #d95a11;
+  border-color: #f26c1d;
+  color: #ffffff;
+}
+.photo-viewer-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 460px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0d0d0f;
+  overflow: hidden;
+  padding: 10px;
+}
+.photo-viewer-img {
+  max-width: 100%;
+  max-height: calc(100vh - 210px);
+  object-fit: contain;
+  border: 1px solid #2a2a2e;
 }
 .scan-sidebar-panel,
 .scan-map-panel {
