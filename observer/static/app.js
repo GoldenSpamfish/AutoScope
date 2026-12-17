@@ -174,6 +174,7 @@
     clipNextBtn: document.getElementById("clip-next-btn"),
     clipSpeedBtns: Array.from(document.querySelectorAll(".clip-speed-btn")),
     clipLoopToggle: document.getElementById("clip-loop-toggle"),
+    clipDownloadBtn: document.getElementById("clip-download-btn"),
     clipStarBtn: document.getElementById("clip-star-btn"),
     clipStabilizeBtn: document.getElementById("clip-stabilize-btn"),
     clipDeleteBtn: document.getElementById("clip-delete-btn"),
@@ -1618,6 +1619,10 @@
     }
     if (el.clipDeleteBtn) el.clipDeleteBtn.disabled = true;
     if (el.clipSaveNoteBtn) el.clipSaveNoteBtn.disabled = true;
+    if (el.clipDownloadBtn) {
+      el.clipDownloadBtn.classList.add("hidden");
+      el.clipDownloadBtn.removeAttribute("href");
+    }
   }
 
   function selectClip(encId, autoplay = true) {
@@ -1655,9 +1660,20 @@
     if (el.clipReadonlyCaption) {
       const labelTxt = enc.taxon_label && enc.taxon_label !== "Unclassified" ? enc.taxon_label : "Live Pond Microbe";
       const notesTxt = (enc.agent_notes || "").trim();
-      el.clipReadonlyCaption.innerHTML = notesTxt
-        ? `<strong>${labelTxt}</strong> &mdash; ${notesTxt}`
-        : `<strong>${labelTxt}</strong> &middot; Captured at ${enc.objective || "10x"} (${Number(enc.duration_s || 0).toFixed(1)}s)`;
+      el.clipReadonlyCaption.textContent = "";
+      const strong = document.createElement("strong");
+      strong.textContent = labelTxt;
+      el.clipReadonlyCaption.appendChild(strong);
+      el.clipReadonlyCaption.appendChild(
+        document.createTextNode(
+          notesTxt ? ` — ${notesTxt}` : ` · Captured at ${enc.objective || "10x"} (${Number(enc.duration_s || 0).toFixed(1)}s)`
+        )
+      );
+    }
+    if (el.clipDownloadBtn) {
+      el.clipDownloadBtn.href = `/api/encounters/${encodeURIComponent(enc.id)}/video`;
+      el.clipDownloadBtn.download = `${enc.id}.webm`;
+      el.clipDownloadBtn.classList.remove("hidden");
     }
     if (el.clipSaveNoteBtn) el.clipSaveNoteBtn.disabled = false;
     if (el.clipStabilizeBtn) {
