@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import atexit
 import json
+import os
 import socket
+import subprocess
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
@@ -328,6 +331,10 @@ class EncounterPruneRequest(BaseModel):
     min_peak_focus: float = Field(default=140.0, ge=0.0, le=5000.0)
 
 
+class EncounterRegradeRequest(BaseModel):
+    enc_id: Optional[str] = Field(default=None, description="Optional encounter ID to re-grade; omit to re-grade all.")
+
+
 class AgentControlRequest(BaseModel):
     active: bool
     task: str = Field(default="", max_length=80)
@@ -377,6 +384,29 @@ app = FastAPI(
 )
 
 LOCAL_CLIENT_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+PROXY_FORWARD_HEADERS = (
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "cf-connecting-ip",
+    "cf-ray",
+    "forwarded",
+    "true-client-ip",
+    "x-real-ip",
+)
+PUBLIC_SAFE_GET_PREFIXES = (
+    "/static/",
+    "/api/viewer/mode",
+    "/api/public/",
+    "/api/events",
+    "/api/camera/stream",
+    "/api/camera/status",
+    "/api/camera/snapshot",
+    "/api/encounters",
+    "/api/photos",
+    "/api/scans/status",
+    "/api/scans/",
+)
+_public_stream_viewers = 0
 
 
 def _detect_lan_ip() -> str:
@@ -388,7 +418,27 @@ def _detect_lan_ip() -> str:
         return "127.0.0.1"
 
 
+def _host_header_is_local(host_hdr: str) -> bool:
+    if not host_hdr:
+        return True
+    h = host_hdr.strip().lower()
+    if h.startswith("[::1]"):
+        return True
+    hostname = h.split(":", 1)[0]
+    return hostname in LOCAL_CLIENT_HOSTS
+
+
 def _is_local_client(request: Request) -> bool:
+    if os.environ.get("AUTOSCOPE_PUBLIC_ONLY", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    headers = getattr(request, "headers", None)
+    if headers is not None:
+        for hdr in PROXY_FORWARD_HEADERS:
+            if headers.get(hdr):
+                return False
+        host_hdr = headers.get("host", "")
+        if host_hdr and not _host_header_is_local(host_hdr):
+            return False
     host = request.client.host if request.client else ""
     if host in LOCAL_CLIENT_HOSTS:
         return True
@@ -397,14 +447,76 @@ def _is_local_client(request: Request) -> bool:
     return False
 
 
+def _is_public_safe_path(path: str) -> bool:
+    if path in ("/", "/live", "/public", "/favicon.ico"):
+        return True
+    if path.startswith("/api/scans/") and not (path == "/api/scans/status" or path.endswith("/image")):
+        return False
+    return any(path == p or path.startswith(p) for p in PUBLIC_SAFE_GET_PREFIXES)
+
+
+def _sanitize_encounter_public(enc: dict) -> dict:
+    clean = dict(enc)
+    for k in ("video_path", "best_frame_path", "best_crop_path", "telemetry_path"):
+        clean.pop(k, None)
+    return clean
+
+
+def _public_state_snapshot() -> dict:
+    cam_st = camera.get_status()
+    v_st = autonomy.get_status()
+    st_cal = stage.get_calibration()
+    raw_tracks = v_st.get("tracks") or []
+    safe_tracks = [
+        {
+            "taxon_label": t.get("taxon_label", "Micro-Organism"),
+            "equiv_diam_um": round(float(t.get("equiv_diam_um") or 0.0), 1),
+            "speed_um_s": round(float(t.get("speed_um_s") or 0.0), 1),
+            "confidence": round(float(t.get("confidence") or 0.0), 2),
+        }
+        for t in raw_tracks[:12]
+        if not t.get("is_static_bg")
+    ]
+    return {
+        "camera": {
+            "streaming": bool(cam_st.get("streaming")),
+            "width": int(cam_st.get("width") or 0),
+            "height": int(cam_st.get("height") or 0),
+            "fps": round(float(cam_st.get("fps") or 0.0), 1),
+        },
+        "vision": {
+            "mode": v_st.get("mode", "off"),
+            "auto_state": v_st.get("auto_state", ""),
+            "active_objective": v_st.get("active_objective") or st_cal.get("active_objective", "10x"),
+            "look_mode": v_st.get("look_mode", "darkfield"),
+            "recording": bool(v_st.get("recording")),
+            "track_count": len(safe_tracks),
+            "tracks": safe_tracks,
+            "vision_fps": round(float(v_st.get("vision_fps") or 0.0), 1),
+            "ai_active": bool((v_st.get("ai_control") or {}).get("active")),
+        },
+        "stage": {
+            "calibration": {"active_objective": st_cal.get("active_objective", "10x")},
+        },
+        "scan_running": bool(scanner.get_status().get("running", False)),
+        "viewers": max(1, _public_stream_viewers),
+    }
+
+
 @app.middleware("http")
 async def enforce_lan_readonly_middleware(request: Request, call_next):
-    """Allow full microscope control only from localhost; enforce strict read-only viewer for LAN clients."""
-    if not _is_local_client(request) and request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
-        return JSONResponse(
-            status_code=403,
-            content={"detail": "Read-only LAN viewer mode: hardware & editing commands are restricted to localhost."},
-        )
+    """Allow full microscope control only from direct localhost; enforce strict read-only sandbox for LAN & internet."""
+    if not _is_local_client(request):
+        if request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Read-only public viewer mode: hardware & editing commands are restricted to localhost."},
+            )
+        if not _is_public_safe_path(request.url.path):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Endpoint restricted to local operator workstation."},
+            )
     return await call_next(request)
 
 
@@ -416,16 +528,37 @@ async def get_viewer_mode(request: Request) -> dict:
     return {
         "read_only": not is_local,
         "is_local": is_local,
-        "client_host": request.client.host if request.client else "",
-        "lan_ip": lan_ip,
-        "lan_url": f"http://{lan_ip}:{port}/",
+        "client_host": request.client.host if (is_local and request.client) else "",
+        "lan_ip": lan_ip if is_local else "",
+        "lan_url": f"http://{lan_ip}:{port}/" if is_local else "",
+        "public_preview_url": f"http://127.0.0.1:{port}/live" if is_local else "",
     }
+
+
+@app.get("/api/public/status")
+async def get_public_status() -> dict:
+    """Lightweight, sanitized public microscope status for internet/mobile viewers."""
+    return _public_state_snapshot()
+
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/", include_in_schema=False)
-async def index() -> FileResponse:
+async def index(request: Request) -> FileResponse:
+    public_page = STATIC_DIR / "public.html"
+    if (not _is_local_client(request)) and public_page.exists():
+        return FileResponse(public_page)
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/live", include_in_schema=False)
+@app.get("/public", include_in_schema=False)
+async def public_showcase() -> FileResponse:
+    """Clean mobile-first pale-green & obsidian public live viewer (previewable locally at /live)."""
+    public_page = STATIC_DIR / "public.html"
+    if public_page.exists():
+        return FileResponse(public_page)
     return FileResponse(STATIC_DIR / "index.html")
 
 
@@ -987,8 +1120,25 @@ async def delete_user_roi() -> dict:
 
 
 @app.get("/api/encounters")
-async def list_encounters(limit: int = Query(default=100, ge=1, le=500)) -> dict:
-    return {"encounters": autonomy.catalog.list_encounters(limit=limit)}
+async def list_encounters(request: Request, limit: int = Query(default=100, ge=1, le=500)) -> dict:
+    encs = autonomy.catalog.list_encounters(limit=limit)
+    if not _is_local_client(request):
+        encs = [_sanitize_encounter_public(e) for e in encs]
+    return {"encounters": encs}
+
+
+@app.post("/api/encounters/regrade")
+async def regrade_encounters(body: EncounterRegradeRequest = EncounterRegradeRequest()) -> dict:
+    """Re-grade one or all encounter clips using unified pixel-space documentary quality scoring."""
+    active_id = autonomy.recorder.active_encounter_id
+    if body.enc_id:
+        if active_id == body.enc_id:
+            raise HTTPException(status_code=409, detail="Cannot re-grade an encounter while it is actively recording.")
+        res = await asyncio.to_thread(autonomy.catalog.regrade_encounter, body.enc_id)
+        if not res:
+            raise HTTPException(status_code=404, detail="Encounter video not found.")
+        return res
+    return await asyncio.to_thread(autonomy.catalog.regrade_all_encounters, active_id)
 
 
 @app.post("/api/encounters/prune")
@@ -1001,12 +1151,40 @@ async def prune_encounters(body: EncounterPruneRequest) -> dict:
 
 
 @app.get("/api/encounters/{enc_id}/video")
-async def get_encounter_video(enc_id: str) -> FileResponse:
+async def get_encounter_video(enc_id: str, download: bool = Query(default=False)) -> FileResponse:
     res = await asyncio.to_thread(autonomy.catalog.ensure_browser_video, enc_id)
     if res is None:
         raise HTTPException(status_code=404, detail="Encounter video not available.")
     video_path, media_type = res
-    return FileResponse(video_path, media_type=media_type, filename=video_path.name)
+    out_name = f"{enc_id}{video_path.suffix}" if download else video_path.name
+    headers = {"Content-Disposition": f'attachment; filename="{out_name}"'} if download else None
+    return FileResponse(video_path, media_type=media_type, filename=out_name, headers=headers)
+
+
+@app.post("/api/encounters/{enc_id}/reveal")
+async def reveal_encounter_file(enc_id: str) -> dict:
+    """Open the local OS file manager highlighting this encounter's video clip (localhost only)."""
+    enc = autonomy.catalog.get_encounter(enc_id)
+    if not enc or not enc.get("video_path"):
+        raise HTTPException(status_code=404, detail="Encounter not found.")
+    vp = Path(enc["video_path"])
+    if not vp.exists():
+        alt = vp.with_suffix(".webm")
+        if alt.exists():
+            vp = alt
+        else:
+            raise HTTPException(status_code=404, detail="Clip file not found on disk.")
+    resolved = vp.resolve()
+    try:
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", str(resolved)])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(resolved)])
+        else:
+            subprocess.Popen(["xdg-open", str(resolved.parent)])
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not open folder: {exc}") from exc
+    return {"revealed": True, "path": str(resolved), "folder": str(resolved.parent)}
 
 
 @app.get("/api/encounters/{enc_id}/thumbnail")
@@ -1270,20 +1448,25 @@ async def camera_stream(overlay: bool = Query(default=True)) -> StreamingRespons
         raise HTTPException(status_code=503, detail="Camera stream is not running.")
 
     async def mjpeg_generator():
+        global _public_stream_viewers
+        _public_stream_viewers += 1
         last_seq = -1
-        while camera.get_status()["streaming"]:
-            seq, jpeg = await asyncio.to_thread(camera.wait_for_frame, last_seq, 0.5, overlay)
-            if jpeg is not None and seq != last_seq:
-                last_seq = seq
-                yield (
-                    b"--frame\r\n"
-                    b"Content-Type: image/jpeg\r\n"
-                    b"Content-Length: " + str(len(jpeg)).encode("ascii") + b"\r\n\r\n"
-                    + jpeg
-                    + b"\r\n"
-                )
-            else:
-                await asyncio.sleep(0.02)
+        try:
+            while camera.get_status()["streaming"]:
+                seq, jpeg = await asyncio.to_thread(camera.wait_for_frame, last_seq, 0.5, overlay)
+                if jpeg is not None and seq != last_seq:
+                    last_seq = seq
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: " + str(len(jpeg)).encode("ascii") + b"\r\n\r\n"
+                        + jpeg
+                        + b"\r\n"
+                    )
+                else:
+                    await asyncio.sleep(0.02)
+        finally:
+            _public_stream_viewers = max(0, _public_stream_viewers - 1)
 
     return StreamingResponse(
         mjpeg_generator(),
@@ -1309,8 +1492,9 @@ def _combined_state() -> dict:
 
 
 @app.get("/api/events")
-async def stream_events() -> StreamingResponse:
-    """Server-Sent Events stream pushing real-time pump, stage & vision telemetry."""
+async def stream_events(request: Request) -> StreamingResponse:
+    """Server-Sent Events stream pushing real-time pump, stage & vision telemetry (sanitized for public viewers)."""
+    is_local = _is_local_client(request)
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[None] = asyncio.Queue(maxsize=4)
 
@@ -1321,17 +1505,20 @@ async def stream_events() -> StreamingResponse:
 
         loop.call_soon_threadsafe(_put)
 
+    def _state_payload() -> dict:
+        return _combined_state() if is_local else _public_state_snapshot()
+
     relay.subscribe(_on_change)
     stage.subscribe(_on_change)
     autonomy.subscribe(_on_change)
 
     async def event_generator():
         try:
-            yield f"data: {json.dumps(_combined_state())}\n\n"
+            yield f"data: {json.dumps(_state_payload())}\n\n"
             while True:
                 try:
                     await asyncio.wait_for(queue.get(), timeout=1.0)
-                    yield f"data: {json.dumps(_combined_state())}\n\n"
+                    yield f"data: {json.dumps(_state_payload())}\n\n"
                 except asyncio.TimeoutError:
                     # Push periodic lightweight update when vision tracking or Hold Focus is active
                     v_st = autonomy.get_status()
@@ -1342,7 +1529,7 @@ async def stream_events() -> StreamingResponse:
                         or v_st.get("ai_control", {}).get("active")
                         or scanner.get_status().get("running")
                     ):
-                        yield f"data: {json.dumps(_combined_state())}\n\n"
+                        yield f"data: {json.dumps(_state_payload())}\n\n"
                     else:
                         yield ": keepalive\n\n"
         finally:

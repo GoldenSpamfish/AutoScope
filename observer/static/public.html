@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#050807" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="AutoScope — Live autonomous darkfield pond microscope showcase. Watch living microorganisms, curated clips, high-resolution slide mosaics, and Z-stack stills." />
+  <title>AutoScope · Live Darkfield Pond Microscope</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23050807'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%23a7f3c8' stroke-opacity='0.35' stroke-width='1.5'/%3E%3Ccircle cx='16' cy='16' r='5' fill='none' stroke='%23a7f3c8' stroke-width='1.75'/%3E%3Ccircle cx='16' cy='16' r='2' fill='%23a7f3c8'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/public.css?v=1" />
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <!-- Minimal Sticky Top Header -->
+  <header class="site-header" role="banner">
+    <div class="header-inner">
+      <a href="#live" class="brand" id="brand-home-link" aria-label="AutoScope Live">
+        <span class="live-dot" id="header-live-dot" aria-hidden="true"></span>
+        <span class="brand-name">AutoScope</span>
+        <span class="brand-sub">Darkfield Observatory</span>
+      </a>
+
+      <!-- Desktop Inline Navigation Pills -->
+      <nav class="desktop-nav" aria-label="Primary navigation">
+        <button type="button" class="nav-pill active" data-tab="live" aria-current="page">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <circle cx="12" cy="12" r="3.5" />
+          </svg>
+          <span>Live</span>
+        </button>
+        <button type="button" class="nav-pill" data-tab="clips">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
+            <polygon points="10,9 15.5,12 10,15" fill="currentColor" stroke="none" />
+          </svg>
+          <span>Clips</span>
+          <span class="nav-count hidden" id="desktop-badge-clips">0</span>
+        </button>
+        <button type="button" class="nav-pill" data-tab="maps">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7.5" height="7.5" rx="1.5" />
+            <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5" />
+            <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5" />
+            <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5" />
+          </svg>
+          <span>Maps</span>
+          <span class="nav-count hidden" id="desktop-badge-maps">0</span>
+        </button>
+        <button type="button" class="nav-pill" data-tab="photos">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h2l1.2-1.6a1 1 0 0 1 .8-.4h3a1 1 0 0 1 .8.4L15.5 5h2A2.5 2.5 0 0 1 20 7.5v9A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-9Z" />
+            <circle cx="12" cy="12" r="3.2" />
+          </svg>
+          <span>Photos</span>
+          <span class="nav-count hidden" id="desktop-badge-photos">0</span>
+        </button>
+      </nav>
+
+      <!-- Live Telemetry Status Pill -->
+      <div class="header-status" aria-live="polite">
+        <span class="telemetry-pill mono" id="header-obj-pill">10&times;</span>
+        <span class="state-pill" id="header-state-pill">
+          <span class="state-pill-text" id="header-state-text">Connecting</span>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-main" id="page-main">
+    <!-- ================================================================ -->
+    <!-- VIEW 1: LIVE OPTICAL THEATER + TOP HIGHLIGHTS                    -->
+    <!-- ================================================================ -->
+    <section class="view-section active" id="view-live" data-view="live" aria-label="Live Microscope Feed">
+      <div class="live-theater-shell" id="live-theater-shell">
+        <div class="live-stage" id="live-stage">
+          <img
+            id="live-stream-img"
+            class="live-stream-img"
+            alt="Live autonomous darkfield pond microscope feed"
+            decoding="async"
+          />
+
+          <!-- Top-Left Minimal Optical HUD Telemetry -->
+          <div class="stage-overlay-top" aria-live="polite">
+            <span class="overlay-chip live-chip" id="stage-live-chip">
+              <span class="chip-dot" aria-hidden="true"></span>
+              <span id="stage-live-label">LIVE</span>
+            </span>
+            <span class="overlay-chip mono" id="stage-obj-chip">10&times;</span>
+            <span class="overlay-chip" id="stage-look-chip">Darkfield</span>
+            <span class="overlay-chip mono hidden" id="stage-fps-chip">30 fps</span>
+            <span class="overlay-chip rec-chip hidden" id="stage-rec-chip">
+              <span class="rec-dot" aria-hidden="true"></span>
+              <span>REC</span>
+            </span>
+          </div>
+
+          <!-- Exit Pseudo-Fullscreen Button (only visible in pseudo-fullscreen) -->
+          <button
+            type="button"
+            class="pseudo-fs-close"
+            id="pseudo-fs-close-btn"
+            aria-label="Exit fullscreen"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+            <span>Close</span>
+          </button>
+
+          <!-- Stream Connecting / Offline Fallback Overlay -->
+          <div class="stage-fallback" id="live-fallback">
+            <div class="fallback-aperture" aria-hidden="true">
+              <span></span>
+            </div>
+            <p class="fallback-title" id="live-fallback-title">Connecting to optical feed&hellip;</p>
+            <p class="fallback-sub" id="live-fallback-sub">Streaming live darkfield microscopy</p>
+            <button type="button" class="btn-outline hidden" id="live-retry-btn">Reconnect Stream</button>
+          </div>
+        </div>
+
+        <!-- Clean Below-Stage Action Bar (Never Covers Microbes on Mobile) -->
+        <div class="live-control-bar">
+          <div class="live-meta-readout">
+            <span class="meta-status-text" id="live-mode-caption">Autonomous pond observation</span>
+            <span class="meta-divider" aria-hidden="true">&middot;</span>
+            <span class="meta-dim mono" id="live-res-caption">HD Optical</span>
+          </div>
+
+          <div class="live-actions">
+            <button
+              type="button"
+              class="action-pill active"
+              id="hud-toggle-btn"
+              aria-pressed="true"
+              title="Toggle live AI tracking boxes on the optical stream"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9" />
+                <path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9" />
+                <path d="M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15" />
+                <path d="M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15" />
+                <circle cx="12" cy="12" r="2.5" />
+              </svg>
+              <span id="hud-toggle-label">HUD On</span>
+            </button>
+
+            <a
+              class="action-pill"
+              id="snapshot-btn"
+              href="/api/camera/snapshot?overlay=0"
+              download="autoscope_snapshot.jpg"
+              target="_blank"
+              rel="noopener"
+              title="Download clean darkfield JPEG snapshot"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12" />
+                <path d="m7 10 5 5 5-5" />
+                <path d="M4 19h16" />
+              </svg>
+              <span>Snapshot</span>
+            </a>
+
+            <button
+              type="button"
+              class="action-pill icon-pill"
+              id="fullscreen-btn"
+              aria-label="Toggle fullscreen"
+              title="Fullscreen"
+            >
+              <svg id="fs-icon-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <line x1="21" y1="3" x2="14" y2="10" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+              <svg id="fs-icon-compress" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="4 14 10 14 10 20" />
+                <polyline points="20 10 14 10 14 4" />
+                <line x1="14" y1="10" x2="21" y2="3" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+              <span class="action-pill-label-desktop">Fullscreen</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Scan-in-Progress Notice Banner (shown only while scanning) -->
+      <div class="live-notice hidden" id="live-scan-banner" role="status">
+        <span class="live-notice-dot" aria-hidden="true"></span>
+        <span>Whole-slide mosaic scan in progress &mdash; browse Top Highlights or Slide Maps while tiles stitch.</span>
+      </div>
+
+      <!-- Subtle Live Organisms Pill Strip (shown when tracks.length > 0) -->
+      <div class="organisms-bar hidden" id="live-organisms-bar" aria-live="polite">
+        <div class="organisms-label">
+          <span class="organisms-pulse" aria-hidden="true"></span>
+          <span id="organisms-count-label">In Frame</span>
+        </div>
+        <div class="organisms-list" id="live-organisms-list"></div>
+      </div>
+
+      <!-- Top Highlights Horizontal Showcase Strip -->
+      <section class="highlights-section" aria-labelledby="highlights-heading">
+        <div class="section-head">
+          <div class="section-head-copy">
+            <h2 class="section-title" id="highlights-heading">Top Highlights</h2>
+            <p class="section-subtitle">Highest-quality living encounters captured automatically</p>
+          </div>
+          <button type="button" class="text-link-btn" id="highlights-see-all-btn">
+            <span>All Clips</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12h14" />
+              <path d="m13 6 6 6-6 6" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="highlights-strip" id="highlights-strip" role="list">
+          <div class="skeleton-card" aria-hidden="true"></div>
+          <div class="skeleton-card" aria-hidden="true"></div>
+          <div class="skeleton-card" aria-hidden="true"></div>
+          <div class="skeleton-card" aria-hidden="true"></div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- VIEW 2: CLIPS GALLERY & SPECIMEN VIDEO PLAYER                    -->
+    <!-- ================================================================ -->
+    <section class="view-section" id="view-clips" data-view="clips" aria-label="Specimen Video Clips">
+      <div class="clips-layout">
+        <!-- Primary Cinema Player Column -->
+        <div class="clip-theater-col">
+          <div class="clip-player-card" id="clip-player-card">
+            <div class="clip-video-wrap">
+              <video
+                id="clip-video"
+                class="clip-video"
+                controls
+                playsinline
+                loop
+                preload="metadata"
+              ></video>
+              <div class="clip-video-empty" id="clip-video-empty">
+                <p>Select a specimen clip to play</p>
+              </div>
+              <div class="clip-video-error hidden" id="clip-video-error">
+                <p>Could not load video clip.</p>
+                <button type="button" class="btn-outline" id="clip-retry-btn">Retry</button>
+              </div>
+            </div>
+
+            <!-- Playback Controls & Actions -->
+            <div class="clip-controls-row">
+              <div class="speed-group" role="group" aria-label="Playback speed">
+                <button type="button" class="chip-btn" data-speed="0.5">0.5&times;</button>
+                <button type="button" class="chip-btn active" data-speed="1">1&times;</button>
+                <button type="button" class="chip-btn" data-speed="2">2&times;</button>
+              </div>
+
+              <div class="clip-nav-group">
+                <button type="button" class="chip-btn" id="clip-prev-btn" disabled aria-label="Previous clip">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m15 18-6-6 6-6" />
+                  </svg>
+                  <span>Prev</span>
+                </button>
+                <button type="button" class="chip-btn" id="clip-next-btn" disabled aria-label="Next clip">
+                  <span>Next</span>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m9 18 6-6-6-6" />
+                  </svg>
+                </button>
+                <a
+                  class="chip-btn chip-accent disabled-link"
+                  id="clip-download-btn"
+                  href="#"
+                  download
+                  aria-disabled="true"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3v12" />
+                    <path d="m7 10 5 5 5-5" />
+                    <path d="M4 19h16" />
+                  </svg>
+                  <span>Download</span>
+                </a>
+              </div>
+            </div>
+
+            <!-- Active Clip Specimen Metadata -->
+            <div class="clip-info-panel" id="clip-info-panel">
+              <div class="clip-info-head">
+                <div>
+                  <h2 class="clip-info-title" id="clip-title">No clip selected</h2>
+                  <p class="clip-info-time mono" id="clip-timestamp">&mdash;</p>
+                </div>
+                <div class="clip-info-badges" id="clip-badges"></div>
+              </div>
+
+              <div class="clip-metrics-row" id="clip-metrics-row"></div>
+              <p class="clip-notes hidden" id="clip-notes"></p>
+              <div class="clip-tags hidden" id="clip-tags"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Filterable Specimen Catalog Column -->
+        <div class="clip-catalog-col">
+          <div class="catalog-toolbar">
+            <div class="filter-pills" role="group" aria-label="Filter clips">
+              <button type="button" class="filter-pill active" data-filter="all">All</button>
+              <button type="button" class="filter-pill" data-filter="best">Best (Q&ge;75)</button>
+              <button type="button" class="filter-pill" data-filter="starred">&#9733; Featured</button>
+            </div>
+
+            <div class="catalog-sort-row">
+              <span class="catalog-count mono" id="clips-summary">Loading&hellip;</span>
+              <label class="sort-wrap">
+                <span class="sr-only">Sort clips</span>
+                <select id="clips-sort-select" class="minimal-select" aria-label="Sort clips">
+                  <option value="quality" selected>Best Quality</option>
+                  <option value="newest">Newest</option>
+                  <option value="longest">Longest</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="clips-list" id="clips-list" role="list">
+            <div class="skeleton-row" aria-hidden="true"></div>
+            <div class="skeleton-row" aria-hidden="true"></div>
+            <div class="skeleton-row" aria-hidden="true"></div>
+            <div class="skeleton-row" aria-hidden="true"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- VIEW 3: INTERACTIVE SLIDE MAPS (MOSAICS)                         -->
+    <!-- ================================================================ -->
+    <section class="view-section" id="view-maps" data-view="maps" aria-label="High-Resolution Slide Maps">
+      <div class="maps-header-bar">
+        <div>
+          <h2 class="section-title">Slide Maps</h2>
+          <p class="section-subtitle" id="maps-subtitle">Interactive multi-tile stitched pond slide mosaics</p>
+        </div>
+        <div class="maps-scan-pill hidden" id="maps-running-pill" role="status">
+          <span class="live-notice-dot" aria-hidden="true"></span>
+          <span id="maps-running-text">Scanning&hellip;</span>
+        </div>
+      </div>
+
+      <div class="maps-layout">
+        <!-- Interactive Pan & Zoom Map Canvas -->
+        <div class="map-viewer-col">
+          <div class="map-viewer-card">
+            <!-- Top Look Selector & Full-Res Actions -->
+            <div class="map-toolbar">
+              <div class="look-pills" id="map-look-pills" role="group" aria-label="Optical rendering look">
+                <button type="button" class="look-pill active" data-look="darkfield">Darkfield</button>
+                <button type="button" class="look-pill" data-look="raw">Raw</button>
+                <button type="button" class="look-pill" data-look="dic">DIC 3D</button>
+                <button type="button" class="look-pill" data-look="rheinberg">Rheinberg</button>
+                <button type="button" class="look-pill" data-look="brightfield">Brightfield</button>
+              </div>
+
+              <div class="map-actions">
+                <a
+                  class="chip-btn disabled-link"
+                  id="map-open-full-btn"
+                  href="#"
+                  target="_blank"
+                  rel="noopener"
+                  aria-disabled="true"
+                  title="Open full-resolution mosaic in a new tab"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M14 4h6v6" />
+                    <path d="M10 14 20 4" />
+                    <path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5" />
+                  </svg>
+                  <span>Full Res</span>
+                </a>
+                <a
+                  class="chip-btn chip-accent disabled-link"
+                  id="map-download-btn"
+                  href="#"
+                  download
+                  aria-disabled="true"
+                  title="Download full-resolution slide mosaic"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3v12" />
+                    <path d="m7 10 5 5 5-5" />
+                    <path d="M4 19h16" />
+                  </svg>
+                  <span>Download</span>
+                </a>
+              </div>
+            </div>
+
+            <!-- Interactive Pinch / Drag / Wheel Viewport -->
+            <div class="map-viewport" id="map-viewport" tabindex="0" aria-label="Interactive slide map canvas. Drag to pan, scroll or pinch to zoom.">
+              <img
+                id="map-img"
+                class="map-img hidden"
+                alt="Stitched darkfield microscope slide mosaic"
+                draggable="false"
+              />
+
+              <div class="map-empty" id="map-empty">
+                <p id="map-empty-text">Loading slide maps&hellip;</p>
+              </div>
+
+              <div class="map-loading-pill hidden" id="map-loading-pill" role="status">
+                <span class="mini-spinner" aria-hidden="true"></span>
+                <span id="map-loading-text">Rendering optical look&hellip;</span>
+              </div>
+
+              <!-- Floating Zoom Controls -->
+              <div class="map-zoom-controls" aria-label="Map zoom controls">
+                <button type="button" class="zoom-btn" id="map-zoom-in" aria-label="Zoom in" title="Zoom in (+)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19" />
+                    <line x1="5" y1="12" x2="19" y2="12" />
+                  </svg>
+                </button>
+                <button type="button" class="zoom-btn" id="map-zoom-out" aria-label="Zoom out" title="Zoom out (-)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <line x1="5" y1="12" x2="19" y2="12" />
+                  </svg>
+                </button>
+                <button type="button" class="zoom-btn zoom-fit-btn mono" id="map-zoom-fit" aria-label="Fit map to view" title="Fit to screen (0)">
+                  Fit
+                </button>
+              </div>
+
+              <!-- Bottom-Left Subtle Zoom Readout & Gesture Hint -->
+              <div class="map-gesture-hud mono" id="map-zoom-readout">100%</div>
+            </div>
+
+            <!-- Active Map Metadata Strip -->
+            <div class="map-meta-footer">
+              <div class="map-meta-title" id="map-active-title">No slide map selected</div>
+              <div class="map-meta-specs mono" id="map-active-specs">&mdash;</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Map History Selector -->
+        <aside class="map-list-col" aria-label="Available slide maps">
+          <div class="map-list-head">
+            <span class="map-list-title">Captured Mosaics</span>
+            <span class="catalog-count mono" id="maps-count-label">0</span>
+          </div>
+          <div class="maps-list" id="maps-list" role="list"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- VIEW 4: Z-DIVE ALL-IN-FOCUS PHOTOS                               -->
+    <!-- ================================================================ -->
+    <section class="view-section" id="view-photos" data-view="photos" aria-label="Z-Dive All-in-Focus Photos">
+      <div class="maps-header-bar">
+        <div>
+          <h2 class="section-title">Z-Dive Stills</h2>
+          <p class="section-subtitle">Extended depth-of-field &amp; lucky-focus photography</p>
+        </div>
+        <span class="catalog-count mono" id="photos-count-label"></span>
+      </div>
+
+      <!-- Empty State (shown when photos.length === 0) -->
+      <div class="empty-state-card hidden" id="photos-empty-state">
+        <div class="empty-state-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h2l1.2-1.6a1 1 0 0 1 .8-.4h3a1 1 0 0 1 .8.4L15.5 5h2A2.5 2.5 0 0 1 20 7.5v9A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-9Z" />
+            <circle cx="12" cy="12" r="3.2" />
+          </svg>
+        </div>
+        <h3>No Z-Dive Stills Yet</h3>
+        <p>All-in-focus Z-stack photography captured by AutoScope will appear here automatically.</p>
+      </div>
+
+      <!-- Populated Photo Showcase -->
+      <div class="photos-layout hidden" id="photos-content">
+        <div class="photo-stage-card">
+          <div class="photo-toolbar">
+            <div class="photo-controls-left">
+              <div class="look-pills" id="photo-variant-pills" role="group" aria-label="Focus stack variant">
+                <button type="button" class="look-pill active" data-variant="edf">All-in-Focus (EDF)</button>
+                <button type="button" class="look-pill" data-variant="best">Sharpest Frame</button>
+              </div>
+              <div class="look-pills" id="photo-look-pills" role="group" aria-label="Photo optical look">
+                <button type="button" class="look-pill active" data-look="darkfield">Darkfield</button>
+                <button type="button" class="look-pill" data-look="raw">Raw</button>
+                <button type="button" class="look-pill" data-look="dic">DIC 3D</button>
+                <button type="button" class="look-pill" data-look="rheinberg">Rheinberg</button>
+              </div>
+            </div>
+            <div class="photo-actions">
+              <a
+                class="chip-btn chip-accent disabled-link"
+                id="photo-download-btn"
+                href="#"
+                download
+                aria-disabled="true"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3v12" />
+                  <path d="m7 10 5 5 5-5" />
+                  <path d="M4 19h16" />
+                </svg>
+                <span>Download</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="photo-frame-wrap">
+            <img id="photo-viewer-img" class="photo-viewer-img" alt="Z-Dive all-in-focus pond microscopy still" />
+            <div class="map-loading-pill hidden" id="photo-loading-pill" role="status">
+              <span class="mini-spinner" aria-hidden="true"></span>
+              <span>Loading still&hellip;</span>
+            </div>
+          </div>
+
+          <div class="map-meta-footer">
+            <div class="map-meta-title" id="photo-active-title">Z-Dive Still</div>
+            <div class="map-meta-specs mono" id="photo-active-specs">&mdash;</div>
+          </div>
+        </div>
+
+        <div class="photos-grid" id="photos-grid" role="list"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Fixed Frosted-Glass Mobile Bottom Tab Bar (<= 820px) -->
+  <nav class="mobile-tab-bar" aria-label="Mobile navigation">
+    <button type="button" class="tab-btn active" data-tab="live" aria-current="page">
+      <span class="tab-icon-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <circle cx="12" cy="12" r="3.5" />
+        </svg>
+      </span>
+      <span class="tab-label">Live</span>
+    </button>
+
+    <button type="button" class="tab-btn" data-tab="clips">
+      <span class="tab-icon-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
+          <polygon points="10,9 15.5,12 10,15" fill="currentColor" stroke="none" />
+        </svg>
+        <span class="tab-badge hidden" id="mobile-badge-clips">0</span>
+      </span>
+      <span class="tab-label">Clips</span>
+    </button>
+
+    <button type="button" class="tab-btn" data-tab="maps">
+      <span class="tab-icon-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="7.5" height="7.5" rx="1.5" />
+          <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5" />
+          <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5" />
+          <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5" />
+        </svg>
+        <span class="tab-badge hidden" id="mobile-badge-maps">0</span>
+      </span>
+      <span class="tab-label">Maps</span>
+    </button>
+
+    <button type="button" class="tab-btn" data-tab="photos">
+      <span class="tab-icon-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h2l1.2-1.6a1 1 0 0 1 .8-.4h3a1 1 0 0 1 .8.4L15.5 5h2A2.5 2.5 0 0 1 20 7.5v9A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-9Z" />
+          <circle cx="12" cy="12" r="3.2" />
+        </svg>
+        <span class="tab-badge hidden" id="mobile-badge-photos">0</span>
+      </span>
+      <span class="tab-label">Photos</span>
+    </button>
+  </nav>
+
+  <script src="/static/public.js?v=1" defer></script>
+</body>
+</html>

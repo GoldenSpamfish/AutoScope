@@ -175,6 +175,7 @@
     clipSpeedBtns: Array.from(document.querySelectorAll(".clip-speed-btn")),
     clipLoopToggle: document.getElementById("clip-loop-toggle"),
     clipDownloadBtn: document.getElementById("clip-download-btn"),
+    clipRevealBtn: document.getElementById("clip-reveal-btn"),
     clipStarBtn: document.getElementById("clip-star-btn"),
     clipStabilizeBtn: document.getElementById("clip-stabilize-btn"),
     clipDeleteBtn: document.getElementById("clip-delete-btn"),
@@ -191,6 +192,7 @@
     clipNotesInput: document.getElementById("clip-notes-input"),
     clipSaveNoteBtn: document.getElementById("clip-save-note-btn"),
     clipLibSummary: document.getElementById("clip-lib-summary"),
+    clipRegradeBtn: document.getElementById("clip-regrade-btn"),
     clipRefreshBtn: document.getElementById("clip-refresh-btn"),
     clipPruneBtn: document.getElementById("clip-prune-btn"),
     clipFilterBtns: Array.from(document.querySelectorAll(".clip-filter-btn")),
@@ -1620,6 +1622,7 @@
       el.clipStabilizeBtn.textContent = "Stabilize";
     }
     if (el.clipDeleteBtn) el.clipDeleteBtn.disabled = true;
+    if (el.clipRevealBtn) el.clipRevealBtn.disabled = true;
     if (el.clipSaveNoteBtn) el.clipSaveNoteBtn.disabled = true;
     if (el.clipDownloadBtn) {
       el.clipDownloadBtn.classList.add("hidden");
@@ -1673,10 +1676,11 @@
       );
     }
     if (el.clipDownloadBtn) {
-      el.clipDownloadBtn.href = `/api/encounters/${encodeURIComponent(enc.id)}/video`;
+      el.clipDownloadBtn.href = `/api/encounters/${encodeURIComponent(enc.id)}/video?download=1`;
       el.clipDownloadBtn.download = `${enc.id}.webm`;
       el.clipDownloadBtn.classList.remove("hidden");
     }
+    if (el.clipRevealBtn) el.clipRevealBtn.disabled = false;
     if (el.clipSaveNoteBtn) el.clipSaveNoteBtn.disabled = false;
     if (el.clipStabilizeBtn) {
       el.clipStabilizeBtn.disabled = false;
@@ -3046,6 +3050,37 @@
   // Built-in Clip Viewer controls
   if (el.clipRefreshBtn) {
     el.clipRefreshBtn.addEventListener("click", () => loadEncounters(selectedClipId));
+  }
+  if (el.clipRegradeBtn) {
+    el.clipRegradeBtn.addEventListener("click", async () => {
+      el.clipRegradeBtn.disabled = true;
+      el.clipRegradeBtn.textContent = "Grading…";
+      try {
+        const res = await apiPost("/api/encounters/regrade", {});
+        await loadEncounters(selectedClipId);
+        const n = Number(res?.regraded_count || 0);
+        el.clipRegradeBtn.textContent = `Graded ${n}!`;
+        setTimeout(() => { el.clipRegradeBtn.textContent = "Re-Grade"; }, 1800);
+      } catch (err) {
+        console.error("Re-grade failed:", err);
+        el.clipRegradeBtn.textContent = "Re-Grade";
+      } finally {
+        el.clipRegradeBtn.disabled = false;
+      }
+    });
+  }
+  if (el.clipRevealBtn) {
+    el.clipRevealBtn.addEventListener("click", async () => {
+      if (!selectedClipId) return;
+      el.clipRevealBtn.disabled = true;
+      try {
+        await apiPost(`/api/encounters/${encodeURIComponent(selectedClipId)}/reveal`, {});
+      } catch (err) {
+        console.error("Reveal folder failed:", err);
+      } finally {
+        el.clipRevealBtn.disabled = !selectedClipId;
+      }
+    });
   }
   if (el.clipPrevBtn) {
     el.clipPrevBtn.addEventListener("click", () => stepSelectedClip(-1));

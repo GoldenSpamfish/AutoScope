@@ -2911,6 +2911,140 @@ class TestVisionPipeline(unittest.TestCase):
             res6 = cinema_polish_tripod_clip(raw_flash, out_flash, min_active_s=2.6)
             self.assertFalse(res6.get("ok"), f"Empty/dim lead-in + Z-dropout flash MUST be rejected: {res6}")
 
+    def test_unified_video_quality_regrader_and_catalog_regrade(self) -> None:
+        """Verify grade_clip_video_quality ranks crisp darkfield/brightfield >> blurry >> static/empty and regrade_all preserves annotations."""
+        from app.vision.stabilizer import grade_clip_video_quality
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            # 1) Crisp moving darkfield multi-cell colony (1280x720, 60 frames = 3.0s)
+            df_good = td_p / "df_good.avi"
+            vw = cv2.VideoWriter(str(df_good), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1280, 720))
+            for k in range(60):
+                fr = np.full((720, 1280, 3), (3, 4, 3), dtype=np.uint8)
+                cx = int(260 + k * 10.5)
+                cy = int(340 + int(45 * np.sin(k * 0.14)))
+                for dx_c, dy_c in [(-18, -14), (0, -18), (18, -12), (-16, 12), (2, 16), (18, 14), (0, 0)]:
+                    cv2.circle(fr, (cx + dx_c, cy + dy_c), 11, (70, 215, 105), -1)
+                    cv2.circle(fr, (cx + dx_c, cy + dy_c), 11, (165, 240, 175), 2)
+                vw.write(fr)
+            vw.release()
+
+            # 2) Crisp clean brightfield swimmer (960x540, 60 frames = 3.0s)
+            bf_good = td_p / "bf_good.avi"
+            vw2 = cv2.VideoWriter(str(bf_good), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (960, 540))
+            for k in range(60):
+                fr = np.full((540, 960, 3), (204, 208, 204), dtype=np.uint8)
+                cx = int(180 + k * 9.0)
+                cy = int(270 + int(30 * np.cos(k * 0.12)))
+                cv2.ellipse(fr, (cx, cy), (26, 12), 12, 0, 360, (115, 120, 110), -1)
+                cv2.ellipse(fr, (cx, cy), (26, 12), 12, 0, 360, (52, 58, 52), 2)
+                cv2.circle(fr, (cx - 6, cy), 4, (65, 70, 62), -1)
+                vw2.write(fr)
+            vw2.release()
+
+            # 3) Blurry muddy gray blob (1280x720, 60 frames)
+            blurry = td_p / "blurry.avi"
+            vw3 = cv2.VideoWriter(str(blurry), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1280, 720))
+            for k in range(60):
+                fr = np.full((720, 1280, 3), (112, 115, 110), dtype=np.uint8)
+                cx = int(320 + k * 7.0)
+                cv2.circle(fr, (cx, 360), 16, (78, 82, 78), -1)
+                fr = cv2.GaussianBlur(fr, (25, 25), 9.0)
+                vw3.write(fr)
+            vw3.release()
+
+            # 4) Completely static debris scene (zero living motion)
+            static_p = td_p / "static.avi"
+            vw4 = cv2.VideoWriter(str(static_p), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1280, 720))
+            base_st = np.full((720, 1280, 3), (4, 5, 4), dtype=np.uint8)
+            cv2.circle(base_st, (600, 360), 42, (170, 195, 180), -1)
+            for _ in range(50):
+                vw4.write(base_st)
+            vw4.release()
+
+            g_df = grade_clip_video_quality(df_good, is_tripod_hint=True)
+            g_bf = grade_clip_video_quality(bf_good)
+            g_bl = grade_clip_video_quality(blurry)
+            g_st = grade_clip_video_quality(static_p)
+
+            self.assertTrue(g_df["ok"] and g_df["living_ok"])
+            self.assertTrue(g_bf["ok"] and g_bf["living_ok"])
+            self.assertEqual(g_df["mode"], "darkfield")
+            self.assertEqual(g_bf["mode"], "brightfield")
+            self.assertGreaterEqual(g_df["quality_score"], 75.0, f"Crisp DF colony under-scored: {g_df}")
+            self.assertGreaterEqual(g_bf["quality_score"], 65.0, f"Crisp BF swimmer under-scored: {g_bf}")
+            self.assertGreater(g_df["quality_score"], g_bl["quality_score"] + 20.0, f"DF={g_df} vs blur={g_bl}")
+            self.assertGreater(g_bf["quality_score"], g_bl["quality_score"] + 15.0, f"BF={g_bf} vs blur={g_bl}")
+            self.assertLessEqual(g_st["quality_score"], 20.0, f"Static debris must cap <= 20: {g_st}")
+
+            # Verify EncounterCatalog.regrade_all_encounters updates quality_score while preserving user stars & labels
+            cat = EncounterCatalog(td_p / "data")
+            cat.create_encounter("enc_df", "2026-12-17T07:00:00", "10x", 1, str(df_good), "", "", "")
+            cat.finish_encounter("enc_df", "2026-12-17T07:00:03", 3.0, 60, 12000.0, 20.0, 45.0, 28.0)
+            cat.annotate_encounter("enc_df", taxon_label="Gonium Colony", agent_notes="Keep this note")
+            cat.star_encounter("enc_df", True)
+
+            cat.create_encounter("enc_st", "2026-12-15T11:00:00", "10x", 2, str(static_p), "", "", "")
+            cat.finish_encounter("enc_st", "2026-12-15T11:00:03", 2.5, 50, 900.0, 0.0, 12.0, 88.0)
+
+            summary = cat.regrade_all_encounters()
+            self.assertEqual(summary["regraded_count"], 2)
+            enc_df = cat.get_encounter("enc_df")
+            enc_st = cat.get_encounter("enc_st")
+            self.assertGreaterEqual(enc_df["quality_score"], 75.0)
+            self.assertLessEqual(enc_st["quality_score"], 20.0)
+            self.assertTrue(enc_df["starred"])
+            self.assertEqual(enc_df["taxon_label"], "Gonium Colony")
+            self.assertEqual(enc_df["agent_notes"], "Keep this note")
+
+    def test_public_internet_readonly_proxy_security(self) -> None:
+        """Reverse proxies (Cloudflare Tunnel / ngrok) connecting from 127.0.0.1 must ALWAYS be treated as public read-only."""
+        from app.server import _is_local_client, _is_public_safe_path, _sanitize_encounter_public
+
+        class _MockClient:
+            def __init__(self, host): self.host = host
+
+        class _MockReq:
+            def __init__(self, host, headers=None):
+                self.client = _MockClient(host)
+                self.headers = headers or {}
+
+        # Direct localhost without proxy headers -> local admin allowed
+        self.assertTrue(_is_local_client(_MockReq("127.0.0.1", {"host": "127.0.0.1:8000"})))
+        self.assertTrue(_is_local_client(_MockReq("::1", {"host": "localhost:8000"})))
+
+        # Cloudflare Tunnel / ngrok connecting from 127.0.0.1 MUST be read-only public!
+        self.assertFalse(_is_local_client(_MockReq("127.0.0.1", {"host": "127.0.0.1:8000", "cf-connecting-ip": "203.0.113.5"})))
+        self.assertFalse(_is_local_client(_MockReq("127.0.0.1", {"host": "127.0.0.1:8000", "x-forwarded-for": "203.0.113.5"})))
+        self.assertFalse(_is_local_client(_MockReq("127.0.0.1", {"host": "pond.example.com"})))
+        self.assertFalse(_is_local_client(_MockReq("192.168.1.42", {"host": "192.168.1.10:8000"})))
+
+        # Public safe GET allowlist blocks hardware internals while permitting live/clips/photos/maps
+        self.assertTrue(_is_public_safe_path("/"))
+        self.assertTrue(_is_public_safe_path("/live"))
+        self.assertTrue(_is_public_safe_path("/api/camera/stream"))
+        self.assertTrue(_is_public_safe_path("/api/public/status"))
+        self.assertTrue(_is_public_safe_path("/api/encounters"))
+        self.assertTrue(_is_public_safe_path("/api/scans/status"))
+        self.assertTrue(_is_public_safe_path("/api/scans/scan_1/image"))
+        self.assertFalse(_is_public_safe_path("/api/ports"))
+        self.assertFalse(_is_public_safe_path("/api/cameras"))
+        self.assertFalse(_is_public_safe_path("/api/stage/status"))
+        self.assertFalse(_is_public_safe_path("/api/agent/observe"))
+        self.assertFalse(_is_public_safe_path("/api/scans/scan_1/hotspots"))
+
+        # Public encounter sanitizer strips local OS disk paths
+        clean = _sanitize_encounter_public({
+            "id": "enc_1",
+            "quality_score": 91.0,
+            "video_path": r"C:\Engineering\AutoScope\observer\data\encounters\enc_1\clip.webm",
+            "best_crop_path": r"C:\secret\crop.jpg",
+        })
+        self.assertNotIn("video_path", clean)
+        self.assertNotIn("best_crop_path", clean)
+        self.assertEqual(clean["quality_score"], 91.0)
+
 
 if __name__ == "__main__":
     unittest.main()

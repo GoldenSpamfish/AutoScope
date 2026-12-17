@@ -340,6 +340,85 @@ class EncounterCatalog:
             conn.commit()
         return {"encounter": self.get_encounter(enc_id), "stabilizer": res}
 
+    def regrade_encounter(self, enc_id: str) -> Optional[dict]:
+        """Re-compute unified pixel-space quality & smoothness directly from the clip video file."""
+        from app.vision.stabilizer import grade_clip_video_quality
+
+        enc = self.get_encounter(enc_id)
+        if not enc or not enc.get("video_path"):
+            return None
+        vp = Path(enc["video_path"])
+        if not vp.exists():
+            alt = vp.with_suffix(".webm")
+            if alt.exists():
+                vp = alt
+            else:
+                return None
+
+        tags = list(enc.get("behavior_tags") or [])
+        hint_tripod = ("cinema_tripod_fixed" in tags) or ("tripod_locked" in tags)
+        old_q = float(enc.get("quality_score") or 0.0)
+        old_s = float(enc.get("smoothness_score") if enc.get("smoothness_score") is not None else 100.0)
+        res = grade_clip_video_quality(vp, is_tripod_hint=hint_tripod)
+        if not res.get("ok"):
+            return None
+        new_q = float(res["quality_score"])
+        new_s = float(res["smoothness_score"])
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE encounters
+                SET quality_score = ?, smoothness_score = ?
+                WHERE id = ?
+                """,
+                (round(new_q, 1), round(new_s, 1), enc_id),
+            )
+            conn.commit()
+        return {
+            "id": enc_id,
+            "quality_before": round(old_q, 1),
+            "quality_after": round(new_q, 1),
+            "smoothness_before": round(old_s, 1),
+            "smoothness_after": round(new_s, 1),
+            "grade": res,
+            "encounter": self.get_encounter(enc_id),
+        }
+
+    def regrade_all_encounters(self, skip_active_id: Optional[str] = None) -> dict:
+        """Re-grade every encounter clip in catalog.db using unified pixel-space documentary scoring."""
+        all_encs = self.list_encounters(limit=500)
+        updated: list[dict] = []
+        skipped: list[str] = []
+        for enc in all_encs:
+            eid = enc["id"]
+            if skip_active_id and eid == skip_active_id:
+                skipped.append(eid)
+                continue
+            r = self.regrade_encounter(eid)
+            if r is not None:
+                updated.append(
+                    {
+                        "id": eid,
+                        "taxon_label": enc.get("taxon_label", "Unclassified"),
+                        "starred": bool(enc.get("starred", False)),
+                        "quality_before": r["quality_before"],
+                        "quality_after": r["quality_after"],
+                        "smoothness_before": r["smoothness_before"],
+                        "smoothness_after": r["smoothness_after"],
+                        "mode": r["grade"].get("mode", ""),
+                        "subscores": r["grade"].get("subscores", {}),
+                    }
+                )
+            else:
+                skipped.append(eid)
+        updated.sort(key=lambda x: x["quality_after"], reverse=True)
+        return {
+            "regraded_count": len(updated),
+            "skipped_count": len(skipped),
+            "skipped_ids": skipped,
+            "results": updated,
+        }
+
     def annotate_encounter(
         self,
         enc_id: str,
@@ -1000,7 +1079,12 @@ class EncounterRecorder:
             frame_w_val = int(self._size[0] or 1280)
 
             # Live optical smoothness score from recorded inter-frame shift telemetry (0..100)
-            from app.vision.stabilizer import cinema_polish_tripod_clip, compute_smoothness_metrics, stabilize_video_file
+            from app.vision.stabilizer import (
+                cinema_polish_tripod_clip,
+                compute_smoothness_metrics,
+                grade_clip_video_quality,
+                stabilize_video_file,
+            )
             if len(self._shift_samples) >= 4:
                 sh_dx = np.array([p[0] for p in self._shift_samples], dtype=np.float64)
                 sh_dy = np.array([p[1] for p in self._shift_samples], dtype=np.float64)
@@ -1324,6 +1408,18 @@ class EncounterRecorder:
                             pass
                     return disc_s
                 final_quality = _apply_smoothness_grade(final_smooth)
+                if video_path_local is not None and video_path_local.exists():
+                    try:
+                        gq = grade_clip_video_quality(video_path_local, is_tripod_hint=cinema_done)
+                        if gq.get("ok") and (
+                            cinema_done
+                            or (gq.get("living_ok") and int((gq.get("hero") or {}).get("anch", 0)) >= 4)
+                        ):
+                            final_quality = float(gq["quality_score"])
+                            if cinema_done:
+                                final_smooth = max(final_smooth, float(gq["smoothness_score"]))
+                    except Exception:
+                        pass
                 if did_stab and "stabilized" not in final_tags:
                     final_tags.append("stabilized")
                 if final_smooth >= 86.0 and "cinema_smooth" not in final_tags:

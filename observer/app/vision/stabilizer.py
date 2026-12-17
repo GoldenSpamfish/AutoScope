@@ -1051,3 +1051,525 @@ def cinema_polish_tripod_clip(
         "smoothness_after": 100.0,
         "max_step_px": 0.0,
     }
+
+
+def grade_clip_video_quality(
+    video_path: Path,
+    is_tripod_hint: bool = False,
+) -> dict:
+    """Unified, illumination-agnostic pixel-space documentary quality grader (0-100).
+
+    Evaluates any microscopy clip (darkfield, brightfield, stationary tripod, or moving-stage chase)
+    directly from decoded video frames in a single pass on 4 balanced documentary axes (0-25 each):
+      1. Stability (0-25): true adjacent-frame background smoothness & tripod-lock verification.
+      2. Focus & Optical Clarity (0-25): highlight-safe foreground edge sharpness, cellular Laplacian
+         detail, sustained p20 focus consistency (penalizing bokeh collapse), color/contrast clarity.
+      3. Living Motility & Continuity (0-25): 6-anchor temporal presence, active occupancy, and
+         scale-fair living displacement (hard-capping static debris / empty water <= 20).
+      4. Subject Scale, Framing & Appeal (0-25): apparent rendered organism diameter (canonical 1280px),
+         clean interior framing, documentary pacing, HD resolution, and multi-organism activity.
+    """
+    vp = Path(video_path)
+    if not vp.exists():
+        return {"ok": False, "quality_score": 0.0, "smoothness_score": 100.0, "reason": "missing_file"}
+
+    cap = cv2.VideoCapture(str(vp))
+    if not cap.isOpened():
+        return {"ok": False, "quality_score": 0.0, "smoothness_score": 100.0, "reason": "open_failed"}
+
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 20.0)
+    if not (4.0 <= fps <= 60.0):
+        fps = 20.0
+
+    # Single-pass decode: collect up to ~72 evenly spaced eval frames PLUS up to 110 contiguous
+    # adjacent frames (for true 1-frame-apart smoothness with zero stride inflation).
+    est_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    smooth_win_start = max(0, (est_total - 110) // 2) if est_total > 120 else 0
+    smooth_win_end = smooth_win_start + 110
+
+    eval_frames: list[np.ndarray] = []
+    smooth_frames: list[np.ndarray] = []
+    total_n = 0
+    stride = 1
+    try:
+        while True:
+            ok, fr = cap.read()
+            if not ok or fr is None:
+                break
+            if (total_n % stride) == 0:
+                eval_frames.append(fr)
+                if len(eval_frames) >= 96:
+                    eval_frames = eval_frames[::2]
+                    stride *= 2
+            if smooth_win_start <= total_n < smooth_win_end:
+                smooth_frames.append(fr)
+            elif est_total <= 0 and len(smooth_frames) < 110:
+                smooth_frames.append(fr)
+            total_n += 1
+    finally:
+        cap.release()
+
+    if total_n < 4 or len(eval_frames) < 4:
+        return {"ok": False, "quality_score": 0.0, "smoothness_score": 100.0, "reason": "too_few_frames"}
+
+    duration_s = float(total_n) / fps
+    h0, w0 = eval_frames[0].shape[:2]
+    sc1280 = 1280.0 / float(max(1, w0))
+    n_eval = len(eval_frames)
+
+    # Detect darkfield vs brightfield directly from frame luminance
+    probe_grays = [
+        cv2.cvtColor(eval_frames[int(round(f * (n_eval - 1)))], cv2.COLOR_BGR2GRAY)
+        for f in (0.15, 0.50, 0.85)
+    ]
+    bg_luma_med = float(np.median([float(np.median(g)) for g in probe_grays]))
+    is_darkfield = bg_luma_med < 58.0
+
+    # Temporal background reference (p15 on darkfield preserves grazers; p50 median on brightfield)
+    n_bg = min(15, n_eval)
+    bg_sample_idxs = [int(round(k * (n_eval - 1) / max(1, n_bg - 1))) for k in range(n_bg)]
+    eval_grays_full = [cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY) for fr in eval_frames]
+    bg_stack = np.stack([eval_grays_full[i] for i in bg_sample_idxs], axis=0)
+    bg_ref_full = (
+        np.percentile(bg_stack, 15, axis=0).astype(np.float32)
+        if is_darkfield
+        else np.percentile(bg_stack, 50, axis=0).astype(np.float32)
+    )
+    quiet_diffs = [
+        float(np.percentile(np.abs(eval_grays_full[i].astype(np.float32) - bg_ref_full), 82))
+        for i in bg_sample_idxs
+    ]
+    quiet_max_p82 = float(np.max(quiet_diffs))
+    bg_hp_std = float(np.std(bg_ref_full - cv2.GaussianBlur(bg_ref_full, (31, 31), 0)))
+
+    # --- 1. Contiguous True-Adjacent Smoothness & Stationary Tripod Check ---
+    if (is_tripod_hint and quiet_max_p82 < 7.5) or (quiet_max_p82 < 3.0 and bg_hp_std < 2.2):
+        # Rock-steady tripod OR spotless uniform background (where 82%+ pixels change < 3 gray levels,
+        # preventing a solitary moving microbe from tricking template matching into thinking the stage panned!)
+        is_stationary = True
+        smoothness = 100.0
+        net_bg_1280 = 0.0
+    else:
+        sf_use = smooth_frames if len(smooth_frames) >= 6 else eval_frames
+        dxs, dys, nccs = measure_frame_shifts(sf_use)
+        sm_m = compute_smoothness_metrics(dxs, dys, w0, ncc=nccs)
+        measured_smooth = float(sm_m["smoothness_score"])
+        max_step_1280 = float(sm_m.get("max_step_px", 0.0))
+        valid_m = nccs >= 0.28
+        valid_ncc_frac = float(np.mean(valid_m)) if len(valid_m) else 0.0
+        dx_v = np.where(valid_m, dxs, 0.0) * sc1280
+        dy_v = np.where(valid_m, dys, 0.0) * sc1280
+        abs_travel_1280 = float(np.sum(np.hypot(dx_v, dy_v)))
+        net_bg_1280 = float(math.hypot(float(np.sum(dx_v)), float(np.sum(dy_v))))
+        is_stationary = bool(
+            (quiet_max_p82 < 6.5 and max_step_1280 < 7.5 and net_bg_1280 < 25.0)
+            or (abs_travel_1280 < 22.0 and max_step_1280 < 4.5)
+        )
+        if is_stationary and quiet_max_p82 < 4.5 and valid_ncc_frac < 0.25:
+            smoothness = 100.0
+        elif is_stationary and max_step_1280 < 2.8:
+            smoothness = max(measured_smooth, 97.0)
+        else:
+            smoothness = measured_smooth
+
+    # --- 2. Foreground Segmentation & Highlight-Safe Optical Feature Extraction ---
+    tw = min(640, w0)
+    th = max(180, int(round(h0 * (tw / float(max(1, w0))))))
+    sx = float(w0) / float(tw)
+    sy = float(h0) / float(th)
+    bg_ref_sm = cv2.resize(bg_ref_full, (tw, th), interpolation=cv2.INTER_AREA)
+    eval_grays_sm = [cv2.resize(g, (tw, th), interpolation=cv2.INTER_AREA).astype(np.float32) for g in eval_grays_full]
+
+    if is_darkfield:
+        static_clutter_frac = float(np.mean(bg_ref_sm >= 36.0))
+    else:
+        bg_hp = np.abs(bg_ref_sm - cv2.GaussianBlur(bg_ref_sm, (41, 41), 0))
+        static_clutter_frac = float(np.mean(bg_hp >= 18.0))
+
+    eval_cum_x = np.zeros(n_eval, dtype=np.float64)
+    eval_cum_y = np.zeros(n_eval, dtype=np.float64)
+    if not is_stationary:
+        edx, edy, encc = measure_frame_shifts(eval_frames)
+        ev = encc >= 0.28
+        eval_cum_x = np.concatenate([[0.0], np.cumsum(np.where(ev, edx, 0.0))])
+        eval_cum_y = np.concatenate([[0.0], np.cumsum(np.where(ev, edy, 0.0))])
+        net_bg_1280 = max(net_bg_1280, float(math.hypot(eval_cum_x[-1], eval_cum_y[-1])) * sc1280)
+
+    if is_stationary:
+        noise_s = [float(np.median(np.abs(eval_grays_sm[i] - bg_ref_sm))) * 1.4826 for i in bg_sample_idxs[:5]]
+        noise_sigma = max(0.7, float(np.median(noise_s)) if noise_s else 1.5)
+        fg_thr = max(9.5 if not is_darkfield else 11.0, min(26.0, 4.6 * noise_sigma + 4.5))
+    else:
+        fg_thr = 16.0 if is_darkfield else 12.0
+
+    k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    k_clip = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    min_area_full = max(32.0, 90.0 / (sc1280 * sc1280))
+    min_blob_sm = max(6, int(round(min_area_full / max(1.0, sx * sy))))
+
+    tracks: list[dict] = []
+    step_chase = max(2, min(5, int(round(0.28 * n_eval / max(1.0, duration_s)))))
+
+    for i in range(n_eval):
+        g_full = eval_grays_full[i]
+        g_sm = eval_grays_sm[i]
+        fr_bgr = eval_frames[i]
+
+        if is_stationary:
+            diff_sm = np.abs(g_sm - bg_ref_sm)
+            bg_patch_src = bg_ref_full
+        else:
+            j = i + step_chase if (i + step_chase < n_eval) else max(0, i - step_chase)
+            ddx = (eval_cum_x[i] - eval_cum_x[j]) / sx
+            ddy = (eval_cum_y[i] - eval_cum_y[j]) / sy
+            if math.hypot(ddx, ddy) <= tw * 0.25:
+                M = np.array([[1.0, 0.0, ddx], [0.0, 1.0, ddy]], dtype=np.float32)
+                warped_j = cv2.warpAffine(
+                    eval_grays_sm[j], M, (tw, th), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
+                )
+                mx = min(tw // 4, int(math.ceil(abs(ddx))) + 4)
+                my = min(th // 4, int(math.ceil(abs(ddy))) + 4)
+                diff_pair = np.abs(g_sm - warped_j)
+                if mx > 0:
+                    diff_pair[:, :mx] = 0
+                    diff_pair[:, tw - mx :] = 0
+                if my > 0:
+                    diff_pair[:my, :] = 0
+                    diff_pair[th - my :, :] = 0
+                loc_bg = cv2.GaussianBlur(g_sm, (41, 41), 0)
+                loc_sal = (g_sm - loc_bg) if is_darkfield else np.abs(g_sm - loc_bg)
+                diff_sm = np.minimum(diff_pair, np.maximum(0.0, loc_sal * 1.15))
+            else:
+                loc_bg = cv2.GaussianBlur(g_sm, (41, 41), 0)
+                diff_sm = np.maximum(0.0, g_sm - loc_bg) if is_darkfield else np.abs(g_sm - loc_bg)
+            bg_patch_src = cv2.GaussianBlur(g_full.astype(np.float32), (51, 51), 0)
+
+        mask = (diff_sm >= fg_thr).astype(np.uint8) * 255
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close)
+        if float(np.count_nonzero(mask)) / float(mask.size) > 0.22:
+            continue
+
+        n_lbl, _lbls, stats, _cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        raw_blobs = []
+        for lbl in range(1, n_lbl):
+            area_s = int(stats[lbl, cv2.CC_STAT_AREA])
+            if area_s < min_blob_sm:
+                continue
+            bx = int(stats[lbl, cv2.CC_STAT_LEFT])
+            by = int(stats[lbl, cv2.CC_STAT_TOP])
+            bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+            bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+            if bw > int(tw * 0.45) or bh > int(th * 0.45):
+                continue
+            raw_blobs.append((area_s, bx, by, bw, bh))
+        if not raw_blobs:
+            continue
+        raw_blobs.sort(key=lambda b: b[0], reverse=True)
+
+        dets: list[dict] = []
+        for area_s, bx, by, bw, bh in raw_blobs[:6]:
+            ux0 = max(0, int(bx * sx) - 6)
+            uy0 = max(0, int(by * sy) - 6)
+            ux1 = min(w0, int((bx + bw) * sx) + 6)
+            uy1 = min(h0, int((by + bh) * sy) + 6)
+            if (ux1 - ux0) < 10 or (uy1 - uy0) < 10:
+                continue
+            patch_g = g_full[uy0:uy1, ux0:ux1].astype(np.float32)
+            patch_res = patch_g - bg_patch_src[uy0:uy1, ux0:ux1]
+            patch_abs = np.abs(patch_res)
+            pmask = patch_abs >= max(8.5, fg_thr * 0.85)
+            n_pix = int(np.count_nonzero(pmask))
+            if n_pix < max(20, int(min_area_full * 0.30)):
+                continue
+            peak_res = float(np.percentile(patch_abs[pmask], 90))
+            if peak_res < (14.0 if not is_darkfield else 20.0):
+                continue
+
+            # Per-channel highlight-clipping mask (catches saturated green/white cores >=248!)
+            patch_bgr = fr_bgr[uy0:uy1, ux0:ux1]
+            clip_raw = (np.max(patch_bgr, axis=2) >= 248).astype(np.uint8)
+            clip_frac = float(np.mean(clip_raw[pmask] > 0))
+            clip_dil = cv2.dilate(clip_raw, k_clip) > 0
+
+            gx = cv2.Sobel(patch_res, cv2.CV_32F, 1, 0, ksize=3)
+            gy = cv2.Sobel(patch_res, cv2.CV_32F, 0, 1, ksize=3)
+            g2 = (gx * gx + gy * gy) / max(0.25, sc1280 * sc1280)
+            unclipped_pmask = pmask & (~clip_dil)
+            use_mask = unclipped_pmask if int(np.count_nonzero(unclipped_pmask)) >= 14 else pmask
+            fg_g2 = np.sort(g2[use_mask])
+            m_v = len(fg_g2)
+            if m_v < 12:
+                continue
+            lo_i = max(0, int(m_v * 0.85))
+            hi_i = min(m_v, max(lo_i + 3, int(m_v * 0.985)))
+            fg_sharp = max(0.0, float(np.mean(fg_g2[lo_i:hi_i])) - 14.0)
+
+            lap = cv2.Laplacian(patch_res, cv2.CV_32F, ksize=3)
+            lap2 = (lap * lap) / max(0.25, sc1280 * sc1280)
+            lap_vals = np.sort(lap2[use_mask])
+            l_lo = max(0, int(len(lap_vals) * 0.80))
+            l_hi = min(len(lap_vals), max(l_lo + 3, int(len(lap_vals) * 0.97)))
+            fg_detail = max(0.0, float(np.mean(lap_vals[l_lo:l_hi])) - 10.0)
+            acutance = math.sqrt(max(0.0, fg_sharp)) / max(14.0, peak_res)
+
+            hsv_p = cv2.cvtColor(patch_bgr, cv2.COLOR_BGR2HSV)
+            sat_vals = hsv_p[:, :, 1][pmask]
+            val_vals = hsv_p[:, :, 2][pmask]
+            good_col = sat_vals[val_vals >= 28]
+            color_sat = float(np.percentile(good_col, 80)) if len(good_col) >= 8 else 0.0
+
+            area_1280 = float(n_pix) * sc1280 * sc1280
+            diam_1280 = 2.0 * math.sqrt(max(1.0, area_1280) / math.pi)
+            cx_n = (0.5 * (ux0 + ux1)) / float(max(1, w0))
+            cy_n = (0.5 * (uy0 + uy1)) / float(max(1, h0))
+            in_interior = (0.07 <= cx_n <= 0.93) and (0.07 <= cy_n <= 0.93)
+            not_edge_clipped = (ux0 > 6 and uy0 > 6 and ux1 < (w0 - 6) and uy1 < (h0 - 6))
+            dets.append(
+                {
+                    "frame": i,
+                    "cx": 0.5 * (ux0 + ux1) * sc1280,
+                    "cy": 0.5 * (uy0 + uy1) * sc1280,
+                    "diam": diam_1280,
+                    "sharp": fg_sharp,
+                    "detail": fg_detail,
+                    "acut": acutance,
+                    "pres": peak_res,
+                    "clip": clip_frac,
+                    "sat": color_sat,
+                    "interior": in_interior and not_edge_clipped,
+                }
+            )
+        if not dets:
+            continue
+
+        pairs = []
+        for t_idx, tr in enumerate(tracks):
+            gap = i - tr["last_frame"]
+            if gap <= 0 or gap > 7:
+                continue
+            max_jump = min(380.0, max(120.0, 2.8 * tr["last_diam"]) + 38.0 * (gap - 1))
+            for d_idx, det in enumerate(dets):
+                dist = math.hypot(det["cx"] - tr["last_cx"], det["cy"] - tr["last_cy"])
+                if dist <= max_jump:
+                    pairs.append((dist / max(1.0, max_jump), t_idx, d_idx))
+        pairs.sort(key=lambda p: p[0])
+        used_t: set[int] = set()
+        used_d: set[int] = set()
+        for _nd, t_idx, d_idx in pairs:
+            if t_idx in used_t or d_idx in used_d:
+                continue
+            used_t.add(t_idx)
+            used_d.add(d_idx)
+            det = dets[d_idx]
+            tr = tracks[t_idx]
+            tr["obs"].append(det)
+            tr["last_frame"] = i
+            tr["last_cx"] = det["cx"]
+            tr["last_cy"] = det["cy"]
+            tr["last_diam"] = 0.6 * tr["last_diam"] + 0.4 * det["diam"]
+        for d_idx, det in enumerate(dets):
+            if d_idx in used_d:
+                continue
+            tracks.append(
+                {
+                    "obs": [det],
+                    "last_frame": i,
+                    "last_cx": det["cx"],
+                    "last_cy": det["cy"],
+                    "last_diam": det["diam"],
+                }
+            )
+
+    # --- 3. Evaluate Continuous Tracks & 4-Axis Documentary Quality Score ---
+    moving_tracks = []
+    all_living_frames: set[int] = set()
+    tol = max(2, int(round(n_eval * 0.07)))
+
+    for tr in tracks:
+        obs = tr["obs"]
+        if len(obs) < max(3, int(n_eval * 0.08)):
+            continue
+        cxs = np.array([o["cx"] for o in obs], dtype=np.float64)
+        cys = np.array([o["cy"] for o in obs], dtype=np.float64)
+        diams = np.array([o["diam"] for o in obs], dtype=np.float64)
+        sharps = np.array([o["sharp"] for o in obs], dtype=np.float64)
+        details = np.array([o["detail"] for o in obs], dtype=np.float64)
+        acuts = np.array([o["acut"] for o in obs], dtype=np.float64)
+        press = np.array([o["pres"] for o in obs], dtype=np.float64)
+
+        med_d = float(np.median(diams))
+        med_sh = float(np.median(sharps))
+        p20_sh = float(np.percentile(sharps, 20))
+        p80_sh = float(np.percentile(sharps, 80))
+        med_det = float(np.median(details))
+        med_ac = float(np.median(acuts))
+        p20_ac = float(np.percentile(acuts, 20))
+        med_pr = float(np.median(press))
+        med_sat = float(np.median([o["sat"] for o in obs]))
+        med_clip = float(np.median([o["clip"] for o in obs]))
+        p90_clip = float(np.percentile([o["clip"] for o in obs], 90))
+        int_frac = float(np.mean([1.0 if o["interior"] else 0.0 for o in obs]))
+        focus_consist = float(np.clip(p20_sh / max(150.0, p80_sh), 0.0, 1.0))
+
+        net_d = float(math.hypot(cxs[-1] - cxs[0], cys[-1] - cys[0]))
+        max_exc = float(np.max(np.hypot(cxs - cxs[0], cys - cys[0])))
+        path_l = float(np.sum(np.hypot(np.diff(cxs), np.diff(cys)))) if len(cxs) >= 2 else 0.0
+        eff_disp = max(net_d, max_exc, net_bg_1280 * 0.65 if not is_stationary else 0.0)
+        disp_ratio = max(eff_disp / max(18.0, min(68.0, med_d)), eff_disp / 170.0)
+        is_living_tr = bool(
+            (eff_disp >= max(24.0, min(95.0, med_d * 1.15)))
+            or (path_l >= max(65.0, min(180.0, med_d * 2.5)) and max_exc >= max(18.0, min(65.0, med_d * 0.85)))
+            or (not is_stationary and len(obs) >= max(6, int(n_eval * 0.25)) and net_bg_1280 >= 45.0)
+        )
+        if is_living_tr:
+            for o in obs:
+                all_living_frames.add(o["frame"])
+
+        fset = {o["frame"] for o in obs}
+        anch_hits = 0
+        for frac in (0.06, 0.24, 0.42, 0.60, 0.78, 0.94):
+            ak = int(round(frac * (n_eval - 1)))
+            if any(abs(f - ak) <= tol for f in fset):
+                anch_hits += 1
+        occ = len(obs) / float(max(1, n_eval))
+        tr_rank = (
+            (1.0 if is_living_tr else 0.12)
+            * ((anch_hits / 6.0) ** 1.2 + 0.15)
+            * (min(160.0, med_d) ** 0.95)
+            * math.log1p(med_sh)
+            * (0.5 + occ)
+        )
+        moving_tracks.append(
+            {
+                "rank": tr_rank,
+                "living": is_living_tr,
+                "occ": occ,
+                "anch": anch_hits,
+                "diam": med_d,
+                "sharp": med_sh,
+                "p20_sharp": p20_sh,
+                "detail": med_det,
+                "acut": med_ac,
+                "p20_acut": p20_ac,
+                "consist": focus_consist,
+                "pres": med_pr,
+                "sat": med_sat,
+                "clip": 0.6 * med_clip + 0.4 * p90_clip,
+                "int_frac": int_frac,
+                "disp_ratio": disp_ratio,
+                "path_l": path_l,
+            }
+        )
+
+    moving_tracks.sort(key=lambda t: t["rank"], reverse=True)
+    living_tracks = [t for t in moving_tracks if t["living"]]
+
+    if not moving_tracks:
+        return {
+            "ok": True,
+            "quality_score": round(min(10.0, 8.0 * (smoothness / 100.0)), 1),
+            "smoothness_score": round(float(smoothness), 1),
+            "living_ok": False,
+            "mode": "darkfield" if is_darkfield else "brightfield",
+            "stationary": is_stationary,
+            "reason": "no_moving_subject",
+        }
+
+    hero = living_tracks[0] if living_tracks else moving_tracks[0]
+    n_living_multi = sum(1 for t in living_tracks if t["occ"] >= 0.18 and t["diam"] >= 18.0 and t["sharp"] >= 1200.0)
+
+    scene_anch = 0
+    for frac in (0.06, 0.24, 0.42, 0.60, 0.78, 0.94):
+        ak = int(round(frac * (n_eval - 1)))
+        if any(abs(f - ak) <= tol for f in all_living_frames):
+            scene_anch += 1
+    eff_anch = max(hero["anch"], scene_anch)
+    eff_occ = max(hero["occ"], len(all_living_frames) / float(max(1, n_eval)))
+
+    # Axis 1: Stability (0-25)
+    stab_pts = 25.0 * ((max(0.0, min(100.0, smoothness)) / 100.0) ** 1.35)
+
+    # Axis 2: Focus, Morphology Clarity & Optical Richness (0-25)
+    eff_acut = 0.65 * hero["acut"] + 0.35 * hero["p20_acut"]
+    acut_pts = 8.5 * float(np.clip((eff_acut - 0.50) / 1.45, 0.0, 1.0))
+    sustained_sh = 0.65 * hero["sharp"] + 0.35 * hero["p20_sharp"]
+    sharp_pts = 5.5 * float(
+        np.clip((math.log1p(sustained_sh) - math.log1p(600.0)) / (math.log1p(45000.0) - math.log1p(600.0)), 0.0, 1.0)
+    )
+    detail_pts = 3.0 * float(
+        np.clip((math.log1p(hero["detail"]) - math.log1p(350.0)) / (math.log1p(22000.0) - math.log1p(350.0)), 0.0, 1.0)
+    )
+    if is_darkfield:
+        bg_clean = float(np.clip(1.0 - max(0.0, bg_luma_med - 4.0) / 36.0, 0.25, 1.0))
+        clutter_clean = float(np.clip(1.0 - max(0.0, static_clutter_frac - 0.025) / 0.18, 0.30, 1.0))
+        col_bonus = float(np.clip((hero["sat"] - 25.0) / 145.0, 0.0, 1.0))
+        pres_clean = float(np.clip((hero["pres"] - 25.0) / 120.0, 0.0, 1.0))
+        opt_pts = 8.0 * (0.28 * bg_clean + 0.20 * clutter_clean + 0.24 * pres_clean + 0.28 * col_bonus)
+    else:
+        bg_clean = float(np.clip((bg_luma_med - 108.0) / 88.0, 0.10, 1.0))
+        pres_clean = float(np.clip((hero["pres"] - 18.0) / 72.0, 0.0, 1.0))
+        opt_pts = 8.0 * (0.45 * bg_clean + 0.55 * pres_clean)
+    clip_pen = 5.5 * float(np.clip((hero["clip"] - 0.14) / 0.36, 0.0, 1.0))
+    consist_pen = 4.0 * float(np.clip((0.30 - hero["consist"]) / 0.25, 0.0, 1.0))
+    focus_pts = float(np.clip(acut_pts + sharp_pts + detail_pts + opt_pts - clip_pen - consist_pen, 0.0, 25.0))
+
+    # Axis 3: Living Motility, Continuity & Presence (0-25)
+    anch_pts = 10.5 * ((eff_anch / 6.0) ** 1.25)
+    occ_pts = 5.5 * float(np.clip(eff_occ / 0.88, 0.0, 1.0))
+    mot_disp = float(np.clip((hero["disp_ratio"] - 0.45) / 2.2, 0.0, 1.0))
+    mot_path = float(np.clip((hero["path_l"] - 60.0) / 260.0, 0.0, 1.0))
+    mot_pts = 9.0 * (0.65 * mot_disp + 0.35 * mot_path)
+    living_pts = float(np.clip(anch_pts + occ_pts + mot_pts, 0.0, 25.0))
+
+    # Axis 4: Subject Scale, Interior Framing & Documentary Appeal (0-25)
+    size_pts = 12.5 * float(np.clip((hero["diam"] - 14.0) / 145.0, 0.0, 1.0) ** 0.62)
+    frame_pts = 4.0 * float(np.clip((hero["int_frac"] - 0.25) / 0.65, 0.0, 1.0))
+    if duration_s < 2.6:
+        dur_sc = max(0.25, duration_s / 2.6)
+    elif duration_s <= 18.0:
+        dur_sc = 0.72 + 0.28 * min(1.0, (duration_s - 2.6) / 3.4)
+    else:
+        dur_sc = max(0.30, 1.0 - (duration_s - 18.0) / 55.0 * (1.20 - eff_occ))
+    dur_pts = 4.0 * float(np.clip(dur_sc, 0.0, 1.0))
+    res_pts = 1.5 if w0 >= 1200 else 0.5
+    multi_pts = 3.0 if n_living_multi >= 2 else 0.0
+    appeal_pts = float(np.clip(size_pts + frame_pts + dur_pts + res_pts + multi_pts, 0.0, 25.0))
+
+    raw_total = stab_pts + focus_pts + living_pts + appeal_pts
+    focus_mult = 0.52 + 0.48 * float(np.clip(focus_pts / 15.0, 0.0, 1.0))
+    total_q = raw_total * focus_mult
+
+    living_ok = bool(len(living_tracks) > 0 and eff_occ >= 0.15)
+    if not living_ok:
+        total_q = min(total_q, 20.0)
+    elif eff_anch <= 2:
+        total_q = min(total_q, 38.0)
+    elif eff_anch == 3:
+        total_q = min(total_q, 52.0)
+
+    return {
+        "ok": True,
+        "quality_score": round(float(np.clip(total_q, 0.0, 100.0)), 1),
+        "smoothness_score": round(float(smoothness), 1),
+        "living_ok": living_ok,
+        "mode": "darkfield" if is_darkfield else "brightfield",
+        "stationary": is_stationary,
+        "subscores": {
+            "stab": round(stab_pts, 1),
+            "focus": round(focus_pts, 1),
+            "living": round(living_pts, 1),
+            "appeal": round(appeal_pts, 1),
+        },
+        "hero": {
+            "diam_1280": round(hero["diam"], 1),
+            "sharp": round(hero["sharp"], 0),
+            "consist": round(hero["consist"], 2),
+            "clip": round(hero["clip"], 2),
+            "acut": round(hero["acut"], 2),
+            "anch": eff_anch,
+            "occ": round(eff_occ, 2),
+            "multi": n_living_multi,
+        },
+    }

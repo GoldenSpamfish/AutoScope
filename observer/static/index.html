@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=39" />
+  <link rel="stylesheet" href="/static/styles.css?v=40" />
 </head>
 <body>
   <div id="matlab-app" class="matlab-app app-view-home">
@@ -26,6 +26,7 @@
           </nav>
         </div>
         <div class="ribbon-right">
+          <a id="public-preview-link" class="lan-share-pill control-only" href="/live" target="_blank" rel="noopener" style="text-decoration:none;cursor:pointer;" title="Preview the clean pale-green &amp; obsidian mobile-friendly public showcase">Public View (/live)</a>
           <span id="lan-share-pill" class="lan-share-pill hidden" title="Open this URL on any phone, tablet, or laptop on your Wi-Fi for live View-Only Watch, Clips &amp; Slide Map"></span>
           <span id="readonly-badge" class="readonly-badge hidden">LIVE VIEWER</span>
         </div>
@@ -813,6 +814,7 @@
                 <span>Loop</span>
               </label>
               <a id="clip-download-btn" class="ml-btn btn-xs hidden" href="#" download title="Download this HD WebM clip">Download</a>
+              <button id="clip-reveal-btn" class="ml-btn btn-xs" type="button" disabled title="Highlight this clip file in Windows Explorer">Open Folder</button>
               <button id="clip-star-btn" class="ml-btn btn-xs" type="button" disabled title="Star / keep this clip">&#9734; Star</button>
               <button id="clip-stabilize-btn" class="ml-btn btn-xs" type="button" disabled title="Run cinema trajectory image stabilization on this clip">Stabilize</button>
               <button id="clip-delete-btn" class="ml-btn btn-xs tool-btn-danger" type="button" disabled title="Delete this clip from disk and catalog">Delete</button>
@@ -854,6 +856,7 @@
             </div>
             <div class="dock-header-right">
               <span id="clip-lib-summary" class="mono-readout">0 clips</span>
+              <button id="clip-regrade-btn" class="ml-btn btn-xs primary-btn-sm" type="button" title="Re-grade all clips using unified pixel-space quality scoring">Re-Grade</button>
               <button id="clip-refresh-btn" class="ml-btn btn-xs" type="button">Refresh</button>
               <button id="clip-prune-btn" class="ml-btn btn-xs tool-btn-danger" type="button" title="Delete non-starred clips shorter than 2.5s or peak focus under 140">Prune Junk</button>
             </div>
@@ -1103,6 +1106,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=39"></script>
+  <script src="/static/app.js?v=40"></script>
 </body>
 </html>
