@@ -2275,6 +2275,68 @@ class TestVisionPipeline(unittest.TestCase):
         far_water = float(np.mean(df_out[20:40, 20:40]))          # far open water
         self.assertLess(abs(ring_adjacent - far_water), 4.0, f"Dark bubble caused gray halo! adj={ring_adjacent:.1f} vs far={far_water:.1f}")
 
+    def test_stitcher_v5_ransac_focus_vollath_and_clean_mosaic_darkfield(self) -> None:
+        """Stitcher v5 RANSAC focus surface must reject empty-water Z outliers, Vollath F4 must peak on sharp biology,
+        and large-mosaic darkfield must erase open-water tile pedestal residuals while keeping organisms crisp."""
+        from app.vision.autonomy import AutonomyController
+        from app.vision.stitcher import compute_vollath_f4_bio, fit_ransac_focus_surface
+
+        # 1) RANSAC focus plane: 8 true anchors on tilted slide Z = -0.32*X + 0.04*Y - 3380 + 3 corrupted outliers (+35/-40 deg)
+        true_a, true_b, true_c = -0.32, 0.04, -3380.0
+        anchors = []
+        for x_v in (-95.0, -60.0, -25.0):
+            for y_v in (-330.0, -240.0, -150.0):
+                anchors.append((x_v, y_v, true_a * x_v + true_b * y_v + true_c))
+        # Corrupt 3 anchors like empty-water/bubble Z hijacks (+28, -38, +42 deg)
+        anchors[1] = (anchors[1][0], anchors[1][1], anchors[1][2] + 28.0)
+        anchors[4] = (anchors[4][0], anchors[4][1], anchors[4][2] - 38.0)
+        anchors[7] = (anchors[7][0], anchors[7][1], anchors[7][2] + 42.0)
+
+        plane, inliers = fit_ransac_focus_surface(anchors, inlier_tol_deg=8.0)
+        self.assertIsNotNone(plane)
+        self.assertEqual(len(inliers), 6)
+        self.assertNotIn(1, inliers)
+        self.assertNotIn(4, inliers)
+        self.assertNotIn(7, inliers)
+        self.assertAlmostEqual(plane[0], true_a, delta=0.02)
+        self.assertAlmostEqual(plane[1], true_b, delta=0.02)
+        # Predict lower-slide Row 28 (-91, -289) within < 1.0 deg of ground truth!
+        z_pred = plane[0] * (-91.0) + plane[1] * (-289.0) + plane[2]
+        z_true = true_a * (-91.0) + true_b * (-289.0) + true_c
+        self.assertAlmostEqual(z_pred, z_true, delta=1.0)
+
+        # 2) Vollath F4 bio sharpness: sharp biological scene >> blurred scene >> flat noise!
+        rng = np.random.default_rng(123)
+        noise_bg = np.clip(40.0 + rng.normal(0.0, 1.8, (360, 640, 3)), 0, 255).astype(np.uint8)
+        sharp_bio = noise_bg.copy()
+        for cx, cy in ((200, 140), (310, 180), (420, 210), (260, 230), (360, 120)):
+            cv2.circle(sharp_bio, (cx, cy), 4, (145, 165, 130), -1)
+            cv2.circle(sharp_bio, (cx + 7, cy - 3), 2, (170, 175, 150), -1)
+        blur_bio = cv2.GaussianBlur(sharp_bio, (15, 15), 4.0)
+        f4_sharp = compute_vollath_f4_bio(sharp_bio)
+        f4_blur = compute_vollath_f4_bio(blur_bio)
+        f4_noise = compute_vollath_f4_bio(noise_bg)
+        self.assertGreater(f4_sharp, f4_blur * 2.5, f"Vollath F4 did not separate sharp ({f4_sharp:.3f}) vs blur ({f4_blur:.3f})")
+        self.assertGreater(f4_sharp, max(0.25, f4_noise * 4.0), f"Vollath F4 too weak over noise: {f4_sharp:.3f} vs {f4_noise:.3f}")
+
+        # 3) Large stitched mosaic (>=2500 px) darkfield polish: subtle +/-2.5 gray-level tile checkerboard MUST vanish
+        #    while glowing biological flocs stay crisp & vibrant!
+        mosaic_raw = np.full((1400, 2600, 3), 40, dtype=np.uint8)
+        # Inject faint +/-2.5 gray-level tile-boundary checkerboard typical of lower-right slide vignetting
+        for r_b in range(0, 1400, 200):
+            for c_b in range(0, 2600, 260):
+                if ((r_b // 200) + (c_b // 260)) % 2 == 0:
+                    mosaic_raw[r_b : r_b + 200, c_b : c_b + 260] = 43
+                else:
+                    mosaic_raw[r_b : r_b + 200, c_b : c_b + 260] = 38
+        # Add a biological floc in the center
+        cv2.circle(mosaic_raw, (1300, 700), 18, (140, 175, 150), -1)
+        df_mosaic = AutonomyController._enhance_frame_bgr(mosaic_raw, look_mode="darkfield")
+        open_water_std = float(np.std(df_mosaic[50:550, 50:750]))
+        floc_peak = float(np.max(df_mosaic[680:720, 1280:1320]))
+        self.assertLess(open_water_std, 1.5, f"Open-water darkfield checkerboard persisted! std={open_water_std:.2f}")
+        self.assertGreater(floc_peak, 140.0, f"Biological floc dimmed too much in mosaic darkfield: peak={floc_peak:.1f}")
+
 
 if __name__ == "__main__":
     unittest.main()

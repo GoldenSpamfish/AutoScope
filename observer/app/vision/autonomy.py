@@ -5346,22 +5346,50 @@ class AutonomyController:
                     borderType=cv2.BORDER_REFLECT_101,
                 )
                 den_b = cv2.GaussianBlur(valid_sm, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
-                bg_small = np.clip((num_b / np.maximum(den_b[:, :, None], 0.08)) * 0.90, 0.0, 255.0).astype(np.uint8)
+                bg_f = num_b / np.maximum(den_b[:, :, None], 0.08)
             else:
-                sm_u8 = sm_clean.astype(np.uint8)
-                bg_small = cv2.convertScaleAbs(
-                    cv2.GaussianBlur(sm_u8, (11, 11), 0, borderType=cv2.BORDER_REFLECT_101),
-                    alpha=0.91,
-                )
-            bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
-            sub_u8 = cv2.subtract(bgr, bg_floor)
-            if has_mosaic_pad:
-                sub_u8[np.max(bgr, axis=2) <= 3] = 0
-            # Highlight-safe filmic Reinhard shoulder LUT calibrated for hardware EXP=-7.0 darkfield:
-            # soft 0.5-level noise floor preserves faint translucent diatoms & cilia while capping peaks <=238/255!
-            x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 0.5) / 254.5
-            y_film = (2.40 * x_lin) / (1.0 + 1.52 * x_lin)
-            lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
+                bg_f = cv2.GaussianBlur(sm_clean, (15 if max(w_df, h_df) >= 2500 else 11, 15 if max(w_df, h_df) >= 2500 else 11), 0, borderType=cv2.BORDER_REFLECT_101)
+
+            if max(w_df, h_df) >= 2500:
+                # Full-slide stitched mosaic polish:
+                # 1) Exact 1.01x background floor removes subtle +/-2 gray-level sub-floor tile residuals
+                #    so open water is 100% checkerboard-free velvety obsidian while glowing biology pops!
+                # 2) Suppress spurious dry-glass TIR reflection waves strictly INSIDE eroded enclosed
+                #    large air-bubble cavities (leaving all pond water & crisp bubble rims 100% untouched!).
+                g_sm = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
+                v_g = g_sm[g_sm > 5]
+                if v_g.size >= 64:
+                    med_g = float(np.median(v_g))
+                    ring_b = ((g_sm < (med_g - 7.5)) | (g_sm > (med_g + 48.0))).astype(np.uint8) * 255
+                    ring_cl = cv2.morphologyEx(ring_b, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+                    cnts, _ = cv2.findContours(ring_cl, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    air_cav = np.zeros_like(ring_cl)
+                    for cnt in cnts:
+                        if cv2.contourArea(cnt) >= 45.0:
+                            cv2.drawContours(air_cav, [cnt], -1, 255, thickness=cv2.FILLED)
+                    air_inner = cv2.erode(air_cav, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+                    air_soft = cv2.GaussianBlur(air_inner.astype(np.float32) / 255.0, (7, 7), 0)
+                    bg_small = np.clip(bg_f * 1.01 + air_soft[:, :, None] * 10.0, 0.0, 255.0).astype(np.uint8)
+                else:
+                    bg_small = np.clip(bg_f * 1.01, 0.0, 255.0).astype(np.uint8)
+                bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
+                sub_u8 = cv2.subtract(bgr, bg_floor)
+                if has_mosaic_pad:
+                    sub_u8[np.max(bgr, axis=2) <= 3] = 0
+                x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 1.5) / 253.5
+                y_film = (2.55 * x_lin) / (1.0 + 1.55 * x_lin)
+                lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
+            else:
+                bg_small = np.clip(bg_f * 0.91, 0.0, 255.0).astype(np.uint8)
+                bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
+                sub_u8 = cv2.subtract(bgr, bg_floor)
+                if has_mosaic_pad:
+                    sub_u8[np.max(bgr, axis=2) <= 3] = 0
+                # Highlight-safe filmic Reinhard shoulder LUT calibrated for hardware EXP=-7.0 darkfield:
+                # soft 0.5-level noise floor preserves faint translucent diatoms & cilia while capping peaks <=238/255!
+                x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 0.5) / 254.5
+                y_film = (2.40 * x_lin) / (1.0 + 1.52 * x_lin)
+                lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
             toned = cv2.LUT(sub_u8, lut_df)
             # YCrCb chroma-only denoise + subtle radius-1 luma detail (zero halos, zero magenta/green snow!)
             ycrcb = cv2.cvtColor(toned, cv2.COLOR_BGR2YCrCb)

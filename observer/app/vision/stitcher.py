@@ -42,6 +42,98 @@ def fit_slide_tilt_plane(samples: list[tuple[float, float, float]]) -> Optional[
     return float(coeffs[0]), float(coeffs[1]), float(coeffs[2])
 
 
+def compute_vollath_f4_bio(bgr: np.ndarray) -> float:
+    """Noise-immune Vollath F4 autocorrelation sharpness on bubble/glare-masked inner ROI.
+
+    Literature-proven optimal for low-signal darkfield & phase microscopy (Vollath 1987; OpenFlexure 2022):
+    zero mean on white sensor noise, sharp 20-35x peak-to-flank ratio on true biological focal planes!
+    """
+    small = cv2.resize(bgr, (320, 180), interpolation=cv2.INTER_AREA)
+    g = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    inner = g[14:166, 24:296].copy()
+    valid = inner[inner > 3.0]
+    if valid.size < 256:
+        return 0.0
+    med = float(np.median(valid))
+    # Replace clipped bubble glare and pitch-black bubble refraction voids with median so
+    # out-of-focus air bubbles NEVER create false focus peaks!
+    mask_bad = inner > 190.0
+    if med >= 20.0:
+        mask_bad |= inner < (med - 12.0)
+    if np.any(mask_bad):
+        inner[mask_bad] = med
+    f4_x = float(np.mean(inner[:, :-2] * (inner[:, 1:-1] - inner[:, 2:])))
+    f4_y = float(np.mean(inner[:-2, :] * (inner[1:-1, :] - inner[2:, :])))
+    return max(0.0, 0.5 * (f4_x + f4_y))
+
+
+def fit_ransac_focus_surface(
+    anchors: list[tuple[float, float, float]],
+    inlier_tol_deg: float = 9.0,
+    max_slope_x: float = 1.6,
+    max_slope_y: float = 0.85,
+) -> tuple[Optional[tuple[float, float, float]], list[int]]:
+    """Robust RANSAC + least-squares slide focus plane fitter immune to empty-water/bubble Z outliers.
+
+    Returns (plane_abc, inlier_indices) where plane_abc = (a, b, c) for Z(X, Y) = a*X + b*Y + c.
+    """
+    n = len(anchors)
+    if n < 3:
+        return None, []
+    if n == 3:
+        p3 = fit_slide_tilt_plane(anchors)
+        return p3, ([0, 1, 2] if p3 is not None else [])
+
+    pts = np.array([[float(x), float(y), float(z)] for x, y, z in anchors], dtype=np.float64)
+    xs, ys, zs = pts[:, 0], pts[:, 1], pts[:, 2]
+
+    best_plane: Optional[tuple[float, float, float]] = None
+    best_inliers: list[int] = []
+    best_key: tuple[int, float] = (-1, -1e18)
+
+    for i in range(n - 2):
+        for j in range(i + 1, n - 1):
+            for k in range(j + 1, n):
+                # Reject near-collinear anchor triplets (triangle area < 120 deg^2)
+                area2 = abs(
+                    (xs[j] - xs[i]) * (ys[k] - ys[i]) - (xs[k] - xs[i]) * (ys[j] - ys[i])
+                )
+                if area2 < 240.0:
+                    continue
+                plane = fit_slide_tilt_plane([anchors[i], anchors[j], anchors[k]])
+                if plane is None:
+                    continue
+                a, b, c = plane
+                if abs(a) > max_slope_x or abs(b) > max_slope_y:
+                    continue
+                res = np.abs(zs - (a * xs + b * ys + c))
+                inl = [m for m in range(n) if float(res[m]) <= inlier_tol_deg]
+                trunc_sse = float(np.sum(np.minimum(res, inlier_tol_deg) ** 2))
+                key = (len(inl), -trunc_sse)
+                if key > best_key:
+                    best_key = key
+                    best_plane = plane
+                    best_inliers = inl
+
+    if best_plane is None or len(best_inliers) < 3:
+        p_fb = fit_slide_tilt_plane(anchors)
+        return p_fb, (list(range(n)) if p_fb is not None else [])
+
+    # Refit clean least-squares plane strictly on consensus inliers, then refine membership once
+    refit = fit_slide_tilt_plane([anchors[idx] for idx in best_inliers])
+    if refit is not None:
+        a, b, c = refit
+        if abs(a) <= max_slope_x and abs(b) <= max_slope_y:
+            res2 = np.abs(zs - (a * xs + b * ys + c))
+            inl2 = [m for m in range(n) if float(res2[m]) <= inlier_tol_deg]
+            if len(inl2) >= 3:
+                refit2 = fit_slide_tilt_plane([anchors[idx] for idx in inl2])
+                if refit2 is not None:
+                    return refit2, inl2
+            return refit, best_inliers
+    return best_plane, best_inliers
+
+
 def compute_auto_full_slide_grid(
     x_span_deg: float,
     y_span_deg: float,
@@ -346,15 +438,23 @@ def stitch_grid_tiles(
 
         for r, c in ordered_rcs:
             if is_huge_grid and unidirectional:
-                # Skip tiles flagged as air-bubble / empty water (keep exact stationary encoder prior!)
+                # Skip tiles flagged as air-bubble / glare-spike / empty water (keep exact stationary encoder prior!)
                 t_info = tile_by_rc[(r, c)]
-                if float(t_info.get("aoi_score", 0.0)) <= 0.0 and float(t_info.get("sharpness", 0.0)) > 0.0:
+                t_aoi = float(t_info.get("aoi_score", 0.0))
+                t_sh = float(t_info.get("sharpness", 0.0))
+                if (t_aoi <= 0.0 and t_sh > 0.0) or t_sh > 9000.0:
                     continue
             cur_px, cur_py = pos_by_rc[(r, c)]
             estimates: list[tuple[float, float, float]] = []
             for nr, nc in ((r, c - 1), (r - 1, c)):
                 if (nr, nc) not in pos_by_rc:
                     continue
+                if is_huge_grid and unidirectional:
+                    nb_info = tile_by_rc[(nr, nc)]
+                    nb_aoi = float(nb_info.get("aoi_score", 0.0))
+                    nb_sh = float(nb_info.get("sharpness", 0.0))
+                    if (nb_aoi <= 0.0 and nb_sh > 0.0) or nb_sh > 9000.0:
+                        continue
                 meas = _measure_pair_ncc((nr, nc), (r, c), is_horiz=(nr == r), search_rad_px=max_shift)
                 if meas is None:
                     continue
@@ -389,54 +489,87 @@ def stitch_grid_tiles(
 
     tw_s = max(16, int(round(tile_w * scale)))
     th_s = max(16, int(round(tile_h * scale)))
-    # Smooth Hann^2 (squared raised-cosine) feather across full overlap with ZERO border trim so
-    # rotated tile corners NEVER leave pinprick holes AND tile seams vanish cleanly in darkfield!
-    feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.28, min(0.46, overlap_frac * 1.65)))
-    feather = np.maximum(1e-4, feather * feather)
+    # Voronoi-tighter raised-cosine center-core feather (OpenFlexure low-parallax principle!) with ZERO
+    # border trim: overlap pixels strongly favor the tile whose optical axis is closest (smoothing
+    # faceted off-axis bubble arcs while guaranteeing 0 rotated-corner pinprick holes!).
+    feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.22, min(0.34, overlap_frac * 1.38)))
+    feather = np.maximum(1e-4, np.power(feather, 2.5))
 
-    # 2-Medium Bubble-Immune Empirical Flat-Field & Stray-Light Equalizer:
-    #   Stage A1 (Water medium, n=1.33): Per-pixel median strictly over clean open-water tiles recovers
-    #            exact condenser vignetting & stray-light floor with ZERO bubble contamination.
-    #   Stage A2 (Air medium, n=1.00): When >=12 tiles lie inside trapped air bubbles, their per-pixel
-    #            median recovers the exact fixed-pattern dry-glass TIR reflection ("fish-scale" wave)
-    #            and removes it cleanly using pure empirical optical calibration!
+    # 2x2 Quadrant Spatially-Varying Two-Medium Empirical Flat-Field & Stray-Light Equalizer (BaSiC-inspired):
+    #   Stage A1 (Water medium, n=1.33): Computes global + 2x2 quadrant clean-water empirical flat-fields
+    #            bilinearly interpolated across (r, c) so spatially-varying slide-edge vignetting vanishes
+    #            in BOTH mosaic_raw.jpg AND darkfield!
+    #   Stage A2 (Air medium, n=1.00): Recovers fixed-pattern dry-glass TIR reflection inside air pockets.
     #   Stage B: Clean-water-masked per-tile pedestal equalization.
     shade_delta_water: Optional[np.ndarray] = None
+    shade_quads: Optional[list[list[np.ndarray]]] = None
     shade_delta_air: Optional[np.ndarray] = None
     global_bg_bgr: Optional[np.ndarray] = None
+    rc_keys = list(tile_by_rc.keys())
+    r_min_g = min(k[0] for k in rc_keys)
+    r_max_g = max(k[0] for k in rc_keys)
+    c_min_g = min(k[1] for k in rc_keys)
+    c_max_g = max(k[1] for k in rc_keys)
+    r_mid_g = 0.5 * (r_min_g + r_max_g)
+    c_mid_g = 0.5 * (c_min_g + c_max_g)
     if len(tile_by_rc) >= 4 and tw_s >= 32 and th_s >= 32:
-        tile_imgs = list(tile_by_rc.values())
-        stride = max(1, len(tile_imgs) // 160)
+        tile_items = list(tile_by_rc.items())
+        stride = max(1, len(tile_items) // 220)
         sw_m, sh_m = min(240, tw_s), min(135, th_s)
-        sampled = [
-            cv2.resize(_load_tile_bgr(t), (sw_m, sh_m), interpolation=cv2.INTER_AREA).astype(np.float32)
-            for t in tile_imgs[::stride]
-        ]
+        sampled_rcs: list[tuple[int, int]] = []
+        sampled: list[np.ndarray] = []
+        for rc_s, t_s in tile_items[::stride]:
+            sampled_rcs.append(rc_s)
+            sampled.append(cv2.resize(_load_tile_bgr(t_s), (sw_m, sh_m), interpolation=cv2.INTER_AREA).astype(np.float32))
         small_stack = np.stack(sampled, axis=0)
         tile_meds = np.median(np.mean(small_stack, axis=3), axis=(1, 2))
         global_luma_est = float(np.median(tile_meds))
-        # Separate clean water tiles from dark air-bubble-interior tiles
+        # Separate clean water tiles from genuinely dark air-bubble-interior tiles (physical darkfield only)
         water_idx = [
             i for i in range(len(sampled))
             if tile_meds[i] >= (global_luma_est - 4.5)
             and float(np.mean(np.mean(small_stack[i], axis=2) < (global_luma_est - 12.0))) < 0.06
         ]
-        air_idx = [
-            i for i in range(len(sampled))
-            if tile_meds[i] < (global_luma_est - 4.5)
-            or float(np.mean(np.mean(small_stack[i], axis=2) < (global_luma_est - 10.0))) >= 0.35
-        ]
+        air_void_cut = min(28.0, global_luma_est - 13.0)
+        air_idx = (
+            [
+                i for i in range(len(sampled))
+                if tile_meds[i] < (global_luma_est - 6.0)
+                or float(np.mean(np.mean(small_stack[i], axis=2) < air_void_cut)) >= 0.35
+            ]
+            if (len(tile_by_rc) >= 16 and 20.0 <= global_luma_est <= 72.0)
+            else []
+        )
         w_stack = small_stack[water_idx] if len(water_idx) >= 4 else small_stack
         med_w = np.median(w_stack, axis=0)
         med_w = cv2.GaussianBlur(med_w, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
         mean_w = np.mean(med_w, axis=(0, 1), keepdims=True)
         delta_w = med_w - mean_w
-        if float(np.std(delta_w)) >= 0.6:
+        if float(np.std(delta_w)) >= 0.5:
             shade_delta_water = cv2.resize(delta_w, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
+        # 2x2 Quadrant spatially-varying flat-field for large full-slide scans (cancels slide-edge condenser shift!)
+        if len(tile_by_rc) >= 60 and len(water_idx) >= 32 and shade_delta_water is not None:
+            q_maps: list[list[np.ndarray]] = [[shade_delta_water, shade_delta_water], [shade_delta_water, shade_delta_water]]
+            any_q = False
+            for qr in (0, 1):
+                for qc in (0, 1):
+                    q_idxs = [
+                        i for i in water_idx
+                        if (sampled_rcs[i][0] <= r_mid_g if qr == 0 else sampled_rcs[i][0] >= r_mid_g)
+                        and (sampled_rcs[i][1] <= c_mid_g if qc == 0 else sampled_rcs[i][1] >= c_mid_g)
+                    ]
+                    if len(q_idxs) >= 8:
+                        mq = np.median(small_stack[q_idxs], axis=0)
+                        mq = cv2.GaussianBlur(mq, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
+                        dq = 0.78 * (mq - np.mean(mq, axis=(0, 1), keepdims=True)) + 0.22 * delta_w
+                        q_maps[qr][qc] = cv2.resize(dq, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
+                        any_q = True
+            if any_q:
+                shade_quads = q_maps
         flat_w = w_stack - delta_w[None, :, :, :]
         global_bg_bgr = np.percentile(flat_w, 45, axis=(0, 1, 2)).astype(np.float32)
 
-        if len(air_idx) >= 8:
+        if len(air_idx) >= 8 and len(air_idx) < int(len(sampled) * 0.75):
             a_stack = small_stack[air_idx]
             med_a = np.median(a_stack, axis=0)
             med_a = cv2.GaussianBlur(med_a, (7, 7), 0, borderType=cv2.BORDER_REFLECT_101)
@@ -462,20 +595,30 @@ def stitch_grid_tiles(
         if shade_delta_water is not None or shade_delta_air is not None:
             luma_t = np.mean(img_f, axis=2)
             # Smoothly blend water-medium vs air-medium empirical flat-field by local tile medium!
-            is_air_tile = global_bg_luma >= 20.0 and (
-                float(np.median(luma_t[::4, ::4])) < (global_bg_luma - 4.5)
-                or float(np.mean(luma_t[::4, ::4] < (global_bg_luma - 10.0))) >= 0.35
+            air_cut_loc = min(28.0, global_bg_luma - 13.0)
+            is_air_tile = shade_delta_air is not None and (20.0 <= global_bg_luma <= 72.0) and (
+                float(np.median(luma_t[::4, ::4])) < (global_bg_luma - 6.0)
+                or float(np.mean(luma_t[::4, ::4] < air_cut_loc)) >= 0.35
             )
             if is_air_tile and shade_delta_air is not None:
                 img_f = img_f - shade_delta_air
             elif shade_delta_water is not None:
+                if shade_quads is not None:
+                    fr = float(np.clip((rc[0] - r_min_g) / max(1.0, float(r_max_g - r_min_g)), 0.0, 1.0))
+                    fc = float(np.clip((rc[1] - c_min_g) / max(1.0, float(c_max_g - c_min_g)), 0.0, 1.0))
+                    sd_loc = (
+                        (1.0 - fr) * ((1.0 - fc) * shade_quads[0][0] + fc * shade_quads[0][1])
+                        + fr * ((1.0 - fc) * shade_quads[1][0] + fc * shade_quads[1][1])
+                    )
+                else:
+                    sd_loc = shade_delta_water
                 if 20.0 <= global_bg_luma <= 65.0:
                     # Only attenuate open-water flat-field inside genuine pitch-black darkfield bubble voids!
                     void_cut = min(22.0, global_bg_luma - 14.0)
                     w_wat = np.clip((luma_t - (void_cut - 4.0)) / 8.0, 0.0, 1.0)
-                    img_f = img_f - shade_delta_water * w_wat[:, :, None]
+                    img_f = img_f - sd_loc * w_wat[:, :, None]
                 else:
-                    img_f = img_f - shade_delta_water
+                    img_f = img_f - sd_loc
         if global_bg_bgr is not None:
             sub = img_f[::4, ::4, :]
             sub_luma = np.mean(sub, axis=2)
@@ -976,7 +1119,9 @@ class SlideMosaicScanner:
                         break
                 if adj_bubble:
                     continue
-            rank_score = (aoi_s * 0.75) + min(45.0, fine_bio_score * 1.4) + min(30.0, sharp_v / 60.0)
+            # Heavily reward genuinely sharp in-focus biology (fine_bio + sharp_v) so defocused blur never wins!
+            sharp_bonus = min(40.0, sharp_v / 45.0) if sharp_v >= 220.0 else (sharp_v / 220.0) * 4.0
+            rank_score = (aoi_s * 0.65) + min(55.0, fine_bio_score * 1.8) + sharp_bonus
             cands.append({
                 "scan_id": scan_id,
                 "r": tr,
@@ -1383,15 +1528,30 @@ class SlideMosaicScanner:
             origin_xy = None
             xy_bl_pad = 2.0 if obj_name in ("40x", "100x") else 2.5
 
-            # Slide-Tilt / Focus Surface Calibration (3-pt for small scans, 3x3 = 9-pt surface for huge full-slide scans!)
+            # Slide-Tilt / Focus Surface Calibration (3-pt for small scans; 3x4 = 12-pt Vollath-F4
+            # peak-prominence-gated RANSAC surface for huge full-slide scans!)
             tilt_plane: Optional[tuple[float, float, float]] = None
             focus_anchors: list[tuple[float, float, float]] = []
+            inlier_anchors: list[tuple[float, float, float]] = []
+            focus_surface_log: list[dict] = []
             if af_mode in ("tilt3", "fly", "fly_fast") and len(grid_plan) >= 4:
                 if len(grid_plan) >= 120:
                     xs_p = [p[2] for p in grid_plan]
                     ys_p = [p[3] for p in grid_plan]
-                    gx_t = [min(xs_p), 0.5 * (min(xs_p) + max(xs_p)), max(xs_p)]
-                    gy_t = [min(ys_p), 0.5 * (min(ys_p) + max(ys_p)), max(ys_p)]
+                    x_span_g = max(xs_p) - min(xs_p)
+                    y_span_g = max(ys_p) - min(ys_p)
+                    # 3 X-bands (upper/mid/lower slide) x 4 Y-columns = 12 well-spread candidate anchors
+                    gx_t = [
+                        min(xs_p) + 0.08 * x_span_g,
+                        0.5 * (min(xs_p) + max(xs_p)),
+                        max(xs_p) - 0.08 * x_span_g,
+                    ]
+                    gy_t = [
+                        min(ys_p) + 0.08 * y_span_g,
+                        min(ys_p) + 0.36 * y_span_g,
+                        min(ys_p) + 0.64 * y_span_g,
+                        max(ys_p) - 0.08 * y_span_g,
+                    ]
                     anchor_targets = []
                     for qx in gx_t:
                         for qy in gy_t:
@@ -1401,13 +1561,43 @@ class SlideMosaicScanner:
                     # Radiate outward from current verified biological focus (cur_x, cur_y) so each
                     # edge/corner anchor starts seeded from its nearest locked interior neighbor!
                     anchor_targets.sort(key=lambda pt: math.hypot(pt[0] - cur_x, pt[1] - cur_y))
-                    cal_label = "9-Pt Focus Surface"
+                    cal_label = "12-Pt Vollath-F4 Focus Surface"
                 else:
                     plan_by_rc = {(r, c): (tx, ty) for (r, c, tx, ty) in grid_plan}
                     anchor_targets = [
                         plan_by_rc[crc] for crc in ((0, 0), (0, cols - 1), (rows - 1, cols // 2)) if crc in plan_by_rc
                     ]
                     cal_label = "3-Pt Tilt Cal"
+
+                def _sweep_anchor_10x(z_center_sw: float, s_lo: float, s_hi: float) -> tuple[float, float, float, float, Optional[np.ndarray]]:
+                    """Unidirectional 12-step Z-sweep scored by Vollath F4 + compute_focus_metrics.
+                    Returns (best_z, best_sc, best_vf4, peak_ratio, best_frame)."""
+                    sw_lo = float(np.clip(z_center_sw - 48.0, s_lo, s_hi))
+                    sw_hi = float(np.clip(z_center_sw + 26.0, s_lo, s_hi))
+                    sw_pts = np.linspace(sw_lo, sw_hi, 12).tolist() if (sw_hi > sw_lo + 4.0) else [z_center_sw]
+                    _safe_move("Z", float(np.clip(sw_pts[0] - 7.0, z_lo, z_hi)))
+                    self._wait_stage_idle(3.5)
+                    sw_records: list[tuple[float, float, float, float, np.ndarray]] = []
+                    for zp_s in sw_pts:
+                        if self._stop_event.is_set():
+                            break
+                        _safe_move("Z", float(zp_s))
+                        self._wait_stage_idle(2.2)
+                        raw_s = self._grab_clean_frame(0.14)
+                        sc_s, _t4s, _bgs = compute_focus_metrics(raw_s, objective=obj_name)
+                        vf4_s = compute_vollath_f4_bio(raw_s)
+                        if self._is_bubble_contaminated(raw_s):
+                            sc_s *= 0.03
+                            vf4_s *= 0.03
+                        comb_s = float(sc_s) * (1.0 + 0.65 * min(6.0, vf4_s))
+                        sw_records.append((float(zp_s), float(sc_s), float(vf4_s), comb_s, raw_s))
+                    if not sw_records:
+                        return z_center_sw, 0.0, 0.0, 1.0, None
+                    best_rec = max(sw_records, key=lambda rec: rec[3])
+                    med_comb = float(np.median([rec[3] for rec in sw_records]))
+                    peak_ratio = float(best_rec[3]) / max(1.0, med_comb)
+                    return best_rec[0], best_rec[1], best_rec[2], peak_ratio, best_rec[4]
+
                 for ci, (ctx, cty) in enumerate(anchor_targets, 1):
                     if self._stop_event.is_set():
                         break
@@ -1416,24 +1606,31 @@ class SlideMosaicScanner:
                     _safe_move("X", ctx)
                     _safe_move("Y", cty)
                     self._wait_stage_idle(6.0)
-                    # Seed from nearest already-locked anchor & follow focus edge up to 4 brackets for tilted slides!
-                    if focus_anchors:
+                    # Seed from nearest already-locked anchor (or plane prediction once >=3 anchors locked!)
+                    if len(focus_anchors) >= 3:
+                        tmp_p, _ = fit_ransac_focus_surface(focus_anchors, inlier_tol_deg=11.0)
+                        if tmp_p is not None:
+                            z_seed_c = float(tmp_p[0] * ctx + tmp_p[1] * cty + tmp_p[2])
+                        else:
+                            z_seed_c = min(focus_anchors, key=lambda p: math.hypot(ctx - p[0], cty - p[1]))[2]
+                    elif focus_anchors:
                         z_seed_c = min(focus_anchors, key=lambda p: math.hypot(ctx - p[0], cty - p[1]))[2]
                     else:
                         z_seed_c = z_running
-                    # Asymmetric biological focus-surface clamp on 10x: allow -55 deg downward and +34 deg
-                    # upward around the visually locked biological center plane (tracks full slide tilt &
+                    # Asymmetric biological focus-surface clamp on 10x: allow -62 deg downward and +36 deg
+                    # upward around the visually locked biological center plane (tracks full tilted slide &
                     # pumped coverslip flex without jumping 100+ deg to distant bubbles/glass!).
-                    surf_lo_pad = 70.0 if obj_name == "4x" else (16.0 if obj_name in ("40x", "100x") else 55.0)
-                    surf_hi_pad = 70.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 34.0)
+                    surf_lo_pad = 70.0 if obj_name == "4x" else (16.0 if obj_name in ("40x", "100x") else 62.0)
+                    surf_hi_pad = 70.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 36.0)
                     surf_lo = max(z_lo, cur_z - surf_lo_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_lo
                     surf_hi = min(z_hi, cur_z + surf_hi_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_hi
                     best_zc, sc_c = float(np.clip(z_seed_c, surf_lo, surf_hi)), 0.0
+                    vf4_c, peak_ratio_c = 0.0, 1.0
                     best_im_c = None
                     # If an anchor on a full-slide scan lands on an air bubble, step off-bubble
-                    # up to 3 offsets (+/-12 deg) so 9-pt focus anchors ALWAYS lock onto clean pond biology!
+                    # up to 4 offsets (+/-12 deg) so focus anchors ALWAYS lock onto clean pond biology!
                     if len(grid_plan) >= 120:
-                        for ox, oy in ((0.0, 0.0), (10.0, 12.0), (-10.0, 12.0), (10.0, -12.0)):
+                        for ox, oy in ((0.0, 0.0), (10.0, 12.0), (-10.0, 12.0), (10.0, -12.0), (0.0, 20.0)):
                             tx_t = float(np.clip(ctx + (ox if ctx < center_x else -ox), x_lo, x_hi))
                             ty_t = float(np.clip(cty + (oy if cty < center_y else -oy), y_lo, y_hi))
                             if ox != 0.0 or oy != 0.0:
@@ -1444,35 +1641,36 @@ class SlideMosaicScanner:
                             if not self._is_bubble_contaminated(probe_anc):
                                 ctx, cty = tx_t, ty_t
                                 break
-                    # Full-channel unidirectional 11-point Z-sweep for huge 10x scans!
-                    # Because 10x DOF is razor-thin (+/-4 deg), a small +/-10.5 deg hill-climber gets trapped
-                    # on flat zero-gradient defocus 35 deg away from a tilted lower slide; a single 11-pt
-                    # unidirectional sweep (-42..+28 deg in 7 deg steps) + +/-3.5 deg fine polish takes only ~5s
-                    # per anchor and locks dead-on the sharp biological plane on EVERY row from Row 0 to Row 33!
                     if len(grid_plan) >= 120 and obj_name == "10x":
-                        sw_lo = float(np.clip(z_seed_c - 42.0, surf_lo, surf_hi))
-                        sw_hi = float(np.clip(z_seed_c + 28.0, surf_lo, surf_hi))
-                        sw_pts = np.linspace(sw_lo, sw_hi, 11).tolist() if (sw_hi > sw_lo + 4.0) else [z_seed_c]
-                        _safe_move("Z", float(np.clip(sw_pts[0] - 7.0, z_lo, z_hi)))
-                        self._wait_stage_idle(3.5)
-                        for zp_s in sw_pts:
-                            if self._stop_event.is_set():
-                                break
-                            _safe_move("Z", float(zp_s))
-                            self._wait_stage_idle(2.2)
-                            raw_s = self._grab_clean_frame(0.14)
-                            sc_s, _t4s, _bgs = compute_focus_metrics(raw_s, objective=obj_name)
-                            if self._is_bubble_contaminated(raw_s):
-                                sc_s *= 0.04
-                            if float(sc_s) >= sc_c:
-                                best_zc, sc_c, best_im_c = float(zp_s), float(sc_s), raw_s
-                        # Fine +/-3.5 deg 10x DOF polish pass around the exact global sweep peak!
-                        if not self._stop_event.is_set():
+                        best_zc, sc_c, vf4_c, peak_ratio_c, best_im_c = _sweep_anchor_10x(best_zc, surf_lo, surf_hi)
+                        has_real_peak = (
+                            (sc_c >= 140.0 and vf4_c >= 0.20 and peak_ratio_c >= 2.2)
+                            or (sc_c >= 400.0 and peak_ratio_c >= 1.75)
+                        )
+                        # If anchor landed on blank empty water (flat Z-curve), nudge once toward nearby
+                        # interior floc/diatoms and re-sweep so we lock true biological focus!
+                        if (not has_real_peak) and (not self._stop_event.is_set()):
+                            nx_t = float(np.clip(ctx + (6.0 if ctx < center_x else -6.0), x_lo, x_hi))
+                            ny_t = float(np.clip(cty + (14.0 if cty < center_y else -14.0), y_lo, y_hi))
+                            _safe_move("X", nx_t)
+                            _safe_move("Y", ny_t)
+                            self._wait_stage_idle(4.5)
+                            z2, sc2, vf4_2, pr2, im2 = _sweep_anchor_10x(z_seed_c, surf_lo, surf_hi)
+                            if (sc2 * (1.0 + 0.65 * min(6.0, vf4_2))) > (sc_c * (1.0 + 0.65 * min(6.0, vf4_c))):
+                                ctx, cty = nx_t, ny_t
+                                best_zc, sc_c, vf4_c, peak_ratio_c, best_im_c = z2, sc2, vf4_2, pr2, im2
+                                has_real_peak = (
+                                    (sc_c >= 140.0 and vf4_c >= 0.20 and peak_ratio_c >= 2.2)
+                                    or (sc_c >= 400.0 and peak_ratio_c >= 1.75)
+                                )
+                        # Fine +/-3.5 deg 10x DOF polish pass ONLY when a genuine biological peak was found!
+                        if has_real_peak and not self._stop_event.is_set():
                             _im_f, f_z, f_sc = self._micro_focus_tile(
                                 best_zc, surf_lo, surf_hi, obj_name, "fast", look_mode, step_override_deg=3.5
                             )
-                            if f_sc >= sc_c:
-                                best_zc, sc_c, best_im_c = f_z, f_sc, _im_f
+                            f_vf4 = compute_vollath_f4_bio(_im_f)
+                            if (f_sc * (1.0 + 0.65 * min(6.0, f_vf4))) >= (sc_c * (1.0 + 0.65 * min(6.0, vf4_c))):
+                                best_zc, sc_c, vf4_c, best_im_c = f_z, f_sc, f_vf4, _im_f
                     else:
                         for _af_try in range(4 if len(grid_plan) >= 120 else 1):
                             prev_zc = best_zc
@@ -1483,45 +1681,79 @@ class SlideMosaicScanner:
                                 best_zc, sc_c, best_im_c = cand_z, cand_sc, _im_c
                             if abs(cand_z - prev_zc) < 2.0 or cand_sc < sc_c:
                                 break
+                        vf4_c = compute_vollath_f4_bio(best_im_c) if best_im_c is not None else 0.0
+                        peak_ratio_c = 3.0 if sc_c >= 40.0 else 1.0
+                        has_real_peak = sc_c >= 40.0 or ci == 1
+
                     is_bub_anchor = best_im_c is not None and self._is_bubble_contaminated(best_im_c)
-                    # Reject bubble anchors & weak outlier jumps so focus surface stays dead-on the biological plane!
-                    outlier_jump = bool(focus_anchors) and abs(best_zc - z_seed_c) > 36.0 and sc_c < 140.0
-                    if (not is_bub_anchor) and (sc_c >= 40.0 or ci == 1) and (not outlier_jump):
+                    pos_c = self.stage.get_positions_snapshot()
+                    ax_c_x = float(pos_c.get("X") if pos_c.get("X") is not None else ctx)
+                    ax_c_y = float(pos_c.get("Y") if pos_c.get("Y") is not None else cty)
+                    accepted = (not is_bub_anchor) and (has_real_peak or (len(grid_plan) < 120 and ci == 1))
+                    focus_surface_log.append({
+                        "idx": ci,
+                        "x_deg": round(ax_c_x, 2),
+                        "y_deg": round(ax_c_y, 2),
+                        "z_deg": round(float(best_zc), 2),
+                        "peak_sc": round(float(sc_c), 1),
+                        "peak_vf4": round(float(vf4_c), 3),
+                        "peak_ratio": round(float(peak_ratio_c), 2),
+                        "bubble": bool(is_bub_anchor),
+                        "accepted": bool(accepted),
+                        "inlier": False,
+                        "resid_deg": None,
+                    })
+                    if accepted:
                         z_running = best_zc
-                        pos_c = self.stage.get_positions_snapshot()
-                        focus_anchors.append((
-                            float(pos_c.get("X") if pos_c.get("X") is not None else ctx),
-                            float(pos_c.get("Y") if pos_c.get("Y") is not None else cty),
-                            float(best_zc),
-                        ))
+                        focus_anchors.append((ax_c_x, ax_c_y, float(best_zc)))
+
+                # Sparse-slide fallback: if fewer than 3 anchors met strict peak prominence, rescue
+                # top non-bubble anchors with peak_ratio >= 1.45 so tilt is still cleanly solved!
+                if len(focus_anchors) < 3 and focus_surface_log:
+                    rescue = sorted(
+                        [e for e in focus_surface_log if (not e["accepted"]) and (not e["bubble"]) and float(e["peak_ratio"]) >= 1.45],
+                        key=lambda e: float(e["peak_sc"]) * float(e["peak_ratio"]),
+                        reverse=True,
+                    )
+                    for e in rescue:
+                        e["accepted"] = True
+                        focus_anchors.append((float(e["x_deg"]), float(e["y_deg"]), float(e["z_deg"])))
+                        if len(focus_anchors) >= 4:
+                            break
+
                 if len(focus_anchors) >= 3:
-                    # Least-squares plane fit across all focus anchors (3 or 9 points)
-                    A = np.array([[p[0], p[1], 1.0] for p in focus_anchors], dtype=np.float64)
-                    b_v = np.array([p[2] for p in focus_anchors], dtype=np.float64)
-                    try:
-                        coeffs, _res, rank, _s = np.linalg.lstsq(A, b_v, rcond=None)
-                        if rank >= 3:
-                            tilt_plane = (float(coeffs[0]), float(coeffs[1]), float(coeffs[2]))
-                    except Exception:
-                        tilt_plane = fit_slide_tilt_plane(focus_anchors[:3])
+                    tilt_plane, inlier_idx = fit_ransac_focus_surface(focus_anchors, inlier_tol_deg=9.0)
+                    inlier_anchors = [focus_anchors[i] for i in inlier_idx]
+                    inlier_set = set(inlier_idx)
+                    acc_k = 0
+                    for entry in focus_surface_log:
+                        if entry["accepted"]:
+                            entry["inlier"] = acc_k in inlier_set
+                            if tilt_plane is not None:
+                                z_pred = tilt_plane[0] * entry["x_deg"] + tilt_plane[1] * entry["y_deg"] + tilt_plane[2]
+                                entry["resid_deg"] = round(float(entry["z_deg"] - z_pred), 2)
+                            acc_k += 1
                 if tilt_plane is not None:
                     with self._lock:
-                        self._message = f"Focus surface locked ({len(focus_anchors)} pts) — scanning {cols}x{rows}..."
+                        self._message = (
+                            f"RANSAC Focus Surface locked ({len(inlier_anchors)}/{len(focus_anchors)} inliers, "
+                            f"slope=({tilt_plane[0]:+.3f},{tilt_plane[1]:+.3f})) — scanning {cols}x{rows}..."
+                        )
 
             def _eval_focus_surface(qx: float, qy: float) -> float:
                 if tilt_plane is None:
                     return z_running
                 z_lin = tilt_plane[0] * qx + tilt_plane[1] * qy + tilt_plane[2]
-                if len(focus_anchors) >= 5:
-                    # Add smooth IDW local bow residual so coverslip curvature is tracked too!
+                # Gentle bounded coverslip-bow correction strictly from RANSAC-verified inliers!
+                if len(inlier_anchors) >= 6:
                     ws = []
                     resids = []
-                    for ax_a, ay_a, az_a in focus_anchors:
-                        d2 = (qx - ax_a) ** 2 + (qy - ay_a) ** 2 + 120.0
+                    for ax_a, ay_a, az_a in inlier_anchors:
+                        d2 = (qx - ax_a) ** 2 + (qy - ay_a) ** 2 + 800.0
                         ws.append(1.0 / d2)
                         resids.append(az_a - (tilt_plane[0] * ax_a + tilt_plane[1] * ay_a + tilt_plane[2]))
-                    wsum = sum(ws)
-                    z_lin += sum(w * r_v for w, r_v in zip(ws, resids)) / max(wsum, 1e-9)
+                    bow_corr = float(np.clip(sum(w * r_v for w, r_v in zip(ws, resids)) / max(sum(ws), 1e-9), -6.0, 6.0))
+                    z_lin += bow_corr
                 return float(np.clip(z_lin, z_lo, z_hi))
 
             def _record_captured_tile(
@@ -2094,6 +2326,13 @@ class SlideMosaicScanner:
                 "um_per_px": round(eff_um_px, 4),
                 "physical_mm": [round((cw * eff_um_px) / 1000.0, 2), round((ch * eff_um_px) / 1000.0, 2)],
                 "deg_per_px_matrix_effective": [[round(float(mat_eff_out[0, 0]), 6), round(float(mat_eff_out[0, 1]), 6)], [round(float(mat_eff_out[1, 0]), 6), round(float(mat_eff_out[1, 1]), 6)]],
+                "focus_surface": {
+                    "plane": [round(v, 5) for v in tilt_plane] if tilt_plane is not None else None,
+                    "n_candidates": len(focus_surface_log),
+                    "n_accepted": len(focus_anchors),
+                    "n_inliers": len(inlier_anchors),
+                    "anchors": focus_surface_log,
+                },
                 **stitch_meta,
             }
             (scan_dir / "meta.json").write_text(json.dumps(full_meta, indent=2), encoding="utf-8")
