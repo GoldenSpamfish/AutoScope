@@ -2279,10 +2279,11 @@ class AutonomyController:
                 pts.append((az, f4, sh, comb))
                 zt += float(step_deg)
 
-            # Boundary-following hill-climb: if sharpness is still rising at the upper edge of the fine bracket,
-            # extend cleanly up to 6 extra steps so Fine Focus NEVER stops short of the true sharp summit!
+            # Boundary-following hill-climb: if sharpness is still rising at either edge of the fine
+            # bracket (e.g. after fast quick_focus sweep lag), climb up to 18 steps upward (or 8 downward)
+            # and stop the instant sharpness turns over — NEVER stop half-way up a rising focus peak!
             extra_up = 0
-            while pts and extra_up < 6:
+            while pts and extra_up < 18:
                 cur_bi = max(range(len(pts)), key=lambda i: pts[i][3])
                 if cur_bi >= len(pts) - 1 and pts[-1][0] < (z_hi_lim - 2.0 - float(step_deg)):
                     nxt_z = min(z_hi_lim - 2.0, pts[-1][0] + float(step_deg))
@@ -2292,6 +2293,21 @@ class AutonomyController:
                     pts.append((az, f4, sh, f4 * 55.0 + sh * 0.90))
                     hi = max(hi, az)
                     extra_up += 1
+                else:
+                    break
+            extra_dn = 0
+            while pts and extra_up == 0 and extra_dn < 8:
+                cur_bi = max(range(len(pts)), key=lambda i: pts[i][3])
+                if cur_bi == 0 and pts[0][0] > (z_lo_lim + 2.0 + float(step_deg)):
+                    nxt_z = max(z_lo_lim + 2.0, pts[0][0] - float(step_deg))
+                    self.stage.move_abs("Z", round(max(z_lo_lim + 1.0, nxt_z - 5.5), 2))
+                    _wait_z(max(z_lo_lim + 1.0, nxt_z - 5.5), tol=1.5, timeout_s=4.0)
+                    self.stage.move_abs("Z", round(nxt_z, 2))
+                    az = _wait_z(nxt_z, tol=0.65, timeout_s=6.0)
+                    f4, sh = _score_3frames()
+                    pts.insert(0, (az, f4, sh, f4 * 55.0 + sh * 0.90))
+                    lo = min(lo, az)
+                    extra_dn += 1
                 else:
                     break
 

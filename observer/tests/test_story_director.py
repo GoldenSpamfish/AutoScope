@@ -1114,6 +1114,63 @@ class TestStoryStitcher(unittest.TestCase):
             self.assertIn("fine_focus", call_names, "Habitat arrival MUST finish with fine_focus polish!")
             self.assertGreater(xyz["z_deg"], z0 + 15.0)
 
+    def test_crossroads_camp_hero_handoff_is_not_blocked_by_own_cooldown(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock()
+            client = MockAutoScopeClient()
+            client.frame_sharpness = 2600.0
+            hero_track = {
+                "track_id": 88, "cx": 960.0, "cy": 540.0, "vx_px_s": 30.0, "vy_px_s": 10.0,
+                "equiv_diam_um": 38.0, "focus_score": 2800.0, "speed_um_s": 32.0,
+                "net_disp_um": 35.0, "confidence": 0.90, "hits": 12,
+                "taxon_label": "Bdelloid Rotifer", "taxon_group": "rotifer", "is_static_bg": False,
+            }
+            client.tracks = [hero_track]
+            wd = HardwareSafetyWatchdog(
+                client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0),
+                sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            cfg = ShiftConfig(
+                hours=0.1, max_cycles=1, map_on_first_cycle=False, pump_on_first_cycle=False,
+                crossroads_dwell_s=4.0, story_max_chapters=1, story_chapter_dwell_s=2.0,
+                story_poll_interval_s=0.2, data_dir=Path(td),
+            )
+            director = UnsupervisedObservatoryDirector(
+                client=client, config=cfg, watchdog=wd, sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            camp_res = director._run_crossroads_camp({"x_deg": -45.0, "y_deg": -300.0, "z_deg": -3090.0}, dwell_s=4.0)
+            self.assertIsNotNone(camp_res["spotted_hero"], "Camp must spot the active hero")
+            # Immediately handing off to follow_organism_story MUST NOT get skipped by own camp cooldown!
+            story = director.chapter_follower.follow_organism_story(
+                initial_hero=camp_res["spotted_hero"], max_chapters=1, chapter_dwell_s=2.0,
+                poll_interval_s=0.2, ignore_cooldown=True,
+            )
+            self.assertFalse(story.skipped_cooldown)
+            self.assertNotEqual(story.stop_reason, "spatial_cooldown")
+
+    def test_transient_online_count_dip_recovers_without_aborting_shift(self) -> None:
+        clock = FakeClock()
+        client = MockAutoScopeClient()
+        calls = {"n": 0}
+        orig_get = client.get_stage_status
+
+        def flaky_stage_status() -> dict:
+            calls["n"] += 1
+            st = orig_get()
+            if calls["n"] == 1:
+                st["online_count"] = 1  # Single transient RS-485 bus poll dip with zero hw_errors!
+            return st
+
+        client.get_stage_status = flaky_stage_status  # type: ignore[method-assign]
+        wd = HardwareSafetyWatchdog(
+            client=client, disk_usage_fn=FakeDiskUsage(free_gb=80.0),
+            sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+        )
+        rep = wd.check(halt_on_breach=True)
+        self.assertTrue(rep.ok, f"Single transient online_count dip must recover, got: {rep.reasons}")
+        self.assertFalse(rep.halted)
+        self.assertGreaterEqual(calls["n"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

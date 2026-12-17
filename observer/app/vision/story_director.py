@@ -542,9 +542,39 @@ class HardwareSafetyWatchdog:
             abort_reasons.append(f"disk check failed: {exc}")
 
         if st:
+            # Debounce transient USB/RS-485 bus packet drops (e.g. 1-poll online_count=1 with zero hw_errors)
+            # up to 3 re-polls before triggering a hard SAFE HALT — real hw_errors still abort instantly!
+            def _has_hw_err(stage_st: dict) -> bool:
+                for ax in (stage_st.get("axes") or []):
+                    if (ax.get("hw_errors") or []) or int(ax.get("hw_error") or 0) != 0:
+                        return True
+                return False
+
             connected = bool(st.get("connected", False))
             axes = st.get("axes") or []
             online_count = int(st.get("online_count", sum(1 for a in axes if a.get("online"))))
+            if (not connected or online_count != cfg.required_online_axes) and not _has_hw_err(st):
+                for retry_i in range(1, 4):
+                    logger.warning(
+                        "Transient stage comm dip (connected=%s, online_count=%d/%d) — re-polling %d/3...",
+                        connected, online_count, cfg.required_online_axes, retry_i,
+                    )
+                    self._sleep(1.8)
+                    try:
+                        st_retry = self.client.get_stage_status()
+                    except Exception:
+                        continue
+                    if st_retry:
+                        st = st_retry
+                        connected = bool(st.get("connected", False))
+                        axes = st.get("axes") or []
+                        online_count = int(st.get("online_count", sum(1 for a in axes if a.get("online"))))
+                        if connected and online_count == cfg.required_online_axes:
+                            logger.info("Transient stage comm dip recovered (%d/%d axes online).", online_count, cfg.required_online_axes)
+                            break
+                        if _has_hw_err(st):
+                            break
+
             telemetry["online_count"] = online_count
             if not connected:
                 abort_reasons.append("stage controller disconnected")
@@ -1142,14 +1172,16 @@ class StepAndCampChapterFollower:
         reacquire_timeout_s: float = 12.0,
         poll_interval_s: float = 0.4,
         stop_flag: Optional[Callable[[], bool]] = None,
+        ignore_cooldown: bool = False,
     ) -> StoryResult:
         """Execute a multi-chapter Step-and-Camp wildlife documentary story follow."""
         frame_size = self._get_frame_size()
         st0 = self.client.get_stage_status()
         xyz0 = _extract_stage_xyz(st0)
 
-        # Enforce spatial diversity cooldown before starting a NEW story on this patch!
-        if self.cooldown_ledger.is_on_cooldown(xyz0["x_deg"], xyz0["y_deg"], active_story_id=None):
+        # Enforce spatial diversity cooldown before starting a NEW story on this patch
+        # (bypassed ONLY when handing off an active hero spotted during our current Crossroads Camp!).
+        if (not ignore_cooldown) and self.cooldown_ledger.is_on_cooldown(xyz0["x_deg"], xyz0["y_deg"], active_story_id=None):
             rem = self.cooldown_ledger.remaining_cooldown_s(xyz0["x_deg"], xyz0["y_deg"])
             logger.info(
                 "Skipping new story at (%.1f, %.1f): patch on spatial cooldown (%.0fs remaining).",
@@ -1861,7 +1893,8 @@ class UnsupervisedObservatoryDirector:
             else:
                 blurry_streak = 0
             # If a bold hero arrives while we're NOT mid-recording, hand off cleanly to multi-chapter Story Follow!
-            if (not vis.get("recording")) and (self._monotonic() - t0) >= min(10.0, float(dwell_s) * 0.25):
+            # Wait at least 18s (or 30% of short test dwells) so a fast arrival has time to trigger tripod capture first.
+            if (not vis.get("recording")) and (self._monotonic() - t0) >= min(18.0, float(dwell_s) * 0.30):
                 cand = self.chapter_follower.select_hero_subject(tracks)
                 if cand is not None:
                     spotted_hero = cand
@@ -1869,7 +1902,9 @@ class UnsupervisedObservatoryDirector:
             self._sleep(max(0.05, min(1.5, float(dwell_s) * 0.25)))
 
         self.client.set_vision_mode("observe", auto_record=False)
-        self.cooldown_ledger.record_visit(xyz["x_deg"], xyz["y_deg"], story_id=None, label="crossroads_camp")
+        # Only place the patch on crossroads cooldown if we are NOT immediately handing off to a live hero story!
+        if spotted_hero is None:
+            self.cooldown_ledger.record_visit(xyz["x_deg"], xyz["y_deg"], story_id=None, label="crossroads_camp")
         return {"ok": True, "peak_tracks": peak_tracks, "stage_xyz": xyz, "spotted_hero": spotted_hero}
 
     def _run_mixed_hunting_phase(self, cycle_idx: int) -> tuple[list[StoryResult], dict]:
@@ -1945,6 +1980,7 @@ class UnsupervisedObservatoryDirector:
                         reacquire_timeout_s=cfg.story_reacquire_timeout_s,
                         poll_interval_s=cfg.story_poll_interval_s,
                         stop_flag=lambda: self._stop_requested,
+                        ignore_cooldown=True,
                     )
                     if story.chapters:
                         stories.append(story)
