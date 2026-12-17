@@ -244,7 +244,7 @@
   const VALID_TABS = new Set(["live", "clips", "maps", "photos"]);
   let activeTab = "live";
 
-  // Live optical stream & telemetry state
+  // Live optical stream & telemetry state (overlay=1 delivers Full-360° Obsidian Darkfield + live boxes)
   let hudOverlayEnabled = true;
   let streamConnected = false;
   let streamRetryTimer = null;
@@ -252,8 +252,6 @@
   let streamActiveToken = 0;
   let eventSource = null;
   let sseReopenTimer = null;
-  let lastSseAt = 0;
-  let publicStatusAvailable = true;
   let lastTracksSig = "";
 
   const telemetry = {
@@ -773,7 +771,6 @@
       eventSource = es;
 
       es.onmessage = (evt) => {
-        lastSseAt = Date.now();
         try {
           const payload = JSON.parse(evt.data);
           ingestStatusPayload(payload);
@@ -808,31 +805,17 @@
   async function pollPublicStatusFallback() {
     if (document.hidden) return;
 
-    if (publicStatusAvailable) {
-      try {
-        const res = await fetch("/api/public/status", { cache: "no-store" });
-        if (res.status === 404) {
-          publicStatusAvailable = false;
-        } else if (res.ok) {
-          const data = await res.json();
-          ingestStatusPayload(data);
-          return;
-        }
-      } catch (_) {}
-    }
+    try {
+      const res = await fetch("/api/public/status", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        ingestStatusPayload(data);
+        return;
+      }
+    } catch (_) {}
 
-    // Graceful fallback if /api/public/status is unavailable or SSE paused
-    const sseStale = !eventSource || eventSource.readyState !== EventSource.OPEN || Date.now() - lastSseAt > 8000;
+    // Fallback to public camera status endpoint if /api/public/status momentarily fails
     await fetchCameraStatusOnce();
-    if (sseStale) {
-      try {
-        const res = await fetch("/api/vision/status", { cache: "no-store" });
-        if (res.ok) {
-          const vision = await res.json();
-          ingestStatusPayload({ vision });
-        }
-      } catch (_) {}
-    }
   }
 
   // ========================================================================

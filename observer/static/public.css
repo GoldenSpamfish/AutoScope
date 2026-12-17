@@ -401,12 +401,13 @@ a {
 
 .stage-overlay-top {
   position: absolute;
-  top: 10px;
-  left: 10px;
+  bottom: 34px;
   right: 10px;
+  left: 10px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   pointer-events: none;
   z-index: 3;
@@ -1408,8 +1409,16 @@ a {
 
 .maps-layout {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.map-viewer-col,
+.map-list-col {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .map-viewer-card,
@@ -1991,9 +2000,9 @@ a {
   }
 
   .stage-overlay-top {
-    top: 14px;
-    left: 14px;
+    bottom: 42px;
     right: 14px;
+    left: 14px;
   }
 
   .live-control-bar {
