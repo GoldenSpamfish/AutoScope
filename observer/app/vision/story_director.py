@@ -2169,7 +2169,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     director = UnsupervisedObservatoryDirector(client=client, config=cfg)
     if args.seed_scan_id:
         try:
-            hs = client.get_scan_hotspots(args.seed_scan_id, top_n=12).get("hotspots") or []
+            hs = client.get_scan_hotspots(args.seed_scan_id, top_k=12).get("hotspots") or []
             if hs:
                 director._cached_hotspots = hs
                 director._latest_scan_id = args.seed_scan_id
