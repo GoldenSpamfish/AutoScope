@@ -5715,29 +5715,44 @@ class AutonomyController:
                 lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
                 toned = cv2.LUT(sub_u8, lut_df)
             else:
-                bg_small = np.clip(bg_f * 0.925, 0.0, 255.0).astype(np.uint8)
-                bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
-                sub_u8 = cv2.subtract(bgr, bg_floor)
-                if has_mosaic_pad:
-                    sub_u8[np.max(bgr, axis=2) <= 3] = 0
-                # Partial AWB channel gain balance from clean water floor (cancels UVC magenta/purple cast
-                # on bright organism rims while restoring vibrant natural green chloroplasts & golden detail!)
+                # 1) Isolated CMOS red/chroma hot-pixel eraser (kills static 1-3px hot sensor sites with zero blur!)
+                b_raw, g_raw, r_raw = bgr[:, :, 0], bgr[:, :, 1], bgr[:, :, 2]
+                med5_r = cv2.medianBlur(r_raw, 5)
+                hot_mask = (
+                    ((r_raw.astype(np.int16) - med5_r.astype(np.int16)) > 24)
+                    & ((r_raw.astype(np.int16) - g_raw.astype(np.int16)) > 22)
+                    & ((r_raw.astype(np.int16) - b_raw.astype(np.int16)) > 18)
+                )
+                if np.any(hot_mask):
+                    med5_bgr = cv2.medianBlur(bgr, 5)
+                    clean_bgr = np.where(hot_mask[:, :, None], med5_bgr, bgr)
+                else:
+                    clean_bgr = bgr
+                bg_floor_f = cv2.resize(bg_f, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
+                # 2) Partial AWB gain neutralization from clean water floor (erases raw purple/magenta AWB cast!)
                 bg_mean = float(np.mean(p50_bg))
                 if bg_mean >= 14.0 and float(np.min(p50_bg)) >= 8.0:
-                    gains = np.clip((bg_mean / np.maximum(p50_bg, 8.0)) ** 0.55, 0.80, 1.32)
+                    gains = np.clip((bg_mean / np.maximum(p50_bg, 8.0)) ** 0.72, 0.72, 1.45)
                 else:
                     gains = np.ones(3, dtype=np.float32)
-                x_base = np.arange(256, dtype=np.float32)
-                out_ch = []
-                for c_idx in range(3):
-                    xc = np.maximum(0.0, (x_base - 1.5) * float(gains[c_idx])) / 253.5
-                    # Shadow-preserving filmic Reinhard shoulder LUT: velvety black water near 0, lifted
-                    # dark-green/translucent cell bodies, soft highlight knee <= 208/255 (zero dorsal rim blowout!)
-                    toe = xc / (xc + 0.018)
-                    y_c = ((1.96 * (xc ** 0.88)) / (1.0 + 1.40 * (xc ** 0.88))) * (0.35 + 0.65 * toe)
-                    lut_c = np.clip(y_c * 255.0, 0.0, 255.0).astype(np.uint8)
-                    out_ch.append(cv2.LUT(sub_u8[:, :, c_idx], lut_c))
-                toned = cv2.merge(out_ch)
+                # 3) Full-360 Absorption-Recovered Filmic Darkfield:
+                # Open water stays pure velvety obsidian (bg_mean < 4), positive oblique scatter glows crisp
+                # luminous pearl/emerald/gold (<= 228/255), AND negative oblique absorption (the lower ~70%
+                # of chlorophyll-rich/dense microbes normally crushed to pitch black!) is recovered into
+                # translucent whole-body luminance tinted by true cellular transmitted hue!
+                bal_f = clean_bgr.astype(np.float32) * gains[None, None, :]
+                bg_bal_f = bg_floor_f * gains[None, None, :]
+                delta = bal_f - bg_bal_f
+                pos_x = np.maximum(0.0, delta - 1.0) * (1.0 / 254.0)
+                pos_out = 232.0 * ((2.65 * pos_x) / (1.0 + 1.85 * pos_x))
+                abs_mag = np.maximum(0.0, np.mean(np.maximum(0.0, -delta), axis=2) - 5.5)
+                bal_mean = np.maximum(8.0, np.mean(bal_f, axis=2, keepdims=True))
+                hue_ratio = np.clip(bal_f / bal_mean, 0.55, 1.65)
+                abs_x = (abs_mag[:, :, None] * hue_ratio) * (1.0 / 120.0)
+                abs_out = 165.0 * ((2.10 * abs_x) / (1.0 + 1.45 * abs_x))
+                toned = np.clip(pos_out + abs_out, 0.0, 240.0).astype(np.uint8)
+                if has_mosaic_pad:
+                    toned[np.max(bgr, axis=2) <= 3] = 0
             # YCrCb: crisp luma detail + tight 3x3 chroma denoise + highlight-rim chromatic fringe rolloff
             ycrcb = cv2.cvtColor(toned, cv2.COLOR_BGR2YCrCb)
             y_ch = ycrcb[:, :, 0]

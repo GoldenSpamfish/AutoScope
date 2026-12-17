@@ -819,7 +819,8 @@ def cinema_polish_tripod_clip(
         fx0 = int(round(np.clip(mid_x - cw_loc * 0.5, 0.0, float(w - cw_loc))))
         fy0 = int(round(np.clip(mid_y - ch_loc * 0.5, 0.0, float(h - ch_loc))))
 
-        # Interior-margin weighted best-frame selection (never picks a frame glued to the border!)
+        # Interior-margin & whole-body completeness weighted best-frame selection (prefers complete whole-body
+        # frames over thin edge crescents and never picks a frame glued to the border!)
         best_rel_k = int(valid_idx[0])
         best_frame_sc = -1.0
         for vk in valid_idx:
@@ -828,7 +829,8 @@ def cinema_polish_tripod_clip(
             in_core = (0.14 <= rel_x <= 0.86) and (0.14 <= rel_y <= 0.86)
             in_ok = (0.07 <= rel_x <= 0.93) and (0.07 <= rel_y <= 0.93)
             w_int = 1.0 if in_core else (0.55 if in_ok else 0.18)
-            sc_f = float(sub_sharp[vk]) * w_int * (1.0 + 0.15 * min(2.0, float(sub_area[vk]) / max(1.0, med_area)))
+            area_ratio = min(2.2, float(sub_area[vk]) / max(1.0, med_area))
+            sc_f = float(sub_sharp[vk]) * w_int * (area_ratio ** 0.55)
             if sc_f > best_frame_sc:
                 best_frame_sc = sc_f
                 best_rel_k = int(vk)
