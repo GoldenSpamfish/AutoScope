@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal, Optional
+from typing import Callable, Literal, Optional
 
 import cv2
 import numpy as np
@@ -783,12 +783,30 @@ class AutonomyController:
         }
 
         self._events: deque[VisionEvent] = deque(maxlen=40)
+        self._subscribers: set[Callable[[], None]] = set()
         self._stop_event = threading.Event()
         self._worker: Optional[threading.Thread] = None
 
         self.camera.set_overlay_renderer(self._render_overlay_hook)
         if hasattr(self.camera, "set_exposure_profile"):
             self.camera.set_exposure_profile("darkfield" if (self._contrast_enhance and self._look_mode == "darkfield") else "auto")
+
+    def subscribe(self, callback: Callable[[], None]) -> None:
+        with self._lock:
+            self._subscribers.add(callback)
+
+    def unsubscribe(self, callback: Callable[[], None]) -> None:
+        with self._lock:
+            self._subscribers.discard(callback)
+
+    def _notify(self) -> None:
+        with self._lock:
+            subs = list(self._subscribers)
+        for cb in subs:
+            try:
+                cb()
+            except Exception:
+                pass
 
     def _log(self, level: str, message: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -853,6 +871,7 @@ class AutonomyController:
             self._build_patrol_grid_locked()
             self._ensure_worker_locked()
             self._log("ok", f"Vision mode → {mode} (auto_record={self._auto_record}, z_chase={self._z_chase_enabled})")
+        self._notify()
         return self.get_status()
 
     def _active_vision_profile(self) -> dict[str, float | int]:
@@ -1118,6 +1137,7 @@ class AutonomyController:
                 self._log("info", f"AI IN CONTROL: {self._ai_control_task or 'Active'}")
             else:
                 self._log("info", "AI control released -> manual")
+        self._notify()
         return self.get_status()
 
     def shutdown(self) -> None:
@@ -2067,6 +2087,145 @@ class AutonomyController:
             early_stop_peak=early_stop_peak, start_stop_gen=start_stop_gen,
         )
         return main_samples if main_samples else pre_samples
+
+    def fine_focus_polish(
+        self,
+        span_deg: Optional[float] = None,
+        step_deg: Optional[float] = None,
+    ) -> dict:
+        """Ultra-fine unidirectional +Z micro-focus polish with 3-frame median Vollath F4 + parabolic sub-step fit.
+
+        Designed for razor-sharp waiting/filming locks: brackets current Z within +-4.4 deg in 0.8 deg steps
+        (auto-scaled for 4x/40x/100x), eliminates gear backlash via +Z preload, and lands within +-0.4 deg of peak.
+        """
+        if not self.stage.get_status().get("connected"):
+            raise RuntimeError("Stage is not connected.")
+        if not self.camera.get_status().get("streaming"):
+            raise RuntimeError("Camera is not streaming.")
+
+        cal = self.stage.get_calibration()
+        obj_name = cal.get("active_objective", "10x")
+        if span_deg is None:
+            span_deg = {"4x": 14.0, "10x": 4.4, "40x": 1.8, "100x": 1.0}.get(obj_name, 4.4)
+        if step_deg is None:
+            step_deg = {"4x": 2.5, "10x": 0.8, "40x": 0.35, "100x": 0.20}.get(obj_name, 0.8)
+
+        pos0 = self.stage.get_positions_snapshot().get("Z")
+        if pos0 is None:
+            raise RuntimeError("Z axis position unavailable.")
+        z_start = float(pos0)
+        z_lo_lim, z_hi_lim, _ = self._resolve_z_sweep_bounds()
+        lo = max(z_lo_lim + 2.0, z_start - float(span_deg))
+        hi = min(z_hi_lim - 2.0, z_start + float(span_deg))
+        if hi <= lo + step_deg:
+            return {"ok": False, "z_deg": round(z_start, 2), "reason": "Insufficient Z range"}
+
+        def _vollath_f4(bgr: np.ndarray) -> float:
+            fh, fw = bgr.shape[:2]
+            roi = bgr[int(fh * 0.12) : int(fh * 0.88), int(fw * 0.12) : int(fw * 0.88)]
+            g = cv2.cvtColor(cv2.resize(roi, (480, 270), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float64)
+            med = float(np.median(g))
+            if med > 65.0 and float(np.mean(g < (med - 45.0))) >= 0.14:
+                return 0.0
+            gn = g - med
+            return max(0.0, float(np.mean(gn[:, :-1] * gn[:, 1:]) - np.mean(gn[:, :-2] * gn[:, 2:])))
+
+        def _wait_z(target: float, tol: float = 0.65, timeout_s: float = 8.0) -> float:
+            t_end = time.monotonic() + timeout_s
+            time.sleep(0.18)
+            last_p = target
+            while time.monotonic() < t_end:
+                st = self.stage.get_status()
+                z_ax = next((a for a in st.get("axes", []) if a.get("name") == "Z"), None)
+                if z_ax:
+                    last_p = float(z_ax.get("position_deg") or target)
+                    if (not z_ax.get("moving")) and abs(last_p - target) <= tol:
+                        break
+                time.sleep(0.10)
+            time.sleep(0.32)
+            return last_p
+
+        def _score_3frames() -> tuple[float, float]:
+            f4s, shs = [], []
+            last_seq = -1
+            for _ in range(3):
+                seq, _ts, fr = self.camera.wait_for_bgr_frame(last_seq, timeout_s=0.35)
+                if fr is None:
+                    continue
+                last_seq = seq
+                f4s.append(_vollath_f4(fr))
+                shs.append(float(analyze_focus_frame(fr, objective=obj_name)["specimen_score"]))
+            if not f4s:
+                return 0.0, 0.0
+            return float(np.median(f4s)), float(np.median(shs))
+
+        t0 = time.monotonic()
+        with self._lock:
+            self._focus_busy = True
+        self._notify()
+        try:
+            # Preload unidirectional +Z backlash flank
+            z_pre = max(z_lo_lim + 1.0, lo - 5.5)
+            self.stage.move_abs("Z", round(z_pre, 2))
+            _wait_z(z_pre, tol=1.5, timeout_s=6.0)
+
+            pts: list[tuple[float, float, float, float]] = []
+            zt = lo
+            while zt <= hi + 0.02:
+                self.stage.move_abs("Z", round(zt, 2))
+                az = _wait_z(zt, tol=0.65, timeout_s=6.0)
+                f4, sh = _score_3frames()
+                comb = f4 * 55.0 + sh * 0.90
+                pts.append((az, f4, sh, comb))
+                zt += float(step_deg)
+
+            if not pts:
+                return {"ok": False, "z_deg": round(z_start, 2)}
+
+            best_i = max(range(len(pts)), key=lambda i: pts[i][3])
+            best_z, best_f4, best_sh, best_comb = pts[best_i]
+            # Parabolic sub-step peak interpolation when interior maximum
+            if 0 < best_i < len(pts) - 1:
+                _, _, _, yl = pts[best_i - 1]
+                zc, _, _, yc = pts[best_i]
+                _, _, _, yr = pts[best_i + 1]
+                denom = yl - 2.0 * yc + yr
+                if denom < -1e-6:
+                    frac = float(np.clip(0.5 * (yl - yr) / denom, -0.45, 0.45))
+                    best_z = float(np.clip(zc + frac * float(step_deg), lo, hi))
+
+            # Empty water safety: if no meaningful optical signal, return cleanly to z_start
+            if best_sh < 28.0 and best_f4 < 0.30:
+                best_z = z_start
+
+            # Unidirectional +Z preload & final landing
+            z_fin_pre = max(z_lo_lim + 1.0, best_z - 5.5)
+            self.stage.move_abs("Z", round(z_fin_pre, 2))
+            _wait_z(z_fin_pre, tol=1.5, timeout_s=6.0)
+            self.stage.move_abs("Z", round(best_z, 2))
+            landed_z = _wait_z(best_z, tol=0.55, timeout_s=6.0)
+            f4_fin, sh_fin = _score_3frames()
+            elapsed = round(time.monotonic() - t0, 2)
+            with self._lock:
+                self._patrol_anchor_z = landed_z
+                self._last_focus_time_s = elapsed
+                self._log(
+                    "ok",
+                    f"Fine Focus polish ({elapsed:.1f}s) -> Z={landed_z:.2f}° (F4={max(best_f4, f4_fin):.2f}, sharp={max(best_sh, sh_fin):.0f})",
+                )
+            return {
+                "ok": True,
+                "z_deg": round(landed_z, 2),
+                "f4": round(max(best_f4, f4_fin), 2),
+                "sharpness": round(max(best_sh, sh_fin), 1),
+                "elapsed_s": elapsed,
+                "samples": len(pts),
+                "vision": self.get_status(),
+            }
+        finally:
+            with self._lock:
+                self._focus_busy = False
+            self._notify()
 
     def quick_focus(self, sweep_vel: int = 38, span_deg: Optional[float] = None, full_range: bool = False) -> dict:
         """Trustworthy, camera-watched Quick Focus (Zero Blind Jumps):
@@ -5663,6 +5822,7 @@ class AutonomyController:
             suppressed = self._frame_metrics.get("suppressed")
             ai_active = self._ai_control_active
             ai_task = self._ai_control_task
+            focus_busy = self._focus_busy
             user_roi = self._public_user_roi()
 
         orig_h, orig_w = bgr.shape[:2]
@@ -5776,11 +5936,19 @@ class AutonomyController:
             u_lbl += f" | F:{user_roi.get('sharpness', 0):.0f}"
             cv2.putText(out, u_lbl, (max(4, ux), max(18, uy - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (90, 185, 255), 1, cv2.LINE_AA)
 
-        if ai_active:
+        auto_banner_active = ai_active or focus_busy or mode in ("autonomous", "track_live")
+        if auto_banner_active:
             if out is bgr:
                 out = bgr.copy()
             h, w = out.shape[:2]
-            ai_label = f"AI IN CONTROL: {ai_task}" if ai_task else "AI IN CONTROL"
+            if ai_active:
+                ai_label = f"AI IN CONTROL: {ai_task}" if ai_task else "AI IN CONTROL"
+            elif focus_busy:
+                ai_label = "AI IN CONTROL: AUTO FOCUS"
+            elif mode == "autonomous":
+                ai_label = f"AI IN CONTROL: AUTONOMOUS ({state_label})"
+            else:
+                ai_label = "AI IN CONTROL: LIVE TRACK"
             (tw, th), _ = cv2.getTextSize(ai_label, cv2.FONT_HERSHEY_SIMPLEX, 0.50, 1)
             x0 = max(8, (w - tw) // 2 - 10)
             cv2.rectangle(out, (x0, 8), (x0 + tw + 20, 18 + th + 6), (18, 28, 48), -1)

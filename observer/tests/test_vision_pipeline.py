@@ -2560,6 +2560,82 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertGreaterEqual(auto._last_z_moving_mono, t0)
             auto.shutdown()
 
+    def test_ai_control_subscriber_overlay_and_fine_focus_polish(self) -> None:
+        """AI control changes must notify SSE subscribers immediately, render live overlay banner in autonomous/focus, and fine_focus_polish must nail parabolic peak."""
+        from app.vision.autonomy import AutonomyController
+        from app.vision.recorder import EncounterCatalog
+
+        class _MockCam:
+            def __init__(self, stage_ref):
+                self._stage = stage_ref
+                self._seq = 0
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": True, "fps": 25.0}
+            def wait_for_bgr_frame(self, last_seq, timeout_s=0.35):
+                self._seq += 1
+                z = float(self._stage._z)
+                # Sharp synthetic biological texture peaking sharply at Z = -3192.4 deg!
+                dz = abs(z - (-3192.4))
+                img = np.full((360, 640, 3), 18, dtype=np.uint8)
+                for cx, cy, r in ((210, 140, 14), (320, 180, 18), (430, 210, 12), (280, 240, 10)):
+                    cv2.circle(img, (cx, cy), r, (220, 200, 160), -1)
+                    cv2.circle(img, (cx + 4, cy - 3), max(2, r // 3), (60, 90, 70), -1)
+                if dz > 0.35:
+                    sig = min(9.0, dz * 1.15)
+                    img = cv2.GaussianBlur(img, (0, 0), sig)
+                return self._seq, float(self._seq) * 0.04, img
+
+        class _MockStage:
+            def __init__(self):
+                self._z = -3194.0
+            def get_status(self):
+                return {
+                    "connected": True,
+                    "axes": [
+                        {"name": "X", "online": True, "moving": False, "position_deg": -20.0, "min_deg": -117.0, "max_deg": -5.0},
+                        {"name": "Y", "online": True, "moving": False, "position_deg": -310.0, "min_deg": -389.0, "max_deg": -93.0},
+                        {"name": "Z", "online": True, "moving": False, "position_deg": self._z, "min_deg": -3858.0, "max_deg": -2850.0},
+                    ],
+                    "calibration": self.get_calibration(),
+                }
+            def get_calibration(self):
+                return {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65, "focus_band_deg": [-3379.0, -3189.0]}}}
+            def get_positions_snapshot(self): return {"X": -20.0, "Y": -310.0, "Z": self._z}
+            def move_abs(self, axis, target_deg):
+                if axis == "Z":
+                    self._z = float(target_deg)
+            def set_pursuit_profiles(self, *a, **kw): pass
+
+        class _MockRelay:
+            def get_status(self): return {"connected": False, "running": False}
+
+        with tempfile.TemporaryDirectory() as td:
+            st = _MockStage()
+            cam = _MockCam(st)
+            auto = AutonomyController(cam, st, _MockRelay(), catalog=EncounterCatalog(Path(td)))
+            hits = []
+            auto.subscribe(lambda: hits.append(1))
+            auto.set_ai_control(True, "Test Task")
+            auto.set_ai_control(False)
+            self.assertGreaterEqual(len(hits), 2, "Autonomy subscriber must fire on set_ai_control toggle")
+
+            # Live overlay banner MUST appear in autonomous mode even if ai_control.active is False!
+            auto._mode = "autonomous"
+            auto._ai_control_active = False
+            auto._overlay_enabled = True
+            auto._contrast_enhance = False
+            auto._look_mode = "raw"
+            blank = np.zeros((360, 640, 3), dtype=np.uint8)
+            ov = auto._render_overlay_hook(blank)
+            # Top-center banner region must be non-black!
+            self.assertGreater(int(ov[8:34, 240:400].max()), 80, "AI IN CONTROL banner missing in autonomous overlay!")
+
+            # Fine Focus Polish must converge within +-0.7 deg of true synthetic peak (-3192.4)
+            res = auto.fine_focus_polish(span_deg=3.2, step_deg=0.8)
+            self.assertTrue(res["ok"])
+            self.assertAlmostEqual(res["z_deg"], -3192.4, delta=0.75, msg=f"Fine focus missed peak -3192.4: {res}")
+            auto.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

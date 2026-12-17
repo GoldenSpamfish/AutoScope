@@ -203,6 +203,7 @@
     stageHomeAllBtn: document.getElementById("stage-home-all-btn"),
     stageStopBtn: document.getElementById("stage-stop-btn"),
     quickFocusBtn: document.getElementById("quick-focus-btn"),
+    fineFocusBtn: document.getElementById("fine-focus-btn"),
     bioPlaneBtn: document.getElementById("bio-plane-btn"),
     nextFocusBtn: document.getElementById("next-focus-btn"),
     holdFocusBtn: document.getElementById("hold-focus-btn"),
@@ -1145,6 +1146,7 @@
     if (el.watchEstopBtn) el.watchEstopBtn.disabled = !connected;
     const fBusy = Boolean(latestVision?.focus?.busy);
     el.quickFocusBtn.disabled = !someOnline || fBusy;
+    if (el.fineFocusBtn) el.fineFocusBtn.disabled = !someOnline || fBusy;
     if (el.bioPlaneBtn) el.bioPlaneBtn.disabled = !someOnline || fBusy;
     el.nextFocusBtn.disabled = !someOnline || fBusy;
     el.holdFocusBtn.disabled = !someOnline;
@@ -1816,10 +1818,12 @@
     // Sync AI IN CONTROL header pill + dedicated left-column AI & Autonomy panel
     const ai = v.ai_control || {};
     const fObj = v.focus || {};
+    const scanRunning = Boolean(latestScan?.running);
     const autoDriving =
       Boolean(ai.active) ||
       Boolean(fObj.busy) ||
       Boolean(fObj.hold_enabled) ||
+      scanRunning ||
       v.mode === "track_live" ||
       v.mode === "autonomous";
 
@@ -1828,6 +1832,9 @@
     if (ai.active) {
       controlTitle = "AI IN CONTROL";
       bannerMsg = ai.task ? `AI IN CONTROL — ${ai.task}` : "AI IN CONTROL — operating microscope";
+    } else if (scanRunning) {
+      controlTitle = "SLIDE SCAN";
+      bannerMsg = "Automated slide mapping scan in progress — click Take Control to abort";
     } else if (fObj.busy) {
       controlTitle = "AUTO FOCUS";
       bannerMsg = "Quick Focus active — sweeping for sharpest specimen plane";
@@ -1920,6 +1927,7 @@
       const f = v.focus;
       const someOnline = Boolean(latestStage?.online_count > 0);
       el.quickFocusBtn.disabled = !someOnline || Boolean(f.busy);
+      if (el.fineFocusBtn) el.fineFocusBtn.disabled = !someOnline || Boolean(f.busy);
       if (el.bioPlaneBtn) el.bioPlaneBtn.disabled = !someOnline || Boolean(f.busy);
       el.nextFocusBtn.disabled = !someOnline || Boolean(f.busy);
       el.quickFocusBtn.textContent = f.busy ? "Focusing…" : "Quick Focus";
@@ -2251,6 +2259,10 @@
     eventSource.onmessage = (evt) => {
       try {
         const data = JSON.parse(evt.data);
+        if (typeof data.scan_running === "boolean") {
+          if (!latestScan) latestScan = { running: data.scan_running };
+          else latestScan.running = data.scan_running;
+        }
         if (data.pump) renderPumpState(data.pump);
         if (data.stage) renderStageState(data.stage);
         if (data.vision) renderVisionState(data.vision);
@@ -3230,6 +3242,23 @@
     }
   });
 
+  if (el.fineFocusBtn) {
+    el.fineFocusBtn.addEventListener("click", async () => {
+      showStageError(null);
+      el.fineFocusBtn.disabled = true;
+      el.fineFocusBtn.textContent = "Polishing…";
+      try {
+        const res = await apiPost("/api/vision/fine-focus", {});
+        if (res.vision) renderVisionState(res.vision);
+      } catch (err) {
+        showStageError(err.message);
+      } finally {
+        el.fineFocusBtn.textContent = "Fine Focus";
+        el.fineFocusBtn.disabled = !(latestStage?.online_count > 0);
+      }
+    });
+  }
+
   if (el.bioPlaneBtn) {
     el.bioPlaneBtn.addEventListener("click", async () => {
       showStageError(null);
@@ -3301,6 +3330,7 @@
 
   async function takeManualControl() {
     try {
+      try { await apiPost("/api/scans/abort", {}); } catch (_) {}
       await apiPost("/api/stage/stop", { release_torque: false });
       await apiPost("/api/vision/hold-focus", { enabled: false });
       await apiPost("/api/agent/control", { active: false });

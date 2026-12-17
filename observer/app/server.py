@@ -903,6 +903,14 @@ async def pan_stage_by_screen_delta(body: VisionPanRequest) -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@app.post("/api/vision/fine-focus")
+async def run_fine_focus() -> dict:
+    try:
+        return await asyncio.to_thread(autonomy.fine_focus_polish)
+    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @app.post("/api/vision/next-focus")
 async def run_next_focus() -> dict:
     try:
@@ -1280,6 +1288,7 @@ def _combined_state() -> dict:
         "pump": relay.get_status(),
         "stage": stage.get_status(),
         "vision": autonomy.get_status(),
+        "scan_running": bool(scanner.get_status().get("running", False)),
     }
 
 
@@ -1298,6 +1307,7 @@ async def stream_events() -> StreamingResponse:
 
     relay.subscribe(_on_change)
     stage.subscribe(_on_change)
+    autonomy.subscribe(_on_change)
 
     async def event_generator():
         try:
@@ -1314,6 +1324,7 @@ async def stream_events() -> StreamingResponse:
                         or v_st.get("focus", {}).get("hold_enabled")
                         or v_st.get("focus", {}).get("busy")
                         or v_st.get("ai_control", {}).get("active")
+                        or scanner.get_status().get("running")
                     ):
                         yield f"data: {json.dumps(_combined_state())}\n\n"
                     else:
@@ -1321,6 +1332,7 @@ async def stream_events() -> StreamingResponse:
         finally:
             relay.unsubscribe(_on_change)
             stage.unsubscribe(_on_change)
+            autonomy.unsubscribe(_on_change)
 
     return StreamingResponse(
         event_generator(),
