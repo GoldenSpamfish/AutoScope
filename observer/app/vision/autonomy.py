@@ -725,6 +725,8 @@ class AutonomyController:
         self._post_pump_search_active: bool = False
         self._post_chase_settle_until: float = 0.0
         self._clip_locked_zoom: float = 1.0
+        self._clip_locked_cx: float = 0.5
+        self._clip_locked_cy: float = 0.5
         self._active_clip_taxon: tuple[str, float] = ("", 0.0)
         # Habitat Watch (AOI camping) + Dramatic Large-Organism Arrival detector state
         self._parked_bg_small: Optional[np.ndarray] = None
@@ -4131,8 +4133,8 @@ class AutonomyController:
                             border_clip_streak = 0
                             self.z_chaser.reset()
                             if camp_xy_exit and self.recorder.is_recording and self.recorder.active_duration_s < 10.0:
-                                # Graceful tripod habitat outro (1.4s): lets organism exit smoothly & catches next arrival!
-                                self._habitat_outro_until = now_mono + 1.4
+                                # Tight graceful tripod habitat outro (0.55s): clean exit without dead empty water!
+                                self._habitat_outro_until = now_mono + 0.55
                             else:
                                 self._habitat_outro_until = 0.0
                                 self._finish_auto_recording()
@@ -4169,8 +4171,10 @@ class AutonomyController:
                             and (not xy_moving)
                             and z_quiet_here
                             and self.recorder.is_recording
+                            and locked.misses == 0
+                            and locked.focus_score >= (sharp_track_min * 0.75)
                             and (locked.net_disp_px * um_per_px) >= 30.0
-                            and (now_mono - self._rec_last_motile_mono) <= 4.5
+                            and (now_mono - self._rec_last_motile_mono) <= 2.4
                         )
                         proved_motile_habitat = camp_xy_here and self.recorder.is_recording and z_quiet_here and (
                             grazing_pause_ok or (w_disp_um >= 24.0 and (locked.net_disp_px * um_per_px) >= 26.0)
@@ -4249,7 +4253,7 @@ class AutonomyController:
                     hint_active = hint is not None and (now_mono - float(hint.get("ts", 0.0))) < 2.5
                     min_acq_hits = 4 if hint_active else 6
                     edge_pad = int(round(110.0 * res_scale))
-                    min_acq_diam_um = 13.0 if (mode in ("track_live", "autonomous") and obj_name == "10x") else 0.0
+                    min_acq_diam_um = 18.0 if (mode in ("track_live", "autonomous") and obj_name == "10x") else 0.0
                     cands = [
                         t for t in tracks
                         if t.hits >= min_acq_hits
@@ -4496,7 +4500,19 @@ class AutonomyController:
                 if auto_record and locked is not None and locked.hits >= 5:
                     t_dict = locked.to_dict(um_per_px=um_per_px)
                     bx, by, bw, bh = locked.bbox
-                    is_border_clipped = (bx <= 24) or (by <= 20) or ((bx + bw) >= (w - 24)) or ((by + bh) >= (h - 20))
+                    # Check framing against the ACTUAL recorded clip crop viewport (not just raw 1080p edges!)
+                    # so zoomed 1.5x/2.0x clips NEVER keep rolling when the organism swims outside the crop!
+                    if self.recorder.is_recording and self._clip_locked_zoom > 1.02:
+                        rz = float(self._clip_locked_zoom)
+                        rcw = max(160.0, w / rz)
+                        rch = max(90.0, h / rz)
+                        rx0 = max(0.0, min(w - rcw, self._clip_locked_cx * w - rcw * 0.5))
+                        ry0 = max(0.0, min(h - rch, self._clip_locked_cy * h - rch * 0.5))
+                        rx1, ry1 = rx0 + rcw, ry0 + rch
+                        pad_b = 20.0
+                        is_border_clipped = (bx <= rx0 + pad_b) or (by <= ry0 + pad_b) or ((bx + bw) >= rx1 - pad_b) or ((by + bh) >= ry1 - pad_b)
+                    else:
+                        is_border_clipped = (bx <= 24) or (by <= 20) or ((bx + bw) >= (w - 24)) or ((by + bh) >= (h - 20))
                     is_well_framed = (bx >= 55) and (by >= 40) and ((bx + bw) <= (w - 55)) and ((by + bh) <= (h - 40))
                     t_dict["border_clipped"] = is_border_clipped
                     t_dict["suppressed"] = is_suppressed
@@ -4591,9 +4607,9 @@ class AutonomyController:
                         trav_um = float(t_dict.get("total_travel_um", 0.0))
                         diam_um = float(t_dict.get("equiv_diam_um", 0.0))
                         foc_now = float(t_dict.get("focus_score", 0.0))
-                        # Require real visible organism size (>= 13 um on 10x — NEVER 6 um pinpoint specks!)
-                        # AND real stage-compensated world-space displacement (NEVER static meniscus rocks or orbs!)
-                        min_clip_diam = max(13.0, min_diam_um * 0.82) if obj_name == "10x" else min_diam_um
+                        # Require clearly resolvable organism size (>= 20 um solo / >= 16 um multi on 10x —
+                        # NEVER unresolvable 9-14 um specks!) AND real world-space locomotion!
+                        min_clip_diam = (16.0 if len(sharp_live_tracks) >= 2 else 20.0) if obj_name == "10x" else min_diam_um
                         w_disp_clip_um = (
                             locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px
                             if len(locked.world_hist) >= 6
@@ -4630,25 +4646,40 @@ class AutonomyController:
                             and is_sharp
                         ):
                             try:
+                                # Tight 1.0s pre-roll captures full entrance without 2s of empty water head!
                                 preroll_bgr = (
-                                    self.camera.get_preroll_frames(max_seconds=2.0)
+                                    self.camera.get_preroll_frames(max_seconds=1.0)
                                     if hasattr(self.camera, "get_preroll_frames")
                                     else None
                                 )
-                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=2.0)
-                                # Lock a single steady cinema zoom for the ENTIRE clip (pre-roll + live frames!)
-                                # Wide 1.25x in Habitat Watch (shows debris floc + incoming big beasts), 1.50x in Chase!
+                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.0)
+                                # Lock a single steady cinema zoom AND subject-centered crop for the ENTIRE clip
+                                # (pre-roll + all live frames!) -> 0.0px drift + dead-center subject framing!
                                 if self._zoom_setting == "auto":
-                                    self._clip_locked_zoom = 1.25 if camp_xy_mode else 1.50
+                                    self._clip_locked_zoom = 1.50 if diam_um < 42.0 else 1.25
                                 else:
                                     try:
                                         self._clip_locked_zoom = float(np.clip(float(self._zoom_setting), 1.0, 2.5))
                                     except Exception:
                                         self._clip_locked_zoom = 1.0
-                                # Bind clip-immutable (zoom, look_mode) so overlapping async finalizers NEVER race!
+                                # Freeze crop center on the organism's predicted 0.5s lead position (clamped safely)
+                                # when parked on tripod so the swimmer glides right through the center of the 720p frame!
+                                if camp_xy_mode and self._clip_locked_zoom > 1.02:
+                                    lead_cx = locked.cx + float(np.clip(locked.vx_px_s * 0.65, -w * 0.16, w * 0.16))
+                                    lead_cy = locked.cy + float(np.clip(locked.vy_px_s * 0.65, -h * 0.16, h * 0.16))
+                                    self._clip_locked_cx = float(np.clip(lead_cx / max(1.0, float(w)), 0.15, 0.85))
+                                    self._clip_locked_cy = float(np.clip(lead_cy / max(1.0, float(h)), 0.15, 0.85))
+                                else:
+                                    self._clip_locked_cx = 0.5
+                                    self._clip_locked_cy = 0.5
+                                # Bind clip-immutable (zoom, cx, cy, look_mode) so overlapping async finalizers NEVER race!
                                 clip_z = float(self._clip_locked_zoom)
+                                clip_cx = float(self._clip_locked_cx)
+                                clip_cy = float(self._clip_locked_cy)
                                 clip_look = self._look_mode if self._contrast_enhance else "raw"
-                                clip_enh_fn = lambda img, _z=clip_z, _lk=clip_look: self._render_clip_frame_bgr(img, fixed_zoom=_z, fixed_look=_lk)
+                                clip_enh_fn = lambda img, _z=clip_z, _cx=clip_cx, _cy=clip_cy, _lk=clip_look: self._render_clip_frame_bgr(
+                                    img, fixed_zoom=_z, fixed_look=_lk, fixed_cx=_cx, fixed_cy=_cy
+                                )
                                 clip_still_fn = lambda img, _lk=clip_look: self._enhance_clip_still_bgr(img, fixed_look=_lk)
                                 # Fixed honest 20.0 FPS CFR matches drift-free phase accumulator for exact 1.00x playback!
                                 rec_fps = 20.0
@@ -5792,19 +5823,19 @@ class AutonomyController:
         bgr: np.ndarray,
         fixed_zoom: Optional[float] = None,
         fixed_look: Optional[str] = None,
+        fixed_cx: Optional[float] = None,
+        fixed_cy: Optional[float] = None,
     ) -> np.ndarray:
-        """Crop Digital Follow-Zoom out of native 1080p FIRST, downscale to 960x540, then apply Optical Look (~3ms!).
+        """Crop fixed subject-centered Digital Zoom out of native 1080p FIRST, resize to 1280x720, then apply Optical Look.
 
-        LOCK-FREE by design (never acquires `self._lock`) — eliminates the AB-BA deadlock between
-        `_vision_loop` (`self._lock -> write_thread.join()`) and `_writer_loop` (`_render_clip_frame_bgr -> self._lock`)!
+        LOCK-FREE by design (never acquires `self._lock`) — eliminates AB-BA deadlock and guarantees
+        0.0 px digital pan drift across pre-roll and all live frames while centering the organism!
         """
         look_mode = fixed_look if fixed_look is not None else (self._look_mode if self._contrast_enhance else "raw")
-        # Use clip's fixed locked zoom centered cleanly at (0.5, 0.5) so pre-roll & live frames have
-        # ZERO zoom pumping and ZERO digital pan fighting the physical XY stage!
         z_src = float(fixed_zoom) if fixed_zoom is not None else float(self._clip_locked_zoom)
         z = z_src if z_src > 1.02 else 1.0
-        cx_n = 0.5
-        cy_n = 0.5
+        cx_n = float(fixed_cx) if fixed_cx is not None else float(getattr(self, "_clip_locked_cx", 0.5))
+        cy_n = float(fixed_cy) if fixed_cy is not None else float(getattr(self, "_clip_locked_cy", 0.5))
         h, w = bgr.shape[:2]
         src = bgr
         if z > 1.02:
@@ -5813,10 +5844,11 @@ class AutonomyController:
             x0 = max(0, min(w - cw, int(round(cx_n * w - cw * 0.5))))
             y0 = max(0, min(h - ch, int(round(cy_n * h - ch * 0.5))))
             src = bgr[y0 : y0 + ch, x0 : x0 + cw]
-        if src.shape[1] > 1280:
+        if src.shape[1] != 1280 and w >= 1280:
             tw = 1280
             th = max(90, int(round(src.shape[0] * 1280.0 / float(src.shape[1]))) & ~1)
-            src = cv2.resize(src, (tw, th), interpolation=cv2.INTER_AREA)
+            interp = cv2.INTER_AREA if src.shape[1] > 1280 else cv2.INTER_LANCZOS4
+            src = cv2.resize(src, (tw, th), interpolation=interp)
         if look_mode != "raw":
             src = self._enhance_frame_bgr(src, clip_limit=1.75, look_mode=look_mode)
         return src

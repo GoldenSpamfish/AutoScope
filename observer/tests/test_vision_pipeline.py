@@ -2665,8 +2665,8 @@ class TestVisionPipeline(unittest.TestCase):
                     {"X": -10.0, "Y": -340.0, "Z": -3199.0},
                     scene_dict={"sharp_microbe_count": 1, "habitat_camp": True},
                 )
-            # 35 peaceful habitat outro frames after swimmer exits (track_dict=None)
-            for _ in range(35):
+            # 12 peaceful habitat outro frames (0.6s) after swimmer exits (track_dict=None)
+            for _ in range(12):
                 rec.write_frame(base, None, {"X": -10.0, "Y": -340.0, "Z": -3199.0}, scene_dict={"sharp_microbe_count": 0, "habitat_camp": True})
             res = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=1800.0, min_med_focus=1050.0, auto_stabilize=False)
             self.assertIsNotNone(res)
@@ -2711,6 +2711,37 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertIsNotNone(res)
             self.assertTrue(res.get("discarded", False), f"Violently shaking clip was NOT discarded: {res}")
             self.assertIn("shake", str(res.get("reason", "")))
+
+    def test_subject_centered_frozen_telephoto_crop_centers_offaxis_organism(self) -> None:
+        """_render_clip_frame_bgr with fixed_cx/fixed_cy must center an off-axis organism cleanly in 1280x720 with zero drift."""
+        from app.vision.autonomy import AutonomyController
+        from app.vision.recorder import EncounterCatalog
+
+        class _StubCam:
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": False, "fps": 20.0}
+        class _StubStage:
+            def get_status(self): return {"connected": False, "axes": [], "calibration": self.get_calibration()}
+            def get_calibration(self): return {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65}}}
+            def get_positions_snapshot(self): return {"X": 0.0, "Y": 0.0, "Z": 0.0}
+        class _StubRelay:
+            def get_status(self): return {"connected": False, "running": False}
+
+        with tempfile.TemporaryDirectory() as td:
+            auto = AutonomyController(_StubCam(), _StubStage(), _StubRelay(), catalog=EncounterCatalog(Path(td)))
+            # Bright organism sitting far right-bottom at (1540, 760) in 1920x1080 (would be CLIPPED by 0.5 center 1.5x crop!)
+            img = np.zeros((1080, 1920, 3), dtype=np.uint8)
+            cv2.circle(img, (1540, 760), 28, (250, 240, 180), -1)
+            out = auto._render_clip_frame_bgr(img, fixed_zoom=1.5, fixed_look="raw", fixed_cx=1540 / 1920.0, fixed_cy=760 / 1080.0)
+            self.assertEqual((out.shape[1], out.shape[0]), (1280, 720))
+            # Organism must be completely unclipped and bright inside the central interior of the 1280x720 output!
+            ys, xs = np.where(out[:, :, 0] > 200)
+            self.assertGreater(len(xs), 1500)
+            self.assertGreater(float(np.min(xs)), 40.0)
+            self.assertLess(float(np.max(xs)), 1240.0)
+            self.assertGreater(float(np.min(ys)), 40.0)
+            self.assertLess(float(np.max(ys)), 680.0)
+            auto.shutdown()
 
 
 if __name__ == "__main__":

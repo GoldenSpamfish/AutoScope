@@ -101,7 +101,8 @@ def verify_clip_living_motion(video_path: Path) -> tuple[bool, float, int]:
 
     min_ncc = float(min(ncc_vals))
     max_blob = int(max(blob_vals))
-    is_static_rigid = (min_ncc >= 0.86 and max_blob < 24) or (min_ncc >= 0.93 and max_blob < 42)
+    # Reject BOTH pure static rigid scenes (blob < 28) AND static starfields with only tiny unresolvable <75px specks!
+    is_static_rigid = (min_ncc >= 0.86 and max_blob < 28) or (min_ncc >= 0.92 and max_blob < 78)
     return (not is_static_rigid), round(min_ncc, 3), int(max_blob)
 
 
@@ -1018,7 +1019,8 @@ class EncounterRecorder:
             discard_reason: Optional[str] = None
             if discard_if_poor:
                 too_short = duration_s < min_duration_s or self._valid_frames < 14
-                min_valid_ratio = 0.28 if ((self._peak_speed >= 32.0 or self._habitat_camp_frames >= 14) and self._valid_frames >= 16) else 0.45
+                # Require organism visibly tracked across >= 48% of live frames (prevents 5/6 empty-water clips!)
+                min_valid_ratio = 0.44 if (self._habitat_camp_frames >= 14 and self._valid_frames >= 22) else 0.50
                 too_empty = valid_ratio < min_valid_ratio
                 too_blurry = (
                     peak_focus_val < min_peak_focus
@@ -1026,9 +1028,10 @@ class EncounterRecorder:
                     or self._sharp_frames < 14
                     or sharp_ratio_valid < 0.45
                 )
+                # Kill sub-resolution pinpoint specks (<17.5um solo or <15um multi) so saved clips show clear morphology!
                 tiny_phantom = (
-                    (avg_diam < 12.0 and self._peak_diam_um < 15.0)
-                    or (avg_diam < 15.0 and self._peak_diam_um < 20.0 and avg_speed < 25.0)
+                    (avg_diam < 15.0 and self._peak_diam_um < 18.0)
+                    or (avg_diam < 17.5 and self._peak_diam_um < 20.5 and self._max_sharp_microbes < 2)
                 )
                 # Body-diameter-scaled net-displacement gate: kills shimmering large debris flocs (where a 45um
                 # clump wobbles 20-35um on its own rim = <0.8x diameter) while preserving real swimmers (>=1.15x)!
