@@ -740,6 +740,8 @@ class AutonomyController:
         self._camp_plane_idx: int = 0
         self._camp_last_z_step_mono: float = 0.0
         self._camp_last_activity_mono: float = 0.0
+        self._camp_last_mover_mono: float = 0.0
+        self._last_z_moving_mono: float = 0.0
 
         # Live tracking snapshot
         self._locked_id: Optional[int] = None
@@ -880,7 +882,7 @@ class AutonomyController:
         # keeping sharp in-focus organisms around F=2,200-6,500 vs bokeh blur <1,400!
         min_peak_f = 2400.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
         min_med_f = 1350.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
-        min_dur_s = 2.6 if bool(self._mission.get("camp_xy", False)) else 4.5
+        min_dur_s = 2.6 if bool(self._mission.get("camp_xy", False)) else 3.2
         res = self.recorder.stop(
             discard_if_poor=True,
             min_duration_s=min_dur_s,
@@ -3724,6 +3726,8 @@ class AutonomyController:
                 self._last_xy_moving_mono = now_mono
             with self._lock:
                 z_moving = bool(motion.get("Z") or self._focus_busy)
+            if z_moving:
+                self._last_z_moving_mono = now_mono
             if not z_moving:
                 self._update_user_roi_from_frame(bgr)
             h, w = bgr.shape[:2]
@@ -4059,9 +4063,11 @@ class AutonomyController:
                         else:
                             self._sluggish_since_mono = 0.0
 
+                z_quiet_s = now_mono - max(self._last_z_moving_mono, self._camp_last_z_step_mono)
                 stage_settled_for_acq = (
                     (not xy_moving)
                     and (not z_moving)
+                    and (z_quiet_s >= 1.2)
                     and (settled_frames_now >= 5)
                     and ((now_mono - self._last_xy_moving_mono) >= 0.35)
                     and (mode != "autonomous" or now_mono >= self._post_chase_settle_until)
@@ -4087,6 +4093,16 @@ class AutonomyController:
                                 and t.focus_score >= sharp_track_min
                                 and (t.speed_px_s * um_per_px) >= 12.0
                                 and (t.net_disp_px * um_per_px) >= 24.0
+                            )
+                            or (
+                                # Large sharp grazing rotifers / paramecia / hypotrichs / amoebae moving steadily
+                                mode == "autonomous"
+                                and t.hits >= 12
+                                and bool(getattr(t, "rel_disp_valid", False))
+                                and t.focus_score >= (sharp_track_min * 1.15)
+                                and (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= 32.0
+                                and (t.speed_px_s * um_per_px) >= 6.0
+                                and (t.net_disp_px * um_per_px) >= max(24.0, (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) * 0.90)
                             )
                         )
                         and (len(t.world_hist) < 6 or (t.world_net_disp_window_px(ts, window_s=1.5) * um_per_px) >= 20.0)
@@ -4293,6 +4309,8 @@ class AutonomyController:
                 self._dramatic_event = dramatic_now
                 if dramatic_now.get("active") or len(sharp_live_tracks) >= 1:
                     self._camp_last_activity_mono = now_mono
+                if dramatic_now.get("active") or len(sharp_live_tracks) >= 1 or len(motile_live) >= 1:
+                    self._camp_last_mover_mono = now_mono
                 scene_info = {
                     "sharp_microbe_count": len(sharp_live_tracks),
                     "close_encounter": close_encounter,
@@ -4317,9 +4335,9 @@ class AutonomyController:
                     t_dict["stage_shift_px"] = metrics.get("stage_shift_px") or [0.0, 0.0]
                     # On a parked tripod Habitat Camp, an organism that ALREADY moved >=26um net and pauses to
                     # feed on a debris floc is genuine grazing behavior — NOT a stage-pan static debris hijack!
-                    # HOWEVER, NEVER apply this override within 2.5s of a Habitat Z fine-focus plane step
+                    # HOWEVER, NEVER apply this override within 2.5s of ANY Z move or Habitat Z-step
                     # (non-telecentric Z parallax shifts the entire scene rigidly by ~4-5%!).
-                    z_step_quiet = (time.monotonic() - float(getattr(self, "_camp_last_z_step_mono", 0.0))) >= 2.5
+                    z_step_quiet = (now_mono - max(float(getattr(self, "_last_z_moving_mono", 0.0)), float(getattr(self, "_camp_last_z_step_mono", 0.0)))) >= 2.5
                     if camp_xy_mode and (not xy_moving) and z_step_quiet and (
                         float(t_dict.get("net_disp_um", 0.0)) >= 26.0
                         and (locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= 22.0
@@ -4335,10 +4353,10 @@ class AutonomyController:
                             rec_soft_streak += 1
                         else:
                             rec_soft_streak = 0
-                        # Clean documentary take cap (12.0s active + 1.5s preroll = 13.5s max -> 100% 1.00x CFR!),
+                        # Clean documentary take cap (16.0s active + 2.0s preroll = 18.0s max -> 100% 1.00x CFR!),
                         # border pin (>0.55s), OR sustained soft/missed tail (~0.65s cut before blur enters clip!)
                         soft_tail_cut = (rec_soft_streak >= 18) and (self.recorder.active_duration_s >= 3.2)
-                        if border_clip_streak >= 16 or soft_tail_cut or self.recorder.active_duration_s >= 12.0:
+                        if border_clip_streak >= 16 or soft_tail_cut or self.recorder.active_duration_s >= 16.0:
                             relay_peer = None
                             if (border_clip_streak >= 16 or soft_tail_cut) and self.recorder.active_duration_s < 16.0:
                                 relay_peer = next(
@@ -4420,9 +4438,12 @@ class AutonomyController:
                             )
                         )
                         # Objective-calibrated foreground sharpness start gate!
+                        # Require z_step_quiet (>= 2.5s since last Z-step) so the 2.0s pre-roll NEVER
+                        # captures a Z-parallax frame jump!
                         is_sharp = foc_now >= (clip_start_multi if len(sharp_live_tracks) >= 2 else clip_start_solo)
                         if (
                             not on_cooldown
+                            and z_step_quiet
                             and locked.misses == 0
                             and not is_suppressed
                             and not is_border_clipped
@@ -4433,11 +4454,11 @@ class AutonomyController:
                         ):
                             try:
                                 preroll_bgr = (
-                                    self.camera.get_preroll_frames(max_seconds=1.5)
+                                    self.camera.get_preroll_frames(max_seconds=2.0)
                                     if hasattr(self.camera, "get_preroll_frames")
                                     else None
                                 )
-                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.5)
+                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=2.0)
                                 # Lock a single steady cinema zoom for the ENTIRE clip (pre-roll + live frames!)
                                 # Wide 1.25x in Habitat Watch (shows debris floc + incoming big beasts), 1.50x in Chase!
                                 if self._zoom_setting == "auto":
@@ -4508,7 +4529,7 @@ class AutonomyController:
                             self._dramatic_quiet_since = 0.0
                         elif self._dramatic_quiet_since <= 0.0:
                             self._dramatic_quiet_since = now_mono
-                        if self.recorder.active_duration_s >= 12.0 or (self._dramatic_quiet_since > 0.0 and (now_mono - self._dramatic_quiet_since) >= 2.2):
+                        if self.recorder.active_duration_s >= 16.0 or (self._dramatic_quiet_since > 0.0 and (now_mono - self._dramatic_quiet_since) >= 2.2):
                             self._dramatic_rec_active = False
                             self._dramatic_quiet_since = 0.0
                             self._last_dramatic_clip_mono = now_mono
@@ -4520,10 +4541,10 @@ class AutonomyController:
                                 self.stage.get_positions_snapshot(),
                                 scene_dict=scene_info,
                             )
-                    elif (not self.recorder.is_recording) and dramatic_now.get("active") and (now_mono - self._last_dramatic_clip_mono) >= 8.0:
+                    elif (not self.recorder.is_recording) and dramatic_now.get("active") and (now_mono - self._last_dramatic_clip_mono) >= 8.0 and (now_mono - max(self._last_z_moving_mono, self._camp_last_z_step_mono)) >= 2.5:
                         try:
-                            preroll_bgr = self.camera.get_preroll_frames(max_seconds=1.5) if hasattr(self.camera, "get_preroll_frames") else None
-                            preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.5)
+                            preroll_bgr = self.camera.get_preroll_frames(max_seconds=2.0) if hasattr(self.camera, "get_preroll_frames") else None
+                            preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=2.0)
                             if self._zoom_setting == "auto":
                                 self._clip_locked_zoom = 1.25
                             else:
@@ -4555,7 +4576,7 @@ class AutonomyController:
                         except Exception as exc:
                             self._log("error", f"Dramatic recorder start failed: {exc}")
                 elif self.recorder.is_recording and (locked is None or not auto_record):
-                    if auto_record and camp_xy_mode and (now_mono < self._habitat_outro_until) and (not is_suppressed) and self.recorder.active_duration_s < 12.0:
+                    if auto_record and camp_xy_mode and (now_mono < self._habitat_outro_until) and (not is_suppressed) and self.recorder.active_duration_s < 16.0:
                         # Roll peaceful tripod habitat outro frames (and catch any new swimmer entering frame!)
                         self.recorder.write_frame(
                             bgr,
@@ -5073,24 +5094,35 @@ class AutonomyController:
                     )
                 camp_age = now_mono - self._camp_started_mono
                 quiet_age = now_mono - max(self._camp_started_mono, self._camp_last_activity_mono)
-                # Stay parked on this rich AOI up to 52s (exploring all 4 fine depth slices around the habitat!)
-                if camp_age < 52.0 and (quiet_age < 30.0 or self._camp_plane_idx < 4):
+                mover_quiet_s = now_mono - max(self._camp_started_mono, self._camp_last_mover_mono)
+                has_seen_mover = self._camp_last_mover_mono >= self._camp_started_mono
+                # Stay parked up to 95s on a genuinely teeming living oasis, but leave dead static debris flocs
+                # briskly after 18s (2 depth planes) instead of wasting 52s staring at inert mud!
+                max_camp_s = 95.0 if has_seen_mover else 18.0
+                max_quiet_s = 28.0 if has_seen_mover else 18.0
+                if camp_age < max_camp_s and (quiet_age < max_quiet_s or (has_seen_mover and self._camp_plane_idx < 4)):
                     z_strat = str(self._mission.get("z_strategy", "habitat_planes"))
-                    if z_strat in ("habitat_planes", "cycle_planes") and (now_mono - self._camp_last_z_step_mono) >= 7.5:
-                        # Gently explore 4 fine biological depth planes around the habitat (floc + lower + upper swimmers!)
+                    # NEVER step Z while an active living mover was seen in the last 6.0s (prevents yanking
+                    # focus off real organisms or injecting Z-parallax into pre-roll)!
+                    no_recent_mover = (now_mono - self._camp_last_mover_mono) >= 6.0
+                    if z_strat in ("habitat_planes", "cycle_planes") and no_recent_mover and (now_mono - self._camp_last_z_step_mono) >= 7.8:
+                        # Gently explore fine biological depth planes around the habitat (floc + lower + upper swimmers!)
                         anchor_z = self._patrol_anchor_z
                         if anchor_z is None:
                             anchor_z = self.stage.get_positions_snapshot().get("Z")
                             if anchor_z is not None:
                                 self._patrol_anchor_z = float(anchor_z)
                         if anchor_z is not None:
-                            offsets = (0.0, -8.0, 8.0, 16.0)
+                            offsets = (0.0, -8.0, 8.0, 14.0)
                             self._camp_plane_idx += 1
                             off_z = offsets[self._camp_plane_idx % len(offsets)]
                             tz_camp = round(float(anchor_z) + off_z, 1)
                             self._camp_last_z_step_mono = now_mono
+                            self._last_z_moving_mono = now_mono
                             self._parked_bg_small = None
                             self._parked_bg_frames = 0
+                            # Reset tracker velocity/world history so non-telecentric Z parallax can NEVER synthesize fake displacement!
+                            self.tracker.reset()
                             self._log("info", f"Habitat fine-focus plane {self._camp_plane_idx % len(offsets) + 1}/4 -> Z={tz_camp:.1f} deg ({off_z:+.0f} deg)")
                             return (None, None, tz_camp)
                     return None
@@ -5216,7 +5248,8 @@ class AutonomyController:
     ) -> dict:
         """Detect dramatic large-organism arrivals or major localized scene changes while the stage is parked."""
         idle = {"active": False, "changed_pct": 0.0, "max_blob_pct": 0.0, "sharpness": 0.0, "bbox": None}
-        if xy_moving or z_moving or settled_frames < 5 or suppressed in ("FOCUS/ZOOM", "XY-JOG", "EXPOSURE", "MENISCUS", "DIFFUSER"):
+        z_recently_stepped = (time.monotonic() - max(float(getattr(self, "_last_z_moving_mono", 0.0)), float(getattr(self, "_camp_last_z_step_mono", 0.0)))) < 2.5
+        if xy_moving or z_moving or z_recently_stepped or settled_frames < 5 or suppressed in ("FOCUS/ZOOM", "XY-JOG", "EXPOSURE", "MENISCUS", "DIFFUSER"):
             self._parked_bg_small = None
             self._parked_bg_frames = 0
             return idle
@@ -5603,9 +5636,9 @@ class AutonomyController:
             x0 = max(0, min(w - cw, int(round(cx_n * w - cw * 0.5))))
             y0 = max(0, min(h - ch, int(round(cy_n * h - ch * 0.5))))
             src = bgr[y0 : y0 + ch, x0 : x0 + cw]
-        if src.shape[1] > 960:
-            tw = 960
-            th = max(90, int(round(src.shape[0] * 960.0 / float(src.shape[1]))) & ~1)
+        if src.shape[1] > 1280:
+            tw = 1280
+            th = max(90, int(round(src.shape[0] * 1280.0 / float(src.shape[1]))) & ~1)
             src = cv2.resize(src, (tw, th), interpolation=cv2.INTER_AREA)
         if look_mode != "raw":
             src = self._enhance_frame_bgr(src, clip_limit=1.75, look_mode=look_mode)

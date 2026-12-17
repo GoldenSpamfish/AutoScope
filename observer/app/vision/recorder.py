@@ -22,10 +22,11 @@ DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
 def verify_clip_living_motion(video_path: Path) -> tuple[bool, float, int]:
     """Pixel-level pre-save verifier that catches static-debris clips fooled by Z-step or stage rigid shifts.
 
-    Compares early (~18%) and late (~82%) frames after global rigid phase-correlation alignment:
-    returns (has_living_motion, aligned_ncc, max_moving_blob_px).
-    A static debris scene shifted rigidly by 4-5% aligns to NCC >= 0.86 with near-zero moving blob area,
-    whereas a real living swimmer vacates its initial footprint and leaves a crisp >= 24px moving silhouette!
+    Compares early (~18%), middle (~50%), and late (~82%) frames after global rigid phase-correlation
+    alignment: returns (has_living_motion, worst_aligned_ncc, max_moving_blob_px).
+    A static debris scene shifted rigidly by 4-5% aligns to NCC >= 0.86 across ALL pairs with near-zero
+    moving blob area, whereas a real living swimmer (even one that crosses and exits before 82%) leaves
+    a crisp >= 24px non-rigid moving silhouette in at least one pair!
     """
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
@@ -35,9 +36,12 @@ def verify_clip_living_motion(video_path: Path) -> tuple[bool, float, int]:
         if n_total < 8:
             return True, 0.0, 999
         idx1 = max(1, int(round(n_total * 0.18)))
-        idx2 = min(n_total - 2, max(idx1 + 4, int(round(n_total * 0.82))))
+        idxm = max(idx1 + 2, int(round(n_total * 0.50)))
+        idx2 = min(n_total - 2, max(idxm + 2, int(round(n_total * 0.82))))
         cap.set(cv2.CAP_PROP_POS_FRAMES, idx1)
         ok1, f1 = cap.read()
+        cap.set(cv2.CAP_PROP_POS_FRAMES, idxm)
+        okm, fm = cap.read()
         cap.set(cv2.CAP_PROP_POS_FRAMES, idx2)
         ok2, f2 = cap.read()
         if (not ok1) or (not ok2) or f1 is None or f2 is None:
@@ -46,43 +50,59 @@ def verify_clip_living_motion(video_path: Path) -> tuple[bool, float, int]:
         cap.release()
 
     w_s, h_s = 480, 270
-    g1 = cv2.cvtColor(cv2.resize(f1, (w_s, h_s), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
-    g2 = cv2.cvtColor(cv2.resize(f2, (w_s, h_s), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
-    roi1 = g1[36:234, 16:464]
-    roi2 = g2[36:234, 16:464]
-    if float(np.std(roi1)) < 1.5 or float(np.std(roi2)) < 1.5:
+    def _prep_roi(frame: np.ndarray) -> np.ndarray:
+        g = cv2.cvtColor(cv2.resize(frame, (w_s, h_s), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
+        return g[36:234, 16:464]
+
+    r1 = _prep_roi(f1)
+    r2 = _prep_roi(f2)
+    rm = _prep_roi(fm) if (okm and fm is not None) else None
+    if float(np.std(r1)) < 1.5 or float(np.std(r2)) < 1.5:
         return True, 0.0, 999
 
-    hp1 = roi1 - cv2.GaussianBlur(roi1, (21, 21), 0)
-    hp2 = roi2 - cv2.GaussianBlur(roi2, (21, 21), 0)
-    win = cv2.createHanningWindow((hp1.shape[1], hp1.shape[0]), cv2.CV_32F)
-    (dx, dy), _resp = cv2.phaseCorrelate(hp1 * win, hp2 * win)
-    dx = float(np.clip(dx, -64.0, 64.0))
-    dy = float(np.clip(dy, -48.0, 48.0))
-    M = np.array([[1.0, 0.0, dx], [0.0, 1.0, dy]], dtype=np.float32)
-    warped1 = cv2.warpAffine(roi1, M, (roi1.shape[1], roi1.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    win = cv2.createHanningWindow((r1.shape[1], r1.shape[0]), cv2.CV_32F)
 
-    mx = min(80, max(16, int(math.ceil(abs(dx))) + 8))
-    my = min(56, max(14, int(math.ceil(abs(dy))) + 8))
-    c1 = warped1[my:-my, mx:-mx]
-    c2 = roi2[my:-my, mx:-mx]
-    if c1.size < 400 or float(np.std(c1)) < 1.0 or float(np.std(c2)) < 1.0:
-        return True, 0.0, 999
+    def _pair_check(roi_a: np.ndarray, roi_b: np.ndarray) -> tuple[float, int]:
+        hp_a = roi_a - cv2.GaussianBlur(roi_a, (21, 21), 0)
+        hp_b = roi_b - cv2.GaussianBlur(roi_b, (21, 21), 0)
+        (dx, dy), _resp = cv2.phaseCorrelate(hp_a * win, hp_b * win)
+        dx = float(np.clip(dx, -64.0, 64.0))
+        dy = float(np.clip(dy, -48.0, 48.0))
+        M = np.array([[1.0, 0.0, dx], [0.0, 1.0, dy]], dtype=np.float32)
+        warped_a = cv2.warpAffine(roi_a, M, (roi_a.shape[1], roi_a.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        mx = min(80, max(16, int(math.ceil(abs(dx))) + 8))
+        my = min(56, max(14, int(math.ceil(abs(dy))) + 8))
+        ca = warped_a[my:-my, mx:-mx]
+        cb = roi_b[my:-my, mx:-mx]
+        if ca.size < 400 or float(np.std(ca)) < 1.0 or float(np.std(cb)) < 1.0:
+            return 0.0, 999
+        ca_z = ca - float(np.median(ca))
+        cb_z = cb - float(np.median(cb))
+        denom = float(np.linalg.norm(ca_z) * np.linalg.norm(cb_z))
+        ncc_v = float(np.sum(ca_z * cb_z) / max(denom, 1e-6))
+        diff = np.abs(cv2.GaussianBlur(cb_z, (3, 3), 0) - cv2.GaussianBlur(ca_z, (3, 3), 0))
+        thr = max(22.0, float(np.percentile(diff, 98.5)) * 0.55)
+        mask = (diff >= thr).astype(np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+        n_l, _lb, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        m_blob = max((int(stats[i, cv2.CC_STAT_AREA]) for i in range(1, n_l)), default=0)
+        return ncc_v, m_blob
 
-    c1_z = c1 - float(np.median(c1))
-    c2_z = c2 - float(np.median(c2))
-    denom = float(np.linalg.norm(c1_z) * np.linalg.norm(c2_z))
-    aligned_ncc = float(np.sum(c1_z * c2_z) / max(denom, 1e-6))
+    pairs = [(r1, r2)]
+    if rm is not None and float(np.std(rm)) >= 1.5:
+        pairs.extend([(r1, rm), (rm, r2)])
 
-    diff = np.abs(cv2.GaussianBlur(c2_z, (3, 3), 0) - cv2.GaussianBlur(c1_z, (3, 3), 0))
-    thr = max(22.0, float(np.percentile(diff, 98.5)) * 0.55)
-    mask = (diff >= thr).astype(np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
-    n_l, _lb, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
-    max_blob = max((int(stats[i, cv2.CC_STAT_AREA]) for i in range(1, n_l)), default=0)
+    ncc_vals: list[float] = []
+    blob_vals: list[int] = []
+    for pa, pb in pairs:
+        nv, bv = _pair_check(pa, pb)
+        ncc_vals.append(nv)
+        blob_vals.append(bv)
 
-    is_static_rigid = (aligned_ncc >= 0.86 and max_blob < 24) or (aligned_ncc >= 0.93 and max_blob < 42)
-    return (not is_static_rigid), round(aligned_ncc, 3), int(max_blob)
+    min_ncc = float(min(ncc_vals))
+    max_blob = int(max(blob_vals))
+    is_static_rigid = (min_ncc >= 0.86 and max_blob < 24) or (min_ncc >= 0.93 and max_blob < 42)
+    return (not is_static_rigid), round(min_ncc, 3), int(max_blob)
 
 
 class EncounterCatalog:
@@ -583,10 +603,10 @@ class EncounterRecorder:
             target_fps = max(5.0, min(60.0, float(fps) if fps and fps > 1.0 else 20.0))
             if max_encode_fps is not None and max_encode_fps > 1.0:
                 target_fps = min(target_fps, float(max_encode_fps))
-            # Encode WebM at crisp 960x540 (26-32 FPS real-time CPU VP80 -> zero queue backlog, <0.15s stop,
-            # zero truncated WebMs, 100% super-sampled from native 1920x1080 even at 1.65x digital zoom!)
+            # Encode browser-native WebM at crisp HD 1280x720 (benchmarked ~57 FPS CPU VP80 on darkfield =
+            # 2.8x faster than real-time 20 FPS CFR, exact 1:1 native 1080p sensor crop at 1.5x zoom!)
             # while keeping best_frame.jpg & best_crop.jpg at full native 1920x1080 sensor resolution!
-            enc_w, enc_h = (960, int(round(h * 960 / w)) & ~1) if w > 960 else (w, h)
+            enc_w, enc_h = (1280, int(round(h * 1280 / w)) & ~1) if w > 1280 else (w, h)
             video_path = enc_dir / "clip.webm"
             writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"VP80"), target_fps, (enc_w, enc_h))
             if not writer.isOpened():
@@ -1143,7 +1163,7 @@ class EncounterRecorder:
                             video_path_local,
                             smooth_sigma=8.0,
                             max_crop_frac=0.075,
-                            trigger_below=86.0,
+                            trigger_below=91.0,
                             force=False,
                         )
                         final_smooth = float(st_res.get("smoothness_after", final_smooth))

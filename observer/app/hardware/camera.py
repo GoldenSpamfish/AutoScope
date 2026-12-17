@@ -112,7 +112,7 @@ class CameraController:
         self._latest_jpeg: Optional[bytes] = None
         self._latest_overlay_jpeg: Optional[bytes] = None
         self._preroll: deque[tuple[float, bytes]] = deque(maxlen=preroll_frames)
-        self._preroll_bgr: deque[tuple[float, np.ndarray]] = deque(maxlen=min(60, max(16, preroll_frames)))
+        self._preroll_bgr: deque[tuple[float, np.ndarray]] = deque(maxlen=min(75, max(24, preroll_frames)))
         self._overlay_renderer: Optional[Callable[[np.ndarray], np.ndarray]] = None
         self._exposure_mode: str = "auto"
         self._pending_exposure_mode: Optional[str] = None

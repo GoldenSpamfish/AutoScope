@@ -141,6 +141,7 @@ def compute_smoothness_metrics(
     jerk = np.hypot(jx, jy)
     mean_jerk = float(np.mean(jerk)) if len(jerk) else 0.0
     p90_jerk = float(np.percentile(jerk, 90)) if len(jerk) else 0.0
+    max_jerk = float(np.max(jerk)) if len(jerk) else 0.0
 
     # 2) High-frequency trajectory deviation vs smooth cinema Gaussian path
     tx = np.concatenate([[0.0], np.cumsum(dx_eff)])
@@ -149,6 +150,7 @@ def compute_smoothness_metrics(
     ty_s = _gaussian_smooth_1d(ty, sigma=smooth_sigma)
     hf_err = np.hypot(tx - tx_s, ty - ty_s)
     hf_rms = float(np.sqrt(np.mean(hf_err * hf_err))) if len(hf_err) else 0.0
+    max_hf = float(np.max(hf_err)) if len(hf_err) else 0.0
 
     # 3) Sharp direction-reversal rate (classic backlash / stepper hunting signature)
     mags = np.hypot(dx_eff, dy_eff)
@@ -160,13 +162,22 @@ def compute_smoothness_metrics(
                 rev_count += 1
     rev_rate = rev_count / float(max(1, len(dx_eff) - 1))
 
-    score = 100.0 - 1.55 * mean_jerk - 0.55 * p90_jerk - 1.45 * hf_rms - 24.0 * rev_rate
+    # 4) Discrete snap/step-jump penalty (catches sudden Z-parallax kicks or single backlash jumps
+    # that would otherwise be diluted to S~95 by 140 quiet frames!)
+    snap_pen = min(
+        40.0,
+        max(0.0, max_jerk - 8.0) * 0.85 + max(0.0, max_hf - 5.5) * 0.65,
+    )
+
+    score = 100.0 - 1.55 * mean_jerk - 0.55 * p90_jerk - 1.45 * hf_rms - 24.0 * rev_rate - snap_pen
     score = float(np.clip(score, 0.0, 100.0))
     return {
         "smoothness_score": round(score, 1),
         "mean_jerk_px": round(mean_jerk, 2),
         "p90_jerk_px": round(p90_jerk, 2),
+        "max_jerk_px": round(max_jerk, 2),
         "hf_rms_px": round(hf_rms, 2),
+        "max_hf_px": round(max_hf, 2),
         "reversal_rate": round(rev_rate, 3),
         "max_step_px": round(float(np.max(mags)) if len(mags) else 0.0, 1),
     }
@@ -318,7 +329,7 @@ def stabilize_video_file(
     video_path: Path,
     smooth_sigma: float = 8.0,
     max_crop_frac: float = 0.075,
-    trigger_below: float = 86.0,
+    trigger_below: float = 91.0,
     force: bool = False,
     auto_trim: bool = True,
 ) -> dict:
@@ -365,7 +376,11 @@ def stabilize_video_file(
     dxs, dys, nccs = measure_frame_shifts(frames)
     before = compute_smoothness_metrics(dxs, dys, w, ncc=nccs)
     did_trim = (trim_head + trim_tail) > 0
-    if (not force) and (not did_trim) and before["smoothness_score"] >= trigger_below:
+    has_snap_jump = (
+        float(before.get("max_step_px", 0.0)) >= 10.0
+        and float(before.get("max_jerk_px", 0.0)) >= 8.0
+    )
+    if (not force) and (not did_trim) and (not has_snap_jump) and before["smoothness_score"] >= trigger_below:
         return {
             "stabilized": False,
             "skipped_reason": "already_smooth",
@@ -379,7 +394,7 @@ def stabilize_video_file(
             "fps": round(fps, 2),
         }
 
-    if (not force) and did_trim and before["smoothness_score"] >= trigger_below:
+    if (not force) and did_trim and (not has_snap_jump) and before["smoothness_score"] >= trigger_below:
         stab_frames, after, crop_pct, gain = frames, before, 0.0, 0.0
     else:
         stab_frames, before, after, crop_pct = stabilize_frames(

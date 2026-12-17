@@ -2004,8 +2004,10 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertIsNone(cmd_z[1], "Habitat Camp MUST keep Y parked dead-still!")
             self.assertAlmostEqual(cmd_z[2], -3435.0, delta=0.2)
 
-            # 4) Dramatic Large-Organism Arrival detector: warms up on parked floc, rejects global light step,
-            #    and fires cleanly when a large textured beast sweeps across the frame!
+            # 4) Dramatic Large-Organism Arrival detector: warms up on parked floc (after Z-step settled >2.5s),
+            #    rejects global light step, and fires cleanly when a large textured beast sweeps across the frame!
+            auto._last_z_moving_mono = 0.0
+            auto._camp_last_z_step_mono = 0.0
             for _ in range(14):
                 ev = auto._update_dramatic_scene_change(floc, settled_frames=12, xy_moving=False, z_moving=False, suppressed="", um_per_px=0.65)
                 self.assertFalse(ev["active"])
@@ -2456,6 +2458,107 @@ class TestVisionPipeline(unittest.TestCase):
             wr2.release()
             living_l, ncc_l, blob_l = verify_clip_living_motion(p_live)
             self.assertTrue(living_l, f"Genuine swimming microbe was wrongly discarded! ncc={ncc_l}, blob={blob_l}")
+
+            # 3) Fast transient swimmer that enters & exits before 82% (only visible at 50% midpoint) -> MUST KEEP!
+            p_mid = Path(tmp) / "mid_pass.mp4"
+            wr3 = cv2.VideoWriter(str(p_mid), cv2.VideoWriter_fourcc(*"mp4v"), 20.0, (480, 270))
+            for k in range(30):
+                frm = base.copy()
+                if 10 <= k <= 20:
+                    cv2.ellipse(frm, (180 + (k - 10) * 14, 170), (13, 6), 0, 0, 360, (220, 235, 245), -1)
+                wr3.write(frm)
+            wr3.release()
+            living_m, ncc_m, blob_m = verify_clip_living_motion(p_mid)
+            self.assertTrue(living_m, f"Fast midpoint-pass swimmer was wrongly rejected! ncc={ncc_m}, blob={blob_m}")
+
+    def test_smoothness_penalizes_single_snap_jump_and_preserves_smooth_pan(self) -> None:
+        """compute_smoothness_metrics must expose a single 45px Z-parallax snap jump (S < 75) while keeping constant pans >= 98."""
+        from app.vision.stabilizer import compute_smoothness_metrics
+
+        # Smooth constant-velocity cinema pan (6 px/frame every frame) -> near 100!
+        pan_dx = np.full(80, 6.0, dtype=np.float64)
+        pan_dy = np.full(80, -2.0, dtype=np.float64)
+        m_pan = compute_smoothness_metrics(pan_dx, pan_dy, frame_w=1280)
+        self.assertGreaterEqual(m_pan["smoothness_score"], 98.0, f"Smooth pan wrongly penalized: {m_pan}")
+
+        # 149 dead-still frames + ONE single 45px sudden snap jump (classic Z-step parallax!)
+        jump_dx = np.zeros(150, dtype=np.float64)
+        jump_dy = np.zeros(150, dtype=np.float64)
+        jump_dx[50] = 45.0
+        m_jump = compute_smoothness_metrics(jump_dx, jump_dy, frame_w=1280)
+        self.assertLess(m_jump["smoothness_score"], 75.0, f"Single 45px snap jump fooled smoothness metric! {m_jump}")
+        self.assertGreaterEqual(m_jump["max_jerk_px"], 40.0)
+
+    def test_clip_engine_v2_hd720_encoding_and_habitat_z_freeze(self) -> None:
+        """Clip Engine v2 must encode 1080p inputs at crisp 1280x720 HD and freeze Habitat Z-steps when a mover is active."""
+        import time
+        from app.vision.autonomy import AutonomyController
+        from app.vision.recorder import EncounterCatalog, EncounterRecorder
+
+        # 1) Verify 1080p -> 1280x720 HD clip encoding
+        with tempfile.TemporaryDirectory() as td:
+            rec = EncounterRecorder(EncounterCatalog(data_dir=Path(td)))
+            frame1080 = np.full((1080, 1920, 3), 16, dtype=np.uint8)
+            cv2.circle(frame1080, (960, 540), 28, (235, 225, 180), -1)
+            rec.start((1080, 1920), fps=20.0, objective="10x", track_id=42, sharp_frame_thresh=700.0)
+            for _ in range(16):
+                rec.write_frame(
+                    frame1080,
+                    {"track_id": 42, "bbox": [932, 512, 56, 56], "focus_score": 5000.0, "speed_um_s": 50.0, "equiv_diam_um": 24.0, "net_disp_um": 65.0, "total_travel_um": 90.0, "misses": 0, "suppressed": False, "border_clipped": False},
+                    {"X": -50.0, "Y": -220.0, "Z": -3325.0},
+                )
+            res = rec.stop(discard_if_poor=False, auto_stabilize=False)
+            self.assertIsNotNone(res)
+            cap = cv2.VideoCapture(res["video_path"])
+            ok, fr = cap.read()
+            cap.release()
+            self.assertTrue(ok and fr is not None)
+            self.assertEqual((fr.shape[1], fr.shape[0]), (1280, 720), f"Expected 1280x720 HD clip, got {fr.shape}")
+
+        # 2) Verify Habitat Camp freezes Z-step whenever a living mover was recently seen (<6.0s)
+        class _MockCam:
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": False, "fps": 20.0}
+
+        class _MockStage:
+            def get_status(self):
+                return {
+                    "connected": True,
+                    "axes": [
+                        {"name": "X", "online": True, "position_deg": -54.0, "min_deg": -117.6, "max_deg": -5.6},
+                        {"name": "Y", "online": True, "position_deg": -220.0, "min_deg": -389.5, "max_deg": -93.9},
+                        {"name": "Z", "online": True, "position_deg": -3325.0, "min_deg": -3858.0, "max_deg": -3280.0},
+                    ],
+                    "calibration": self.get_calibration(),
+                }
+            def get_calibration(self):
+                return {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65, "focus_band_deg": [-3400.0, -3290.0]}}}
+            def get_positions_snapshot(self): return {"X": -54.0, "Y": -220.0, "Z": -3325.0}
+            def set_pursuit_profiles(self, *a, **kw): pass
+
+        class _MockRelay:
+            def get_status(self): return {"connected": False, "running": False}
+
+        with tempfile.TemporaryDirectory() as td:
+            auto = AutonomyController(_MockCam(), _MockStage(), _MockRelay(), catalog=EncounterCatalog(Path(td)))
+            auto.set_mission(preset="habitat", mode="autonomous")
+            t0 = time.monotonic()
+            auto._camp_started_mono = t0 - 12.0
+            auto._camp_last_z_step_mono = t0 - 12.0
+            auto._camp_last_activity_mono = t0 - 1.0
+            auto._camp_last_mover_mono = t0 - 1.5  # Living mover active 1.5s ago!
+            auto._patrol_anchor_z = -3325.0
+            auto._aoi_info = {"score": 70.0, "is_rich": True, "clump_pct": 3.0, "structure_sharp": 50.0, "active_n": 1}
+            # MUST NOT step Z while a living mover was active 1.5s ago!
+            cmd_active = auto._step_autonomous_patrol_locked(t0, xy_moving=False, z_moving=False, frame_sharpness=1800.0)
+            self.assertIsNone(cmd_active, f"Habitat Camp stepped Z while a live mover was active! cmd={cmd_active}")
+            # Once quiet for >= 6.5s with >= 8.5s since last Z-step, stepping Z is allowed & updates _last_z_moving_mono!
+            auto._camp_last_mover_mono = t0 - 7.0
+            cmd_quiet = auto._step_autonomous_patrol_locked(t0, xy_moving=False, z_moving=False, frame_sharpness=1800.0)
+            self.assertIsNotNone(cmd_quiet)
+            self.assertIsNotNone(cmd_quiet[2])
+            self.assertGreaterEqual(auto._last_z_moving_mono, t0)
+            auto.shutdown()
 
 
 if __name__ == "__main__":
