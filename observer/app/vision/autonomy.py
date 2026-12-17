@@ -4760,7 +4760,18 @@ class AutonomyController:
                         # Objective-calibrated foreground sharpness start gate!
                         # Require z_step_quiet (>= 2.5s since last Z-step) so the 2.0s pre-roll NEVER
                         # captures a Z-parallax frame jump!
+                        # In Group Action + Studio Tripod mode (`preset == "group_action"` & `camp_xy_mode`),
+                        # prioritize multi-organism & close-interaction events (2+ live movers or >=38um macro arrival)
+                        # instead of filling clip cooldowns on lone tiny specks!
                         is_sharp = foc_now >= (clip_start_multi if len(sharp_live_tracks) >= 2 else clip_start_solo)
+                        group_tripod_ok = True
+                        if camp_xy_mode and str(self._mission.get("preset") or "") == "group_action":
+                            group_tripod_ok = bool(
+                                len(sharp_live_tracks) >= 2
+                                or close_encounter
+                                or (len(motile_live) >= 2 and is_sharp)
+                                or diam_um >= 38.0
+                            )
                         if (
                             not on_cooldown
                             and z_step_quiet
@@ -4771,6 +4782,7 @@ class AutonomyController:
                             and not_tiny_phantom
                             and is_motile
                             and is_sharp
+                            and group_tripod_ok
                         ):
                             try:
                                 # 2.2s pre-roll on Cinema Tripod captures 100% of the organism's entrance from frame 0

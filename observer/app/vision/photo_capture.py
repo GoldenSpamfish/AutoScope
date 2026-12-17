@@ -17,6 +17,7 @@ DIC 3D, Rheinberg) can be toggled non-destructively after capture.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import threading
 import time
@@ -34,6 +35,7 @@ from app.vision.stitcher import compute_vollath_f4_bio
 
 DEFAULT_PHOTOS_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "photos"
 VALID_PHOTO_LOOKS = ("raw", "brightfield", "darkfield", "dic", "rheinberg")
+_SAFE_PHOTO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,96}$")
 
 
 def _score_photo_frame(
@@ -223,7 +225,12 @@ class PhotoCapturer:
         return out
 
     def get_photo_meta(self, photo_id: str) -> Optional[dict]:
-        mp = self.photos_dir / photo_id / "meta.json"
+        if not _SAFE_PHOTO_ID_RE.fullmatch(str(photo_id or "")):
+            return None
+        d = (self.photos_dir / photo_id).resolve()
+        if d.parent != self.photos_dir.resolve():
+            return None
+        mp = d / "meta.json"
         if not mp.exists():
             return None
         try:
@@ -239,8 +246,10 @@ class PhotoCapturer:
         variant: str = "edf",
         look: Optional[str] = None,
     ) -> Optional[Path]:
-        d = self.photos_dir / photo_id
-        if not d.exists():
+        if not _SAFE_PHOTO_ID_RE.fullmatch(str(photo_id or "")):
+            return None
+        d = (self.photos_dir / photo_id).resolve()
+        if d.parent != self.photos_dir.resolve() or not d.exists():
             return None
         v_key = "best" if (variant or "").strip().lower() == "best" else "edf"
         raw_src = d / f"photo_{v_key}_raw.jpg"

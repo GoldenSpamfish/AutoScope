@@ -1293,6 +1293,8 @@ class EncounterRecorder:
                 did_stab = False
                 after_max_step = 0.0
                 final_tags = list(auto_tags)
+                final_max_sharp = int(max_sharp_val)
+                final_interact = int(interact_val)
                 cinema_done = False
 
                 # Studio Tripod 1080p Cinema Auto-Director: temporal-median foreground-only auto-trim +
@@ -1342,8 +1344,20 @@ class EncounterRecorder:
                     c_mode = str(c_res.get("cinema_mode", "tripod_fixed"))
                     if f"cinema_{c_mode}" not in final_tags:
                         final_tags.append(f"cinema_{c_mode}")
-                    if int(c_res.get("max_blobs", 1)) >= 2 and "multi_fg" not in final_tags:
-                        final_tags.append("multi_fg")
+                    verified_blobs = max(1, int(c_res.get("max_blobs", 1)))
+                    final_max_sharp = verified_blobs
+                    # Keep multi/interaction tags 100% honest to the final cropped living tracks!
+                    final_tags = [t for t in final_tags if not t.endswith("x_in_focus")]
+                    if verified_blobs >= 2:
+                        final_tags.append(f"{verified_blobs}x_in_focus")
+                        if "multi_fg" not in final_tags:
+                            final_tags.append("multi_fg")
+                    if c_res.get("cinema_ensemble") and "cinema_ensemble" not in final_tags:
+                        final_tags.append("cinema_ensemble")
+                    if c_res.get("close_interaction"):
+                        final_interact = max(1, final_interact)
+                        if "close_interaction" not in final_tags:
+                            final_tags.append("close_interaction")
 
                 # Pixel-level pre-save rigid-alignment check on ALL stationary/habitat clips (>=1.5s, including cinema_done!):
                 # rejects static darkfield debris / faint filament clips (e.g. ncc=0.95, blob=8px) before saving!
@@ -1435,9 +1449,9 @@ class EncounterRecorder:
                     quality_score=final_quality,
                     sharp_frames=sharp_frames_val,
                     active_frames=active_frames_val,
-                    max_sharp_microbes=max_sharp_val,
+                    max_sharp_microbes=final_max_sharp,
                     multi_frames=multi_frames_val,
-                    interaction_events=interact_val,
+                    interaction_events=final_interact,
                     behavior_tags=final_tags if final_tags else None,
                     smoothness_score=final_smooth,
                     stabilized=did_stab,

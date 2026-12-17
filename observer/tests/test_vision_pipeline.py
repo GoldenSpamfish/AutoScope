@@ -3045,6 +3045,64 @@ class TestVisionPipeline(unittest.TestCase):
         self.assertNotIn("best_crop_path", clean)
         self.assertEqual(clean["quality_score"], 91.0)
 
+    def test_dedicated_public_app_zero_control_routes_and_path_hygiene(self) -> None:
+        """Dedicated public_app (port 8001) must register ZERO write/admin routes and reject path-traversal IDs."""
+        from app.server import public_app
+        from app.vision.photo_capture import PhotoCapturer
+        from app.vision.stitcher import SlideMosaicScanner
+
+        # 1) Structurally verify ZERO POST/PUT/DELETE/PATCH routes exist on public_app!
+        for route in public_app.routes:
+            methods = set(getattr(route, "methods", set()) or set())
+            path = str(getattr(route, "path", ""))
+            forbidden = methods & {"POST", "PUT", "DELETE", "PATCH"}
+            self.assertFalse(forbidden, f"Public app MUST NOT register write route {forbidden} {path}")
+            self.assertNotIn("/stage", path)
+            self.assertNotIn("/pump", path)
+            self.assertNotIn("/agent", path)
+            self.assertNotIn("/ports", path)
+        self.assertIsNone(public_app.docs_url)
+        self.assertIsNone(public_app.openapi_url)
+
+        # 2) Verify strict path-traversal rejection in SlideMosaicScanner & PhotoCapturer
+        with tempfile.TemporaryDirectory() as td:
+            sc = SlideMosaicScanner(camera=None, stage=None, autonomy=None, scans_dir=Path(td) / "scans")
+            ph = PhotoCapturer(camera=None, stage=None, autonomy=None, photos_dir=Path(td) / "photos")
+            for bad_id in ("../secret", "..\\secret", "scan/../../etc", "bad id!", ""):
+                self.assertIsNone(sc.get_scan_image_path(bad_id))
+                self.assertIsNone(ph.get_photo_image_path(bad_id))
+                self.assertIsNone(ph.get_photo_meta(bad_id))
+
+    def test_cinema_polish_ensemble_frames_interacting_pair_together(self) -> None:
+        """When two sharp living organisms pass close by each other, cinema_polish_tripod_clip must frame BOTH together."""
+        from app.vision.stabilizer import cinema_polish_tripod_clip
+
+        with tempfile.TemporaryDirectory() as td:
+            raw_p = Path(td) / "raw_pair.avi"
+            out_p = Path(td) / "pair.webm"
+            vw = cv2.VideoWriter(str(raw_p), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            for k in range(72):  # 3.6s close crossing encounter in center of 1080p frame!
+                fr = np.full((1080, 1920, 3), (3, 4, 3), dtype=np.uint8)
+                # Static detritus clump on far right (must NOT inflate living track count!)
+                cv2.circle(fr, (1700, 500), 28, (180, 160, 120), -1)
+                # Organism A glides right-downward across center
+                ax, ay = int(760 + k * 4.2), int(430 + k * 2.4)
+                cv2.ellipse(fr, (ax, ay), (30, 16), 25, 0, 360, (85, 225, 115), -1)
+                cv2.ellipse(fr, (ax, ay), (30, 16), 25, 0, 360, (175, 240, 180), 2)
+                # Organism B glides left-upward passing within ~90px of Organism A!
+                bx, by = int(1120 - k * 4.4), int(620 - k * 2.2)
+                cv2.ellipse(fr, (bx, by), (28, 15), -20, 0, 360, (215, 220, 145), -1)
+                cv2.ellipse(fr, (bx, by), (28, 15), -20, 0, 360, (235, 235, 185), 2)
+                vw.write(fr)
+            vw.release()
+
+            res = cinema_polish_tripod_clip(raw_p, out_p, min_active_s=2.4)
+            self.assertTrue(res.get("ok"), f"Interacting pair must pass cinema polish: {res}")
+            self.assertTrue(res.get("cinema_ensemble"), f"Should select ensemble union framing: {res}")
+            self.assertTrue(res.get("close_interaction"), f"Close crossing (<290px) must tag close_interaction: {res}")
+            self.assertEqual(res.get("max_blobs"), 2, f"Must count exactly 2 living tracks (ignoring static clump): {res}")
+            self.assertEqual(res.get("smoothness_after"), 100.0)
+
 
 if __name__ == "__main__":
     unittest.main()

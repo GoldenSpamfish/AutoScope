@@ -861,14 +861,18 @@ def cinema_polish_tripod_clip(
                 "best_rel_k": best_rel_k,
                 "best_abs_i": bs + best_rel_k,
                 "best_box": t_box[bs + best_rel_k],
+                "cinema_ensemble": False,
+                "close_interaction": False,
+                "min_pair_dist_px": 9999.0,
             },
             "ok",
         )
 
     candidates: list[dict] = []
     reject_reasons: list[str] = []
+    living_tracks_info: list[dict] = []
 
-    for tr in tracks:
+    for t_idx_all, tr in enumerate(tracks):
         if len(tr["obs"]) < max(10, int(min_frames * 0.72)):
             continue
         t_has = np.zeros(n, dtype=bool)
@@ -887,6 +891,31 @@ def cinema_polish_tripod_clip(
             t_cx[fi] = d["cx"]
             t_cy[fi] = d["cy"]
             t_box[fi] = d["box"]
+
+        # Record genuinely moving living tracks (anti-static verified!) for ensemble interaction framing & honest count
+        v_all = np.where(t_has)[0]
+        if len(v_all) >= 10:
+            tr_med_a = float(np.median(t_area[v_all]))
+            tr_med_d = 2.0 * math.sqrt(max(1.0, tr_med_a) / math.pi)
+            tr_net = float(math.hypot(t_cx[v_all[-1]] - t_cx[v_all[0]], t_cy[v_all[-1]] - t_cy[v_all[0]]))
+            tr_exc = float(np.max(np.hypot(t_cx[v_all] - t_cx[v_all[0]], t_cy[v_all] - t_cy[v_all[0]])))
+            tr_sh_med = float(np.median(t_sharp[v_all]))
+            if (tr_net >= max(65.0 * scale_lin, min(145.0 * scale_lin, 1.45 * tr_med_d)) or tr_exc >= max(65.0 * scale_lin, min(140.0 * scale_lin, 1.45 * tr_med_d))) and tr_sh_med >= (eff_min_sharp * 0.90):
+                living_tracks_info.append(
+                    {
+                        "t_idx": t_idx_all,
+                        "tr": tr,
+                        "has": t_has,
+                        "sharp": t_sharp,
+                        "pres": t_pres,
+                        "area": t_area,
+                        "cx": t_cx,
+                        "cy": t_cy,
+                        "box": t_box,
+                        "med_diam": tr_med_d,
+                        "med_sharp": tr_sh_med,
+                    }
+                )
 
         good = t_has & (t_sharp >= eff_min_sharp) & (t_area >= eff_min_area_full) & (t_pres >= 26.0)
         bridged = good.copy()
@@ -950,6 +979,155 @@ def cinema_polish_tripod_clip(
                         candidates.append(cand_sub)
                     else:
                         reject_reasons.append(why_sub)
+
+    # 3b. Ensemble Multi-Subject & Close-Interaction Framing:
+    # Whenever 2+ genuinely moving living tracks overlap in time and pass within co-framing range,
+    # build a 100% dead-still Studio Tripod union crop framing BOTH organisms instead of cropping one out!
+    if len(living_tracks_info) >= 2:
+        for ia in range(len(living_tracks_info)):
+            la = living_tracks_info[ia]
+            for ib in range(ia + 1, len(living_tracks_info)):
+                lb = living_tracks_info[ib]
+                both_mask = la["has"] & lb["has"] & (la["sharp"] >= eff_min_sharp * 0.85) & (lb["sharp"] >= eff_min_sharp * 0.85)
+                ov_idx = np.where(both_mask)[0]
+                if len(ov_idx) < max(14, int(round(0.75 * fps))):
+                    continue
+                dists = np.hypot(la["cx"][ov_idx] - lb["cx"][ov_idx], la["cy"][ov_idx] - lb["cy"][ov_idx])
+                min_pair_d = float(np.min(dists))
+                if min_pair_d > 760.0 * scale_lin:
+                    continue
+                # Define ensemble window centered on the overlap (expanding slightly to meet min_frames cleanly)
+                u_s = int(ov_idx[0])
+                u_e = int(ov_idx[-1])
+                any_ab = (la["has"] & (la["sharp"] >= eff_min_sharp * 0.85)) | (lb["has"] & (lb["sharp"] >= eff_min_sharp * 0.85))
+                while (u_e - u_s + 1) < min_frames:
+                    moved = False
+                    if u_s > 0 and any_ab[u_s - 1]:
+                        u_s -= 1
+                        moved = True
+                    if (u_e - u_s + 1) < min_frames and u_e < (n - 1) and any_ab[u_e + 1]:
+                        u_e += 1
+                        moved = True
+                    if not moved:
+                        break
+                span_e = u_e - u_s + 1
+                if span_e < min_frames:
+                    continue
+                # Cap overly long ensemble spans cleanly around the closest-approach core (<= 11s)
+                max_ens_f = int(round(11.0 * fps))
+                if span_e > max_ens_f:
+                    best_ov_k = int(ov_idx[int(np.argmin(dists))])
+                    u_s = max(u_s, min(u_e - max_ens_f + 1, best_ov_k - max_ens_f // 2))
+                    u_e = min(u_e, u_s + max_ens_f - 1)
+                    span_e = u_e - u_s + 1
+                sub_any = any_ab[u_s : u_e + 1]
+                sub_both = both_mask[u_s : u_e + 1]
+                act_f = float(np.mean(sub_any))
+                if act_f < 0.78 or int(np.count_nonzero(sub_both)) < max(12, int(round(0.65 * fps))):
+                    continue
+                # Collect union bounding boxes of BOTH organisms across the ensemble span
+                u_boxes = []
+                for kk in range(u_s, u_e + 1):
+                    if la["box"][kk] is not None:
+                        u_boxes.append(la["box"][kk])
+                    if lb["box"][kk] is not None:
+                        u_boxes.append(lb["box"][kk])
+                if not u_boxes:
+                    continue
+                max_bdim = max(max(b[2], b[3]) for b in u_boxes)
+                pad_px = max(int(round(56.0 * scale_lin)), int(round(max_bdim * 0.55)))
+                px0 = max(0.0, float(min(b[0] for b in u_boxes)) - pad_px)
+                py0 = max(0.0, float(min(b[1] for b in u_boxes)) - pad_px)
+                px1 = min(float(w), float(max(b[0] + b[2] for b in u_boxes)) + pad_px)
+                py1 = min(float(h), float(max(b[1] + b[3] for b in u_boxes)) + pad_px)
+                req_w = max(240.0, px1 - px0)
+                req_h = max(136.0, py1 - py0)
+                z_fit = min(float(w) / (req_w * 1.05), float(h) / (req_h * 1.05))
+                if z_fit < 1.02:
+                    continue
+                c_zoom = float(np.clip(z_fit, 1.02, min(max_zoom, 2.35)))
+                cw_loc = min(w, max(240, int(round(w / c_zoom)) & ~1))
+                ch_loc = min(h, max(136, int(round(h / c_zoom)) & ~1))
+                lead_d = max(la["med_diam"], lb["med_diam"])
+                rend_d = lead_d * (float(out_w) / float(max(1, cw_loc)))
+                if rend_d < (22.0 * (float(out_w) / 1280.0)):
+                    continue
+                mid_x = 0.5 * (px0 + px1)
+                mid_y = 0.5 * (py0 + py1)
+                fx0 = int(round(np.clip(mid_x - cw_loc * 0.5, 0.0, float(w - cw_loc))))
+                fy0 = int(round(np.clip(mid_y - ch_loc * 0.5, 0.0, float(h - ch_loc))))
+
+                # 6-anchor check (require >=5/6 with any sharp mover & >=3/6 with BOTH co-focal!)
+                any_anch = 0
+                both_anch = 0
+                for frac in (0.05, 0.23, 0.41, 0.59, 0.77, 0.95):
+                    ak = int(round(frac * max(1, span_e - 1)))
+                    w0_a, w1_a = max(0, ak - 2), min(span_e, ak + 3)
+                    if any(sub_any[w0_a:w1_a]):
+                        any_anch += 1
+                    if any(sub_both[w0_a:w1_a]):
+                        both_anch += 1
+                if any_anch < 5 or both_anch < 3:
+                    continue
+
+                # Pick best frame where BOTH organisms are sharp & closest together!
+                ov_rel = np.where(sub_both)[0]
+                best_rel_k = int(ov_rel[0])
+                best_f_sc = -1.0
+                for rk in ov_rel:
+                    ak = u_s + int(rk)
+                    d_k = float(math.hypot(la["cx"][ak] - lb["cx"][ak], la["cy"][ak] - lb["cy"][ak]))
+                    prox_w = 1.0 / (1.0 + d_k / max(120.0, 260.0 * scale_lin))
+                    sc_k = math.sqrt(max(1.0, la["sharp"][ak] * lb["sharp"][ak])) * prox_w
+                    if sc_k > best_f_sc:
+                        best_f_sc = sc_k
+                        best_rel_k = int(rk)
+                best_abs_i = u_s + best_rel_k
+                ba, bb = la["box"][best_abs_i], lb["box"][best_abs_i]
+                if ba is not None and bb is not None:
+                    ux0_b = min(ba[0], bb[0])
+                    uy0_b = min(ba[1], bb[1])
+                    ux1_b = max(ba[0] + ba[2], bb[0] + bb[2])
+                    uy1_b = max(ba[1] + ba[3], bb[1] + bb[3])
+                    best_box_u = (ux0_b, uy0_b, ux1_b - ux0_b, uy1_b - uy0_b)
+                else:
+                    best_box_u = ba or bb
+
+                med_sh_e = float(0.5 * (la["med_sharp"] + lb["med_sharp"]))
+                pk_sh_e = float(max(np.max(la["sharp"][u_s : u_e + 1]), np.max(lb["sharp"][u_s : u_e + 1])))
+                is_close_int = bool(min_pair_d <= 290.0 * scale_lin)
+                ens_boost = 2.85 if is_close_int else 2.10
+                ens_rank = (
+                    ens_boost
+                    * ((any_anch / 6.0) ** 1.4)
+                    * (rend_d ** 1.25)
+                    * math.log1p(med_sh_e)
+                    * min(2.0, (span_e / fps) / 2.8)
+                    * (0.85 + 0.35 * min(1.0, (c_zoom - 1.0) / 1.0))
+                )
+                candidates.append(
+                    {
+                        "hero_rank": ens_rank,
+                        "best_start": u_s,
+                        "best_end": u_e,
+                        "span_n": span_e,
+                        "span_dur_s": span_e / fps,
+                        "active_frac": act_f,
+                        "anchor_hits": any_anch,
+                        "med_fg_sharp": med_sh_e,
+                        "peak_fg_sharp": pk_sh_e,
+                        "net_disp_px": float(max(la["med_diam"] * 2.0, lb["med_diam"] * 2.0)),
+                        "rendered_diam_px": rend_d,
+                        "cinema_zoom": c_zoom,
+                        "crop_rect": (fx0, fy0, cw_loc, ch_loc),
+                        "best_rel_k": best_rel_k,
+                        "best_abs_i": best_abs_i,
+                        "best_box": best_box_u,
+                        "cinema_ensemble": True,
+                        "close_interaction": is_close_int,
+                        "min_pair_dist_px": min_pair_d,
+                    }
+                )
 
     if not candidates:
         top_reason = reject_reasons[0] if reject_reasons else (
@@ -1023,9 +1201,10 @@ def cinema_polish_tripod_clip(
         except Exception:
             pass
 
-    # Count ONLY distinct genuinely moving tracks present inside the final rendered crop (>=12 frames)!
+    # Count ONLY distinct genuinely moving LIVING tracks (anti-static verified!) inside the final rendered crop (>=12 frames)!
     in_crop_tracks = 0
-    for tr in tracks:
+    for lt in living_tracks_info:
+        tr = lt["tr"]
         hits_in = 0
         for d in tr["obs"]:
             if best_start <= d["frame"] <= best_end:
@@ -1037,6 +1216,9 @@ def cinema_polish_tripod_clip(
     return {
         "ok": True,
         "cinema_mode": cinema_mode,
+        "cinema_ensemble": bool(win.get("cinema_ensemble", False)),
+        "close_interaction": bool(win.get("close_interaction", False)),
+        "min_pair_dist_px": round(float(win.get("min_pair_dist_px", 9999.0)), 1),
         "cinema_zoom": round(cinema_zoom, 2),
         "trimmed_duration_s": round(span_dur_s, 2),
         "trimmed_frames": span_n,

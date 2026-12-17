@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import threading
 import time
@@ -27,6 +28,7 @@ from app.hardware.dynamixel import DynamixelStageController
 from app.vision.autonomy import AutonomyController, compute_focus_metrics, get_objective_vision_profile
 
 DEFAULT_SCANS_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "scans"
+_SAFE_SCAN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,96}$")
 
 
 def fit_slide_tilt_plane(samples: list[tuple[float, float, float]]) -> Optional[tuple[float, float, float]]:
@@ -880,9 +882,12 @@ class SlideMosaicScanner:
         scan_id: str,
         preview: bool = False,
         look: Optional[str] = None,
+        allow_render: bool = True,
     ) -> Optional[Path]:
-        d = self.scans_dir / scan_id
-        if not d.exists():
+        if not _SAFE_SCAN_ID_RE.fullmatch(str(scan_id or "")):
+            return None
+        d = (self.scans_dir / scan_id).resolve()
+        if d.parent != self.scans_dir.resolve() or not d.exists():
             return None
         valid_looks = ("raw", "brightfield", "darkfield", "dic", "rheinberg")
         req_look = (look or "").strip().lower()
@@ -901,7 +906,7 @@ class SlideMosaicScanner:
                 return raw_prev
             if not preview and raw_full.exists():
                 return raw_full
-            if raw_full.exists() and preview:
+            if raw_full.exists() and preview and allow_render:
                 with self._render_lock:
                     if not raw_prev.exists():
                         img = cv2.imread(str(raw_full))
@@ -923,6 +928,13 @@ class SlideMosaicScanner:
         target = out_prev if preview else out_full
         if target.exists():
             return target
+        if not allow_render:
+            # Public full-res guard: fall back cleanly to cached preview or default mosaic without 70MP CPU stampede
+            if out_prev.exists():
+                return out_prev
+            if preview and (d / "preview.jpg").exists():
+                return d / "preview.jpg"
+            return (d / "mosaic.jpg") if (d / "mosaic.jpg").exists() else (raw_full if raw_full.exists() else None)
 
         src = raw_full if raw_full.exists() else (d / "mosaic.jpg")
         if not src.exists():

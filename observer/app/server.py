@@ -9,9 +9,14 @@ import os
 import socket
 import subprocess
 import sys
+import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
+
+import cv2
+import numpy as np
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -1546,3 +1551,284 @@ async def stream_events(request: Request) -> StreamingResponse:
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# ------------------------------------------------------------------
+# Dedicated Zero-Control Public Read-Only FastAPI App (Port 8001)
+# Structurally impossible to trigger hardware, mutations, or admin APIs
+# even behind a misconfigured reverse proxy or public internet tunnel!
+# ------------------------------------------------------------------
+MAX_PUBLIC_STREAM_VIEWERS = 15
+MAX_PUBLIC_SSE_CLIENTS = 40
+PUBLIC_ALLOWED_STATIC = frozenset({"public.html", "public.css", "public.js"})
+_public_mjpeg_lock = threading.Lock()
+_public_mjpeg_cache: dict[bool, tuple[int, Optional[bytes]]] = {
+    True: (-1, None),
+    False: (-1, None),
+}
+_public_sse_clients = 0
+
+
+def _encode_public_540p_jpeg(seq: int, overlay: bool, src_jpeg: bytes) -> bytes:
+    """Shared single-encode 960x540 (~2 Mbps @ 12.5 FPS) JPEG cache for public internet viewers."""
+    with _public_mjpeg_lock:
+        c_seq, c_bytes = _public_mjpeg_cache.get(overlay, (-1, None))
+        if c_seq == seq and c_bytes is not None:
+            return c_bytes
+    try:
+        arr = np.frombuffer(src_jpeg, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is not None:
+            ih, iw = img.shape[:2]
+            if iw > 960:
+                nh = max(2, int(round(ih * (960.0 / float(iw)))) & ~1)
+                img = cv2.resize(img, (960, nh), interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+            if ok:
+                out = buf.tobytes()
+                with _public_mjpeg_lock:
+                    _public_mjpeg_cache[overlay] = (seq, out)
+                return out
+    except Exception:
+        pass
+    return src_jpeg
+
+
+def _sanitize_scans_public(st: dict) -> dict:
+    clean_scans = []
+    for s in st.get("scans") or []:
+        clean_scans.append(
+            {
+                "id": s.get("id"),
+                "completed_at": s.get("completed_at") or s.get("created_at"),
+                "objective": s.get("objective", "10x"),
+                "cols": s.get("cols"),
+                "rows": s.get("rows"),
+                "tiles_captured": s.get("tiles_captured"),
+                "width": s.get("width") or s.get("width_px"),
+                "height": s.get("height") or s.get("height_px"),
+                "width_px": s.get("width_px") or s.get("width"),
+                "height_px": s.get("height_px") or s.get("height"),
+                "width_mm": s.get("width_mm"),
+                "height_mm": s.get("height_mm"),
+                "status": s.get("status", "done"),
+                "look_mode": s.get("look_mode", "darkfield"),
+                "has_raw": bool(s.get("has_raw", False)),
+            }
+        )
+    return {
+        "running": bool(st.get("running", False)),
+        "state": "scanning" if st.get("running") else "idle",
+        "progress_pct": float(st.get("progress_pct") or 0.0),
+        "scans": clean_scans,
+        "history": clean_scans,
+    }
+
+
+public_app = FastAPI(
+    title="AutoScope Public Showcase",
+    version="1.0.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+
+
+@public_app.get("/", include_in_schema=False)
+@public_app.get("/live", include_in_schema=False)
+@public_app.get("/public", include_in_schema=False)
+async def public_index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "public.html")
+
+
+@public_app.get("/static/{filename}", include_in_schema=False)
+async def public_static_asset(filename: str) -> FileResponse:
+    if filename not in PUBLIC_ALLOWED_STATIC:
+        raise HTTPException(status_code=404, detail="Not found.")
+    p = (STATIC_DIR / filename).resolve()
+    if p.parent != STATIC_DIR.resolve() or not p.exists():
+        raise HTTPException(status_code=404, detail="Not found.")
+    return FileResponse(p)
+
+
+@public_app.get("/api/viewer/mode")
+async def public_viewer_mode() -> dict:
+    return {"read_only": True, "is_local": False, "client_host": "", "lan_ip": "", "lan_url": ""}
+
+
+@public_app.get("/api/public/status")
+async def public_status_endpoint() -> dict:
+    return _public_state_snapshot()
+
+
+@public_app.get("/api/camera/status")
+async def public_camera_status() -> dict:
+    st = camera.get_status()
+    return {
+        "streaming": bool(st.get("streaming")),
+        "width": int(st.get("width") or 0),
+        "height": int(st.get("height") or 0),
+        "fps": round(float(st.get("fps") or 0.0), 1),
+    }
+
+
+@public_app.get("/api/camera/snapshot")
+async def public_camera_snapshot(overlay: bool = Query(default=False)) -> Response:
+    jpeg = camera.get_latest_jpeg(overlay=overlay)
+    if not jpeg:
+        raise HTTPException(status_code=404, detail="No camera frame available.")
+    return Response(content=jpeg, media_type="image/jpeg")
+
+
+@public_app.get("/api/camera/stream")
+async def public_camera_stream(overlay: bool = Query(default=True)) -> StreamingResponse:
+    """Bandwidth-capped public MJPEG stream (960x540 @ ~12.5 FPS, max 15 concurrent viewers)."""
+    global _public_stream_viewers
+    if not camera.get_status()["streaming"]:
+        raise HTTPException(status_code=503, detail="Camera stream is not running.")
+    if _public_stream_viewers >= MAX_PUBLIC_STREAM_VIEWERS:
+        raise HTTPException(status_code=503, detail="Live observatory stream is at capacity; try again shortly.")
+
+    async def public_mjpeg_gen():
+        global _public_stream_viewers
+        _public_stream_viewers += 1
+        last_seq = -1
+        last_sent = 0.0
+        min_interval = 0.08  # ~12.5 FPS cap -> ~2 Mbps per internet viewer!
+        try:
+            while camera.get_status()["streaming"]:
+                seq, raw_jpeg = await asyncio.to_thread(camera.wait_for_frame, last_seq, 0.5, overlay)
+                now = time.monotonic()
+                if raw_jpeg is not None and seq != last_seq and (now - last_sent) >= min_interval:
+                    last_seq = seq
+                    last_sent = now
+                    pub_jpeg = await asyncio.to_thread(_encode_public_540p_jpeg, seq, overlay, raw_jpeg)
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        b"Content-Length: " + str(len(pub_jpeg)).encode("ascii") + b"\r\n\r\n"
+                        + pub_jpeg
+                        + b"\r\n"
+                    )
+                else:
+                    await asyncio.sleep(0.03)
+        finally:
+            _public_stream_viewers = max(0, _public_stream_viewers - 1)
+
+    return StreamingResponse(
+        public_mjpeg_gen(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Pragma": "no-cache",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+@public_app.get("/api/events")
+async def public_stream_events() -> StreamingResponse:
+    """Sanitized public SSE stream with connection cap (zero hardware internals)."""
+    global _public_sse_clients
+    if _public_sse_clients >= MAX_PUBLIC_SSE_CLIENTS:
+        raise HTTPException(status_code=503, detail="Too many live telemetry connections.")
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[None] = asyncio.Queue(maxsize=3)
+
+    def _on_change() -> None:
+        def _put() -> None:
+            if not queue.full():
+                queue.put_nowait(None)
+
+        loop.call_soon_threadsafe(_put)
+
+    autonomy.subscribe(_on_change)
+
+    async def pub_sse_gen():
+        global _public_sse_clients
+        _public_sse_clients += 1
+        try:
+            yield f"data: {json.dumps(_public_state_snapshot())}\n\n"
+            while True:
+                try:
+                    await asyncio.wait_for(queue.get(), timeout=2.0)
+                    yield f"data: {json.dumps(_public_state_snapshot())}\n\n"
+                except asyncio.TimeoutError:
+                    yield f"data: {json.dumps(_public_state_snapshot())}\n\n"
+        finally:
+            autonomy.unsubscribe(_on_change)
+            _public_sse_clients = max(0, _public_sse_clients - 1)
+
+    return StreamingResponse(
+        pub_sse_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@public_app.get("/api/encounters")
+async def public_list_encounters(limit: int = Query(default=100, ge=1, le=200)) -> dict:
+    encs = autonomy.catalog.list_encounters(limit=limit)
+    return {"encounters": [_sanitize_encounter_public(e) for e in encs]}
+
+
+@public_app.get("/api/encounters/{enc_id}/video")
+async def public_encounter_video(enc_id: str, download: bool = Query(default=False)) -> FileResponse:
+    res = await asyncio.to_thread(autonomy.catalog.ensure_browser_video, enc_id)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Encounter video not available.")
+    video_path, media_type = res
+    out_name = f"{enc_id}{video_path.suffix}" if download else video_path.name
+    headers = {"Content-Disposition": f'attachment; filename="{out_name}"'} if download else None
+    return FileResponse(video_path, media_type=media_type, filename=out_name, headers=headers)
+
+
+@public_app.get("/api/encounters/{enc_id}/thumbnail")
+async def public_encounter_thumbnail(
+    enc_id: str,
+    kind: Literal["crop", "frame"] = Query(default="crop"),
+) -> FileResponse:
+    return await get_encounter_thumbnail(enc_id, kind=kind)
+
+
+@public_app.get("/api/scans/status")
+async def public_scans_status() -> dict:
+    return _sanitize_scans_public(scanner.get_status())
+
+
+@public_app.get("/api/scans/{scan_id}/image")
+async def public_scan_image(
+    scan_id: str,
+    preview: bool = Query(default=True),
+    look: Optional[Literal["raw", "brightfield", "darkfield", "dic", "rheinberg"]] = Query(default=None),
+) -> FileResponse:
+    # Public safety: allow lazy render on fast <=2048px preview only; serve cached full-res without 70MP CPU stampede
+    p = await asyncio.to_thread(
+        scanner.get_scan_image_path, scan_id, preview=preview, look=look, allow_render=bool(preview)
+    )
+    if p is None or not p.exists():
+        raise HTTPException(status_code=404, detail="Scan image not found.")
+    look_tag = f"_{look.lower()}" if look else ""
+    return FileResponse(p, media_type="image/jpeg", filename=f"{scan_id}{look_tag}{'_preview' if preview else '_full'}.jpg")
+
+
+@public_app.get("/api/photos")
+async def public_list_photos(limit: int = Query(default=60, ge=1, le=120)) -> dict:
+    return {"photos": photo_capturer.list_photos(limit=limit)}
+
+
+@public_app.get("/api/photos/{photo_id}/image")
+async def public_photo_image(
+    photo_id: str,
+    variant: Literal["edf", "best"] = Query(default="edf"),
+    look: Optional[Literal["raw", "brightfield", "darkfield", "dic", "rheinberg"]] = Query(default=None),
+) -> FileResponse:
+    p = await asyncio.to_thread(photo_capturer.get_photo_image_path, photo_id, variant=variant, look=look)
+    if p is None or not p.exists():
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    look_tag = f"_{look.lower()}" if look else ""
+    return FileResponse(p, media_type="image/jpeg", filename=f"{photo_id}_{variant}{look_tag}.jpg")
