@@ -4151,6 +4151,8 @@
     el.scanMapStage.style.transform = `translate(${mapTransform.tx.toFixed(1)}px, ${mapTransform.ty.toFixed(1)}px) scale(${mapTransform.scale.toFixed(4)})`;
   }
 
+  let scanLookReqToken = 0;
+
   function fitScanMapToViewport() {
     if (!el.scanMapViewport || !el.scanMapImg) return;
     const vw = el.scanMapViewport.clientWidth;
@@ -4159,7 +4161,7 @@
     const ih = el.scanMapImg.naturalHeight;
     if (!vw || !vh || !iw || !ih) return;
     const sc = Math.min((vw - 24) / iw, (vh - 24) / ih, 1.0);
-    mapTransform.scale = Math.max(0.08, sc);
+    mapTransform.scale = Math.max(0.03, sc);
     mapTransform.tx = (vw - iw * mapTransform.scale) * 0.5;
     mapTransform.ty = (vh - ih * mapTransform.scale) * 0.5;
     applyMapTransform();
@@ -4179,15 +4181,20 @@
 
   function applyScanMapLook(meta, lookMode, refitView = false) {
     if (!meta) return;
+    const reqToken = ++scanLookReqToken;
     const rawLook = (lookMode || meta.look_mode || "raw").toLowerCase();
     const look = ["raw", "darkfield", "brightfield", "dic", "rheinberg"].includes(rawLook) ? rawLook : "raw";
     const qLook = encodeURIComponent(look);
+    const cacheTag = encodeURIComponent(meta.created_at || "");
+    const fullUrl = `/api/scans/${encodeURIComponent(meta.id)}/image?look=${qLook}&t=${cacheTag}`;
+    const prevUrl = `/api/scans/${encodeURIComponent(meta.id)}/image?preview=1&look=${qLook}&t=${cacheTag}`;
+
     el.scanLookPills.forEach((btn) => {
       btn.disabled = false;
       btn.classList.toggle("active", btn.dataset.look === look);
     });
     if (el.scanPostFilterStatus) {
-      el.scanPostFilterStatus.textContent = "Rendering…";
+      el.scanPostFilterStatus.textContent = "Loading preview…";
     }
     if (el.scanDownloadLink) {
       el.scanDownloadLink.href = `/api/scans/${encodeURIComponent(meta.id)}/image?look=${qLook}`;
@@ -4195,11 +4202,44 @@
       el.scanDownloadLink.classList.remove("disabled-link");
     }
     if (el.scanMapImg) {
-      el.scanMapImg.onload = () => {
-        if (el.scanPostFilterStatus) el.scanPostFilterStatus.textContent = `Showing ${look.toUpperCase()}`;
-        if (refitView) fitScanMapToViewport();
+      const prevNaturalW = el.scanMapImg.naturalWidth || 0;
+      const startFullUpgrade = () => {
+        const hi = new Image();
+        hi.onload = () => {
+          if (reqToken !== scanLookReqToken || !el.scanMapImg) return;
+          const oldW = el.scanMapImg.naturalWidth || 0;
+          const newW = hi.naturalWidth || 0;
+          const newH = hi.naturalHeight || 0;
+          el.scanMapImg.onload = null;
+          el.scanMapImg.src = fullUrl;
+          if (oldW > 0 && newW > 0 && oldW !== newW) {
+            // Preserve exact visible pan/zoom viewport when swapping 2048px preview -> Full 55+ MP master!
+            mapTransform.scale *= oldW / newW;
+            applyMapTransform();
+          }
+          if (el.scanPostFilterStatus) {
+            const mp = ((newW * newH) / 1e6).toFixed(1);
+            el.scanPostFilterStatus.textContent = `Showing ${look.toUpperCase()} · Full-Res ${newW}×${newH} (${mp} MP)`;
+          }
+        };
+        hi.src = fullUrl;
       };
-      el.scanMapImg.src = `/api/scans/${encodeURIComponent(meta.id)}/image?preview=1&look=${qLook}&t=${encodeURIComponent(meta.created_at || "")}`;
+
+      el.scanMapImg.onload = () => {
+        if (reqToken !== scanLookReqToken) return;
+        const curW = el.scanMapImg.naturalWidth || 0;
+        if (refitView) {
+          fitScanMapToViewport();
+        } else if (prevNaturalW > 0 && curW > 0 && prevNaturalW !== curW) {
+          mapTransform.scale *= prevNaturalW / curW;
+          applyMapTransform();
+        }
+        if (el.scanPostFilterStatus) {
+          el.scanPostFilterStatus.textContent = `Showing ${look.toUpperCase()} · Upgrading to Full-Res (${meta.width_px}×${meta.height_px})…`;
+        }
+        startFullUpgrade();
+      };
+      el.scanMapImg.src = prevUrl;
     }
   }
 
@@ -4386,7 +4426,7 @@
     const vh = el.scanMapViewport.clientHeight;
     const cx = vw * 0.5;
     const cy = vh * 0.5;
-    const nextScale = Math.max(0.08, Math.min(8.0, mapTransform.scale * factor));
+    const nextScale = Math.max(0.03, Math.min(8.0, mapTransform.scale * factor));
     const ratio = nextScale / mapTransform.scale;
     mapTransform.tx = cx - (cx - mapTransform.tx) * ratio;
     mapTransform.ty = cy - (cy - mapTransform.ty) * ratio;
@@ -4454,7 +4494,7 @@
         const mx = evt.clientX - rect.left;
         const my = evt.clientY - rect.top;
         const factor = evt.deltaY < 0 ? 1.18 : 1 / 1.18;
-        const nextScale = Math.max(0.08, Math.min(8.0, mapTransform.scale * factor));
+        const nextScale = Math.max(0.03, Math.min(8.0, mapTransform.scale * factor));
         const ratio = nextScale / mapTransform.scale;
         mapTransform.tx = mx - (mx - mapTransform.tx) * ratio;
         mapTransform.ty = my - (my - mapTransform.ty) * ratio;
@@ -4503,7 +4543,7 @@
         const curDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
         const curMidX = (pts[0].x + pts[1].x) * 0.5 - rect.left;
         const curMidY = (pts[0].y + pts[1].y) * 0.5 - rect.top;
-        const nextScale = Math.max(0.08, Math.min(8.0, pinchStartScale * (curDist / pinchStartDist)));
+        const nextScale = Math.max(0.03, Math.min(8.0, pinchStartScale * (curDist / pinchStartDist)));
         const ratio = nextScale / pinchStartScale;
         mapTransform.scale = nextScale;
         mapTransform.tx = curMidX - (pinchStartMid.x - pinchStartTx) * ratio;

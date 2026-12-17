@@ -887,7 +887,7 @@ class SlideMosaicScanner:
             if base_img is None:
                 return None
             styled = AutonomyController._enhance_frame_bgr(base_img, clip_limit=1.70, look_mode=req_look)
-            cv2.imwrite(str(out_full), styled, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
+            cv2.imwrite(str(out_full), styled, [int(cv2.IMWRITE_JPEG_QUALITY), 97])
             ch, cw = styled.shape[:2]
             if max(cw, ch) > 2048:
                 sc_p = 2048.0 / float(max(cw, ch))
@@ -2273,7 +2273,7 @@ class SlideMosaicScanner:
                 self._message = f"Registering & blending {len(tiles)} tiles..."
                 self._eta_s = 8.0 if use_disk_tiles else 2.0
 
-            canvas_cap = 12000 if len(tiles) > 200 else 10000
+            canvas_cap = 16000 if len(tiles) > 200 else 10000
             canvas_raw, stitch_meta = stitch_grid_tiles(
                 tiles,
                 tile_w,
@@ -2287,7 +2287,7 @@ class SlideMosaicScanner:
             raw_prev_path = scan_dir / "preview_raw.jpg"
             mosaic_path = scan_dir / "mosaic.jpg"
             preview_path = scan_dir / "preview.jpg"
-            cv2.imwrite(str(raw_path), canvas_raw, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+            cv2.imwrite(str(raw_path), canvas_raw, [int(cv2.IMWRITE_JPEG_QUALITY), 97])
             if use_disk_tiles and tiles_dir.exists():
                 shutil.rmtree(tiles_dir, ignore_errors=True)
 
@@ -2302,18 +2302,18 @@ class SlideMosaicScanner:
             # Apply requested default post-filter to default mosaic.jpg/preview.jpg (while keeping raw master intact!)
             if default_post_look != "raw":
                 canvas = AutonomyController._enhance_frame_bgr(canvas_raw, clip_limit=1.70, look_mode=default_post_look)
-                cv2.imwrite(str(mosaic_path), canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
-                cv2.imwrite(str(scan_dir / f"mosaic_{default_post_look}.jpg"), canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 93])
+                cv2.imwrite(str(mosaic_path), canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 97])
+                cv2.imwrite(str(scan_dir / f"mosaic_{default_post_look}.jpg"), canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 97])
                 prev_img = (
                     cv2.resize(canvas, (int(round(cw * sc_p)), int(round(ch * sc_p))), interpolation=cv2.INTER_AREA)
                     if max(cw, ch) > 2048
                     else canvas
                 )
-                cv2.imwrite(str(preview_path), prev_img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
-                cv2.imwrite(str(scan_dir / f"preview_{default_post_look}.jpg"), prev_img, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+                cv2.imwrite(str(preview_path), prev_img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                cv2.imwrite(str(scan_dir / f"preview_{default_post_look}.jpg"), prev_img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
             else:
-                cv2.imwrite(str(mosaic_path), canvas_raw, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
-                cv2.imwrite(str(preview_path), raw_prev, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+                cv2.imwrite(str(mosaic_path), canvas_raw, [int(cv2.IMWRITE_JPEG_QUALITY), 97])
+                cv2.imwrite(str(preview_path), raw_prev, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
 
             elapsed_s = round(time.monotonic() - self._started_mono, 1)
             eff_um_px = um_per_px_tile / max(1e-4, float(stitch_meta["canvas_scale"]))
