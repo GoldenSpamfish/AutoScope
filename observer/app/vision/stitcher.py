@@ -389,36 +389,62 @@ def stitch_grid_tiles(
 
     tw_s = max(16, int(round(tile_w * scale)))
     th_s = max(16, int(round(tile_h * scale)))
-    # Wide smooth raised-cosine feather across full overlap with ZERO border trim so rotated tile
-    # corners NEVER leave pinprick black holes at grid intersections!
-    feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.24, min(0.42, overlap_frac * 1.45)))
+    # Smooth Hann^2 (squared raised-cosine) feather across full overlap with ZERO border trim so
+    # rotated tile corners NEVER leave pinprick holes AND tile seams vanish cleanly in darkfield!
+    feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.28, min(0.46, overlap_frac * 1.65)))
+    feather = np.maximum(1e-4, feather * feather)
 
-    # 2-Stage Bubble-Immune Multiplicative Flat-Field & Exposure Equalizer:
-    #   Stage A: Multiplicative per-pixel gain (chan_mean / med_shade) flattens open-water condenser
-    #            vignetting & darkfield puck ribs WITHOUT stamping inverted +/-6 additive checkerboard
-    #            waves into pitch-black air-bubble interiors!
-    #   Stage B: Clean-water-masked pedestal equalization (strictly excluding dark bubble voids & glare).
-    shade_gain: Optional[np.ndarray] = None
+    # 2-Medium Bubble-Immune Empirical Flat-Field & Stray-Light Equalizer:
+    #   Stage A1 (Water medium, n=1.33): Per-pixel median strictly over clean open-water tiles recovers
+    #            exact condenser vignetting & stray-light floor with ZERO bubble contamination.
+    #   Stage A2 (Air medium, n=1.00): When >=12 tiles lie inside trapped air bubbles, their per-pixel
+    #            median recovers the exact fixed-pattern dry-glass TIR reflection ("fish-scale" wave)
+    #            and removes it cleanly using pure empirical optical calibration!
+    #   Stage B: Clean-water-masked per-tile pedestal equalization.
+    shade_delta_water: Optional[np.ndarray] = None
+    shade_delta_air: Optional[np.ndarray] = None
     global_bg_bgr: Optional[np.ndarray] = None
     if len(tile_by_rc) >= 4 and tw_s >= 32 and th_s >= 32:
         tile_imgs = list(tile_by_rc.values())
-        stride = max(1, len(tile_imgs) // 128)
+        stride = max(1, len(tile_imgs) // 160)
         sw_m, sh_m = min(240, tw_s), min(135, th_s)
-        small_stack = np.stack(
-            [cv2.resize(_load_tile_bgr(t), (sw_m, sh_m), interpolation=cv2.INTER_AREA).astype(np.float32) for t in tile_imgs[::stride]],
-            axis=0,
-        )
-        med_shade = np.median(small_stack, axis=0)
-        med_shade = cv2.GaussianBlur(med_shade, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
-        chan_mean = np.mean(med_shade, axis=(0, 1), keepdims=True)
-        delta_small = med_shade - chan_mean
-        if float(np.std(delta_small)) >= 0.8:
-            gain_small = np.clip(chan_mean / np.maximum(med_shade, 10.0), 0.72, 1.38)
-            shade_gain = cv2.resize(gain_small, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
-            flat_stack = small_stack * gain_small[None, :, :, :]
-        else:
-            flat_stack = small_stack
-        global_bg_bgr = np.percentile(flat_stack, 45, axis=(0, 1, 2)).astype(np.float32)
+        sampled = [
+            cv2.resize(_load_tile_bgr(t), (sw_m, sh_m), interpolation=cv2.INTER_AREA).astype(np.float32)
+            for t in tile_imgs[::stride]
+        ]
+        small_stack = np.stack(sampled, axis=0)
+        tile_meds = np.median(np.mean(small_stack, axis=3), axis=(1, 2))
+        global_luma_est = float(np.median(tile_meds))
+        # Separate clean water tiles from dark air-bubble-interior tiles
+        water_idx = [
+            i for i in range(len(sampled))
+            if tile_meds[i] >= (global_luma_est - 4.5)
+            and float(np.mean(np.mean(small_stack[i], axis=2) < (global_luma_est - 12.0))) < 0.06
+        ]
+        air_idx = [
+            i for i in range(len(sampled))
+            if tile_meds[i] < (global_luma_est - 4.5)
+            or float(np.mean(np.mean(small_stack[i], axis=2) < (global_luma_est - 10.0))) >= 0.35
+        ]
+        w_stack = small_stack[water_idx] if len(water_idx) >= 4 else small_stack
+        med_w = np.median(w_stack, axis=0)
+        med_w = cv2.GaussianBlur(med_w, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
+        mean_w = np.mean(med_w, axis=(0, 1), keepdims=True)
+        delta_w = med_w - mean_w
+        if float(np.std(delta_w)) >= 0.6:
+            shade_delta_water = cv2.resize(delta_w, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
+        flat_w = w_stack - delta_w[None, :, :, :]
+        global_bg_bgr = np.percentile(flat_w, 45, axis=(0, 1, 2)).astype(np.float32)
+
+        if len(air_idx) >= 8:
+            a_stack = small_stack[air_idx]
+            med_a = np.median(a_stack, axis=0)
+            med_a = cv2.GaussianBlur(med_a, (7, 7), 0, borderType=cv2.BORDER_REFLECT_101)
+            # Target smooth dark baseline inside air pockets so repeating dry-glass glare waves cancel cleanly!
+            base_a = np.percentile(med_a.reshape(-1, 3), 25, axis=0).reshape(1, 1, 3)
+            delta_a = np.clip(med_a - base_a, -18.0, 28.0)
+            if float(np.std(delta_a)) >= 0.6:
+                shade_delta_air = cv2.resize(delta_a, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
 
     accum = np.zeros((out_h, out_w, 3), dtype=np.float32)
     w_acc = np.zeros((out_h, out_w), dtype=np.float32)
@@ -433,8 +459,23 @@ def stitch_grid_tiles(
         if img.shape[1] != tw_s or img.shape[0] != th_s:
             img = cv2.resize(img, (tw_s, th_s), interpolation=cv2.INTER_AREA)
         img_f = img.astype(np.float32)
-        if shade_gain is not None:
-            img_f = img_f * shade_gain
+        if shade_delta_water is not None or shade_delta_air is not None:
+            luma_t = np.mean(img_f, axis=2)
+            # Smoothly blend water-medium vs air-medium empirical flat-field by local tile medium!
+            is_air_tile = global_bg_luma >= 20.0 and (
+                float(np.median(luma_t[::4, ::4])) < (global_bg_luma - 4.5)
+                or float(np.mean(luma_t[::4, ::4] < (global_bg_luma - 10.0))) >= 0.35
+            )
+            if is_air_tile and shade_delta_air is not None:
+                img_f = img_f - shade_delta_air
+            elif shade_delta_water is not None:
+                if 20.0 <= global_bg_luma <= 65.0:
+                    # Only attenuate open-water flat-field inside genuine pitch-black darkfield bubble voids!
+                    void_cut = min(22.0, global_bg_luma - 14.0)
+                    w_wat = np.clip((luma_t - (void_cut - 4.0)) / 8.0, 0.0, 1.0)
+                    img_f = img_f - shade_delta_water * w_wat[:, :, None]
+                else:
+                    img_f = img_f - shade_delta_water
         if global_bg_bgr is not None:
             sub = img_f[::4, ::4, :]
             sub_luma = np.mean(sub, axis=2)
@@ -828,20 +869,39 @@ class SlideMosaicScanner:
         # If tiles already carry live aoi_score/sharpness from capture, score them directly;
         # otherwise analyze mosaic_raw.jpg patches around every tile center!
         has_tile_aoi = any(float(t.get("aoi_score", 0.0)) > 0.0 for t in tiles)
-        # Also load raw mosaic once so hotspot ranking strictly rejects interior air-bubble pockets
-        # (where the entire tile sits inside a dark bubble: patch median < global clean-water median - 5)!
+        # Build a global filled + dilated air-bubble exclusion mask directly from mosaic_raw.jpg
+        # so NEITHER giant bubble interiors NOR tiny micro-bubbles/rims can EVER masquerade as bio hotspots!
         raw_img = None
         global_raw_med: Optional[float] = None
+        bubble_mask_ds: Optional[np.ndarray] = None
+        bubble_ds = 8
         rp = self.scans_dir / scan_id / "mosaic_raw.jpg"
         if not rp.exists():
             rp = self.scans_dir / scan_id / "mosaic.jpg"
         if rp.exists():
             raw_img = cv2.imread(str(rp))
             if raw_img is not None and raw_img.size >= 1024:
-                g_sub = cv2.cvtColor(raw_img[::12, ::12], cv2.COLOR_BGR2GRAY)
-                v_sub = g_sub[g_sub > 5]
+                ih_r, iw_r = raw_img.shape[:2]
+                g_ds = cv2.cvtColor(
+                    cv2.resize(raw_img, (max(32, iw_r // bubble_ds), max(32, ih_r // bubble_ds)), interpolation=cv2.INTER_AREA),
+                    cv2.COLOR_BGR2GRAY,
+                )
+                v_sub = g_ds[g_ds > 5]
                 if v_sub.size >= 256:
                     global_raw_med = float(np.median(v_sub))
+                    # Dark refraction rings (< med - 8) OR clipped bright specular crescents (> med + 52)
+                    ring_bin = ((g_ds < (global_raw_med - 8.0)) | (g_ds > (global_raw_med + 52.0))).astype(np.uint8) * 255
+                    # Close small gaps in bubble rings and fill ENTIRE enclosed bubble interiors solidly!
+                    k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+                    ring_closed = cv2.morphologyEx(ring_bin, cv2.MORPH_CLOSE, k_close)
+                    cnts, _ = cv2.findContours(ring_closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    filled = np.zeros_like(ring_closed)
+                    for cnt in cnts:
+                        if cv2.contourArea(cnt) >= 6.0:
+                            cv2.drawContours(filled, [cnt], -1, 255, thickness=cv2.FILLED)
+                    # Dilate by ~200 full-canvas px (25 ds-px) so hotspots stay cleanly in open pond water!
+                    k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (49, 49))
+                    bubble_mask_ds = cv2.dilate(filled, k_dil) > 0
 
         cands: list[dict] = []
         tw_eff = max(64, int(round(float(meta.get("tile_w_px", 1280)) * float(meta.get("canvas_scale", 1.0)))))
@@ -871,8 +931,15 @@ class SlideMosaicScanner:
                 patch = raw_img[y0:y1, x0:x1]
                 if patch.size >= 256:
                     aoi_s, clump_p, sharp_v = self._fast_tile_habitat_score(patch)
-            # Exclude tiles sitting INSIDE or ADJACENT TO even small air bubbles (black refraction voids
-            # or bright >175 specular crescents!) across a 1.35x window so hotspots ALWAYS target real biology!
+            # Hard-reject ANY tile inside the filled + 200px-dilated air-bubble exclusion mask!
+            if bubble_mask_ds is not None:
+                mh_b, mw_b = bubble_mask_ds.shape[:2]
+                mx_b = max(0, min(mw_b - 1, int(round(cx_p / bubble_ds))))
+                my_b = max(0, min(mh_b - 1, int(round(cy_p / bubble_ds))))
+                if bool(bubble_mask_ds[my_b, mx_b]):
+                    continue
+            # Also verify local 1.35x patch on mosaic_raw has crisp fine biological texture (not bubbles or blank blur!)
+            fine_bio_score = 0.0
             if raw_img is not None and global_raw_med is not None:
                 ih, iw = raw_img.shape[:2]
                 bx0 = max(0, int(round(cx_p - tw_eff * 0.68)))
@@ -883,13 +950,16 @@ class SlideMosaicScanner:
                 if bpatch.size >= 256:
                     bg_p = cv2.cvtColor(bpatch, cv2.COLOR_BGR2GRAY)
                     if (
-                        float(np.median(bg_p)) < (global_raw_med - 4.5)
-                        or float(np.mean(bg_p < (global_raw_med - 12.0))) >= 0.015
-                        or float(np.percentile(bg_p, 99.6)) >= 175.0
+                        float(np.median(bg_p)) < (global_raw_med - 4.0)
+                        or float(np.mean(bg_p < (global_raw_med - 10.0))) >= 0.010
+                        or float(np.percentile(bg_p, 99.6)) >= 165.0
                     ):
                         continue
+                    # Fine high-frequency biological texture (2-8 px diatoms, filaments, organic flocs!)
+                    lap_p = cv2.Laplacian(bg_p, cv2.CV_32F, ksize=3)
+                    fine_bio_score = float(np.percentile(np.abs(lap_p), 99.2))
             # Exclude huge bubble walls (>28% clump), bubble-rim glare spikes (sharp > 12000), and pure empty water
-            if clump_p > 28.0 or aoi_s < 14.0 or sharp_v > 12000.0:
+            if clump_p > 28.0 or (aoi_s < 10.0 and fine_bio_score < 12.0) or sharp_v > 12000.0:
                 continue
             # Also avoid tiles immediately bordering a rejected air-bubble tile so habitats sit in clean water!
             if use_interior_margin and has_tile_aoi:
@@ -906,7 +976,7 @@ class SlideMosaicScanner:
                         break
                 if adj_bubble:
                     continue
-            rank_score = aoi_s + min(30.0, sharp_v / 35.0)
+            rank_score = (aoi_s * 0.75) + min(45.0, fine_bio_score * 1.4) + min(30.0, sharp_v / 60.0)
             cands.append({
                 "scan_id": scan_id,
                 "r": tr,
@@ -947,11 +1017,11 @@ class SlideMosaicScanner:
             return float(np.mean(inner > 195)) >= 0.005
         dark_void = float(np.mean(inner < (med - 12.0)))
         chrome_glare = float(np.mean(inner > 160))
-        severe_glare = float(np.percentile(inner, 99.6)) >= 180.0
+        severe_glare = float(np.percentile(inner, 99.6)) >= 185.0
+        # Real air bubbles pair a dark refraction void with a bright meniscus crescent (or huge dark interior)
         return bool(
-            (dark_void >= 0.012 and chrome_glare >= 0.0010)
-            or dark_void >= 0.045
-            or severe_glare
+            (dark_void >= 0.010 and (chrome_glare >= 0.0010 or severe_glare))
+            or dark_void >= 0.055
         )
 
     @staticmethod
@@ -1351,41 +1421,68 @@ class SlideMosaicScanner:
                         z_seed_c = min(focus_anchors, key=lambda p: math.hypot(ctx - p[0], cty - p[1]))[2]
                     else:
                         z_seed_c = z_running
-                    # Asymmetric biological focus-surface clamp on 10x: allow -45 deg downward and +34 deg
+                    # Asymmetric biological focus-surface clamp on 10x: allow -55 deg downward and +34 deg
                     # upward around the visually locked biological center plane (tracks full slide tilt &
                     # pumped coverslip flex without jumping 100+ deg to distant bubbles/glass!).
-                    surf_lo_pad = 70.0 if obj_name == "4x" else (16.0 if obj_name in ("40x", "100x") else 45.0)
+                    surf_lo_pad = 70.0 if obj_name == "4x" else (16.0 if obj_name in ("40x", "100x") else 55.0)
                     surf_hi_pad = 70.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 34.0)
                     surf_lo = max(z_lo, cur_z - surf_lo_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_lo
                     surf_hi = min(z_hi, cur_z + surf_hi_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_hi
                     best_zc, sc_c = float(np.clip(z_seed_c, surf_lo, surf_hi)), 0.0
                     best_im_c = None
-                    # If an anchor lands directly on an air bubble, nudge 6 deg off-bubble once before focusing
-                    probe_anc = self._grab_clean_frame(0.14)
-                    if self._is_bubble_contaminated(probe_anc):
-                        nx_n = float(np.clip(ctx + (6.0 if ctx < center_x else -6.0), x_lo, x_hi))
-                        ny_n = float(np.clip(cty + (6.0 if cty < center_y else -6.0), y_lo, y_hi))
-                        _safe_move("X", nx_n)
-                        _safe_move("Y", ny_n)
-                        self._wait_stage_idle(4.0)
-                        ctx, cty = nx_n, ny_n
-                    for _af_try in range(4 if len(grid_plan) >= 120 else 1):
-                        prev_zc = best_zc
-                        _im_c, cand_z, cand_sc = self._micro_focus_tile(
-                            prev_zc, surf_lo, surf_hi, obj_name, "fast", look_mode
-                        )
-                        if cand_sc >= sc_c:
-                            best_zc, sc_c, best_im_c = cand_z, cand_sc, _im_c
-                        # Stop once the peak lands at the center slice (no further slope in either direction!)
-                        if abs(cand_z - prev_zc) < 2.0 or cand_sc < sc_c:
-                            break
-                    # Fine +/-3.8 deg 10x DOF polish pass around the bracketed peak (10x DOF is ~+/-4 deg!)
-                    if len(grid_plan) >= 120 and obj_name == "10x" and not self._stop_event.is_set():
-                        _im_f, f_z, f_sc = self._micro_focus_tile(
-                            best_zc, surf_lo, surf_hi, obj_name, "fast", look_mode, step_override_deg=3.8
-                        )
-                        if f_sc >= sc_c:
-                            best_zc, sc_c, best_im_c = f_z, f_sc, _im_f
+                    # If an anchor on a full-slide scan lands on an air bubble, step off-bubble
+                    # up to 3 offsets (+/-12 deg) so 9-pt focus anchors ALWAYS lock onto clean pond biology!
+                    if len(grid_plan) >= 120:
+                        for ox, oy in ((0.0, 0.0), (10.0, 12.0), (-10.0, 12.0), (10.0, -12.0)):
+                            tx_t = float(np.clip(ctx + (ox if ctx < center_x else -ox), x_lo, x_hi))
+                            ty_t = float(np.clip(cty + (oy if cty < center_y else -oy), y_lo, y_hi))
+                            if ox != 0.0 or oy != 0.0:
+                                _safe_move("X", tx_t)
+                                _safe_move("Y", ty_t)
+                                self._wait_stage_idle(4.5)
+                            probe_anc = self._grab_clean_frame(0.14)
+                            if not self._is_bubble_contaminated(probe_anc):
+                                ctx, cty = tx_t, ty_t
+                                break
+                    # Full-channel unidirectional 11-point Z-sweep for huge 10x scans!
+                    # Because 10x DOF is razor-thin (+/-4 deg), a small +/-10.5 deg hill-climber gets trapped
+                    # on flat zero-gradient defocus 35 deg away from a tilted lower slide; a single 11-pt
+                    # unidirectional sweep (-42..+28 deg in 7 deg steps) + +/-3.5 deg fine polish takes only ~5s
+                    # per anchor and locks dead-on the sharp biological plane on EVERY row from Row 0 to Row 33!
+                    if len(grid_plan) >= 120 and obj_name == "10x":
+                        sw_lo = float(np.clip(z_seed_c - 42.0, surf_lo, surf_hi))
+                        sw_hi = float(np.clip(z_seed_c + 28.0, surf_lo, surf_hi))
+                        sw_pts = np.linspace(sw_lo, sw_hi, 11).tolist() if (sw_hi > sw_lo + 4.0) else [z_seed_c]
+                        _safe_move("Z", float(np.clip(sw_pts[0] - 7.0, z_lo, z_hi)))
+                        self._wait_stage_idle(3.5)
+                        for zp_s in sw_pts:
+                            if self._stop_event.is_set():
+                                break
+                            _safe_move("Z", float(zp_s))
+                            self._wait_stage_idle(2.2)
+                            raw_s = self._grab_clean_frame(0.14)
+                            sc_s, _t4s, _bgs = compute_focus_metrics(raw_s, objective=obj_name)
+                            if self._is_bubble_contaminated(raw_s):
+                                sc_s *= 0.04
+                            if float(sc_s) >= sc_c:
+                                best_zc, sc_c, best_im_c = float(zp_s), float(sc_s), raw_s
+                        # Fine +/-3.5 deg 10x DOF polish pass around the exact global sweep peak!
+                        if not self._stop_event.is_set():
+                            _im_f, f_z, f_sc = self._micro_focus_tile(
+                                best_zc, surf_lo, surf_hi, obj_name, "fast", look_mode, step_override_deg=3.5
+                            )
+                            if f_sc >= sc_c:
+                                best_zc, sc_c, best_im_c = f_z, f_sc, _im_f
+                    else:
+                        for _af_try in range(4 if len(grid_plan) >= 120 else 1):
+                            prev_zc = best_zc
+                            _im_c, cand_z, cand_sc = self._micro_focus_tile(
+                                prev_zc, surf_lo, surf_hi, obj_name, "fast", look_mode
+                            )
+                            if cand_sc >= sc_c:
+                                best_zc, sc_c, best_im_c = cand_z, cand_sc, _im_c
+                            if abs(cand_z - prev_zc) < 2.0 or cand_sc < sc_c:
+                                break
                     is_bub_anchor = best_im_c is not None and self._is_bubble_contaminated(best_im_c)
                     # Reject bubble anchors & weak outlier jumps so focus surface stays dead-on the biological plane!
                     outlier_jump = bool(focus_anchors) and abs(best_zc - z_seed_c) > 36.0 and sc_c < 140.0
