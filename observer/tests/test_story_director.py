@@ -1329,6 +1329,38 @@ class TestStoryStitcher(unittest.TestCase):
             cur = director._run_post_cycle_curation(cycle_stories=[bad_story], pre_cycle_enc_ids={"enc_old_dec15"})
             self.assertEqual(cur["stitched_stories"], [], "Old/duplicate chapters must NEVER be stitched into a story!")
 
+    def test_watchdog_recovers_cable_flex_via_x_nudge_and_longer_scan_debounce(self) -> None:
+        clock = FakeClock()
+        client = MockAutoScopeClient()
+        client.axis_pos["X"] = -72.0
+        state = {"nudged": False, "polls": 0}
+        orig_get = client.get_stage_status
+        orig_move = client.move_stage
+
+        def flex_stage():
+            state["polls"] += 1
+            st = orig_get()
+            if not state["nudged"]:
+                st["online_count"] = 1
+                st["axes"][1]["online"] = False
+                st["axes"][2]["online"] = False
+            return st
+
+        def flex_move(axis: str, target_deg: float):
+            if axis == "X" and target_deg > -70.0:
+                state["nudged"] = True
+            return orig_move(axis, target_deg)
+
+        client.get_stage_status = flex_stage  # type: ignore[method-assign]
+        client.move_stage = flex_move  # type: ignore[method-assign]
+        wd = HardwareSafetyWatchdog(
+            client=client, disk_usage_fn=FakeDiskUsage(free_gb=80.0),
+            sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+        )
+        rep = wd.check(halt_on_breach=True, during_scan=False)
+        self.assertTrue(rep.ok, f"Cable-flex X nudge must recover online_count to 3/3, got: {rep.reasons}")
+        self.assertTrue(state["nudged"])
+
 
 if __name__ == "__main__":
     unittest.main()

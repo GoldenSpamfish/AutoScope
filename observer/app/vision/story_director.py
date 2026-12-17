@@ -520,7 +520,7 @@ class HardwareSafetyWatchdog:
         )
         return halted
 
-    def check(self, halt_on_breach: bool = True) -> SafetyReport:
+    def check(self, halt_on_breach: bool = True, during_scan: bool = False) -> SafetyReport:
         """Poll stage, camera, and disk health against all hard safety envelopes."""
         cfg = self.config
         abort_reasons: list[str] = []
@@ -568,12 +568,33 @@ class HardwareSafetyWatchdog:
             axes = st.get("axes") or []
             online_count = int(st.get("online_count", sum(1 for a in axes if a.get("online"))))
             if (not connected or online_count != cfg.required_online_axes) and not _has_hw_err(st):
-                for retry_i in range(1, 4):
+                # During an active full-slide scan, give stitcher's own 20s bus-recovery + X-nudge full room
+                # to heal before aborting! Outside a scan, nudge X +4 deg on retry 3 if X is online & Y/Z flexed.
+                max_polls = 12 if during_scan else 6
+                nudged_x = False
+                for retry_i in range(1, max_polls + 1):
                     logger.warning(
-                        "Transient stage comm dip (connected=%s, online_count=%d/%d) — re-polling %d/3...",
-                        connected, online_count, cfg.required_online_axes, retry_i,
+                        "Transient stage comm dip (connected=%s, online_count=%d/%d) — re-polling %d/%d...",
+                        connected, online_count, cfg.required_online_axes, retry_i, max_polls,
                     )
-                    self._sleep(1.8)
+                    if (not during_scan) and (not nudged_x) and retry_i == 3 and connected:
+                        ax_x = next((a for a in axes if a.get("name") == "X"), None)
+                        if ax_x and ax_x.get("online") and ax_x.get("position_deg") is not None:
+                            nudged_x = True
+                            cur_x = float(ax_x["position_deg"])
+                            x_hi = ax_x.get("effective_max_deg") if ax_x.get("effective_max_deg") is not None else ax_x.get("max_deg")
+                            x_lo = ax_x.get("effective_min_deg") if ax_x.get("effective_min_deg") is not None else ax_x.get("min_deg")
+                            nudge_x = cur_x + 4.0
+                            if x_hi is not None and nudge_x > float(x_hi) - 1.0:
+                                nudge_x = cur_x - 4.0
+                            if x_lo is not None:
+                                nudge_x = max(float(x_lo) + 1.0, nudge_x)
+                            try:
+                                logger.warning("Attempting cable-flex recovery nudge: X %.1f -> %.1f deg...", cur_x, nudge_x)
+                                self.client.move_stage("X", nudge_x)
+                            except Exception as exc:
+                                logger.warning("Cable-flex X nudge failed: %s", exc)
+                    self._sleep(2.0 if during_scan else 1.8)
                     try:
                         st_retry = self.client.get_stage_status()
                     except Exception:
@@ -1799,7 +1820,7 @@ class UnsupervisedObservatoryDirector:
 
             # Periodically verify hardware safety while a long full-slide scan runs
             if (self._monotonic() - last_safety_mono) >= max(5.0, float(cfg.scan_poll_interval_s)):
-                rep = self.watchdog.check(halt_on_breach=True)
+                rep = self.watchdog.check(halt_on_breach=True, during_scan=True)
                 last_safety_mono = self._monotonic()
                 if not rep.ok:
                     return {
@@ -1821,15 +1842,20 @@ class UnsupervisedObservatoryDirector:
 
         state = str(last_st.get("state") or "UNKNOWN")
         hotspots: list[dict] = []
-        if state == "DONE" and scan_id:
+        usable_map = (state == "DONE") or (int(last_st.get("tile_idx") or 0) >= 350 and bool(scan_id))
+        if usable_map and scan_id:
             self._latest_scan_id = str(scan_id)
-            hs_resp = self.client.get_scan_hotspots(str(scan_id), top_k=10)
-            hotspots = list(hs_resp.get("hotspots") or [])
+            try:
+                hs_resp = self.client.get_scan_hotspots(str(scan_id), top_k=10)
+                hotspots = list(hs_resp.get("hotspots") or [])
+            except Exception as exc:
+                logger.warning("Hotspot extraction on %s failed: %s", scan_id, exc)
             if hotspots:
                 self._cached_hotspots = hotspots
             self._map_z_offset_deg = 0.0
             self._map_z_offset_samples = 0
-            self._shift_state["total_maps"] += 1
+            if state == "DONE":
+                self._shift_state["total_maps"] += 1
 
         return {
             "mapped": state == "DONE",
