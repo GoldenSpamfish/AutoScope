@@ -849,7 +849,7 @@ class EncounterRecorder:
                 # Objective-calibrated foreground-masked sharpness gate:
                 if focus >= self._sharp_frame_thresh:
                     self._sharp_frames += 1
-                if speed >= 6.5:
+                if speed >= 3.8:
                     self._active_frames += 1
                 if speed > self._peak_speed:
                     self._peak_speed = speed
@@ -1051,6 +1051,13 @@ class EncounterRecorder:
                     and avg_speed >= 7.5
                     and (self._max_net_disp_um >= min_body_disp_um or self._stage_travel_deg >= 1.2)
                 )
+                has_grazing_motion = (
+                    self._active_frames >= 24
+                    and avg_speed >= 3.8
+                    and med_focus >= eff_med_min
+                    and self._sharp_frames >= 22
+                    and self._max_net_disp_um >= max(45.0, min(85.0, avg_diam * 1.35))
+                )
                 has_amoeba_motion = (
                     avg_diam >= 36.0
                     and med_focus >= (eff_med_min * 1.15)
@@ -1061,7 +1068,7 @@ class EncounterRecorder:
                 has_multi_scene = (
                     self._max_sharp_microbes >= 2
                     and self._multi_frames >= 14
-                    and avg_speed >= 6.0
+                    and avg_speed >= 4.5
                     and (self._max_net_disp_um >= max(20.0, avg_diam * 1.20) or self._interaction_events >= 1)
                 )
                 has_dramatic_arrival = (
@@ -1073,12 +1080,13 @@ class EncounterRecorder:
                     too_blurry = False
                 too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35 and (not has_dramatic_arrival)
                 too_idle = (
-                    active_ratio_valid < 0.45
+                    active_ratio_valid < 0.35
+                    and self._max_net_disp_um < 80.0
                     and (not has_amoeba_motion)
                     and (not has_dramatic_arrival)
-                    and self._multi_frames < 16
+                    and self._multi_frames < 14
                 )
-                too_static = too_static_hijack or too_idle or (not (has_swim_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival))
+                too_static = too_static_hijack or too_idle or (not (has_swim_motion or has_grazing_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival))
                 if too_short or too_empty or too_blurry or tiny_phantom or too_static:
                     if too_short:
                         discard_reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"

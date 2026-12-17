@@ -904,7 +904,7 @@ class AutonomyController:
         # matching F=5,900-13,000 sharp specimens and blocking F=1,800 soft bokeh smears!).
         min_peak_f = 3000.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
         min_med_f = 1650.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
-        min_dur_s = 2.6 if bool(self._mission.get("camp_xy", False)) else 3.2
+        min_dur_s = 2.0 if bool(self._mission.get("camp_xy", False)) else 3.2
         res = self.recorder.stop(
             discard_if_poor=True,
             min_duration_s=min_dur_s,
@@ -4547,14 +4547,14 @@ class AutonomyController:
                             rec_soft_streak += 1
                         else:
                             rec_soft_streak = 0
-                        if (locked.speed_px_s * um_per_px) < 6.0 and len(sharp_live_tracks) < 2:
+                        if (locked.speed_px_s * um_per_px) < 2.2 and len(sharp_live_tracks) < 2:
                             rec_idle_streak += 1
                         else:
                             rec_idle_streak = 0
                         # Tight cinema tail cuts: exit cleanly after 6 clipped frames (~0.28s), 10 soft/missed
-                        # frames (~0.45s), or 42 idle frames (~2.0s) so clips stay packed with living action!
+                        # frames (~0.45s), or 46 truly-frozen frames (<2.2um/s for ~2.2s) while preserving 3.8-6um/s grazers!
                         soft_tail_cut = (rec_soft_streak >= 10) and (self.recorder.active_duration_s >= 2.6)
-                        idle_tail_cut = (rec_idle_streak >= 42) and (self.recorder.active_duration_s >= 3.5)
+                        idle_tail_cut = (rec_idle_streak >= 46) and (self.recorder.active_duration_s >= 3.5)
                         if border_clip_streak >= 6 or soft_tail_cut or idle_tail_cut or self.recorder.active_duration_s >= 14.0:
                             relay_peer = None
                             if (border_clip_streak >= 6 or soft_tail_cut or idle_tail_cut) and self.recorder.active_duration_s < 14.0:
@@ -4654,13 +4654,13 @@ class AutonomyController:
                             and is_sharp
                         ):
                             try:
-                                # Tight 1.0s pre-roll captures full entrance without 2s of empty water head!
+                                # 1.4s pre-roll captures full clean entrance of fast 250-350um/s ciliates without dead air!
                                 preroll_bgr = (
-                                    self.camera.get_preroll_frames(max_seconds=1.0)
+                                    self.camera.get_preroll_frames(max_seconds=1.4)
                                     if hasattr(self.camera, "get_preroll_frames")
                                     else None
                                 )
-                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.0)
+                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=1.4)
                                 # Lock a single steady cinema zoom AND subject-centered crop for the ENTIRE clip
                                 # (pre-roll + all live frames!) -> 0.0px drift + dead-center subject framing!
                                 # Size + speed adaptive telephoto: 2.0x close-up for slow/medium 20-27um protists,
