@@ -1080,7 +1080,25 @@ def cinema_polish_tripod_clip(
                     continue
                 dists = np.hypot(la["cx"][ov_idx] - lb["cx"][ov_idx], la["cy"][ov_idx] - lb["cy"][ov_idx])
                 min_pair_d = float(np.min(dists))
+                med_pair_d = float(np.median(dists))
                 if min_pair_d > 760.0 * scale_lin:
+                    continue
+                # Distinct-body guard: prevent a single large flexing rotifer/ciliate whose head & tail
+                # briefly split into two adjacent blobs from spoofing a 2-organism ensemble!
+                min_body_sep = max(55.0 * scale_lin, 0.85 * (la["med_diam"] + lb["med_diam"]))
+                if med_pair_d < min_body_sep:
+                    continue
+                overlap_box_hits = 0
+                for kk in ov_idx:
+                    ba_k, bb_k = la["box"][int(kk)], lb["box"][int(kk)]
+                    if ba_k is not None and bb_k is not None:
+                        ix0 = max(ba_k[0], bb_k[0])
+                        iy0 = max(ba_k[1], bb_k[1])
+                        ix1 = min(ba_k[0] + ba_k[2], bb_k[0] + bb_k[2])
+                        iy1 = min(ba_k[1] + ba_k[3], bb_k[1] + bb_k[3])
+                        if ix1 > ix0 and iy1 > iy0:
+                            overlap_box_hits += 1
+                if (overlap_box_hits / float(max(1, len(ov_idx)))) > 0.45:
                     continue
                 # Define ensemble window centered on the overlap (expanding slightly to meet min_frames cleanly)
                 u_s = int(ov_idx[0])
@@ -1239,6 +1257,38 @@ def cinema_polish_tripod_clip(
     cinema_mode = "tripod_fixed"
     fx0, fy0, cw, ch = win["crop_rect"]
 
+    # 3c. Compute highlight-safe subject-ROI darkfield exposure lift LUT (fixes dim muddy-olive -7EV darkfield
+    # clips while keeping obsidian water at 0 and soft-compressing highlights >215 so zero bloom occurs!)
+    exp_lut: Optional[np.ndarray] = None
+    best_abs_i = int(win["best_abs_i"])
+    if win.get("best_box") is not None:
+        cap_probe = cv2.VideoCapture(str(rp))
+        if cap_probe.isOpened():
+            try:
+                cap_probe.set(cv2.CAP_PROP_POS_FRAMES, float(best_abs_i))
+                ok_pr, pr_fr = cap_probe.read()
+                if ok_pr and pr_fr is not None:
+                    pr_gray = cv2.cvtColor(pr_fr, cv2.COLOR_BGR2GRAY)
+                    bg_med_pr = float(np.median(pr_gray[::4, ::4]))
+                    if bg_med_pr < 20.0:
+                        bx_p, by_p, bw_p, bh_p = win["best_box"]
+                        patch_p = pr_fr[max(0, by_p) : min(h, by_p + bh_p), max(0, bx_p) : min(w, bx_p + bw_p)]
+                        if patch_p.size > 0:
+                            p_maxch = np.max(patch_p, axis=2)
+                            fg_px = p_maxch[p_maxch >= max(18, int(bg_med_pr + 14))]
+                            if fg_px.size >= 24:
+                                subj_p95 = float(np.percentile(fg_px, 95))
+                                if 38.0 <= subj_p95 < 168.0:
+                                    gain = float(min(1.85, 185.0 / subj_p95))
+                                    x_vals = np.arange(256, dtype=np.float32)
+                                    # Keep obsidian floor <= 10 untouched, smoothly ramp gain above 14, soft-knee above 215
+                                    w_floor = np.clip((x_vals - 8.0) / 14.0, 0.0, 1.0)
+                                    lifted = x_vals * (1.0 + (gain - 1.0) * w_floor)
+                                    soft = np.where(lifted <= 215.0, lifted, 215.0 + 38.0 * np.tanh((lifted - 215.0) / 55.0))
+                                    exp_lut = np.clip(np.round(soft), 0, 255).astype(np.uint8)
+            finally:
+                cap_probe.release()
+
     # 4. Pass 2 (streaming): Render trimmed & dead-still uniform-resolution (1920x1080) VP80 WebM atomically!
     # Wide 1.0x clips copy native 1080p bit-exact; zoomed clips upscale via Lanczos4 + gentle unsharp polish.
     tmp_path = op.with_name(f".{op.stem}.cinema.tmp{op.suffix}")
@@ -1248,7 +1298,6 @@ def cinema_polish_tripod_clip(
         return {"ok": False, "reason": f"could not open cinema VideoWriter at {tmp_path}"}
 
     best_rel_k = int(win["best_rel_k"])
-    best_abs_i = int(win["best_abs_i"])
     best_rendered_frame: Optional[np.ndarray] = None
     best_src_frame: Optional[np.ndarray] = None
     cap_p2 = cv2.VideoCapture(str(rp))
@@ -1266,12 +1315,14 @@ def cinema_polish_tripod_clip(
                 break
             if idx_p2 >= best_start:
                 sub = src[fy0 : fy0 + ch, fx0 : fx0 + cw]
+                if exp_lut is not None:
+                    sub = cv2.LUT(sub, exp_lut)
                 rendered = _upscale_and_polish_frame(sub, out_w, out_h, cinema_zoom)
                 writer.write(rendered)
                 written_n += 1
                 if idx_p2 == best_abs_i:
                     best_rendered_frame = rendered.copy()
-                    best_src_frame = src.copy()
+                    best_src_frame = cv2.LUT(src, exp_lut) if exp_lut is not None else src.copy()
             idx_p2 += 1
     finally:
         cap_p2.release()
