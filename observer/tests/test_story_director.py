@@ -443,10 +443,10 @@ class MockAutoScopeClient:
                 return dict(enc)
         return {}
 
-    def regrade_encounters(self, enc_id: Optional[str] = None) -> dict:
-        self._rec("regrade_encounters", enc_id=enc_id)
+    def regrade_encounters(self, enc_id: Optional[str] = None, enc_ids: Optional[list[str]] = None) -> dict:
+        self._rec("regrade_encounters", enc_id=enc_id, enc_ids=enc_ids)
         self.regrade_count += 1
-        return {"regraded_count": len(self.encounters), "skipped_count": 0, "results": []}
+        return {"regraded_count": len(enc_ids) if enc_ids is not None else len(self.encounters), "skipped_count": 0, "results": []}
 
     def list_photos(self, limit: int = 60) -> dict:
         return {"photos": []}
@@ -1191,6 +1191,57 @@ class TestStoryStitcher(unittest.TestCase):
             self.assertFalse(goto_calls[0]["move_z"], "Second habitat must use learned Z offset instead of stale map Z")
             z_moves = [kw["target_deg"] for n, kw in client.calls if n == "move_stage" and kw.get("axis") == "Z"]
             self.assertTrue(any(-3096.0 <= z <= -3086.0 for z in z_moves), f"Expected pre-compensated Z move ~-3091, got {z_moves}")
+
+    def test_http_client_retries_transient_serial_422_and_incremental_regrade(self) -> None:
+        import io
+        import urllib.error
+        from unittest.mock import patch
+        from app.vision.story_director import HttpAutoScopeClient
+
+        hc = HttpAutoScopeClient("http://127.0.0.1:8000")
+        attempts = {"n": 0}
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return b'{"ok": true}'
+
+        def fake_urlopen(_req, timeout=15.0):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise urllib.error.HTTPError(
+                    url="http://127.0.0.1:8000/api/scans/s1/goto",
+                    code=422,
+                    msg="Unprocessable Entity",
+                    hdrs=None,  # type: ignore[arg-type]
+                    fp=io.BytesIO(b'{"detail":"ID 2 write4@116: [TxRxResult] There is no status packet!"}'),
+                )
+            return FakeResp()
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen), patch("time.sleep", return_value=None):
+            res = hc.goto_scan_point("s1", 0.5, 0.5, move_z=False)
+        self.assertTrue(res.get("ok"))
+        self.assertEqual(attempts["n"], 2, "Transient TxRxResult HTTP 422 must retry and recover cleanly")
+
+        # Also verify post-cycle curation regrades ONLY new cycle encounter IDs (not entire 50+ clip archive!)
+        with tempfile.TemporaryDirectory() as td:
+            client = MockAutoScopeClient()
+            client.encounters = [
+                {"id": "enc_old_01", "quality_score": 90.0, "duration_s": 5.0, "video_path": ""},
+                {"id": "enc_new_01", "quality_score": 92.0, "duration_s": 6.0, "video_path": ""},
+            ]
+            wd = HardwareSafetyWatchdog(client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0))
+            cfg = ShiftConfig(hours=0.1, max_cycles=1, map_on_first_cycle=False, pump_on_first_cycle=False, data_dir=Path(td))
+            director = UnsupervisedObservatoryDirector(client=client, config=cfg, watchdog=wd, sleep_fn=lambda _s: None)
+            director._run_post_cycle_curation(pre_cycle_enc_ids={"enc_old_01"}, cycle_stories=[])
+            regrade_calls = [kw for n, kw in client.calls if n == "regrade_encounters"]
+            self.assertEqual(len(regrade_calls), 1)
+            self.assertEqual(regrade_calls[0]["enc_ids"], ["enc_new_01"])
 
 
 if __name__ == "__main__":

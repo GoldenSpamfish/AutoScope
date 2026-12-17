@@ -166,7 +166,7 @@ class AutoScopeClient(Protocol):
         behavior_tags: Optional[list[str]] = None,
         agent_notes: Optional[str] = None,
     ) -> dict: ...
-    def regrade_encounters(self, enc_id: Optional[str] = None) -> dict: ...
+    def regrade_encounters(self, enc_id: Optional[str] = None, enc_ids: Optional[list[str]] = None) -> dict: ...
     def list_photos(self, limit: int = 60) -> dict: ...
 
 
@@ -206,14 +206,24 @@ class HttpAutoScopeClient:
                 except Exception:
                     pass
                 detail_low = detail.lower()
-                is_transient_503 = (
-                    exc.code == 503
-                    and any(tok in detail_low for tok in ("incorrect status packet", "txrxresult", "comm", "busy", "timeout"))
+                serial_glitch_tokens = (
+                    "incorrect status packet",
+                    "no status packet",
+                    "txrxresult",
+                    "corrupt/truncated",
+                    "list index out of range",
+                    "comm",
+                    "busy",
+                    "timeout",
                 )
-                if is_transient_503 and attempt < max_attempts:
+                is_transient_serial = (
+                    exc.code in (422, 500, 503)
+                    and any(tok in detail_low for tok in serial_glitch_tokens)
+                )
+                if is_transient_serial and attempt < max_attempts:
                     logger.warning(
-                        "Transient HTTP 503 on %s %s (attempt %d/%d): %s — retrying...",
-                        method, path, attempt, max_attempts, detail[:140],
+                        "Transient HTTP %d serial glitch on %s %s (attempt %d/%d): %s — retrying...",
+                        exc.code, method, path, attempt, max_attempts, detail[:140],
                     )
                     time.sleep(0.8 * attempt)
                     continue
@@ -415,8 +425,12 @@ class HttpAutoScopeClient:
             body["agent_notes"] = agent_notes
         return self._request("POST", f"/api/encounters/{urllib.parse.quote(enc_id)}/annotate", body)
 
-    def regrade_encounters(self, enc_id: Optional[str] = None) -> dict:
-        body = {"enc_id": enc_id} if enc_id else {}
+    def regrade_encounters(self, enc_id: Optional[str] = None, enc_ids: Optional[list[str]] = None) -> dict:
+        body: dict[str, Any] = {}
+        if enc_id:
+            body["enc_id"] = enc_id
+        elif enc_ids is not None:
+            body["enc_ids"] = [str(x) for x in enc_ids if x]
         return self._request("POST", "/api/encounters/regrade", body, timeout_s=180.0)
 
     def list_photos(self, limit: int = 60) -> dict:
@@ -1329,8 +1343,16 @@ class StepAndCampChapterFollower:
                             exit_reason = "clip_saved"
                             break
 
-                    # Trigger B: hero approached outer 18% border -> close chapter cleanly and pan ahead!
-                    if matched is not None and self.is_near_edge(matched, frame_size=frame_size, margin=edge_margin_norm):
+                    # Trigger B: hero approached outer border -> close chapter cleanly and pan ahead!
+                    # Active-recording grace: during the first 3.5s of an active recording, hold until outer 9%
+                    # so we don't prematurely truncate a 2s clip right before it crosses the 2.4s quality bar!
+                    ch_elapsed_s = self._monotonic() - ch_start
+                    eff_edge_margin = (
+                        min(float(edge_margin_norm), 0.09)
+                        if (is_rec and ch_elapsed_s < 3.5)
+                        else float(edge_margin_norm)
+                    )
+                    if matched is not None and self.is_near_edge(matched, frame_size=frame_size, margin=eff_edge_margin):
                         exit_reason = "edge_approach"
                         break
 
@@ -2084,8 +2106,12 @@ class UnsupervisedObservatoryDirector:
         all_encs = (self.client.list_encounters(limit=100) or {}).get("encounters") or []
         new_encs = [e for e in all_encs if e.get("id") and str(e["id"]) not in pre_cycle_enc_ids]
         if new_encs:
+            new_ids = [str(e["id"]) for e in new_encs if e.get("id")]
             try:
-                self.client.regrade_encounters()
+                try:
+                    self.client.regrade_encounters(enc_ids=new_ids)
+                except TypeError:
+                    self.client.regrade_encounters()
                 regraded = True
                 all_encs = (self.client.list_encounters(limit=100) or {}).get("encounters") or []
                 new_encs = [e for e in all_encs if e.get("id") and str(e["id"]) not in pre_cycle_enc_ids]

@@ -597,99 +597,143 @@ class DynamixelStageController:
 
     def _read1_locked(self, servo_id: int, addr: int) -> int:
         ph, pkt = self._require_connected_locked()
-        val, comm, err = pkt.read1ByteTxRx(ph, int(servo_id), addr)
-        if comm != COMM_SUCCESS:
-            raise StageConnectionError(f"ID {servo_id} read1@{addr}: {pkt.getTxRxResult(comm)}")
-        if err != 0 and addr != ADDR_HARDWARE_ERROR:
-            # Non-fatal hardware error flag may accompany valid data; still return val
-            pass
-        return int(val)
+        last_err_str = "truncated packet"
+        for attempt, delay_s in enumerate((0.015, 0.04, 0.09, 0.0)):
+            try:
+                val, comm, err = pkt.read1ByteTxRx(ph, int(servo_id), addr)
+                if comm == COMM_SUCCESS:
+                    if err != 0 and addr != ADDR_HARDWARE_ERROR:
+                        # Non-fatal hardware error flag may accompany valid data; still return val
+                        pass
+                    return int(val)
+                last_err_str = pkt.getTxRxResult(comm)
+            except (IndexError, TypeError) as exc:
+                # dynamixel_sdk can raise IndexError when a noisy RS-485 bus returns a truncated status packet
+                last_err_str = f"corrupt/truncated status packet ({exc})"
+            if delay_s > 0.0:
+                try:
+                    ph.clearPort()
+                except Exception:
+                    pass
+                time.sleep(delay_s)
+        raise StageConnectionError(f"ID {servo_id} read1@{addr}: {last_err_str}")
 
     def _read2_locked(self, servo_id: int, addr: int) -> int:
         ph, pkt = self._require_connected_locked()
-        val, comm, _err = pkt.read2ByteTxRx(ph, int(servo_id), addr)
-        if comm != COMM_SUCCESS:
-            raise StageConnectionError(f"ID {servo_id} read2@{addr}: {pkt.getTxRxResult(comm)}")
-        return int(val)
+        last_err_str = "truncated packet"
+        for attempt, delay_s in enumerate((0.015, 0.04, 0.09, 0.0)):
+            try:
+                val, comm, _err = pkt.read2ByteTxRx(ph, int(servo_id), addr)
+                if comm == COMM_SUCCESS:
+                    return int(val)
+                last_err_str = pkt.getTxRxResult(comm)
+            except (IndexError, TypeError) as exc:
+                last_err_str = f"corrupt/truncated status packet ({exc})"
+            if delay_s > 0.0:
+                try:
+                    ph.clearPort()
+                except Exception:
+                    pass
+                time.sleep(delay_s)
+        raise StageConnectionError(f"ID {servo_id} read2@{addr}: {last_err_str}")
 
     def _read4_locked(self, servo_id: int, addr: int) -> int:
         ph, pkt = self._require_connected_locked()
-        val, comm, _err = pkt.read4ByteTxRx(ph, int(servo_id), addr)
-        if comm != COMM_SUCCESS:
-            raise StageConnectionError(f"ID {servo_id} read4@{addr}: {pkt.getTxRxResult(comm)}")
-        return int(val)
+        last_err_str = "truncated packet"
+        for attempt, delay_s in enumerate((0.015, 0.04, 0.09, 0.0)):
+            try:
+                val, comm, _err = pkt.read4ByteTxRx(ph, int(servo_id), addr)
+                if comm == COMM_SUCCESS:
+                    return int(val)
+                last_err_str = pkt.getTxRxResult(comm)
+            except (IndexError, TypeError) as exc:
+                last_err_str = f"corrupt/truncated status packet ({exc})"
+            if delay_s > 0.0:
+                try:
+                    ph.clearPort()
+                except Exception:
+                    pass
+                time.sleep(delay_s)
+        raise StageConnectionError(f"ID {servo_id} read4@{addr}: {last_err_str}")
 
     def _read_block_locked(self, servo_id: int, addr: int, length: int, retries: int = 1) -> tuple[list[int], int]:
-        """Read a contiguous block of registers with automatic single retry on transient glitches."""
+        """Read a contiguous block of registers with automatic retry on transient RS-485 glitches."""
         ph, pkt = self._require_connected_locked()
-        last_comm = COMM_SUCCESS
+        last_err_str = "truncated packet"
         for attempt in range(retries + 1):
-            data, comm, err = pkt.readTxRx(ph, int(servo_id), addr, length)
-            if comm == COMM_SUCCESS and len(data) == length:
-                return data, int(err)
-            last_comm = comm
+            try:
+                data, comm, err = pkt.readTxRx(ph, int(servo_id), addr, length)
+                if comm == COMM_SUCCESS and len(data) == length:
+                    return data, int(err)
+                last_err_str = pkt.getTxRxResult(comm) if comm != COMM_SUCCESS else f"short read ({len(data)}/{length} bytes)"
+            except (IndexError, TypeError) as exc:
+                last_err_str = f"corrupt/truncated status packet ({exc})"
             if attempt < retries:
                 try:
                     ph.clearPort()
                 except Exception:
                     pass
                 time.sleep(0.015)
-        raise StageConnectionError(
-            f"ID {servo_id} read[{addr}..{addr + length - 1}]: {pkt.getTxRxResult(last_comm)}"
-        )
+        raise StageConnectionError(f"ID {servo_id} read[{addr}..{addr + length - 1}]: {last_err_str}")
 
     def _write1_locked(self, servo_id: int, addr: int, val: int) -> None:
         ph, pkt = self._require_connected_locked()
-        last_comm = -1
-        for attempt, delay_s in enumerate((0.02, 0.05, 0.12)):
-            comm, _err = pkt.write1ByteTxRx(ph, int(servo_id), addr, int(val) & 0xFF)
-            if comm == COMM_SUCCESS:
-                return
-            last_comm = comm
+        last_err_str = "truncated packet"
+        for delay_s in (0.02, 0.05, 0.12, 0.0):
             try:
-                ph.clearPort()
-            except Exception:
-                pass
-            time.sleep(delay_s)
-        comm, _err = pkt.write1ByteTxRx(ph, int(servo_id), addr, int(val) & 0xFF)
-        if comm != COMM_SUCCESS:
-            raise StageConnectionError(f"ID {servo_id} write1@{addr}: {pkt.getTxRxResult(comm or last_comm)}")
+                comm, _err = pkt.write1ByteTxRx(ph, int(servo_id), addr, int(val) & 0xFF)
+                if comm == COMM_SUCCESS:
+                    return
+                last_err_str = pkt.getTxRxResult(comm)
+            except (IndexError, TypeError) as exc:
+                last_err_str = f"corrupt/truncated status packet ({exc})"
+            if delay_s > 0.0:
+                try:
+                    ph.clearPort()
+                except Exception:
+                    pass
+                time.sleep(delay_s)
+        raise StageConnectionError(f"ID {servo_id} write1@{addr}: {last_err_str}")
 
     def _write2_locked(self, servo_id: int, addr: int, val: int) -> None:
         ph, pkt = self._require_connected_locked()
         u16 = int(val) & 0xFFFF
-        last_comm = -1
-        for attempt, delay_s in enumerate((0.02, 0.05, 0.12)):
-            comm, _err = pkt.write2ByteTxRx(ph, int(servo_id), addr, u16)
-            if comm == COMM_SUCCESS:
-                return
-            last_comm = comm
+        last_err_str = "truncated packet"
+        for delay_s in (0.02, 0.05, 0.12, 0.0):
             try:
-                ph.clearPort()
-            except Exception:
-                pass
-            time.sleep(delay_s)
-        comm, _err = pkt.write2ByteTxRx(ph, int(servo_id), addr, u16)
-        if comm != COMM_SUCCESS:
-            raise StageConnectionError(f"ID {servo_id} write2@{addr}: {pkt.getTxRxResult(comm or last_comm)}")
+                comm, _err = pkt.write2ByteTxRx(ph, int(servo_id), addr, u16)
+                if comm == COMM_SUCCESS:
+                    return
+                last_err_str = pkt.getTxRxResult(comm)
+            except (IndexError, TypeError) as exc:
+                last_err_str = f"corrupt/truncated status packet ({exc})"
+            if delay_s > 0.0:
+                try:
+                    ph.clearPort()
+                except Exception:
+                    pass
+                time.sleep(delay_s)
+        raise StageConnectionError(f"ID {servo_id} write2@{addr}: {last_err_str}")
 
     def _write4_locked(self, servo_id: int, addr: int, val: int) -> None:
         ph, pkt = self._require_connected_locked()
         u32 = to_unsigned32(val)
-        last_comm = -1
-        for attempt, delay_s in enumerate((0.02, 0.05, 0.12)):
-            comm, _err = pkt.write4ByteTxRx(ph, int(servo_id), addr, u32)
-            if comm == COMM_SUCCESS:
-                return
-            last_comm = comm
+        last_err_str = "truncated packet"
+        for delay_s in (0.02, 0.05, 0.12, 0.0):
             try:
-                ph.clearPort()
-            except Exception:
-                pass
-            time.sleep(delay_s)
-        comm, _err = pkt.write4ByteTxRx(ph, int(servo_id), addr, u32)
-        if comm != COMM_SUCCESS:
-            raise StageConnectionError(f"ID {servo_id} write4@{addr}: {pkt.getTxRxResult(comm or last_comm)}")
+                comm, _err = pkt.write4ByteTxRx(ph, int(servo_id), addr, u32)
+                if comm == COMM_SUCCESS:
+                    return
+                last_err_str = pkt.getTxRxResult(comm)
+            except (IndexError, TypeError) as exc:
+                last_err_str = f"corrupt/truncated status packet ({exc})"
+            if delay_s > 0.0:
+                try:
+                    ph.clearPort()
+                except Exception:
+                    pass
+                time.sleep(delay_s)
+        raise StageConnectionError(f"ID {servo_id} write4@{addr}: {last_err_str}")
 
     # ------------------------------------------------------------------
     # Port auto-detection & connection lifecycle

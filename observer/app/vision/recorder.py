@@ -384,13 +384,20 @@ class EncounterCatalog:
             "encounter": self.get_encounter(enc_id),
         }
 
-    def regrade_all_encounters(self, skip_active_id: Optional[str] = None) -> dict:
-        """Re-grade every encounter clip in catalog.db using unified pixel-space documentary scoring."""
+    def regrade_all_encounters(
+        self,
+        skip_active_id: Optional[str] = None,
+        only_ids: Optional[list[str]] = None,
+    ) -> dict:
+        """Re-grade encounter clips in catalog.db (all or a targeted subset) using unified pixel-space scoring."""
         all_encs = self.list_encounters(limit=500)
+        allow_set = {str(x) for x in only_ids if x} if only_ids is not None else None
         updated: list[dict] = []
         skipped: list[str] = []
         for enc in all_encs:
             eid = enc["id"]
+            if allow_set is not None and eid not in allow_set:
+                continue
             if skip_active_id and eid == skip_active_id:
                 skipped.append(eid)
                 continue

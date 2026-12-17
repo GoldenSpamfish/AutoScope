@@ -338,6 +338,10 @@ class EncounterPruneRequest(BaseModel):
 
 class EncounterRegradeRequest(BaseModel):
     enc_id: Optional[str] = Field(default=None, description="Optional encounter ID to re-grade; omit to re-grade all.")
+    enc_ids: Optional[list[str]] = Field(
+        default=None,
+        description="Optional list of encounter IDs to re-grade incrementally (avoids re-decoding old clips).",
+    )
 
 
 class AgentControlRequest(BaseModel):
@@ -1143,6 +1147,8 @@ async def regrade_encounters(body: EncounterRegradeRequest = EncounterRegradeReq
         if not res:
             raise HTTPException(status_code=404, detail="Encounter video not found.")
         return res
+    if body.enc_ids is not None:
+        return await asyncio.to_thread(autonomy.catalog.regrade_all_encounters, active_id, body.enc_ids)
     return await asyncio.to_thread(autonomy.catalog.regrade_all_encounters, active_id)
 
 
@@ -1310,7 +1316,9 @@ async def goto_scan_point(scan_id: str, body: SlideScanGotoRequest) -> dict:
     try:
         pt = await asyncio.to_thread(scanner.goto_map_point, scan_id, body.norm_x, body.norm_y, body.move_z)
         return {"target": pt, "stage": stage.get_status()}
-    except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+    except StageConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (RuntimeError, StageLimitError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 

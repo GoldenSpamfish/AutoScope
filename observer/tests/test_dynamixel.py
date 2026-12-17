@@ -35,6 +35,7 @@ from app.hardware.dynamixel import (
     TICKS_PER_REV,
     DynamixelStageController,
     StageConfigError,
+    StageConnectionError,
     StageLimitError,
     to_signed32,
     to_unsigned32,
@@ -532,6 +533,44 @@ class TestDynamixelStageController(unittest.TestCase):
                 # Next normal move restores Z normal profile_velocity automatically
                 ctrl.move_abs("Z", -11700.0)
                 self.assertEqual(s3.regs[ADDR_PROFILE_VEL], ctrl._axes["Z"].profile_velocity)
+            finally:
+                ctrl.shutdown()
+
+    def test_read4_recovers_from_truncated_packet_index_error_and_raises_connection_error(self) -> None:
+        """Corrupt RS-485 packets causing dynamixel_sdk IndexError must retry cleanly and never leak raw IndexError."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory.json"
+            s1 = FakeXL430(1, raw_pos=2500, mode=4, baud=DEFAULT_BAUD)
+            s2 = FakeXL430(2, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s3 = FakeXL430(3, raw_pos=1800, mode=4, baud=DEFAULT_BAUD)
+            ctrl = self._make_controller({1: s1, 2: s2, 3: s3}, mem_path)
+            try:
+                ctrl.connect(port="COM9")
+                pkt = ctrl._packet_handler
+                assert pkt is not None
+                orig_read4 = pkt.read4ByteTxRx
+                calls = {"n": 0}
+
+                # Transient IndexError on attempt 1 -> attempt 2 recovers cleanly!
+                def flaky_read4(ph, sid, addr):
+                    calls["n"] += 1
+                    if calls["n"] == 1:
+                        raise IndexError("list index out of range")
+                    return orig_read4(ph, sid, addr)
+
+                pkt.read4ByteTxRx = flaky_read4  # type: ignore[method-assign]
+                with ctrl._lock:
+                    val = ctrl._read4_locked(1, ADDR_PRESENT_POSITION)
+                self.assertEqual(to_signed32(val), 2500)
+                self.assertEqual(calls["n"], 2)
+
+                # Persistent IndexError -> cleanly wrapped as StageConnectionError (not raw IndexError HTTP 500!)
+                def always_corrupt_read4(_ph, _sid, _addr):
+                    raise IndexError("list index out of range")
+
+                pkt.read4ByteTxRx = always_corrupt_read4  # type: ignore[method-assign]
+                with ctrl._lock, self.assertRaises(StageConnectionError):
+                    ctrl._read4_locked(1, ADDR_PRESENT_POSITION)
             finally:
                 ctrl.shutdown()
 
