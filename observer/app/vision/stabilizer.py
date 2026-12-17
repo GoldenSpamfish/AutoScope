@@ -851,6 +851,18 @@ def cinema_polish_tripod_clip(
         if net_disp < min_net_req and (max_excursion < min_exc_req or total_path < max(180.0 * scale_lin, min(320.0 * scale_lin, 3.5 * med_diam_full))):
             return None, f"static/rocking subject (net={net_disp:.0f}px, exc={max_excursion:.0f}px, diam={med_diam_full:.0f}px)"
 
+        # Dead-Static-Tail Guard (Wave 30 regression): reject clips where a brief 0.3s fly-by jumps
+        # onto a 100% frozen static diatom/debris landmark for the remaining >=65% of the clip!
+        # Real biofilm grazers (Case 3) still exhibit >=16px peak-to-peak grazing excursion in the tail.
+        tail_s = max(1, int(round(span_n_loc * 0.35)))
+        tail_cx = icx[tail_s:]
+        tail_cy = icy[tail_s:]
+        if len(tail_cx) >= 12:
+            tail_exc = float(np.max(np.hypot(tail_cx - tail_cx[0], tail_cy - tail_cy[0])))
+            tail_std = float(math.hypot(float(np.std(tail_cx)), float(np.std(tail_cy))))
+            if tail_exc < (14.0 * scale_lin) and tail_std < (4.2 * scale_lin):
+                return None, f"dead static tail after fly-by (tail_exc={tail_exc:.1f}px, tail_std={tail_std:.1f}px)"
+
         # Compute optimal 100% Dead-Still Studio Tripod crop (S_px = 100.0, 0.0px drift!)
         sub_boxes = [t_box[bs + int(k)] for k in valid_idx if t_box[bs + int(k)] is not None]
         if not sub_boxes:
