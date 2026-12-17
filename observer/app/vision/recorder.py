@@ -1158,6 +1158,7 @@ class EncounterRecorder:
                         pass
                 final_smooth = live_smoothness
                 did_stab = False
+                after_max_step = 0.0
                 final_tags = list(auto_tags)
                 if auto_stabilize and video_path_local is not None and video_path_local.exists():
                     try:
@@ -1170,8 +1171,21 @@ class EncounterRecorder:
                         )
                         final_smooth = float(st_res.get("smoothness_after", final_smooth))
                         did_stab = bool(st_res.get("stabilized", False))
+                        after_m = st_res.get("after_metrics") or st_res.get("before_metrics") or {}
+                        after_max_step = float(after_m.get("max_step_px", 0.0) or 0.0)
                     except Exception:
                         pass
+                # Hard post-stabilize cinema smoothness gate: auto-discard violently shaking / jumping chase clips!
+                if discard_if_poor and auto_stabilize and (final_smooth < 52.0 or after_max_step > 26.0):
+                    self.catalog.delete_encounter(enc_id)
+                    return {
+                        "id": enc_id,
+                        "discarded": True,
+                        "reason": f"violent shake/jump (S={final_smooth:.1f}, maxStep={after_max_step:.1f}px)",
+                        "duration_s": round(duration_s, 2),
+                        "peak_focus": round(peak_focus_val, 1),
+                        "avg_speed_um_s": round(avg_speed, 1),
+                    }
                 final_quality = _apply_smoothness_grade(final_smooth)
                 if did_stab and "stabilized" not in final_tags:
                     final_tags.append("stabilized")

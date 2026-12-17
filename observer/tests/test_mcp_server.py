@@ -35,6 +35,8 @@ class TestMCPServer(unittest.TestCase):
             "switch_objective",
             "retract_for_lens_swap",
             "calibrate_xy_optics",
+            "fine_focus",
+            "set_ai_control",
             "clear_slide",
             "stop_pump",
         }

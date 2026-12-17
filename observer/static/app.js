@@ -234,6 +234,7 @@
     zDiveStepBtn: document.getElementById("z-dive-step-btn"),
     zRiseStepBtn: document.getElementById("z-rise-step-btn"),
     zDiveOofBtn: document.getElementById("z-dive-oof-btn"),
+    zPinPlaneBtn: document.getElementById("z-pin-plane-btn"),
     zScanLayersBtn: document.getElementById("z-scan-layers-btn"),
     missionPresetBtns: Array.from(document.querySelectorAll("[data-mission-preset]")),
     missionTargetSelect: document.getElementById("mission-target-select"),
@@ -2134,14 +2135,51 @@
     if (!v) return;
     drawZColumnCanvas(v);
 
-    // Clickable Plane Chips
+    // Clickable Plane Chips (Pinned user Z-wall bookmarks + discovered focus peaks!)
     if (el.zPlaneChips) {
       const peaks = v.focus?.peaks || [];
       const curZ = latestStage?.axes?.find((a) => a.name === "Z")?.position_deg;
-      if (peaks.length === 0) {
-        el.zPlaneChips.innerHTML = `<span class="mono-readout muted-inline">Run <b>Scan Z Layers</b> or <b>Bio Plane</b> to map biological depth planes</span>`;
+      const objKey = v.active_objective || "10x";
+      let pinnedZ = [];
+      try {
+        const allPinned = JSON.parse(localStorage.getItem("autoscope_pinned_z") || "{}");
+        pinnedZ = Array.isArray(allPinned[objKey]) ? allPinned[objKey] : [];
+      } catch (_) {}
+      if (peaks.length === 0 && pinnedZ.length === 0) {
+        el.zPlaneChips.innerHTML = `<span class="mono-readout muted-inline">Click <b>Pin Z</b> to bookmark upper/lower walls, or run <b>Scan Z Layers</b></span>`;
       } else {
         el.zPlaneChips.innerHTML = "";
+        pinnedZ.forEach((pz, pIdx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          const nearCur = typeof curZ === "number" && Math.abs(curZ - Number(pz.z_deg)) <= 7.0;
+          btn.className = `z-plane-chip is-living${nearCur ? " is-active" : ""}`;
+          btn.textContent = `★ ${pz.label || `Z${pIdx + 1}`} ${Number(pz.z_deg).toFixed(1)}°`;
+          btn.title = `Click to jump to pinned Z=${Number(pz.z_deg).toFixed(1)}° (Right-click to remove pin)`;
+          btn.addEventListener("click", async () => {
+            if (isReadOnlyViewer) return;
+            showStageError(null);
+            btn.disabled = true;
+            try {
+              const res = await apiPost("/api/vision/z-jump", { target_z: Number(pz.z_deg), polish: false });
+              if (res.vision) renderVisionState(res.vision);
+            } catch (err) {
+              showStageError(err.message);
+            } finally {
+              btn.disabled = false;
+            }
+          });
+          btn.addEventListener("contextmenu", (ev) => {
+            ev.preventDefault();
+            try {
+              const allP = JSON.parse(localStorage.getItem("autoscope_pinned_z") || "{}");
+              allP[objKey] = (allP[objKey] || []).filter((_, i) => i !== pIdx);
+              localStorage.setItem("autoscope_pinned_z", JSON.stringify(allP));
+              if (latestVision) renderVisionState(latestVision);
+            } catch (_) {}
+          });
+          el.zPlaneChips.appendChild(btn);
+        });
         peaks.slice(0, 5).forEach((pk, idx) => {
           const btn = document.createElement("button");
           btn.type = "button";
@@ -3413,6 +3451,23 @@
         el.zDiveOofBtn.textContent = "Dive to OOF";
         el.zDiveOofBtn.disabled = false;
       }
+    });
+  }
+  if (el.zPinPlaneBtn) {
+    el.zPinPlaneBtn.addEventListener("click", () => {
+      const curZ = latestStage?.axes?.find((a) => a.name === "Z")?.position_deg;
+      if (typeof curZ !== "number") return;
+      const objKey = latestVision?.active_objective || "10x";
+      try {
+        const allP = JSON.parse(localStorage.getItem("autoscope_pinned_z") || "{}");
+        const arr = Array.isArray(allP[objKey]) ? allP[objKey] : [];
+        if (arr.some((p) => Math.abs(Number(p.z_deg) - curZ) < 4.0)) return;
+        const lbl = arr.length === 0 ? "Plane A" : (arr.length === 1 ? "Plane B" : `Pin ${arr.length + 1}`);
+        arr.push({ z_deg: Number(curZ.toFixed(1)), label: lbl });
+        allP[objKey] = arr.slice(-4);
+        localStorage.setItem("autoscope_pinned_z", JSON.stringify(allP));
+        if (latestVision) renderVisionState(latestVision);
+      } catch (_) {}
     });
   }
   if (el.zScanLayersBtn) {

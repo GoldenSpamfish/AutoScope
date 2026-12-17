@@ -319,6 +319,22 @@ def quick_focus() -> str:
 
 
 @mcp.tool()
+def fine_focus() -> str:
+    """Run an ultra-fine unidirectional +Z micro-focus polish (±4.4 deg @ 0.8 deg on 10x) with 3-frame median
+    Vollath F4 + parabolic sub-step peak fitting for razor-sharp waiting & documentary filming.
+    """
+    res = _request_json("POST", "/api/vision/fine-focus", {})
+    return json.dumps(res, indent=2)
+
+
+@mcp.tool()
+def set_ai_control(active: bool, task: str = "") -> str:
+    """Turn the visible 'AI IN CONTROL' banner & Take-Control safety indicator ON or OFF while operating AutoScope."""
+    res = _request_json("POST", "/api/agent/control", {"active": active, "task": task})
+    return json.dumps(res, indent=2)
+
+
+@mcp.tool()
 def next_focus_plane() -> str:
     """Hop to the next discovered focal plane from Quick Focus (useful when Quick Focus latches onto top or bottom glass)."""
     res = _request_json("POST", "/api/vision/next-focus", {})

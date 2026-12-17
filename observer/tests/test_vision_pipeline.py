@@ -2673,6 +2673,45 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertFalse(res.get("discarded", False), f"Razor-sharp swimmer with outro wrongly discarded: {res}")
             self.assertGreater(res.get("quality_score", 0.0), 40.0)
 
+    def test_post_stabilize_violent_shake_reject_gate(self) -> None:
+        """EncounterRecorder must auto-discard clips that remain violently shaky (maxStep > 26px / S < 52) after stabilization."""
+        from app.vision.recorder import EncounterCatalog, EncounterRecorder
+
+        with tempfile.TemporaryDirectory() as td:
+            rec = EncounterRecorder(EncounterCatalog(data_dir=Path(td)))
+            bg = np.zeros((270, 480, 3), dtype=np.uint8)
+            rng = np.random.default_rng(7)
+            for _ in range(45):
+                cv2.circle(bg, (int(rng.integers(30, 450)), int(rng.integers(25, 245))), int(rng.integers(4, 11)), (165, 175, 195), -1)
+            rec.start((270, 480), fps=20.0, objective="10x", track_id=88, sharp_frame_thresh=700.0)
+            for k in range(36):
+                # Violent oscillating 55px earthquake stage shake every 3 frames!
+                sx = 55 if ((k // 3) % 2 == 1) else -55
+                M = np.float32([[1, 0, sx], [0, 1, 0]])
+                fr = cv2.warpAffine(bg, M, (480, 270), borderMode=cv2.BORDER_WRAP)
+                cv2.ellipse(fr, (160 + k * 4, 135), (12, 6), 0, 0, 360, (240, 235, 200), -1)
+                rec.write_frame(
+                    fr,
+                    {
+                        "track_id": 88,
+                        "bbox": [148 + k * 4, 129, 24, 12],
+                        "focus_score": 8000.0,
+                        "speed_um_s": 90.0,
+                        "equiv_diam_um": 24.0,
+                        "net_disp_um": 85.0,
+                        "total_travel_um": 110.0,
+                        "misses": 0,
+                        "suppressed": False,
+                        "border_clipped": False,
+                        "is_static_bg": False,
+                    },
+                    {"X": -10.0 + (k * 0.1), "Y": -315.0, "Z": -3195.0},
+                )
+            res = rec.stop(discard_if_poor=True, min_duration_s=0.0, min_peak_focus=950.0, min_med_focus=540.0, auto_stabilize=True)
+            self.assertIsNotNone(res)
+            self.assertTrue(res.get("discarded", False), f"Violently shaking clip was NOT discarded: {res}")
+            self.assertIn("shake", str(res.get("reason", "")))
+
 
 if __name__ == "__main__":
     unittest.main()

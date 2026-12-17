@@ -128,8 +128,14 @@ def compute_smoothness_metrics(
     sc = 1280.0 / float(max(1, frame_w))
     dx_n = np.asarray(dx, dtype=np.float64) * sc
     dy_n = np.asarray(dy, dtype=np.float64) * sc
+    blur_drop_frac = 0.0
     if ncc is not None and len(ncc) == len(dx_n):
-        valid = np.asarray(ncc, dtype=np.float64) >= 0.28
+        ncc_arr = np.asarray(ncc, dtype=np.float64)
+        valid = ncc_arr >= 0.28
+        # Count correlation breakdowns (violent motion blur streaks or >20% jump teleports)
+        # ONLY when at least some frames in the clip had real texture (max_ncc >= 0.35).
+        if float(np.max(ncc_arr)) >= 0.35:
+            blur_drop_frac = float(np.mean(~valid))
         dx_eff = np.where(valid, dx_n, 0.0)
         dy_eff = np.where(valid, dy_n, 0.0)
     else:
@@ -163,13 +169,14 @@ def compute_smoothness_metrics(
     rev_rate = rev_count / float(max(1, len(dx_eff) - 1))
 
     # 4) Discrete snap/step-jump penalty (catches sudden Z-parallax kicks or single backlash jumps
-    # that would otherwise be diluted to S~95 by 140 quiet frames!)
+    # that would otherwise be diluted to S~95 by 140 quiet frames!) + motion-blur/jump correlation loss!
     snap_pen = min(
         40.0,
         max(0.0, max_jerk - 8.0) * 0.85 + max(0.0, max_hf - 5.5) * 0.65,
     )
+    blur_pen = min(65.0, blur_drop_frac * 180.0)
 
-    score = 100.0 - 1.55 * mean_jerk - 0.55 * p90_jerk - 1.45 * hf_rms - 24.0 * rev_rate - snap_pen
+    score = 100.0 - 1.55 * mean_jerk - 0.55 * p90_jerk - 1.45 * hf_rms - 24.0 * rev_rate - snap_pen - blur_pen
     score = float(np.clip(score, 0.0, 100.0))
     return {
         "smoothness_score": round(score, 1),
@@ -178,6 +185,7 @@ def compute_smoothness_metrics(
         "max_jerk_px": round(max_jerk, 2),
         "hf_rms_px": round(hf_rms, 2),
         "max_hf_px": round(max_hf, 2),
+        "blur_drop_frac": round(blur_drop_frac, 3),
         "reversal_rate": round(rev_rate, 3),
         "max_step_px": round(float(np.max(mags)) if len(mags) else 0.0, 1),
     }
