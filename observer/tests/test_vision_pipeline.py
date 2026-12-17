@@ -2852,6 +2852,34 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertTrue(res3.get("ok"), f"Biofilm grazer lingering 65% of clip MUST be preserved by p15 bg: {res3}")
             self.assertGreaterEqual(res3["trimmed_duration_s"], 4.0)
 
+            # Case 4: Two competing organisms in opposite corners alternating in area (Wave 11 regression!)
+            # MUST link single continuous subject and lock dead-still tripod_fixed (S=100.0, 0.0px drift, zero whip-pan!)
+            raw_dual = Path(td) / "raw_dual.avi"
+            out_dual = Path(td) / "dual.webm"
+            vw4 = cv2.VideoWriter(str(raw_dual), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            for k in range(85):  # 4.25s with 2 competing swimmers in opposite quadrants
+                fr = bg.copy()
+                # Organism A (top-left, size breathes gently)
+                ax, ay = int(260 + k * 3.8), int(230 + int(30 * np.sin(k * 0.12)))
+                ra = 34 if (k % 6) < 3 else 30
+                cv2.ellipse(fr, (ax, ay), (ra, 18), 10, 0, 360, (170, 235, 165), -1)
+                cv2.circle(fr, (ax - 6, ay), 6, (70, 125, 65), -1)
+                # Organism B (bottom-right, size alternates oppositely!)
+                bx, by = int(1360 + k * 3.4), int(790 - int(28 * np.cos(k * 0.11)))
+                rb = 30 if (k % 6) < 3 else 35
+                cv2.ellipse(fr, (bx, by), (rb, 17), -12, 0, 360, (235, 225, 175), -1)
+                cv2.circle(fr, (bx + 5, by), 5, (90, 95, 70), -1)
+                vw4.write(fr)
+            vw4.release()
+
+            res4 = cinema_polish_tripod_clip(raw_dual, out_dual, min_active_s=2.6)
+            self.assertTrue(res4.get("ok"), f"Dual opposite-corner organisms must isolate 1 clean subject: {res4}")
+            self.assertEqual(res4.get("cinema_mode"), "tripod_fixed")
+            self.assertEqual(res4.get("smoothness_after"), 100.0)
+            self.assertEqual(res4.get("max_step_px"), 0.0)
+            self.assertGreaterEqual(res4.get("cinema_zoom", 0.0), 1.50)
+            self.assertGreaterEqual(res4.get("anchor_hits", 0), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

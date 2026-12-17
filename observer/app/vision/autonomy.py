@@ -4581,11 +4581,15 @@ class AutonomyController:
                             rec_idle_streak += 1
                         else:
                             rec_idle_streak = 0
-                        # Tight cinema tail cuts: exit cleanly after 6 clipped frames (~0.28s), 10 soft/missed
-                        # frames (~0.45s), or 46 truly-frozen frames (<2.2um/s for ~2.2s) while preserving 3.8-6um/s grazers!
-                        soft_tail_cut = (rec_soft_streak >= 10) and (self.recorder.active_duration_s >= 2.6)
-                        idle_tail_cut = (rec_idle_streak >= 46) and (self.recorder.active_duration_s >= 3.5)
-                        if border_clip_streak >= 6 or soft_tail_cut or idle_tail_cut or self.recorder.active_duration_s >= 14.0:
+                        # Cinema Tripod captures full 1080p and post-trims exact soft/border tails cleanly, so give it
+                        # longer breathing room (1.2s soft / 0.5s border / 4.2s min) to capture full 4-9s behavioral arcs!
+                        is_cinema_tripod_rec = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
+                        soft_limit_f = 24 if is_cinema_tripod_rec else 10
+                        soft_min_s = 4.2 if is_cinema_tripod_rec else 2.6
+                        border_limit_f = 10 if is_cinema_tripod_rec else 6
+                        soft_tail_cut = (rec_soft_streak >= soft_limit_f) and (self.recorder.active_duration_s >= soft_min_s)
+                        idle_tail_cut = (rec_idle_streak >= 46) and (self.recorder.active_duration_s >= 4.0)
+                        if border_clip_streak >= border_limit_f or soft_tail_cut or idle_tail_cut or self.recorder.active_duration_s >= 14.0:
                             relay_peer = None
                             if (border_clip_streak >= 6 or soft_tail_cut or idle_tail_cut) and self.recorder.active_duration_s < 14.0:
                                 relay_peer = next(
@@ -5700,26 +5704,44 @@ class AutonomyController:
                 x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 1.5) / 253.5
                 y_film = (2.55 * x_lin) / (1.0 + 1.55 * x_lin)
                 lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
+                toned = cv2.LUT(sub_u8, lut_df)
             else:
-                bg_small = np.clip(bg_f * 0.91, 0.0, 255.0).astype(np.uint8)
+                bg_small = np.clip(bg_f * 0.925, 0.0, 255.0).astype(np.uint8)
                 bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
                 sub_u8 = cv2.subtract(bgr, bg_floor)
                 if has_mosaic_pad:
                     sub_u8[np.max(bgr, axis=2) <= 3] = 0
-                # Highlight-safe filmic Reinhard shoulder LUT calibrated for hardware EXP=-7.0 darkfield:
-                # preserves faint cilia & translucent membranes while holding bright protist cores <=228/255
-                # so internal vacuoles & granules retain rich tonal contrast instead of clipping white!
-                x_lin = np.maximum(0.0, np.arange(256, dtype=np.float32) - 0.5) / 254.5
-                y_film = (2.22 * x_lin) / (1.0 + 1.48 * x_lin)
-                lut_df = np.clip(y_film * 255.0, 0.0, 255.0).astype(np.uint8)
-            toned = cv2.LUT(sub_u8, lut_df)
-            # YCrCb chroma-only denoise + subtle radius-1 luma detail (zero halos, zero magenta/green snow!)
+                # Partial AWB channel gain balance from clean water floor (cancels UVC magenta/purple cast
+                # on bright organism rims while restoring vibrant natural green chloroplasts & golden detail!)
+                bg_mean = float(np.mean(p50_bg))
+                if bg_mean >= 14.0 and float(np.min(p50_bg)) >= 8.0:
+                    gains = np.clip((bg_mean / np.maximum(p50_bg, 8.0)) ** 0.55, 0.80, 1.32)
+                else:
+                    gains = np.ones(3, dtype=np.float32)
+                x_base = np.arange(256, dtype=np.float32)
+                out_ch = []
+                for c_idx in range(3):
+                    xc = np.maximum(0.0, (x_base - 1.5) * float(gains[c_idx])) / 253.5
+                    # Shadow-preserving filmic Reinhard shoulder LUT: velvety black water near 0, lifted
+                    # dark-green/translucent cell bodies, soft highlight knee <= 220/255 (zero blowout!)
+                    toe = xc / (xc + 0.018)
+                    y_c = ((2.10 * (xc ** 0.88)) / (1.0 + 1.42 * (xc ** 0.88))) * (0.35 + 0.65 * toe)
+                    lut_c = np.clip(y_c * 255.0, 0.0, 255.0).astype(np.uint8)
+                    out_ch.append(cv2.LUT(sub_u8[:, :, c_idx], lut_c))
+                toned = cv2.merge(out_ch)
+            # YCrCb: crisp luma detail + tight 3x3 chroma denoise + highlight-rim chromatic fringe rolloff
             ycrcb = cv2.cvtColor(toned, cv2.COLOR_BGR2YCrCb)
             y_ch = ycrcb[:, :, 0]
-            y_blur = cv2.GaussianBlur(y_ch, (3, 3), 0.8)
-            ycrcb[:, :, 0] = cv2.addWeighted(y_ch, 1.12, y_blur, -0.12, 0)
-            ycrcb[:, :, 1] = cv2.GaussianBlur(ycrcb[:, :, 1], (5, 5), 0)
-            ycrcb[:, :, 2] = cv2.GaussianBlur(ycrcb[:, :, 2], (5, 5), 0)
+            y_blur = cv2.GaussianBlur(y_ch, (3, 3), 0.85)
+            y_sharp = cv2.addWeighted(y_ch, 1.18, y_blur, -0.18, 0)
+            cr = cv2.GaussianBlur(ycrcb[:, :, 1], (3, 3), 0).astype(np.float32)
+            cb = cv2.GaussianBlur(ycrcb[:, :, 2], (3, 3), 0).astype(np.float32)
+            hi_w = np.clip((y_sharp.astype(np.float32) - 188.0) / 52.0, 0.0, 0.72)
+            cr = 128.0 + (cr - 128.0) * (1.0 - hi_w)
+            cb = 128.0 + (cb - 128.0) * (1.0 - hi_w)
+            ycrcb[:, :, 0] = y_sharp
+            ycrcb[:, :, 1] = np.clip(cr, 0, 255).astype(np.uint8)
+            ycrcb[:, :, 2] = np.clip(cb, 0, 255).astype(np.uint8)
             return cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR)
 
         lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
