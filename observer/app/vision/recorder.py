@@ -1064,7 +1064,7 @@ class EncounterRecorder:
                     too_static = (
                         self._max_net_disp_um < max(24.0, min(65.0, avg_diam * 1.10))
                         and self._stage_travel_deg < 1.2
-                        and self._dramatic_frames < 6
+                        and self._dramatic_frames < 2
                     )
                 else:
                     too_short = duration_s < min_duration_s or self._valid_frames < 14
