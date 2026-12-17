@@ -133,8 +133,16 @@ def fuse_motion_gated_edf(
     motion_mask = np.clip(motion_mask, 0.0, 1.0)
     motion_gated_pct = float(np.mean(motion_mask > 0.35) * 100.0)
 
-    w_stack = np.power(np.stack(energies, axis=0), 2.4)
-    w_norm = w_stack / np.maximum(np.sum(w_stack, axis=0, keepdims=True), 1e-6)
+    en_stack = np.stack(energies, axis=0)
+    en_max = np.max(en_stack, axis=0, keepdims=True)
+    # Only fuse slices genuinely near the local sharpest depth plane (zeroes out blurry flanks!)
+    rel_en = en_stack / np.maximum(en_max, 1e-6)
+    rel_gated = np.where(rel_en >= 0.35, rel_en, 0.0)
+    w_stack = np.power(rel_gated, 4.0)
+    w_sum = np.sum(w_stack, axis=0, keepdims=True)
+    # Fallback cleanly to sharpest slice if all gated weights are tiny
+    w_norm = np.where(w_sum > 1e-6, w_stack / np.maximum(w_sum, 1e-6), (en_stack >= en_max * 0.999).astype(np.float32))
+    w_norm = w_norm / np.maximum(np.sum(w_norm, axis=0, keepdims=True), 1e-6)
     acc = np.zeros_like(best_frame, dtype=np.float32)
     for k, im in enumerate(sub_frames):
         acc += im.astype(np.float32) * w_norm[k, :, :, None]
@@ -321,26 +329,31 @@ class PhotoCapturer:
             self.stage.move_abs("Z", z_start)
             self._wait_z_idle(2.0)
 
-            # Smooth low-velocity continuous Z-dive while grabbing full 30 FPS native 1080p frames!
-            z_vel = 2 if obj_name in ("40x", "100x") else (6 if obj_name == "4x" else 4)
+            # Smooth low-velocity continuous Z-dive spanning 100% of [z_start, z_end] (~2.4s on 10x),
+            # recording evenly Z-spaced native 1080p frames so fast 30 FPS cameras never cap early!
+            z_vel = 3 if obj_name in ("40x", "100x") else (8 if obj_name == "4x" else 6)
+            min_dz_sample = max(0.45, (z_end - z_start) / 28.0)
             frames: list[np.ndarray] = []
             z_samples: list[float] = []
             last_seq = -1
+            last_z_cap: Optional[float] = None
             t0 = time.monotonic()
 
             try:
-                self.stage.start_synchronized_glide({"Z": z_end}, {"Z": z_vel}, accel=10)
-                deadline = time.monotonic() + max(4.0, (z_end - z_start) / max(1.0, z_vel * 1.1) + 2.5)
+                self.stage.start_synchronized_glide({"Z": z_end}, {"Z": z_vel}, accel=12)
+                deadline = time.monotonic() + max(4.5, (z_end - z_start) / max(1.0, z_vel * 1.1) + 2.8)
                 while time.monotonic() < deadline:
                     sq, _ts, frm = self.camera.wait_for_bgr_frame(last_seq, timeout_s=0.10)
                     if sq >= 0 and sq != last_seq and frm is not None:
                         last_seq = sq
                         pos_now = self.stage.get_positions_snapshot()
                         rz = float(pos_now.get("Z") if pos_now.get("Z") is not None else cur_z)
-                        frames.append(frm.copy())
-                        z_samples.append(rz)
-                        if len(frames) >= 48:
-                            break
+                        if last_z_cap is None or abs(rz - last_z_cap) >= min_dz_sample or abs(rz - z_end) <= 1.0:
+                            frames.append(frm.copy())
+                            z_samples.append(rz)
+                            last_z_cap = rz
+                            if len(frames) >= 40:
+                                break
                     flags = self.stage.get_motion_flags()
                     pos_c = self.stage.get_positions_snapshot()
                     rz_c = float(pos_c.get("Z") if pos_c.get("Z") is not None else z_end)
