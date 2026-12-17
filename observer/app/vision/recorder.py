@@ -1226,7 +1226,7 @@ class EncounterRecorder:
                             best_frame_path=best_frame_local,
                             best_crop_path=best_crop_local,
                             out_size=(1280, 720),
-                            min_active_s=max(3.0, min_duration_s),
+                            min_active_s=max(2.6, min_duration_s),
                         )
                     finally:
                         try:

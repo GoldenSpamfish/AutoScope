@@ -477,11 +477,11 @@ def cinema_polish_tripod_clip(
     best_frame_path: Optional[Path] = None,
     best_crop_path: Optional[Path] = None,
     out_size: tuple[int, int] = (1280, 720),
-    min_active_s: float = 2.2,
-    min_zoom: float = 1.55,
+    min_active_s: float = 2.6,
+    min_zoom: float = 1.40,
     max_zoom: float = 2.50,
-    min_fg_area_1080p: float = 320.0,
-    min_fg_sharp: float = 550.0,
+    min_fg_area_1080p: float = 360.0,
+    min_fg_sharp: float = 1800.0,
 ) -> dict:
     """Post-capture Cinema Auto-Director (v5.5) for stationary Studio Tripod 1080p recordings.
 
@@ -602,9 +602,13 @@ def cinema_polish_tripod_clip(
             if (ux1 - ux0) < 12 or (uy1 - uy0) < 12:
                 continue
             patch_res = gray_full[uy0:uy1, ux0:ux1].astype(np.float32) - bg_med_full[uy0:uy1, ux0:ux1]
-            pmask = np.abs(patch_res) >= max(10.0, fg_thr * 0.85)
+            patch_abs = np.abs(patch_res)
+            pmask = patch_abs >= max(10.0, fg_thr * 0.85)
             n_pix = int(np.count_nonzero(pmask))
             if n_pix < max(36, int(eff_min_area_full * 0.30)):
+                continue
+            peak_res = float(np.percentile(patch_abs[pmask], 90))
+            if peak_res < 24.0:
                 continue
             gx = cv2.Sobel(patch_res, cv2.CV_32F, 1, 0, ksize=3)
             gy = cv2.Sobel(patch_res, cv2.CV_32F, 0, 1, ksize=3)
@@ -624,6 +628,7 @@ def cinema_polish_tripod_clip(
                     "frame": i,
                     "area_full": area_f,
                     "sharp": f_score,
+                    "pres": peak_res,
                     "cx": 0.5 * (ux0 + ux1),
                     "cy": 0.5 * (uy0 + uy1),
                     "box": (ux0, uy0, ux1 - ux0, uy1 - uy0),
@@ -635,18 +640,23 @@ def cinema_polish_tripod_clip(
         any_fg_frames += 1
         frame_det_counts[i] = len(dets)
 
-        # Greedy nearest-neighbor matching against active tracks (gap <= 10 frames)
+        # Velocity-extrapolated nearest-neighbor matching against active tracks (gap <= 14 frames)
         pairs = []
         for t_idx, tr in enumerate(tracks):
             gap = i - tr["last_frame"]
-            if gap <= 0 or gap > 10:
+            if gap <= 0 or gap > 14:
                 continue
             max_jump = min(
-                340.0 * scale_lin,
-                max(135.0 * scale_lin, 2.4 * tr["last_diam"]) + 22.0 * scale_lin * (gap - 1),
+                400.0 * scale_lin,
+                max(155.0 * scale_lin, 2.6 * tr["last_diam"]) + 26.0 * scale_lin * (gap - 1),
             )
+            pred_steps = float(min(gap, 5))
+            pred_cx = tr["last_cx"] + tr["vx"] * pred_steps
+            pred_cy = tr["last_cy"] + tr["vy"] * pred_steps
             for d_idx, det in enumerate(dets):
-                dist = math.hypot(det["cx"] - tr["last_cx"], det["cy"] - tr["last_cy"])
+                d_last = math.hypot(det["cx"] - tr["last_cx"], det["cy"] - tr["last_cy"])
+                d_pred = math.hypot(det["cx"] - pred_cx, det["cy"] - pred_cy)
+                dist = min(d_last, d_pred)
                 if dist <= max_jump:
                     pairs.append((dist / max(1.0, max_jump), t_idx, d_idx))
         pairs.sort(key=lambda p: p[0])
@@ -660,6 +670,11 @@ def cinema_polish_tripod_clip(
             used_d.add(d_idx)
             det = dets[d_idx]
             tr = tracks[t_idx]
+            dt_f = float(max(1, i - tr["last_frame"]))
+            inst_vx = float(np.clip((det["cx"] - tr["last_cx"]) / dt_f, -45.0 * scale_lin, 45.0 * scale_lin))
+            inst_vy = float(np.clip((det["cy"] - tr["last_cy"]) / dt_f, -45.0 * scale_lin, 45.0 * scale_lin))
+            tr["vx"] = 0.55 * tr["vx"] + 0.45 * inst_vx
+            tr["vy"] = 0.55 * tr["vy"] + 0.45 * inst_vy
             tr["obs"].append(det)
             tr["last_frame"] = i
             tr["last_cx"] = det["cx"]
@@ -675,6 +690,8 @@ def cinema_polish_tripod_clip(
                     "last_frame": i,
                     "last_cx": det["cx"],
                     "last_cy": det["cy"],
+                    "vx": 0.0,
+                    "vy": 0.0,
                     "last_diam": max(20.0 * scale_lin, 2.0 * math.sqrt(det["area_full"] / math.pi)),
                 }
             )
@@ -685,10 +702,11 @@ def cinema_polish_tripod_clip(
             "reason": f"no continuous moving foreground tracks (raw={n}f, fg={any_fg_frames}f, pkSh={global_pk_sh:.0f}, pkArea={global_pk_ar:.0f})",
         }
 
-    # 3. Evaluate every continuous track: longest sharp span + 6-anchor presence + dead-still tripod framing
+    # 3. Evaluate every continuous track: longest sharp span + 6-anchor visibility + anti-static + bold close-up tripod
     def _eval_span(
         t_has: np.ndarray,
         t_sharp: np.ndarray,
+        t_pres: np.ndarray,
         t_area: np.ndarray,
         t_cx: np.ndarray,
         t_cy: np.ndarray,
@@ -713,69 +731,86 @@ def cinema_polish_tripod_clip(
             return None, f"span too short ({span_dur_loc:.1f}s < {min_active_s:.1f}s)"
         sub_has = t_has[bs : be + 1]
         sub_sharp = t_sharp[bs : be + 1]
+        sub_pres = t_pres[bs : be + 1]
         sub_area = t_area[bs : be + 1]
         sub_cx = t_cx[bs : be + 1]
         sub_cy = t_cy[bs : be + 1]
         active_frac = float(np.mean(sub_has))
-        if active_frac < 0.78:
-            return None, f"low foreground occupancy ({active_frac * 100:.0f}% < 78%)"
+        if active_frac < 0.80:
+            return None, f"low foreground occupancy ({active_frac * 100:.0f}% < 80%)"
         valid_idx = np.where(sub_has)[0]
-        if len(valid_idx) < max(10, int(min_frames * 0.75)):
+        if len(valid_idx) < max(10, int(min_frames * 0.78)):
             return None, "too few valid track frames"
         med_sh = float(np.median(sub_sharp[valid_idx]))
         pk_sh = float(np.max(sub_sharp[valid_idx]))
-        if med_sh < (eff_min_sharp * 1.15) or pk_sh < (eff_min_sharp * 1.55):
-            return None, f"soft foreground focus (medFG={med_sh:.0f}, peakFG={pk_sh:.0f})"
+        med_pres = float(np.median(sub_pres[valid_idx]))
+        if med_sh < (eff_min_sharp * 1.25) or pk_sh < (eff_min_sharp * 1.90) or med_pres < 30.0:
+            return None, f"soft/dim foreground (medFG={med_sh:.0f}, peakFG={pk_sh:.0f}, medRes={med_pres:.0f})"
 
-        # 6-Anchor Presence Gate starting at 5% so F1..F6 are ALL visibly occupied (no dead F1!)
-        anchor_hits = 0
+        # 6-Anchor Sharpness & Contrast Gate: F1 & F6 MUST BOTH be sharp/bright + >=5/6 anchors overall!
+        # Prevents empty F1-F3 pre-roll or mid-clip Z-dropout flashes (e.g. t2405)!
+        anchor_ok: list[bool] = []
+        rel_sh_thr = max(eff_min_sharp * 0.90, 0.14 * pk_sh)
+        rel_pres_thr = max(26.0, 0.34 * med_pres)
         for frac in (0.05, 0.23, 0.41, 0.59, 0.77, 0.95):
             ak = int(round(frac * max(1, span_n_loc - 1)))
             w0 = max(0, ak - 2)
             w1 = min(span_n_loc, ak + 3)
             hit = False
             for kk in range(w0, w1):
-                if sub_has[kk] and sub_sharp[kk] >= (eff_min_sharp * 0.85) and sub_area[kk] >= eff_min_area_full:
+                if (
+                    sub_has[kk]
+                    and sub_sharp[kk] >= rel_sh_thr
+                    and sub_pres[kk] >= rel_pres_thr
+                    and sub_area[kk] >= eff_min_area_full
+                ):
                     hit = True
                     break
-            if hit:
-                anchor_hits += 1
-        if anchor_hits < 5:
-            return None, f"sparse temporal presence ({anchor_hits}/6 anchors < 5/6)"
+            anchor_ok.append(hit)
+        anchor_hits = sum(1 for ok_a in anchor_ok if ok_a)
+        if anchor_hits < 5 or (not anchor_ok[0]) or (not anchor_ok[5]):
+            return None, f"anchor visibility dropout ({anchor_hits}/6, F1={anchor_ok[0]}, F6={anchor_ok[5]})"
 
-        # Confirm genuine living displacement across trimmed span (kills wobbling static clumps!)
+        # Anti-Static Real-Body Translation Gate (kills shimmering stationary flocs like t1469!)
+        med_area = float(np.median(sub_area[valid_idx]))
+        med_diam_full = 2.0 * math.sqrt(max(1.0, med_area) / math.pi)
         all_t = np.arange(span_n_loc, dtype=np.float64)
         icx = np.interp(all_t, valid_idx.astype(np.float64), sub_cx[valid_idx])
         icy = np.interp(all_t, valid_idx.astype(np.float64), sub_cy[valid_idx])
         net_disp = float(math.hypot(icx[-1] - icx[0], icy[-1] - icy[0]))
+        max_excursion = float(np.max(np.hypot(icx - icx[0], icy - icy[0])))
         total_path = float(np.sum(np.hypot(np.diff(icx), np.diff(icy))))
-        if net_disp < (45.0 * scale_lin) and total_path < (95.0 * scale_lin):
-            return None, f"insufficient foreground travel (net={net_disp:.0f}px, path={total_path:.0f}px)"
+        min_net_req = max(75.0 * scale_lin, 1.55 * med_diam_full)
+        min_exc_req = max(65.0 * scale_lin, 1.35 * med_diam_full)
+        if net_disp < min_net_req and (max_excursion < min_exc_req or total_path < max(160.0 * scale_lin, 3.2 * med_diam_full)):
+            return None, f"static/wobbling clump (net={net_disp:.0f}px, exc={max_excursion:.0f}px, diam={med_diam_full:.0f}px)"
 
         # Compute optimal 100% Dead-Still Studio Tripod crop (S_px = 100.0, 0.0px drift!)
         sub_boxes = [t_box[bs + int(k)] for k in valid_idx if t_box[bs + int(k)] is not None]
         if not sub_boxes:
             return None, "missing track boxes"
         max_bdim = max(max(b[2], b[3]) for b in sub_boxes)
-        pad_px = max(int(round(72.0 * scale_lin)), int(round(max_bdim * 0.72)))
+        pad_px = max(int(round(68.0 * scale_lin)), int(round(max_bdim * 0.70)))
         px0 = max(0.0, float(min(b[0] for b in sub_boxes)) - pad_px)
         py0 = max(0.0, float(min(b[1] for b in sub_boxes)) - pad_px)
         px1 = min(float(w), float(max(b[0] + b[2] for b in sub_boxes)) + pad_px)
         py1 = min(float(h), float(max(b[1] + b[3] for b in sub_boxes)) + pad_px)
         req_w = max(160.0, px1 - px0)
         req_h = max(90.0, py1 - py0)
-        z_fit = min(float(w) / (req_w * 1.08), float(h) / (req_h * 1.08))
-        c_zoom = float(np.clip(z_fit, 1.00, max_zoom))
+        z_fit = min(float(w) / (req_w * 1.07), float(h) / (req_h * 1.07))
+        # Reject overly wide 1.0x "Where's Waldo" crops for small/medium organisms (sub-window optimizer zooms in!)
+        eff_min_z = float(min_zoom) if med_diam_full < (68.0 * scale_lin) else 1.18
+        if z_fit < eff_min_z:
+            return None, f"framing too wide (z_fit={z_fit:.2f}x < {eff_min_z:.2f}x, diam={med_diam_full:.0f}px)"
+        c_zoom = float(np.clip(z_fit, eff_min_z, max_zoom))
         cw_loc = max(240, int(round(w / c_zoom)) & ~1)
         ch_loc = max(136, int(round(h / c_zoom)) & ~1)
         cw_loc = min(w, cw_loc)
         ch_loc = min(h, ch_loc)
 
-        # Rendered visual scale gate (ensures bold, easily resolvable documentary subject >= 24px at 720p!)
-        med_area = float(np.median(sub_area[valid_idx]))
-        med_diam_full = 2.0 * math.sqrt(max(1.0, med_area) / math.pi)
+        # Bold documentary visual scale gate (>= 28px rendered diameter at 720p — zero tiny specks!)
         rendered_diam = med_diam_full * (float(out_w) / float(max(1, cw_loc)))
-        min_rend_diam = 24.0 * (float(out_w) / 1280.0)
+        min_rend_diam = 28.0 * (float(out_w) / 1280.0)
         if rendered_diam < min_rend_diam:
             return None, f"subject too small in frame (rendDiam={rendered_diam:.1f}px < {min_rend_diam:.0f}px @ {c_zoom:.2f}x)"
 
@@ -798,11 +833,11 @@ def cinema_polish_tripod_clip(
                 best_frame_sc = sc_f
                 best_rel_k = int(vk)
         hero_rank = (
-            (anchor_hits / 6.0)
-            * (rendered_diam ** 1.15)
+            ((anchor_hits / 6.0) ** 1.5)
+            * (rendered_diam ** 1.25)
             * math.log1p(med_sh)
-            * min(2.2, span_dur_loc / 2.8)
-            * (1.0 + 0.15 * min(1.0, c_zoom / 1.8))
+            * min(1.85, span_dur_loc / 2.8)
+            * (0.85 + 0.35 * min(1.0, (c_zoom - 1.0) / 1.0))
         )
         return (
             {
@@ -834,6 +869,7 @@ def cinema_polish_tripod_clip(
             continue
         t_has = np.zeros(n, dtype=bool)
         t_sharp = np.zeros(n, dtype=np.float64)
+        t_pres = np.zeros(n, dtype=np.float64)
         t_area = np.zeros(n, dtype=np.float64)
         t_cx = np.full(n, np.nan, dtype=np.float64)
         t_cy = np.full(n, np.nan, dtype=np.float64)
@@ -842,17 +878,18 @@ def cinema_polish_tripod_clip(
             fi = d["frame"]
             t_has[fi] = True
             t_sharp[fi] = d["sharp"]
+            t_pres[fi] = d["pres"]
             t_area[fi] = d["area_full"]
             t_cx[fi] = d["cx"]
             t_cy[fi] = d["cy"]
             t_box[fi] = d["box"]
 
-        good = t_has & (t_sharp >= eff_min_sharp) & (t_area >= eff_min_area_full)
+        good = t_has & (t_sharp >= eff_min_sharp) & (t_area >= eff_min_area_full) & (t_pres >= 26.0)
         bridged = good.copy()
         last_good = -1
         for i in range(n):
             if good[i]:
-                if last_good >= 0 and 0 < (i - last_good - 1) <= 10:
+                if last_good >= 0 and 0 < (i - last_good - 1) <= 12:
                     bridged[last_good + 1 : i] = True
                 last_good = i
 
@@ -875,28 +912,36 @@ def cinema_polish_tripod_clip(
         if be < bs:
             continue
 
-        cand, why = _eval_span(t_has, t_sharp, t_area, t_cx, t_cy, t_box, bs, be)
+        cand, why = _eval_span(t_has, t_sharp, t_pres, t_area, t_cx, t_cy, t_box, bs, be)
         if cand is not None:
             candidates.append(cand)
         else:
             reject_reasons.append(why)
 
-        # If a long cross-FOV track forced low zoom (< 1.35x) or failed scale, also evaluate a tighter
-        # peak-sharpness sub-window (~3.8s) around its sharpest moment for closer dead-still framing!
+        # Sliding sharp close-up sub-window optimizer: if full span was too wide (<1.75x) or failed framing,
+        # scan tight 2.8s / 3.6s / 4.6s windows along the track to lock a bold 1.45x-2.50x tripod close-up!
         span_len_f = be - bs + 1
-        win_f = max(min_frames + 4, int(round(3.8 * fps)))
-        if span_len_f > win_f + 8 and (cand is None or cand["cinema_zoom"] < 1.35):
-            v_idx = np.where(t_has[bs : be + 1])[0]
-            if len(v_idx) > 0:
-                pk_abs = bs + int(v_idx[int(np.argmax(t_sharp[bs + v_idx]))])
-                ws = max(bs, min(be - win_f + 1, pk_abs - win_f // 2))
-                we = min(be, ws + win_f - 1)
-                while ws <= we and (not good[ws]):
-                    ws += 1
-                while we >= ws and (not good[we]):
-                    we -= 1
-                if (we - ws + 1) >= min_frames:
-                    cand_sub, why_sub = _eval_span(t_has, t_sharp, t_area, t_cx, t_cy, t_box, ws, we)
+        if span_len_f >= min_frames + 4 and (cand is None or cand["cinema_zoom"] < 1.75):
+            tried_spans: set[tuple[int, int]] = set()
+            for win_s in (2.8, 3.6, 4.6):
+                win_f = max(min_frames, int(round(win_s * fps)))
+                if span_len_f <= win_f + 2:
+                    continue
+                stride = max(6, (span_len_f - win_f) // 4)
+                starts = list(range(bs, be - win_f + 2, stride))
+                if (be - win_f + 1) not in starts:
+                    starts.append(be - win_f + 1)
+                for ws0 in starts:
+                    ws = ws0
+                    we = min(be, ws0 + win_f - 1)
+                    while ws <= we and (not good[ws]):
+                        ws += 1
+                    while we >= ws and (not good[we]):
+                        we -= 1
+                    if (we - ws + 1) < min_frames or (ws, we) in tried_spans:
+                        continue
+                    tried_spans.add((ws, we))
+                    cand_sub, why_sub = _eval_span(t_has, t_sharp, t_pres, t_area, t_cx, t_cy, t_box, ws, we)
                     if cand_sub is not None:
                         candidates.append(cand_sub)
                     else:

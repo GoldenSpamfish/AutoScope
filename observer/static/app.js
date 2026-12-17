@@ -1549,6 +1549,7 @@
       const qual = Math.round(Number(enc.quality_score || 0));
       const smooth = Math.round(Number(enc.smoothness_score ?? 100));
       const isStab = Boolean(enc.stabilized);
+      const isTripod = Array.isArray(enc.behavior_tags) && enc.behavior_tags.includes("cinema_tripod_fixed");
       const dur = Number(enc.duration_s || 0).toFixed(1);
       const spd = Number(enc.avg_speed_um_s || 0).toFixed(1);
       const maxM = Number(enc.max_sharp_microbes || 1);
@@ -1571,6 +1572,7 @@
           <div class="clip-card-meta">
             <span class="clip-pill ${qualityPillClass(qual)}">Q:${qual}</span>
             <span class="clip-pill ${qualityPillClass(smooth)}" title="Optical camera smoothness (0-100)">S:${smooth}</span>
+            ${isTripod ? `<span class="clip-pill good" title="Cinema Auto-Director Studio Tripod">TRIPOD</span>` : ""}
             ${isStab ? `<span class="clip-pill multi" title="Post-stabilized">STAB</span>` : ""}
             <span class="clip-pill ${focusPillClass(peakF)}">F:${peakF}</span>
             ${maxM >= 2 ? `<span class="clip-pill multi">${maxM}&times; LIVE</span>` : ""}

@@ -2880,6 +2880,37 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertGreaterEqual(res4.get("cinema_zoom", 0.0), 1.50)
             self.assertGreaterEqual(res4.get("anchor_hits", 0), 5)
 
+            # Case 5: Wave 12 regression — (a) wobbling stationary floc MUST be rejected (t1469),
+            # and (b) dim/empty first half + brief flash MUST be rejected (t2405)!
+            raw_wobble = Path(td) / "raw_wobble.avi"
+            out_wobble = Path(td) / "wobble.webm"
+            vw5 = cv2.VideoWriter(str(raw_wobble), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            for k in range(85):
+                fr = bg.copy()
+                wx = int(920 + int(9 * np.sin(k * 0.4)))
+                wy = int(520 + int(6 * np.cos(k * 0.35)))
+                cv2.ellipse(fr, (wx, wy), (28, 18), 0, 0, 360, (165, 175, 160), -1)
+                vw5.write(fr)
+            vw5.release()
+            res5 = cinema_polish_tripod_clip(raw_wobble, out_wobble, min_active_s=2.6)
+            self.assertFalse(res5.get("ok"), f"Wobbling stationary floc MUST be rejected: {res5}")
+
+            raw_flash = Path(td) / "raw_flash.avi"
+            out_flash = Path(td) / "flash.webm"
+            vw6 = cv2.VideoWriter(str(raw_flash), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            for k in range(70):
+                fr = bg.copy()
+                # Dim out-of-focus smudge for frames 0..42, sharp flash only at 43..52 and 60..68!
+                cx_f, cy_f = int(700 + k * 5), int(480 + k * 2)
+                if k < 43:
+                    cv2.circle(fr, (cx_f, cy_f), 20, (24, 26, 22), -1)
+                elif 43 <= k <= 52 or 60 <= k <= 68:
+                    cv2.ellipse(fr, (cx_f, cy_f), (32, 16), 0, 0, 360, (220, 230, 175), -1)
+                vw6.write(fr)
+            vw6.release()
+            res6 = cinema_polish_tripod_clip(raw_flash, out_flash, min_active_s=2.6)
+            self.assertFalse(res6.get("ok"), f"Empty/dim lead-in + Z-dropout flash MUST be rejected: {res6}")
+
 
 if __name__ == "__main__":
     unittest.main()

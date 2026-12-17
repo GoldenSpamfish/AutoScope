@@ -4649,9 +4649,9 @@ class AutonomyController:
                         trav_um = float(t_dict.get("total_travel_um", 0.0))
                         diam_um = float(t_dict.get("equiv_diam_um", 0.0))
                         foc_now = float(t_dict.get("focus_score", 0.0))
-                        # Require clearly resolvable organism size (>= 20 um solo / >= 16 um multi on 10x —
-                        # NEVER unresolvable 9-14 um specks!) AND real world-space locomotion!
-                        min_clip_diam = (16.0 if len(sharp_live_tracks) >= 2 else 20.0) if obj_name == "10x" else min_diam_um
+                        # Require clearly resolvable organism size (>= 22 um solo / >= 18 um multi on 10x —
+                        # prioritizes bold Paramecium/ciliates/rotifers over tiny specks!) AND real world-space locomotion!
+                        min_clip_diam = (18.0 if len(sharp_live_tracks) >= 2 else 22.0) if obj_name == "10x" else min_diam_um
                         w_disp_clip_um = (
                             locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px
                             if len(locked.world_hist) >= 6
@@ -5723,9 +5723,9 @@ class AutonomyController:
                 for c_idx in range(3):
                     xc = np.maximum(0.0, (x_base - 1.5) * float(gains[c_idx])) / 253.5
                     # Shadow-preserving filmic Reinhard shoulder LUT: velvety black water near 0, lifted
-                    # dark-green/translucent cell bodies, soft highlight knee <= 220/255 (zero blowout!)
+                    # dark-green/translucent cell bodies, soft highlight knee <= 208/255 (zero dorsal rim blowout!)
                     toe = xc / (xc + 0.018)
-                    y_c = ((2.10 * (xc ** 0.88)) / (1.0 + 1.42 * (xc ** 0.88))) * (0.35 + 0.65 * toe)
+                    y_c = ((1.96 * (xc ** 0.88)) / (1.0 + 1.40 * (xc ** 0.88))) * (0.35 + 0.65 * toe)
                     lut_c = np.clip(y_c * 255.0, 0.0, 255.0).astype(np.uint8)
                     out_ch.append(cv2.LUT(sub_u8[:, :, c_idx], lut_c))
                 toned = cv2.merge(out_ch)
@@ -5733,7 +5733,7 @@ class AutonomyController:
             ycrcb = cv2.cvtColor(toned, cv2.COLOR_BGR2YCrCb)
             y_ch = ycrcb[:, :, 0]
             y_blur = cv2.GaussianBlur(y_ch, (3, 3), 0.85)
-            y_sharp = cv2.addWeighted(y_ch, 1.18, y_blur, -0.18, 0)
+            y_sharp = cv2.addWeighted(y_ch, 1.22, y_blur, -0.22, 0)
             cr = cv2.GaussianBlur(ycrcb[:, :, 1], (3, 3), 0).astype(np.float32)
             cb = cv2.GaussianBlur(ycrcb[:, :, 2], (3, 3), 0).astype(np.float32)
             hi_w = np.clip((y_sharp.astype(np.float32) - 188.0) / 52.0, 0.0, 0.72)
