@@ -1585,15 +1585,16 @@ class SlideMosaicScanner:
             # BEFORE grid planning so circular bubbles NEVER shear into rotating pinwheels!
             if (scope_mode == "full_slide" or (cols * rows) >= 16) and not self._stop_event.is_set():
                 try:
-                    probe_step = {"4x": 2.0, "10x": 0.85, "40x": 0.35, "100x": 0.20}.get(obj_name, 0.85)
-                    # Stay cleanly inside safe XY limits with backlash preload
-                    px_start = float(np.clip(cur_x, x_lo + 3.0, x_hi - 3.0))
-                    py_start = float(np.clip(cur_y, y_lo + 3.0, y_hi - 3.0))
+                    probe_step = {"4x": 2.0, "10x": 0.90, "40x": 0.35, "100x": 0.20}.get(obj_name, 0.90)
+                    # Stay cleanly inside safe XY limits with full 3.0 deg rack backlash preload
+                    pre_pad = 3.0 if obj_name in ("4x", "10x") else 1.8
+                    px_start = float(np.clip(cur_x, x_lo + pre_pad + 0.5, x_hi - 2.0))
+                    py_start = float(np.clip(cur_y, y_lo + pre_pad + 0.5, y_hi - 2.0))
                     if (x_hi - x_lo) >= 8.0 and (y_hi - y_lo) >= 8.0:
                         with self._lock:
                             self._message = "Verifying live optical XY yaw & scale..."
-                        self.stage.move_abs("X", px_start - 2.0)
-                        self.stage.move_abs("Y", py_start - 2.0)
+                        self.stage.move_abs("X", px_start - pre_pad)
+                        self.stage.move_abs("Y", py_start - pre_pad)
                         self._wait_stage_idle(4.5)
                         self.stage.move_abs("X", px_start)
                         self.stage.move_abs("Y", py_start)
@@ -1654,9 +1655,12 @@ class SlideMosaicScanner:
                             ):
                                 vx_m = np.array([-fx_x / dx_m, -fy_x / dx_m], dtype=np.float64)
                                 vy_m = np.array([-fx_y / dy_m, -fy_y / dy_m], dtype=np.float64)
-                                # Verify X & Y image vectors are nearly orthogonal (70..110 deg) and sane scale
-                                cos_ang = abs(float(np.dot(vx_m, vy_m)) / max(1e-9, float(np.linalg.norm(vx_m) * np.linalg.norm(vy_m))))
-                                if cos_ang <= 0.34:
+                                # Verify X & Y image vectors are nearly orthogonal (70..110 deg) and isotropic (ratio 0.65..1.55)
+                                nx_v = float(np.linalg.norm(vx_m))
+                                ny_v = float(np.linalg.norm(vy_m))
+                                cos_ang = abs(float(np.dot(vx_m, vy_m)) / max(1e-9, nx_v * ny_v))
+                                iso_ratio = max(nx_v, ny_v) / max(1e-9, min(nx_v, ny_v))
+                                if cos_ang <= 0.34 and iso_ratio <= 1.55:
                                     j_meas = np.column_stack([vx_m, vy_m])  # px_per_deg at 1280w
                                     det_m = float(np.linalg.det(j_meas))
                                     if abs(det_m) > 1e-3:

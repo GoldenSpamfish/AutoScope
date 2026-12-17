@@ -3830,7 +3830,7 @@ class AutonomyController:
             # optical shift stays cleanly inside the +/-30% NCC search window (~150-190 px @ 1280w).
             eff_step = float(test_step_deg)
             if abs(eff_step - 4.0) < 0.05:
-                eff_step = {"4x": 2.2, "10x": 0.85, "40x": 0.35, "100x": 0.20}.get(obj_name, 0.85)
+                eff_step = {"4x": 2.2, "10x": 0.90, "40x": 0.35, "100x": 0.20}.get(obj_name, 0.90)
 
             def _grab_bgr() -> np.ndarray:
                 seq0, _ts0, _ = self.camera.get_latest_bgr()
@@ -3894,8 +3894,9 @@ class AutonomyController:
 
             def _measure_shift(axis: str, step: float) -> tuple[float, float, float]:
                 p_start = float(self.stage.get_positions_snapshot().get(axis) or 0.0)
-                # Backlash pre-load: step slightly negative then back to p_start so + flank is 100% engaged!
-                preload = min(1.8, max(0.8, step * 1.4))
+                # Full rack backlash pre-load (3.0 deg on 4x/10x): guarantees + flank is 100% engaged
+                # before capturing `before` so X/Y rack deadband never halves the measured optical scale!
+                preload = 3.0 if obj_name in ("4x", "10x") else 1.8
                 self.stage.move_abs(axis, p_start - preload)
                 _wait_axis(axis)
                 self.stage.move_abs(axis, p_start)
