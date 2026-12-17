@@ -527,11 +527,14 @@ def cinema_polish_tripod_clip(
     eff_min_area_full = max(90.0, float(min_fg_area_1080p) * res_area_scale)
     eff_min_sharp = float(min_fg_sharp) * (1.0 if w >= 1600 else 0.65)
 
-    # 1. Exact native-resolution temporal-median background (13 evenly spaced frames -> ~26 MB RAM)
-    n_bg = min(13, n)
+    # 1. Exact native-resolution 15th-percentile darkfield background (15 evenly spaced frames -> ~30 MB RAM).
+    # CRITICAL: Using p15 instead of p50 median preserves slow-grazing organisms that linger at one biofilm spot
+    # for 50-80% of the clip (where p50 median would absorb & erase the organism into the background!), while
+    # static debris present in 100% of frames still matches its exact p15 level -> 0 static false positives!
+    n_bg = min(15, n)
     bg_idxs = [int(round(k * (n - 1) / max(1, n_bg - 1))) for k in range(n_bg)]
     bg_stack_full = np.stack([cv2.cvtColor(frames[idx], cv2.COLOR_BGR2GRAY) for idx in bg_idxs], axis=0)
-    bg_med_full = np.median(bg_stack_full, axis=0).astype(np.float32)
+    bg_med_full = np.percentile(bg_stack_full, 15, axis=0).astype(np.float32)
 
     tw, th = 640, max(180, int(round(h * (640.0 / max(1, w)))))
     sx = float(w) / float(tw)
@@ -631,14 +634,13 @@ def cinema_polish_tripod_clip(
         fg_cy[i] = 0.5 * (uy0 + uy1)
         fg_boxes[i] = (ux0, uy0, ux1 - ux0, uy1 - uy0)
 
-    # 2. Longest contiguous sharp actively-moving span [i_start, i_end] (bridge <=5 frame blinks!)
+    # 2. Longest contiguous sharp actively-moving span [i_start, i_end] (bridge <=10 frame momentary blinks/occlusions!)
     good = has_fg & (fg_sharp >= eff_min_sharp) & (fg_area_full >= eff_min_area_full)
     bridged = good.copy()
-    gap = 0
     last_good = -1
     for i in range(n):
         if good[i]:
-            if last_good >= 0 and 0 < (i - last_good - 1) <= 5:
+            if last_good >= 0 and 0 < (i - last_good - 1) <= 10:
                 bridged[last_good + 1 : i] = True
             last_good = i
 
@@ -663,9 +665,16 @@ def cinema_polish_tripod_clip(
     span_n = max(0, best_end - best_start + 1)
     span_dur_s = span_n / fps
     if span_n < min_frames:
+        n_fg_any = int(np.count_nonzero(has_fg))
+        n_good_any = int(np.count_nonzero(good))
+        pk_sh = float(np.max(fg_sharp)) if n_fg_any > 0 else 0.0
+        pk_ar = float(np.max(fg_area_full)) if n_fg_any > 0 else 0.0
         return {
             "ok": False,
-            "reason": f"trimmed active sharp span too short ({span_dur_s:.1f}s, {span_n}f < {min_frames}f)",
+            "reason": (
+                f"trimmed active sharp span too short ({span_dur_s:.1f}s, {span_n}f < {min_frames}f | "
+                f"raw={n}f, fg={n_fg_any}f, good={n_good_any}f, pkSh={pk_sh:.0f}, pkArea={pk_ar:.0f})"
+            ),
         }
 
     sub_has = has_fg[best_start : best_end + 1]

@@ -2831,6 +2831,27 @@ class TestVisionPipeline(unittest.TestCase):
             res2 = cinema_polish_tripod_clip(raw_bad, out_bad, min_active_s=2.6)
             self.assertFalse(res2.get("ok"), f"1s fly-by + 4.5s static debris MUST be rejected: {res2}")
 
+            # Case 3: Biofilm grazer lingering near one spot for 65% of the clip (p50 median would erase it, p15 MUST preserve it!)
+            raw_graze = Path(td) / "raw_graze.avi"
+            out_graze = Path(td) / "graze.webm"
+            vw3 = cv2.VideoWriter(str(raw_graze), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            for k in range(100):  # 5.0s: approaches 0..29, grazes gently 30..99 around (900, 520)
+                fr = bg.copy()
+                if k < 30:
+                    cx, cy = int(680 + k * 7.2), int(480 + k * 1.3)
+                else:
+                    t = k - 30
+                    cx = int(900 + int(12 * np.sin(t * 0.25)))
+                    cy = int(520 + int(8 * np.cos(t * 0.22)))
+                cv2.ellipse(fr, (cx, cy), (30, 16), 8, 0, 360, (220, 215, 165), -1)
+                cv2.circle(fr, (cx - 6, cy), 5, (85, 95, 70), -1)
+                vw3.write(fr)
+            vw3.release()
+
+            res3 = cinema_polish_tripod_clip(raw_graze, out_graze, min_active_s=2.6)
+            self.assertTrue(res3.get("ok"), f"Biofilm grazer lingering 65% of clip MUST be preserved by p15 bg: {res3}")
+            self.assertGreaterEqual(res3["trimmed_duration_s"], 4.0)
+
 
 if __name__ == "__main__":
     unittest.main()

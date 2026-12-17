@@ -897,6 +897,13 @@ class AutonomyController:
                     self.diversity.record_saved_clip(tx_lbl)
                 except Exception:
                     pass
+            try:
+                self._log(
+                    "ok",
+                    f"Finalized HERO candidate {saved_enc['id']} ({saved_enc.get('duration_s', 0):.1f}s · S:{saved_enc.get('smoothness_score', 100):.0f} · F:{saved_enc.get('peak_focus', 0):.0f} · {','.join(saved_enc.get('behavior_tags') or [])})",
+                )
+            except Exception:
+                pass
 
         obj_name = self.stage.get_calibration().get("active_objective", "10x")
         is_1080p_df_10x = (self._last_frame_w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
@@ -4556,7 +4563,7 @@ class AutonomyController:
                         or (
                             self.recorder.is_recording
                             and float(t_dict.get("net_disp_um", 0.0)) >= 30.0
-                            and (now_mono - self._rec_last_motile_mono) <= 4.5
+                            and (now_mono - self._rec_last_motile_mono) <= (8.0 if float(t_dict.get("net_disp_um", 0.0)) >= 55.0 else 4.5)
                         )
                     ):
                         t_dict["is_static_bg"] = False
