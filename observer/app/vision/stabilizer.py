@@ -1287,17 +1287,21 @@ def grade_clip_video_quality(
             if peak_res < (14.0 if not is_darkfield else 20.0):
                 continue
 
-            # Per-channel highlight-clipping mask (catches saturated green/white cores >=248!)
+            # True white/yellow highlight-clipping mask (never flags vivid unclipped emerald chlorophyll!)
             patch_bgr = fr_bgr[uy0:uy1, ux0:ux1]
-            clip_raw = (np.max(patch_bgr, axis=2) >= 248).astype(np.uint8)
-            clip_frac = float(np.mean(clip_raw[pmask] > 0))
-            clip_dil = cv2.dilate(clip_raw, k_clip) > 0
+            clip_raw = (
+                (patch_g >= 224.0)
+                | ((patch_bgr[:, :, 1] >= 235) & (patch_bgr[:, :, 2] >= 228))
+            ).astype(np.uint8)
+            core_thr = max(22.0 if is_darkfield else 14.0, 0.40 * peak_res)
+            core_mask = patch_abs >= core_thr
+            n_core_pix = int(np.count_nonzero(core_mask))
+            clip_frac = float(np.mean(clip_raw[core_mask] > 0)) if n_core_pix >= 8 else float(np.mean(clip_raw[pmask] > 0))
 
             gx = cv2.Sobel(patch_res, cv2.CV_32F, 1, 0, ksize=3)
             gy = cv2.Sobel(patch_res, cv2.CV_32F, 0, 1, ksize=3)
             g2 = (gx * gx + gy * gy) / max(0.25, sc1280 * sc1280)
-            unclipped_pmask = pmask & (~clip_dil)
-            use_mask = unclipped_pmask if int(np.count_nonzero(unclipped_pmask)) >= 14 else pmask
+            use_mask = pmask
             fg_g2 = np.sort(g2[use_mask])
             m_v = len(fg_g2)
             if m_v < 12:
@@ -1322,6 +1326,8 @@ def grade_clip_video_quality(
 
             area_1280 = float(n_pix) * sc1280 * sc1280
             diam_1280 = 2.0 * math.sqrt(max(1.0, area_1280) / math.pi)
+            core_area_1280 = float(max(1, n_core_pix)) * sc1280 * sc1280
+            core_diam_1280 = 2.0 * math.sqrt(core_area_1280 / math.pi)
             cx_n = (0.5 * (ux0 + ux1)) / float(max(1, w0))
             cy_n = (0.5 * (uy0 + uy1)) / float(max(1, h0))
             in_interior = (0.07 <= cx_n <= 0.93) and (0.07 <= cy_n <= 0.93)
@@ -1332,6 +1338,7 @@ def grade_clip_video_quality(
                     "cx": 0.5 * (ux0 + ux1) * sc1280,
                     "cy": 0.5 * (uy0 + uy1) * sc1280,
                     "diam": diam_1280,
+                    "core_diam": core_diam_1280,
                     "sharp": fg_sharp,
                     "detail": fg_detail,
                     "acut": acutance,
@@ -1394,13 +1401,16 @@ def grade_clip_video_quality(
         cxs = np.array([o["cx"] for o in obs], dtype=np.float64)
         cys = np.array([o["cy"] for o in obs], dtype=np.float64)
         diams = np.array([o["diam"] for o in obs], dtype=np.float64)
+        core_diams = np.array([o["core_diam"] for o in obs], dtype=np.float64)
         sharps = np.array([o["sharp"] for o in obs], dtype=np.float64)
         details = np.array([o["detail"] for o in obs], dtype=np.float64)
         acuts = np.array([o["acut"] for o in obs], dtype=np.float64)
         press = np.array([o["pres"] for o in obs], dtype=np.float64)
 
         med_d = float(np.median(diams))
+        med_core_d = float(np.median(core_diams))
         med_sh = float(np.median(sharps))
+        p10_sh = float(np.percentile(sharps, 10))
         p20_sh = float(np.percentile(sharps, 20))
         p80_sh = float(np.percentile(sharps, 80))
         med_det = float(np.median(details))
@@ -1411,7 +1421,7 @@ def grade_clip_video_quality(
         med_clip = float(np.median([o["clip"] for o in obs]))
         p90_clip = float(np.percentile([o["clip"] for o in obs], 90))
         int_frac = float(np.mean([1.0 if o["interior"] else 0.0 for o in obs]))
-        focus_consist = float(np.clip(p20_sh / max(150.0, p80_sh), 0.0, 1.0))
+        focus_consist = float(np.clip((0.5 * p20_sh + 0.5 * p10_sh) / max(150.0, p80_sh), 0.0, 1.0))
 
         net_d = float(math.hypot(cxs[-1] - cxs[0], cys[-1] - cys[0]))
         max_exc = float(np.max(np.hypot(cxs - cxs[0], cys - cys[0])))
@@ -1448,6 +1458,7 @@ def grade_clip_video_quality(
                 "occ": occ,
                 "anch": anch_hits,
                 "diam": med_d,
+                "core_diam": med_core_d,
                 "sharp": med_sh,
                 "p20_sharp": p20_sh,
                 "detail": med_det,
@@ -1493,26 +1504,28 @@ def grade_clip_video_quality(
 
     # Axis 2: Focus, Morphology Clarity & Optical Richness (0-25)
     eff_acut = 0.65 * hero["acut"] + 0.35 * hero["p20_acut"]
-    acut_pts = 8.5 * float(np.clip((eff_acut - 0.50) / 1.45, 0.0, 1.0))
-    sustained_sh = 0.65 * hero["sharp"] + 0.35 * hero["p20_sharp"]
-    sharp_pts = 5.5 * float(
-        np.clip((math.log1p(sustained_sh) - math.log1p(600.0)) / (math.log1p(45000.0) - math.log1p(600.0)), 0.0, 1.0)
+    acut_pts = 8.0 * float(np.clip((eff_acut - 0.50) / 1.15, 0.0, 1.0))
+    # Cap sharpness saturation at 18,000 so natural unclipped chlorophyll colonies earn full focus credit
+    # instead of losing to 45,000 highlight-clipped white/yellow rims on tiny specks!
+    sustained_sh = 0.60 * hero["sharp"] + 0.40 * hero["p20_sharp"]
+    sharp_pts = 6.0 * float(
+        np.clip((math.log1p(sustained_sh) - math.log1p(600.0)) / (math.log1p(18000.0) - math.log1p(600.0)), 0.0, 1.0)
     )
     detail_pts = 3.0 * float(
-        np.clip((math.log1p(hero["detail"]) - math.log1p(350.0)) / (math.log1p(22000.0) - math.log1p(350.0)), 0.0, 1.0)
+        np.clip((math.log1p(hero["detail"]) - math.log1p(350.0)) / (math.log1p(12000.0) - math.log1p(350.0)), 0.0, 1.0)
     )
     if is_darkfield:
         bg_clean = float(np.clip(1.0 - max(0.0, bg_luma_med - 4.0) / 36.0, 0.25, 1.0))
         clutter_clean = float(np.clip(1.0 - max(0.0, static_clutter_frac - 0.025) / 0.18, 0.30, 1.0))
         col_bonus = float(np.clip((hero["sat"] - 25.0) / 145.0, 0.0, 1.0))
-        pres_clean = float(np.clip((hero["pres"] - 25.0) / 120.0, 0.0, 1.0))
+        pres_clean = float(np.clip((hero["pres"] - 25.0) / 115.0, 0.0, 1.0))
         opt_pts = 8.0 * (0.28 * bg_clean + 0.20 * clutter_clean + 0.24 * pres_clean + 0.28 * col_bonus)
     else:
         bg_clean = float(np.clip((bg_luma_med - 108.0) / 88.0, 0.10, 1.0))
         pres_clean = float(np.clip((hero["pres"] - 18.0) / 72.0, 0.0, 1.0))
         opt_pts = 8.0 * (0.45 * bg_clean + 0.55 * pres_clean)
-    clip_pen = 5.5 * float(np.clip((hero["clip"] - 0.14) / 0.36, 0.0, 1.0))
-    consist_pen = 4.0 * float(np.clip((0.30 - hero["consist"]) / 0.25, 0.0, 1.0))
+    clip_pen = 6.5 * float(np.clip((hero["clip"] - 0.12) / 0.35, 0.0, 1.0))
+    consist_pen = 5.5 * float(np.clip((0.35 - hero["consist"]) / 0.30, 0.0, 1.0))
     focus_pts = float(np.clip(acut_pts + sharp_pts + detail_pts + opt_pts - clip_pen - consist_pen, 0.0, 25.0))
 
     # Axis 3: Living Motility, Continuity & Presence (0-25)
@@ -1523,17 +1536,19 @@ def grade_clip_video_quality(
     mot_pts = 9.0 * (0.65 * mot_disp + 0.35 * mot_path)
     living_pts = float(np.clip(anch_pts + occ_pts + mot_pts, 0.0, 25.0))
 
-    # Axis 4: Subject Scale, Interior Framing & Documentary Appeal (0-25)
-    size_pts = 12.5 * float(np.clip((hero["diam"] - 14.0) / 145.0, 0.0, 1.0) ** 0.62)
+    # Axis 4: Solid Core Subject Scale (FWHM, immune to darkfield bloom!), Interior Framing & Appeal (0-25)
+    eff_core_d = hero["core_diam"] if is_darkfield else hero["diam"]
+    # Bold multi-cell colonies (80-150px core) earn full scale; pinhead dots (<32px core) score honestly lower!
+    size_pts = 13.0 * float(np.clip((eff_core_d - 16.0) / 110.0, 0.0, 1.0) ** 0.72)
     frame_pts = 4.0 * float(np.clip((hero["int_frac"] - 0.25) / 0.65, 0.0, 1.0))
     if duration_s < 2.6:
         dur_sc = max(0.25, duration_s / 2.6)
     elif duration_s <= 18.0:
-        dur_sc = 0.72 + 0.28 * min(1.0, (duration_s - 2.6) / 3.4)
+        dur_sc = 0.70 + 0.30 * min(1.0, (duration_s - 2.6) / 4.4)
     else:
         dur_sc = max(0.30, 1.0 - (duration_s - 18.0) / 55.0 * (1.20 - eff_occ))
     dur_pts = 4.0 * float(np.clip(dur_sc, 0.0, 1.0))
-    res_pts = 1.5 if w0 >= 1200 else 0.5
+    res_pts = 1.0 if w0 >= 1200 else 0.4
     multi_pts = 3.0 if n_living_multi >= 2 else 0.0
     appeal_pts = float(np.clip(size_pts + frame_pts + dur_pts + res_pts + multi_pts, 0.0, 25.0))
 
