@@ -111,6 +111,12 @@ class CameraController:
         self._latest_bgr: Optional[np.ndarray] = None
         self._latest_jpeg: Optional[bytes] = None
         self._latest_overlay_jpeg: Optional[bytes] = None
+        self._latest_public_cv_bgr: Optional[np.ndarray] = None
+        self._latest_public_clean_bgr: Optional[np.ndarray] = None
+        self._public_jpeg_cache: dict[bool, tuple[int, Optional[bytes]]] = {
+            True: (-1, None),
+            False: (-1, None),
+        }
         self._preroll: deque[tuple[float, bytes]] = deque(maxlen=preroll_frames)
         self._preroll_bgr: deque[tuple[float, np.ndarray]] = deque(maxlen=min(75, max(24, preroll_frames)))
         self._overlay_renderer: Optional[Callable[[np.ndarray], np.ndarray]] = None
@@ -142,6 +148,16 @@ class CameraController:
         """Attach an optional fast overlay renderer (e.g. tracking HUD) for /api/camera/stream?overlay=1."""
         with self._lock:
             self._overlay_renderer = fn
+
+    def set_public_display_frames(
+        self,
+        public_cv_bgr: Optional[np.ndarray],
+        clean_styled_bgr: Optional[np.ndarray],
+    ) -> None:
+        """Store clean styled BGR frames for the public viewing site (CV boxes without orange bar, and pure clean darkfield)."""
+        with self._lock:
+            self._latest_public_cv_bgr = public_cv_bgr
+            self._latest_public_clean_bgr = clean_styled_bgr
 
     def _pick_default_camera(self) -> tuple[int, str]:
         cams = list_cameras()
@@ -409,24 +425,57 @@ class CameraController:
         except Exception:
             pass
 
+    def _encode_public_cached(self, seq: int, overlay: bool, bgr: Optional[np.ndarray]) -> Optional[bytes]:
+        if bgr is None:
+            return None
+        with self._lock:
+            c_seq, c_jpg = self._public_jpeg_cache.get(overlay, (-1, None))
+            if c_seq == seq and c_jpg is not None:
+                return c_jpg
+        enc_ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
+        if not enc_ok:
+            return None
+        jpg = buf.tobytes()
+        with self._lock:
+            self._public_jpeg_cache[overlay] = (seq, jpg)
+        return jpg
+
     def wait_for_frame(
         self,
         last_seq: int,
         timeout_s: float = 1.0,
         overlay: bool = False,
+        public_view: bool = False,
     ) -> tuple[int, Optional[bytes]]:
+        pub_bgr: Optional[np.ndarray] = None
         with self._frame_cond:
             if self._frame_seq == last_seq and self._streaming:
                 self._frame_cond.wait(timeout=timeout_s)
             seq = self._frame_seq
-            if overlay:
+            if public_view:
+                c_seq, c_jpg = self._public_jpeg_cache.get(overlay, (-1, None))
+                if c_seq == seq and c_jpg is not None:
+                    return seq, c_jpg
+                src = self._latest_public_cv_bgr if overlay else self._latest_public_clean_bgr
+                if src is not None:
+                    pub_bgr = src.copy()
+                elif overlay and self._latest_overlay_jpeg is not None:
+                    return seq, self._latest_overlay_jpeg
+                elif self._latest_jpeg is not None:
+                    return seq, self._latest_jpeg
+                elif self._latest_bgr is not None:
+                    pub_bgr = self._latest_bgr.copy()
+            elif overlay:
                 return seq, self._latest_overlay_jpeg
-            if self._latest_jpeg is not None:
+            elif self._latest_jpeg is not None:
                 return seq, self._latest_jpeg
-            bgr = self._latest_bgr.copy() if self._latest_bgr is not None else None
-        if bgr is None:
+            else:
+                pub_bgr = self._latest_bgr.copy() if self._latest_bgr is not None else None
+        if public_view:
+            return seq, self._encode_public_cached(seq, overlay, pub_bgr)
+        if pub_bgr is None:
             return seq, None
-        enc_ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
+        enc_ok, buf = cv2.imencode(".jpg", pub_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])
         return seq, (buf.tobytes() if enc_ok else None)
 
     def wait_for_bgr_frame(
@@ -461,13 +510,32 @@ class CameraController:
             cutoff = time.time() - max(0.0, float(max_seconds))
             return [(ts, img.copy()) for ts, img in self._preroll_bgr if ts >= cutoff]
 
-    def get_latest_jpeg(self, overlay: bool = False) -> Optional[bytes]:
+    def get_latest_jpeg(self, overlay: bool = False, public_view: bool = False) -> Optional[bytes]:
+        bgr: Optional[np.ndarray] = None
+        seq = 0
         with self._lock:
-            if overlay:
+            seq = self._frame_seq
+            if public_view:
+                c_seq, c_jpg = self._public_jpeg_cache.get(overlay, (-1, None))
+                if c_seq == seq and c_jpg is not None:
+                    return c_jpg
+                src = self._latest_public_cv_bgr if overlay else self._latest_public_clean_bgr
+                if src is not None:
+                    bgr = src.copy()
+                elif overlay and self._latest_overlay_jpeg is not None:
+                    return self._latest_overlay_jpeg
+                elif self._latest_jpeg is not None:
+                    return self._latest_jpeg
+                elif self._latest_bgr is not None:
+                    bgr = self._latest_bgr.copy()
+            elif overlay:
                 return self._latest_overlay_jpeg
-            if self._latest_jpeg is not None:
+            elif self._latest_jpeg is not None:
                 return self._latest_jpeg
-            bgr = self._latest_bgr.copy() if self._latest_bgr is not None else None
+            else:
+                bgr = self._latest_bgr.copy() if self._latest_bgr is not None else None
+        if public_view:
+            return self._encode_public_cached(seq, overlay, bgr)
         if bgr is None:
             return None
         enc_ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), self.jpeg_quality])

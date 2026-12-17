@@ -1439,18 +1439,28 @@ async def stop_camera() -> dict:
 
 
 @app.get("/api/camera/snapshot")
-async def camera_snapshot(overlay: bool = Query(default=False)) -> Response:
-    jpeg = camera.get_latest_jpeg(overlay=overlay)
+async def camera_snapshot(
+    request: Request,
+    overlay: bool = Query(default=False),
+    public_view: bool = Query(default=False),
+) -> Response:
+    use_public = bool(public_view) or (not _is_local_client(request))
+    jpeg = camera.get_latest_jpeg(overlay=overlay, public_view=use_public)
     if not jpeg:
         raise HTTPException(status_code=404, detail="No camera frame available.")
     return Response(content=jpeg, media_type="image/jpeg")
 
 
 @app.get("/api/camera/stream")
-async def camera_stream(overlay: bool = Query(default=True)) -> StreamingResponse:
+async def camera_stream(
+    request: Request,
+    overlay: bool = Query(default=True),
+    public_view: bool = Query(default=False),
+) -> StreamingResponse:
     """Live MJPEG stream of the active OpenCV camera (with optional live tracking HUD)."""
     if not camera.get_status()["streaming"]:
         raise HTTPException(status_code=503, detail="Camera stream is not running.")
+    use_public = bool(public_view) or (not _is_local_client(request))
 
     async def mjpeg_generator():
         global _public_stream_viewers
@@ -1458,7 +1468,7 @@ async def camera_stream(overlay: bool = Query(default=True)) -> StreamingRespons
         last_seq = -1
         try:
             while camera.get_status()["streaming"]:
-                seq, jpeg = await asyncio.to_thread(camera.wait_for_frame, last_seq, 0.5, overlay)
+                seq, jpeg = await asyncio.to_thread(camera.wait_for_frame, last_seq, 0.5, overlay, use_public)
                 if jpeg is not None and seq != last_seq:
                     last_seq = seq
                     yield (
@@ -1674,7 +1684,7 @@ async def public_camera_status() -> dict:
 
 @public_app.get("/api/camera/snapshot")
 async def public_camera_snapshot(overlay: bool = Query(default=False)) -> Response:
-    jpeg = camera.get_latest_jpeg(overlay=overlay)
+    jpeg = camera.get_latest_jpeg(overlay=overlay, public_view=True)
     if not jpeg:
         raise HTTPException(status_code=404, detail="No camera frame available.")
     return Response(content=jpeg, media_type="image/jpeg")
@@ -1682,7 +1692,7 @@ async def public_camera_snapshot(overlay: bool = Query(default=False)) -> Respon
 
 @public_app.get("/api/camera/stream")
 async def public_camera_stream(overlay: bool = Query(default=True)) -> StreamingResponse:
-    """Bandwidth-capped public MJPEG stream (960x540 @ ~12.5 FPS, max 15 concurrent viewers)."""
+    """Bandwidth-capped public MJPEG stream (960x540 @ ~12.5 FPS, clean CV boxes with zero orange bar, max 15 viewers)."""
     global _public_stream_viewers
     if not camera.get_status()["streaming"]:
         raise HTTPException(status_code=503, detail="Camera stream is not running.")
@@ -1697,7 +1707,7 @@ async def public_camera_stream(overlay: bool = Query(default=True)) -> Streaming
         min_interval = 0.08  # ~12.5 FPS cap -> ~2 Mbps per internet viewer!
         try:
             while camera.get_status()["streaming"]:
-                seq, raw_jpeg = await asyncio.to_thread(camera.wait_for_frame, last_seq, 0.5, overlay)
+                seq, raw_jpeg = await asyncio.to_thread(camera.wait_for_frame, last_seq, 0.5, overlay, True)
                 now = time.monotonic()
                 if raw_jpeg is not None and seq != last_seq and (now - last_sent) >= min_interval:
                     last_seq = seq

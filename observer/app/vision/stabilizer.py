@@ -471,30 +471,54 @@ def stabilize_video_file(
     }
 
 
+def _upscale_and_polish_frame(
+    sub: np.ndarray,
+    out_w: int,
+    out_h: int,
+    cinema_zoom: float,
+) -> np.ndarray:
+    """Resize a tripod crop to uniform target resolution (1920x1080).
+
+    - Exact 1.0x full-frame crops are copied bit-exact with zero resampling loss.
+    - Zoomed crops use Lanczos4 upscaling plus a gentle highlight-safe unsharp mask
+      so zoomed macro clips match the uniform 1080p output resolution crisply without ringing.
+    """
+    ch, cw = sub.shape[:2]
+    if cw == out_w and ch == out_h:
+        return sub
+    if cw < out_w or ch < out_h:
+        up = cv2.resize(sub, (out_w, out_h), interpolation=cv2.INTER_LANCZOS4)
+        # Gentle unsharp polish proportional to upscale factor (clamped <= 0.28 to avoid halos/noise)
+        amt = float(min(0.28, max(0.06, 0.20 * max(0.0, float(cinema_zoom) - 1.0))))
+        blur = cv2.GaussianBlur(up, (0, 0), sigmaX=1.0)
+        return cv2.addWeighted(up, 1.0 + amt, blur, -amt, 0.0)
+    return cv2.resize(sub, (out_w, out_h), interpolation=cv2.INTER_AREA)
+
+
 def cinema_polish_tripod_clip(
     raw_video_path: Path,
     out_webm_path: Path,
     best_frame_path: Optional[Path] = None,
     best_crop_path: Optional[Path] = None,
-    out_size: tuple[int, int] = (1280, 720),
+    out_size: tuple[int, int] = (1920, 1080),
     min_active_s: float = 2.6,
     min_zoom: float = 1.40,
     max_zoom: float = 2.50,
     min_fg_area_1080p: float = 360.0,
     min_fg_sharp: float = 1800.0,
 ) -> dict:
-    """Post-capture Cinema Auto-Director (v5.5) for stationary Studio Tripod 1080p recordings.
+    """Post-capture Cinema Auto-Director (v6.0) for stationary Studio Tripod 1080p recordings.
 
-    1. Builds a native-resolution 15th-percentile darkfield background (erases static debris while
+    1. Streams the raw capture in two low-memory passes (<80 MB RAM even on 30s 1080p clips) and
+       builds a native-resolution 15th-percentile darkfield background (erases static debris while
        preserving slow biofilm grazers lingering up to 80% of the clip).
     2. Extracts top moving foreground blobs per frame with native-res foreground-only Sobel sharpness
-       and links them into continuous single-subject tracks via nearest-neighbor continuity (preventing
-       cross-frame jumping when 2+ organisms appear in opposite corners!).
-    3. Scores every continuous track on its longest contiguous sharp span, requiring >= 5/6 temporal
-       anchors visibly present, sharp focus, genuine autonomous travel, and >= 19px rendered diameter.
-    4. Re-frames the winning subject from full native 1920x1080 to crisp 1280x720 HD WebM using a
-       100% dead-still Studio Tripod lock (`tripod_fixed`, `S_px = 100.0`, `0.0 px` drift — zero
-       virtual-gimbal whip-pans ever!).
+       and links them into continuous single-subject tracks via nearest-neighbor continuity.
+    3. Scores every continuous track & multi-subject ensemble on full-length behavioral arcs (up to 24s),
+       adaptively choosing wide 1.00x full-field framing for wide journeys / multi-organism interactions
+       or tight 1.40x-2.50x macro framing for smaller solo organisms.
+    4. Renders EVERY clip at uniform 1920x1080 Full HD (`tripod_fixed`, `S_px = 100.0`, `0.0 px` drift):
+       bit-exact native 1080p on wide 1.0x clips, and Lanczos4 + gentle unsharp-polished 1080p on zoomed clips.
     5. Writes best_frame.jpg and best_crop.jpg strictly from the winning subject's sharpest frame.
     """
     rp = Path(raw_video_path)
@@ -502,38 +526,61 @@ def cinema_polish_tripod_clip(
     if not rp.exists():
         return {"ok": False, "reason": "raw capture file missing"}
 
+    # Pass 0: Read header + sample up to 15 evenly spaced grayscale frames for background model (<30 MB RAM)
     cap = cv2.VideoCapture(str(rp))
     if not cap.isOpened():
         return {"ok": False, "reason": "could not open raw capture"}
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 20.0)
     if not (5.0 <= fps <= 60.0):
         fps = 20.0
-    frames: list[np.ndarray] = []
+    est_n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    ok0, fr0 = cap.read()
+    if not ok0 or fr0 is None:
+        cap.release()
+        return {"ok": False, "reason": "raw clip contains zero frames"}
+    h, w = fr0.shape[:2]
+
+    bg_grays: list[np.ndarray] = []
     try:
-        while True:
-            ok, fr = cap.read()
-            if not ok or fr is None:
-                break
-            frames.append(fr)
+        if est_n >= 16:
+            sample_idxs = sorted({int(round(k * (est_n - 1) / 14.0)) for k in range(15)})
+            for s_idx in sample_idxs:
+                if s_idx == 0:
+                    bg_grays.append(cv2.cvtColor(fr0, cv2.COLOR_BGR2GRAY))
+                    continue
+                cap.set(cv2.CAP_PROP_POS_FRAMES, float(s_idx))
+                ok_s, fr_s = cap.read()
+                if ok_s and fr_s is not None:
+                    bg_grays.append(cv2.cvtColor(fr_s, cv2.COLOR_BGR2GRAY))
+        if len(bg_grays) < 5:
+            # Fallback sequential scan when container lacks reliable seek/frame count
+            cap.release()
+            cap = cv2.VideoCapture(str(rp))
+            bg_grays = []
+            seq_idx = 0
+            step = max(1, (est_n // 15) if est_n >= 15 else 8)
+            while True:
+                ok_s, fr_s = cap.read()
+                if not ok_s or fr_s is None:
+                    break
+                if (seq_idx % step) == 0 and len(bg_grays) < 18:
+                    bg_grays.append(cv2.cvtColor(fr_s, cv2.COLOR_BGR2GRAY))
+                seq_idx += 1
     finally:
         cap.release()
 
-    n = len(frames)
-    min_frames = max(16, int(round(min_active_s * fps)))
-    if n < min_frames:
-        return {"ok": False, "reason": f"raw clip too short ({n}f < {min_frames}f)"}
+    if len(bg_grays) < 2:
+        return {"ok": False, "reason": "raw clip too short for background model"}
 
-    h, w = frames[0].shape[:2]
     res_area_scale = (float(w) * float(h)) / (1920.0 * 1080.0)
     scale_lin = float(w) / 1920.0
     eff_min_area_full = max(90.0, float(min_fg_area_1080p) * res_area_scale)
     eff_min_sharp = float(min_fg_sharp) * (1.0 if w >= 1600 else 0.65)
     out_w, out_h = int(out_size[0]), int(out_size[1])
+    min_frames = max(16, int(round(min_active_s * fps)))
 
-    # 1. Exact native-resolution 15th-percentile darkfield background (15 evenly spaced frames -> ~30 MB RAM).
-    n_bg = min(15, n)
-    bg_idxs = [int(round(k * (n - 1) / max(1, n_bg - 1))) for k in range(n_bg)]
-    bg_stack_full = np.stack([cv2.cvtColor(frames[idx], cv2.COLOR_BGR2GRAY) for idx in bg_idxs], axis=0)
+    # 1. Exact native-resolution 15th-percentile darkfield background (~30 MB RAM total)
+    bg_stack_full = np.stack(bg_grays, axis=0)
     bg_med_full = np.percentile(bg_stack_full, 15, axis=0).astype(np.float32)
 
     tw, th = 640, max(180, int(round(h * (640.0 / max(1, w)))))
@@ -541,160 +588,177 @@ def cinema_polish_tripod_clip(
     sy = float(h) / float(th)
     bg_med_small = cv2.resize(bg_med_full, (tw, th), interpolation=cv2.INTER_AREA)
 
-    # Estimate temporal background sensor noise from 5 frames
+    # Estimate temporal background sensor noise from up to 5 sampled background frames
     noise_samples = []
-    for k in range(min(5, n)):
-        idx_n = int(round(k * (n - 1) / max(1, min(5, n) - 1)))
-        gs = cv2.resize(cv2.cvtColor(frames[idx_n], cv2.COLOR_BGR2GRAY), (tw, th), interpolation=cv2.INTER_AREA).astype(np.float32)
+    for k in range(min(5, len(bg_grays))):
+        idx_n = int(round(k * (len(bg_grays) - 1) / max(1, min(5, len(bg_grays)) - 1)))
+        gs = cv2.resize(bg_grays[idx_n], (tw, th), interpolation=cv2.INTER_AREA).astype(np.float32)
         d0 = np.abs(gs - bg_med_small)
         noise_samples.append(float(np.median(d0)) * 1.4826)
     noise_sigma = max(0.8, float(np.median(noise_samples)) if noise_samples else 1.5)
     fg_thr = max(11.0, min(28.0, 4.8 * noise_sigma + 4.5))
     min_blob_small = max(8, int(round(eff_min_area_full / max(1.0, sx * sy))))
+    del bg_stack_full, bg_grays
 
     k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
 
-    # 2. Per-frame multi-blob extraction + continuous nearest-neighbor track linking
-    # Eliminates cross-frame jumping when 2+ organisms appear in opposite corners!
+    # 2. Pass 1 (streaming): Per-frame multi-blob extraction + continuous velocity-extrapolated track linking
     tracks: list[dict] = []
-    frame_det_counts = np.zeros(n, dtype=np.int32)
+    frame_det_counts_list: list[int] = []
     any_fg_frames = 0
     global_pk_sh = 0.0
     global_pk_ar = 0.0
 
-    for i, fr in enumerate(frames):
-        gray_full = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
-        g_sm = cv2.resize(gray_full, (tw, th), interpolation=cv2.INTER_AREA).astype(np.float32)
-        diff_sm = np.abs(g_sm - bg_med_small)
-        mask = (diff_sm >= fg_thr).astype(np.uint8) * 255
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close)
+    cap_p1 = cv2.VideoCapture(str(rp))
+    if not cap_p1.isOpened():
+        return {"ok": False, "reason": "could not open raw capture for analysis"}
+    i = -1
+    try:
+        while True:
+            ok_p1, fr = cap_p1.read()
+            if not ok_p1 or fr is None:
+                break
+            i += 1
+            frame_det_counts_list.append(0)
+            gray_full = cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY)
+            g_sm = cv2.resize(gray_full, (tw, th), interpolation=cv2.INTER_AREA).astype(np.float32)
+            diff_sm = np.abs(g_sm - bg_med_small)
+            mask = (diff_sm >= fg_thr).astype(np.uint8) * 255
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close)
 
-        # Reject global flash/bump (>18% of entire frame lighting up at once)
-        if float(np.count_nonzero(mask)) / float(mask.size) > 0.18:
-            continue
+            # Reject global flash/bump (>18% of entire frame lighting up at once)
+            if float(np.count_nonzero(mask)) / float(mask.size) > 0.18:
+                continue
 
-        n_lbl, _lbls, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
-        raw_blobs = []
-        for lbl in range(1, n_lbl):
-            area_s = int(stats[lbl, cv2.CC_STAT_AREA])
-            if area_s < min_blob_small:
-                continue
-            bx = int(stats[lbl, cv2.CC_STAT_LEFT])
-            by = int(stats[lbl, cv2.CC_STAT_TOP])
-            bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
-            bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
-            # Ignore huge optical boundary arcs spanning >42% of frame
-            if bw > int(tw * 0.42) or bh > int(th * 0.42):
-                continue
-            raw_blobs.append((area_s, bx, by, bw, bh, float(cents[lbl, 0]), float(cents[lbl, 1])))
+            n_lbl, _lbls, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+            raw_blobs = []
+            for lbl in range(1, n_lbl):
+                area_s = int(stats[lbl, cv2.CC_STAT_AREA])
+                if area_s < min_blob_small:
+                    continue
+                bx = int(stats[lbl, cv2.CC_STAT_LEFT])
+                by = int(stats[lbl, cv2.CC_STAT_TOP])
+                bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+                bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+                # Ignore huge optical boundary arcs spanning >42% of frame
+                if bw > int(tw * 0.42) or bh > int(th * 0.42):
+                    continue
+                raw_blobs.append((area_s, bx, by, bw, bh, float(cents[lbl, 0]), float(cents[lbl, 1])))
 
-        if not raw_blobs:
-            continue
-        raw_blobs.sort(key=lambda b: b[0], reverse=True)
-        dets: list[dict] = []
-        for area_s, bx, by, bw, bh, cxs, cys in raw_blobs[:6]:
-            ux0 = max(0, int(bx * sx) - 8)
-            uy0 = max(0, int(by * sy) - 8)
-            ux1 = min(w, int((bx + bw) * sx) + 8)
-            uy1 = min(h, int((by + bh) * sy) + 8)
-            if (ux1 - ux0) < 12 or (uy1 - uy0) < 12:
+            if not raw_blobs:
                 continue
-            patch_res = gray_full[uy0:uy1, ux0:ux1].astype(np.float32) - bg_med_full[uy0:uy1, ux0:ux1]
-            patch_abs = np.abs(patch_res)
-            pmask = patch_abs >= max(10.0, fg_thr * 0.85)
-            n_pix = int(np.count_nonzero(pmask))
-            if n_pix < max(36, int(eff_min_area_full * 0.30)):
-                continue
-            peak_res = float(np.percentile(patch_abs[pmask], 90))
-            if peak_res < 24.0:
-                continue
-            gx = cv2.Sobel(patch_res, cv2.CV_32F, 1, 0, ksize=3)
-            gy = cv2.Sobel(patch_res, cv2.CV_32F, 0, 1, ksize=3)
-            g2 = gx * gx + gy * gy
-            fg_vals = np.sort(g2[pmask])
-            m_v = len(fg_vals)
-            if m_v < 16:
-                continue
-            lo_i = max(0, int(m_v * 0.72))
-            hi_i = min(m_v, max(lo_i + 4, int(m_v * 0.985)))
-            f_score = max(0.0, float(np.mean(fg_vals[lo_i:hi_i])) - 18.0)
-            area_f = float(area_s) * sx * sy
-            global_pk_sh = max(global_pk_sh, f_score)
-            global_pk_ar = max(global_pk_ar, area_f)
-            dets.append(
-                {
-                    "frame": i,
-                    "area_full": area_f,
-                    "sharp": f_score,
-                    "pres": peak_res,
-                    "cx": 0.5 * (ux0 + ux1),
-                    "cy": 0.5 * (uy0 + uy1),
-                    "box": (ux0, uy0, ux1 - ux0, uy1 - uy0),
-                }
-            )
+            raw_blobs.sort(key=lambda b: b[0], reverse=True)
+            dets: list[dict] = []
+            for area_s, bx, by, bw, bh, cxs, cys in raw_blobs[:6]:
+                ux0 = max(0, int(bx * sx) - 8)
+                uy0 = max(0, int(by * sy) - 8)
+                ux1 = min(w, int((bx + bw) * sx) + 8)
+                uy1 = min(h, int((by + bh) * sy) + 8)
+                if (ux1 - ux0) < 12 or (uy1 - uy0) < 12:
+                    continue
+                patch_res = gray_full[uy0:uy1, ux0:ux1].astype(np.float32) - bg_med_full[uy0:uy1, ux0:ux1]
+                patch_abs = np.abs(patch_res)
+                pmask = patch_abs >= max(10.0, fg_thr * 0.85)
+                n_pix = int(np.count_nonzero(pmask))
+                if n_pix < max(36, int(eff_min_area_full * 0.30)):
+                    continue
+                peak_res = float(np.percentile(patch_abs[pmask], 90))
+                if peak_res < 24.0:
+                    continue
+                gx = cv2.Sobel(patch_res, cv2.CV_32F, 1, 0, ksize=3)
+                gy = cv2.Sobel(patch_res, cv2.CV_32F, 0, 1, ksize=3)
+                g2 = gx * gx + gy * gy
+                fg_vals = np.sort(g2[pmask])
+                m_v = len(fg_vals)
+                if m_v < 16:
+                    continue
+                lo_i = max(0, int(m_v * 0.72))
+                hi_i = min(m_v, max(lo_i + 4, int(m_v * 0.985)))
+                f_score = max(0.0, float(np.mean(fg_vals[lo_i:hi_i])) - 18.0)
+                area_f = float(area_s) * sx * sy
+                global_pk_sh = max(global_pk_sh, f_score)
+                global_pk_ar = max(global_pk_ar, area_f)
+                dets.append(
+                    {
+                        "frame": i,
+                        "area_full": area_f,
+                        "sharp": f_score,
+                        "pres": peak_res,
+                        "cx": 0.5 * (ux0 + ux1),
+                        "cy": 0.5 * (uy0 + uy1),
+                        "box": (ux0, uy0, ux1 - ux0, uy1 - uy0),
+                    }
+                )
 
-        if not dets:
-            continue
-        any_fg_frames += 1
-        frame_det_counts[i] = len(dets)
-
-        # Velocity-extrapolated nearest-neighbor matching against active tracks (gap <= 14 frames)
-        pairs = []
-        for t_idx, tr in enumerate(tracks):
-            gap = i - tr["last_frame"]
-            if gap <= 0 or gap > 14:
+            if not dets:
                 continue
-            max_jump = min(
-                400.0 * scale_lin,
-                max(155.0 * scale_lin, 2.6 * tr["last_diam"]) + 26.0 * scale_lin * (gap - 1),
-            )
-            pred_steps = float(min(gap, 5))
-            pred_cx = tr["last_cx"] + tr["vx"] * pred_steps
-            pred_cy = tr["last_cy"] + tr["vy"] * pred_steps
+            any_fg_frames += 1
+            frame_det_counts_list[i] = len(dets)
+
+            # Velocity-extrapolated nearest-neighbor matching against active tracks (gap <= 14 frames)
+            pairs = []
+            for t_idx, tr in enumerate(tracks):
+                gap = i - tr["last_frame"]
+                if gap <= 0 or gap > 14:
+                    continue
+                max_jump = min(
+                    400.0 * scale_lin,
+                    max(155.0 * scale_lin, 2.6 * tr["last_diam"]) + 26.0 * scale_lin * (gap - 1),
+                )
+                pred_steps = float(min(gap, 5))
+                pred_cx = tr["last_cx"] + tr["vx"] * pred_steps
+                pred_cy = tr["last_cy"] + tr["vy"] * pred_steps
+                for d_idx, det in enumerate(dets):
+                    d_last = math.hypot(det["cx"] - tr["last_cx"], det["cy"] - tr["last_cy"])
+                    d_pred = math.hypot(det["cx"] - pred_cx, det["cy"] - pred_cy)
+                    dist = min(d_last, d_pred)
+                    if dist <= max_jump:
+                        pairs.append((dist / max(1.0, max_jump), t_idx, d_idx))
+            pairs.sort(key=lambda p: p[0])
+
+            used_t: set[int] = set()
+            used_d: set[int] = set()
+            for _norm_d, t_idx, d_idx in pairs:
+                if t_idx in used_t or d_idx in used_d:
+                    continue
+                used_t.add(t_idx)
+                used_d.add(d_idx)
+                det = dets[d_idx]
+                tr = tracks[t_idx]
+                dt_f = float(max(1, i - tr["last_frame"]))
+                inst_vx = float(np.clip((det["cx"] - tr["last_cx"]) / dt_f, -45.0 * scale_lin, 45.0 * scale_lin))
+                inst_vy = float(np.clip((det["cy"] - tr["last_cy"]) / dt_f, -45.0 * scale_lin, 45.0 * scale_lin))
+                tr["vx"] = 0.55 * tr["vx"] + 0.45 * inst_vx
+                tr["vy"] = 0.55 * tr["vy"] + 0.45 * inst_vy
+                tr["obs"].append(det)
+                tr["last_frame"] = i
+                tr["last_cx"] = det["cx"]
+                tr["last_cy"] = det["cy"]
+                tr["last_diam"] = max(20.0 * scale_lin, 2.0 * math.sqrt(det["area_full"] / math.pi))
+
             for d_idx, det in enumerate(dets):
-                d_last = math.hypot(det["cx"] - tr["last_cx"], det["cy"] - tr["last_cy"])
-                d_pred = math.hypot(det["cx"] - pred_cx, det["cy"] - pred_cy)
-                dist = min(d_last, d_pred)
-                if dist <= max_jump:
-                    pairs.append((dist / max(1.0, max_jump), t_idx, d_idx))
-        pairs.sort(key=lambda p: p[0])
+                if d_idx in used_d:
+                    continue
+                tracks.append(
+                    {
+                        "obs": [det],
+                        "last_frame": i,
+                        "last_cx": det["cx"],
+                        "last_cy": det["cy"],
+                        "vx": 0.0,
+                        "vy": 0.0,
+                        "last_diam": max(20.0 * scale_lin, 2.0 * math.sqrt(det["area_full"] / math.pi)),
+                    }
+                )
+    finally:
+        cap_p1.release()
 
-        used_t: set[int] = set()
-        used_d: set[int] = set()
-        for _norm_d, t_idx, d_idx in pairs:
-            if t_idx in used_t or d_idx in used_d:
-                continue
-            used_t.add(t_idx)
-            used_d.add(d_idx)
-            det = dets[d_idx]
-            tr = tracks[t_idx]
-            dt_f = float(max(1, i - tr["last_frame"]))
-            inst_vx = float(np.clip((det["cx"] - tr["last_cx"]) / dt_f, -45.0 * scale_lin, 45.0 * scale_lin))
-            inst_vy = float(np.clip((det["cy"] - tr["last_cy"]) / dt_f, -45.0 * scale_lin, 45.0 * scale_lin))
-            tr["vx"] = 0.55 * tr["vx"] + 0.45 * inst_vx
-            tr["vy"] = 0.55 * tr["vy"] + 0.45 * inst_vy
-            tr["obs"].append(det)
-            tr["last_frame"] = i
-            tr["last_cx"] = det["cx"]
-            tr["last_cy"] = det["cy"]
-            tr["last_diam"] = max(20.0 * scale_lin, 2.0 * math.sqrt(det["area_full"] / math.pi))
-
-        for d_idx, det in enumerate(dets):
-            if d_idx in used_d:
-                continue
-            tracks.append(
-                {
-                    "obs": [det],
-                    "last_frame": i,
-                    "last_cx": det["cx"],
-                    "last_cy": det["cy"],
-                    "vx": 0.0,
-                    "vy": 0.0,
-                    "last_diam": max(20.0 * scale_lin, 2.0 * math.sqrt(det["area_full"] / math.pi)),
-                }
-            )
+    n = len(frame_det_counts_list)
+    if n < min_frames:
+        return {"ok": False, "reason": f"raw clip too short ({n}f < {min_frames}f)"}
+    frame_det_counts = np.asarray(frame_det_counts_list, dtype=np.int32)
 
     if not tracks:
         return {
@@ -799,20 +863,33 @@ def cinema_polish_tripod_clip(
         req_w = max(160.0, px1 - px0)
         req_h = max(90.0, py1 - py0)
         z_fit = min(float(w) / (req_w * 1.07), float(h) / (req_h * 1.07))
-        # Allow wider 1.10x framing for bold >=44px organisms (already >=32px on 720p!) while keeping
-        # 1.40x minimum zoom for smaller organisms so they never look tiny!
-        eff_min_z = float(min_zoom) if med_diam_full < (44.0 * scale_lin) else 1.10
+        # Allow full-wide 1.00x framing when organism is bold (>=38px full-res) OR on longer scenic journeys
+        # (>=6.0s), while still zooming cleanly (min_zoom..max_zoom) on shorter solo takes of smaller protists!
+        if med_diam_full >= (38.0 * scale_lin) or span_dur_loc >= 6.0:
+            eff_min_z = 1.00
+        else:
+            eff_min_z = float(min_zoom)
         if z_fit < eff_min_z:
-            return None, f"framing too wide (z_fit={z_fit:.2f}x < {eff_min_z:.2f}x, diam={med_diam_full:.0f}px)"
+            # On bold or long wide-cruising clips, clamp gracefully to full 1.00x instead of rejecting!
+            if eff_min_z <= 1.01:
+                z_fit = 1.00
+            else:
+                return None, f"framing too wide (z_fit={z_fit:.2f}x < {eff_min_z:.2f}x, diam={med_diam_full:.0f}px)"
         c_zoom = float(np.clip(z_fit, eff_min_z, max_zoom))
-        cw_loc = max(240, int(round(w / c_zoom)) & ~1)
-        ch_loc = max(136, int(round(h / c_zoom)) & ~1)
-        cw_loc = min(w, cw_loc)
-        ch_loc = min(h, ch_loc)
+        if c_zoom <= 1.03:
+            c_zoom = 1.00
+            cw_loc, ch_loc = w, h
+        else:
+            cw_loc = max(240, int(round(w / c_zoom)) & ~1)
+            ch_loc = max(136, int(round(h / c_zoom)) & ~1)
+            cw_loc = min(w, cw_loc)
+            ch_loc = min(h, ch_loc)
 
-        # Bold documentary visual scale gate (>= 28px rendered diameter at 720p — zero tiny specks!)
+        # Bold documentary visual scale gate (28px @ 720p -> 42px @ 1080p for solo zoom; 22px @ 720p -> 33px @ 1080p
+        # for wider >=6s scenic journeys so great long full-field clips aren't needlessly dropped!)
         rendered_diam = med_diam_full * (float(out_w) / float(max(1, cw_loc)))
-        min_rend_diam = 28.0 * (float(out_w) / 1280.0)
+        min_rend_base = 22.0 if (c_zoom <= 1.25 and span_dur_loc >= 6.0) else 28.0
+        min_rend_diam = min_rend_base * (float(out_w) / 1280.0)
         if rendered_diam < min_rend_diam:
             return None, f"subject too small in frame (rendDiam={rendered_diam:.1f}px < {min_rend_diam:.0f}px @ {c_zoom:.2f}x)"
 
@@ -836,12 +913,15 @@ def cinema_polish_tripod_clip(
             if sc_f > best_frame_sc:
                 best_frame_sc = sc_f
                 best_rel_k = int(vk)
+        # Reward complete longer behavioral arcs (up to ~18s!) instead of favoring tiny 3-4s chops!
+        dur_bonus = min(3.4, (max(0.5, span_dur_loc) / 3.0) ** 0.85)
+        zoom_bonus = 0.92 + 0.22 * min(1.0, (c_zoom - 1.0) / 1.1)
         hero_rank = (
             ((anchor_hits / 6.0) ** 1.5)
-            * (rendered_diam ** 1.25)
+            * (rendered_diam ** 1.15)
             * math.log1p(med_sh)
-            * min(1.85, span_dur_loc / 2.8)
-            * (0.85 + 0.35 * min(1.0, (c_zoom - 1.0) / 1.0))
+            * dur_bonus
+            * zoom_bonus
         )
         return (
             {
@@ -951,12 +1031,14 @@ def cinema_polish_tripod_clip(
         else:
             reject_reasons.append(why)
 
-        # Sliding sharp close-up sub-window optimizer: if full span was too wide (<1.75x) or failed framing,
-        # scan tight 2.8s / 3.6s / 4.6s windows along the track to lock a bold 1.45x-2.50x tripod close-up!
+        # Sub-window optimizer (v6.0): preserve complete longer full-field scenes instead of chopping them into 3s stubs!
+        # Only fall back to shorter windows if the full span was REJECTED (cand is None); otherwise only check
+        # generous 8s / 12s / 16s windows on very long takes where a cleaner continuous segment exists.
         span_len_f = be - bs + 1
-        if span_len_f >= min_frames + 4 and (cand is None or cand["cinema_zoom"] < 1.75):
+        if span_len_f >= min_frames + 4 and (cand is None or (cand["cinema_zoom"] < 1.25 and (span_len_f / fps) >= 10.5)):
             tried_spans: set[tuple[int, int]] = set()
-            for win_s in (2.8, 3.6, 4.6):
+            win_choices = (3.6, 5.2, 7.5) if cand is None else (8.0, 12.0, 16.0)
+            for win_s in win_choices:
                 win_f = max(min_frames, int(round(win_s * fps)))
                 if span_len_f <= win_f + 2:
                     continue
@@ -1013,8 +1095,8 @@ def cinema_polish_tripod_clip(
                 span_e = u_e - u_s + 1
                 if span_e < min_frames:
                     continue
-                # Cap overly long ensemble spans cleanly around the closest-approach core (<= 11s)
-                max_ens_f = int(round(11.0 * fps))
+                # Cap overly long ensemble spans generously around the closest-approach core (<= 24s)
+                max_ens_f = int(round(24.0 * fps))
                 if span_e > max_ens_f:
                     best_ov_k = int(ov_idx[int(np.argmin(dists))])
                     u_s = max(u_s, min(u_e - max_ens_f + 1, best_ov_k - max_ens_f // 2))
@@ -1043,14 +1125,17 @@ def cinema_polish_tripod_clip(
                 req_w = max(240.0, px1 - px0)
                 req_h = max(136.0, py1 - py0)
                 z_fit = min(float(w) / (req_w * 1.05), float(h) / (req_h * 1.05))
-                if z_fit < 1.02:
-                    continue
-                c_zoom = float(np.clip(z_fit, 1.02, min(max_zoom, 2.35)))
-                cw_loc = min(w, max(240, int(round(w / c_zoom)) & ~1))
-                ch_loc = min(h, max(136, int(round(h / c_zoom)) & ~1))
+                # Allow full-wide 1.00x framing cleanly for wide multi-organism interactions!
+                c_zoom = float(np.clip(z_fit, 1.00, min(max_zoom, 2.35)))
+                if c_zoom <= 1.04:
+                    c_zoom = 1.00
+                    cw_loc, ch_loc = w, h
+                else:
+                    cw_loc = min(w, max(240, int(round(w / c_zoom)) & ~1))
+                    ch_loc = min(h, max(136, int(round(h / c_zoom)) & ~1))
                 lead_d = max(la["med_diam"], lb["med_diam"])
                 rend_d = lead_d * (float(out_w) / float(max(1, cw_loc)))
-                if rend_d < (22.0 * (float(out_w) / 1280.0)):
+                if rend_d < (20.0 * (float(out_w) / 1280.0)):
                     continue
                 mid_x = 0.5 * (px0 + px1)
                 mid_y = 0.5 * (py0 + py1)
@@ -1097,13 +1182,14 @@ def cinema_polish_tripod_clip(
                 pk_sh_e = float(max(np.max(la["sharp"][u_s : u_e + 1]), np.max(lb["sharp"][u_s : u_e + 1])))
                 is_close_int = bool(min_pair_d <= 290.0 * scale_lin)
                 ens_boost = 2.85 if is_close_int else 2.10
+                ens_dur_bonus = min(3.5, (max(0.5, span_e / fps) / 3.0) ** 0.85)
                 ens_rank = (
                     ens_boost
                     * ((any_anch / 6.0) ** 1.4)
-                    * (rend_d ** 1.25)
+                    * (rend_d ** 1.15)
                     * math.log1p(med_sh_e)
-                    * min(2.0, (span_e / fps) / 2.8)
-                    * (0.85 + 0.35 * min(1.0, (c_zoom - 1.0) / 1.0))
+                    * ens_dur_bonus
+                    * (0.92 + 0.22 * min(1.0, (c_zoom - 1.0) / 1.1))
                 )
                 candidates.append(
                     {
@@ -1149,26 +1235,45 @@ def cinema_polish_tripod_clip(
     cinema_mode = "tripod_fixed"
     fx0, fy0, cw, ch = win["crop_rect"]
 
-    # 4. Render trimmed & dead-still tripod-framed HD 1280x720 VP80 WebM atomically
+    # 4. Pass 2 (streaming): Render trimmed & dead-still uniform-resolution (1920x1080) VP80 WebM atomically!
+    # Wide 1.0x clips copy native 1080p bit-exact; zoomed clips upscale via Lanczos4 + gentle unsharp polish.
     tmp_path = op.with_name(f".{op.stem}.cinema.tmp{op.suffix}")
     fourcc = cv2.VideoWriter_fourcc(*("VP80" if op.suffix.lower() == ".webm" else "mp4v"))
     writer = cv2.VideoWriter(str(tmp_path), fourcc, fps, (out_w, out_h))
     if not writer.isOpened():
         return {"ok": False, "reason": f"could not open cinema VideoWriter at {tmp_path}"}
 
-    out_frames: list[np.ndarray] = []
-    interp = cv2.INTER_LANCZOS4 if cw < out_w else cv2.INTER_AREA
+    best_rel_k = int(win["best_rel_k"])
+    best_abs_i = int(win["best_abs_i"])
+    best_rendered_frame: Optional[np.ndarray] = None
+    best_src_frame: Optional[np.ndarray] = None
+    cap_p2 = cv2.VideoCapture(str(rp))
+    if not cap_p2.isOpened():
+        writer.release()
+        tmp_path.unlink(missing_ok=True)
+        return {"ok": False, "reason": "could not re-open raw capture for render"}
+
+    written_n = 0
     try:
-        for k in range(span_n):
-            src = frames[best_start + k]
-            sub = src[fy0 : fy0 + ch, fx0 : fx0 + cw]
-            rendered = cv2.resize(sub, (out_w, out_h), interpolation=interp)
-            writer.write(rendered)
-            out_frames.append(rendered)
+        idx_p2 = 0
+        while idx_p2 <= best_end:
+            ok_p2, src = cap_p2.read()
+            if not ok_p2 or src is None:
+                break
+            if idx_p2 >= best_start:
+                sub = src[fy0 : fy0 + ch, fx0 : fx0 + cw]
+                rendered = _upscale_and_polish_frame(sub, out_w, out_h, cinema_zoom)
+                writer.write(rendered)
+                written_n += 1
+                if idx_p2 == best_abs_i:
+                    best_rendered_frame = rendered.copy()
+                    best_src_frame = src.copy()
+            idx_p2 += 1
     finally:
+        cap_p2.release()
         writer.release()
 
-    if not tmp_path.exists() or tmp_path.stat().st_size < 256:
+    if written_n < min_frames or not tmp_path.exists() or tmp_path.stat().st_size < 256:
         tmp_path.unlink(missing_ok=True)
         return {"ok": False, "reason": "cinema WebM encoding produced empty file"}
 
@@ -1180,14 +1285,12 @@ def cinema_polish_tripod_clip(
             time.sleep(0.15)
 
     # 5. Update best_frame.jpg & best_crop.jpg strictly from the winning subject's sharpest frame!
-    best_rel_k = int(win["best_rel_k"])
-    best_abs_i = int(win["best_abs_i"])
-    if best_frame_path is not None:
+    if best_frame_path is not None and best_rendered_frame is not None:
         try:
-            cv2.imwrite(str(best_frame_path), out_frames[best_rel_k], [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+            cv2.imwrite(str(best_frame_path), best_rendered_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
         except Exception:
             pass
-    if best_crop_path is not None and win["best_box"] is not None:
+    if best_crop_path is not None and win["best_box"] is not None and best_src_frame is not None:
         try:
             bx, by, bw, bh = win["best_box"]
             pad_c = max(28, int(round(max(bw, bh) * 0.55)))
@@ -1195,7 +1298,7 @@ def cinema_polish_tripod_clip(
             cy0 = max(0, by - pad_c)
             cx1 = min(w, bx + bw + pad_c)
             cy1 = min(h, by + bh + pad_c)
-            crop_img = frames[best_abs_i][cy0:cy1, cx0:cx1]
+            crop_img = best_src_frame[cy0:cy1, cx0:cx1]
             if crop_img.size > 0:
                 cv2.imwrite(str(best_crop_path), crop_img, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
         except Exception:
@@ -1220,6 +1323,9 @@ def cinema_polish_tripod_clip(
         "close_interaction": bool(win.get("close_interaction", False)),
         "min_pair_dist_px": round(float(win.get("min_pair_dist_px", 9999.0)), 1),
         "cinema_zoom": round(cinema_zoom, 2),
+        "output_width": out_w,
+        "output_height": out_h,
+        "upscaled": bool(cw < out_w or ch < out_h),
         "trimmed_duration_s": round(span_dur_s, 2),
         "trimmed_frames": span_n,
         "raw_frames": n,

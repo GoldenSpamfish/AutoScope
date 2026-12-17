@@ -3103,6 +3103,104 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertEqual(res.get("max_blobs"), 2, f"Must count exactly 2 living tracks (ignoring static clump): {res}")
             self.assertEqual(res.get("smoothness_after"), 100.0)
 
+    def test_cinema_polish_v6_preserves_long_wide_and_uniform_1080p_upscale(self) -> None:
+        """Cinema v6.0 must preserve full-length wide journeys (~8-9s uncut at 1.00x) and uniformly output 1920x1080 on both wide & zoomed clips."""
+        from app.vision.stabilizer import cinema_polish_tripod_clip
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Long 9.0s full-field wide journey (x=180..1710) -> must NOT be chopped to 3.6s, must stay wide 1.00x @ 1920x1080!
+            raw_wide = Path(td) / "raw_wide.avi"
+            out_wide = Path(td) / "wide.webm"
+            vw = cv2.VideoWriter(str(raw_wide), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            for k in range(180):  # 9.0s @ 20fps
+                fr = np.full((1080, 1920, 3), (3, 4, 3), dtype=np.uint8)
+                cx = int(180 + k * 8.5)
+                cy = int(540 + int(240 * np.sin(k * 0.045)))
+                cv2.ellipse(fr, (cx, cy), (34, 18), 10, 0, 360, (85, 225, 115), -1)
+                cv2.ellipse(fr, (cx, cy), (34, 18), 10, 0, 360, (180, 245, 190), 2)
+                vw.write(fr)
+            vw.release()
+
+            res_w = cinema_polish_tripod_clip(raw_wide, out_wide, min_active_s=2.4)
+            self.assertTrue(res_w.get("ok"), f"Long wide journey must pass: {res_w}")
+            self.assertGreaterEqual(res_w["trimmed_duration_s"], 7.5, f"Must preserve full ~8-9s journey uncut, got {res_w}")
+            self.assertLessEqual(res_w["cinema_zoom"], 1.15, f"Wide journey must stay wide (~1.00x), got {res_w}")
+            self.assertEqual((res_w.get("output_width"), res_w.get("output_height")), (1920, 1080))
+            cap_w = cv2.VideoCapture(str(out_wide))
+            try:
+                self.assertEqual((int(cap_w.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap_w.get(cv2.CAP_PROP_FRAME_HEIGHT))), (1920, 1080))
+            finally:
+                cap_w.release()
+
+            # 2) Localized zoomed macro clip (zoom ~2.2x) -> must upscale crisply back to exact 1920x1080!
+            raw_macro = Path(td) / "raw_macro.avi"
+            out_macro = Path(td) / "macro.webm"
+            vw2 = cv2.VideoWriter(str(raw_macro), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            for k in range(84):  # 4.2s localized swim in one quadrant
+                fr = np.full((1080, 1920, 3), (3, 4, 3), dtype=np.uint8)
+                cx = int(1180 + k * 2.6)
+                cy = int(600 + int(45 * np.sin(k * 0.09)))
+                cv2.ellipse(fr, (cx, cy), (26, 14), 15, 0, 360, (100, 230, 130), -1)
+                cv2.ellipse(fr, (cx, cy), (26, 14), 15, 0, 360, (190, 248, 200), 2)
+                vw2.write(fr)
+            vw2.release()
+
+            res_m = cinema_polish_tripod_clip(raw_macro, out_macro, min_active_s=2.4)
+            self.assertTrue(res_m.get("ok"), f"Localized macro clip must pass: {res_m}")
+            self.assertGreaterEqual(res_m["cinema_zoom"], 1.55, f"Localized swimmer should macro-zoom, got {res_m}")
+            self.assertTrue(res_m.get("upscaled"), f"Zoomed clip must upscale to uniform 1080p: {res_m}")
+            cap_m = cv2.VideoCapture(str(out_macro))
+            try:
+                self.assertEqual((int(cap_m.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap_m.get(cv2.CAP_PROP_FRAME_HEIGHT))), (1920, 1080))
+            finally:
+                cap_m.release()
+
+    def test_public_showcase_overlay_keeps_cv_boxes_without_orange_ai_bar(self) -> None:
+        """Public viewing stream must draw pale-mint CV boxes with ZERO orange 'AI IN CONTROL' banner, while admin keeps it."""
+        from collections import deque
+        from types import SimpleNamespace
+        from app.vision.tracker import draw_tracking_overlay
+
+        base = np.full((720, 1280, 3), (4, 6, 5), dtype=np.uint8)
+        tr = SimpleNamespace(
+            track_id=7,
+            bbox=(480, 300, 72, 48),
+            cx=516.0,
+            cy=324.0,
+            vx_px_s=28.0,
+            vy_px_s=-6.0,
+            speed_px_s=29.0,
+            area_px=1800.0,
+            focus_score=2400.0,
+            peak_focus_score=2400.0,
+            motion_cue=1.0,
+            age_frames=20,
+            hits=20,
+            misses=0,
+            total_travel_px=95.0,
+            interest_score=85.0,
+            taxon_label="Ciliate",
+            taxon_confidence=0.85,
+            taxon_group="ciliate",
+            confidence=0.92,
+            trail=deque([(470.0, 330.0), (495.0, 327.0), (516.0, 324.0)], maxlen=22),
+        )
+        pub_img = draw_tracking_overlay(
+            base, [tr], 7, "track_live", "HABITAT-CAMP", "=", True, 0.5,
+            suppressed=None, species_summary=[("Ciliate", 4, 1)], public_showcase=True,
+        )
+        adm_img = draw_tracking_overlay(
+            base, [tr], 7, "track_live", "HABITAT-CAMP", "=", True, 0.5,
+            suppressed=None, species_summary=[("Ciliate", 4, 1)], public_showcase=False,
+        )
+        # Public showcase must keep top-left & top-center header band pure obsidian (no dev/orange bars!)
+        self.assertLess(float(np.max(pub_img[6:32, 6:900])), 12.0, "Public showcase must NOT draw top dev/orange bars")
+        # Admin view DOES draw top-left AUTOSCOPE HUD banner
+        self.assertGreater(float(np.max(adm_img[6:32, 6:400])), 100.0, "Admin overlay should keep top-left HUD bar")
+        # Public showcase DOES draw bright pale-mint CV brackets around the microbe!
+        roi_box = pub_img[295:355, 475:560]
+        self.assertGreater(float(np.max(roi_box[:, :, 1])), 180.0, "Public showcase must draw visible green/mint CV box")
+
 
 if __name__ == "__main__":
     unittest.main()

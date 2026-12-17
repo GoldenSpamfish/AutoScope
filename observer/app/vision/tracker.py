@@ -1693,6 +1693,7 @@ def draw_tracking_overlay(
     um_per_px: float,
     suppressed: Optional[str] = None,
     species_summary: Optional[list[tuple[str, int, int]]] = None,
+    public_showcase: bool = False,
 ) -> np.ndarray:
     """Render sleek, non-obstructive HUD overlay with continuous confidence color gradient (Amber -> Gold -> Cyan -> Emerald)."""
     out = bgr.copy()
@@ -1736,25 +1737,30 @@ def draw_tracking_overlay(
         x, y, bw, bh = tr.bbox
         is_locked = locked_id is not None and tr.track_id == locked_id
         conf = float(getattr(tr, "confidence", 0.8))
-        # Hide low-confidence noise/missed ghosts completely
-        if not is_locked and conf < 0.38:
+        # Hide low-confidence noise/missed ghosts completely (slightly stricter on public showcase)
+        min_vis_conf = 0.52 if public_showcase else 0.38
+        if not is_locked and conf < min_vis_conf:
             continue
         visible_count += 1
 
-        color = (112, 240, 100) if is_locked else _confidence_color_bgr(conf)
+        if public_showcase:
+            color = (195, 248, 168) if is_locked else (155, 228, 142)
+        else:
+            color = (112, 240, 100) if is_locked else _confidence_color_bgr(conf)
         is_high_conf = is_locked or (conf >= 0.66 and tr.focus_score >= 100.0)
 
         if not is_high_conf:
-            # Medium/dubious confidence (0.38..0.65 or OOF): subtle translucent corner brackets + tiny label, ZERO black slab!
+            # Medium/dubious confidence: subtle translucent corner brackets (+ tiny label on admin only)
             has_soft = True
             if len(tr.trail) >= 2:
                 pts = np.array([(int(round(px)), int(round(py))) for px, py in tr.trail], dtype=np.int32)
                 cv2.polylines(soft_layer, [pts], False, color, 1, cv2.LINE_AA)
             _draw_corner_brackets(soft_layer, x, y, bw, bh, color, thick=1)
-            tag = f"#{tr.track_id} {'OOF ' if tr.focus_score < 100.0 else ''}{int(round(conf * 100))}%"
-            (lw, lh), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.34, 1)
-            lx, ly = _place_label_rect(x, y, y + bh, lw, lh)
-            cv2.putText(soft_layer, tag, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.34, color, 1, cv2.LINE_AA)
+            if not public_showcase:
+                tag = f"#{tr.track_id} {'OOF ' if tr.focus_score < 100.0 else ''}{int(round(conf * 100))}%"
+                (lw, lh), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.34, 1)
+                lx, ly = _place_label_rect(x, y, y + bh, lw, lh)
+                cv2.putText(soft_layer, tag, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.34, color, 1, cv2.LINE_AA)
             continue
 
         # High confidence: sleek corner brackets (+ subtle hairline perimeter on soft_layer) so specimen stays unobstructed!
@@ -1763,12 +1769,12 @@ def draw_tracking_overlay(
             pts = np.array([(int(round(px)), int(round(py))) for px, py in tr.trail], dtype=np.int32)
             cv2.polylines(soft_layer, [pts], False, color, 1, cv2.LINE_AA)
 
-        if is_locked:
+        if is_locked and not public_showcase:
             cv2.rectangle(out, (x, y), (x + bw, y + bh), color, 2)
             cv2.line(soft_layer, (w // 2, h // 2), (int(round(tr.cx)), int(round(tr.cy))), color, 1, cv2.LINE_AA)
         else:
             cv2.rectangle(soft_layer, (x, y), (x + bw, y + bh), color, 1)
-            _draw_corner_brackets(out, x, y, bw, bh, color, thick=2 if conf >= 0.86 else 1)
+            _draw_corner_brackets(out, x, y, bw, bh, color, thick=2 if (is_locked or conf >= 0.86) else 1)
 
         # Compact velocity vector arrow for active swimmers
         if tr.speed_px_s > 6.0:
@@ -1782,7 +1788,11 @@ def draw_tracking_overlay(
         short_tx = _short_taxon_label(tr.taxon_label)
         spd_um = tr.speed_px_s * um_per_px
         diam_um = 2.0 * math.sqrt(max(1.0, tr.area_px) / math.pi) * um_per_px
-        if is_locked:
+        if public_showcase:
+            tx_part = short_tx if short_tx else "Microbe"
+            metric_part = f" {spd_um:.0f} um/s" if spd_um >= 5.0 else f" {diam_um:.0f} um"
+            label = f"{tx_part}{metric_part}"
+        elif is_locked:
             z_ascii = {"▲": "^", "▼": "v", "●": "="}.get(z_trend, z_trend)
             tx_part = f" {short_tx}" if short_tx else ""
             label = f"LOCK #{tr.track_id}{tx_part} {spd_um:.0f}u/s F:{tr.focus_score:.0f} Z:{z_ascii}"
@@ -1810,20 +1820,28 @@ def draw_tracking_overlay(
         x, y, bw, bh = tr.bbox
         is_locked = locked_id is not None and tr.track_id == locked_id
         conf = float(getattr(tr, "confidence", 0.8))
-        if not is_locked and conf < 0.38:
+        min_vis_conf = 0.52 if public_showcase else 0.38
+        if not is_locked and conf < min_vis_conf:
             continue
         is_high_conf = is_locked or (conf >= 0.66 and tr.focus_score >= 100.0)
         if not is_high_conf:
-            # Reserve slot to keep exact layout parity with pass 1
-            tag = f"#{tr.track_id} {'OOF ' if tr.focus_score < 100.0 else ''}{int(round(conf * 100))}%"
-            (lw, lh), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.34, 1)
-            _place_label_rect(x, y, y + bh, lw, lh)
+            if not public_showcase:
+                tag = f"#{tr.track_id} {'OOF ' if tr.focus_score < 100.0 else ''}{int(round(conf * 100))}%"
+                (lw, lh), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.34, 1)
+                _place_label_rect(x, y, y + bh, lw, lh)
             continue
-        color = (112, 240, 100) if is_locked else _confidence_color_bgr(conf)
+        if public_showcase:
+            color = (195, 248, 168) if is_locked else (155, 228, 142)
+        else:
+            color = (112, 240, 100) if is_locked else _confidence_color_bgr(conf)
         short_tx = _short_taxon_label(tr.taxon_label)
         spd_um = tr.speed_px_s * um_per_px
         diam_um = 2.0 * math.sqrt(max(1.0, tr.area_px) / math.pi) * um_per_px
-        if is_locked:
+        if public_showcase:
+            tx_part = short_tx if short_tx else "Microbe"
+            metric_part = f" {spd_um:.0f} um/s" if spd_um >= 5.0 else f" {diam_um:.0f} um"
+            label = f"{tx_part}{metric_part}"
+        elif is_locked:
             z_ascii = {"▲": "^", "▼": "v", "●": "="}.get(z_trend, z_trend)
             tx_part = f" {short_tx}" if short_tx else ""
             label = f"LOCK #{tr.track_id}{tx_part} {spd_um:.0f}u/s F:{tr.focus_score:.0f} Z:{z_ascii}"
@@ -1836,53 +1854,54 @@ def draw_tracking_overlay(
         lx, ly = _place_label_rect(x, y, y + bh, lw, lh)
         cv2.putText(out, label, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, font_sc, color, 1, cv2.LINE_AA)
 
-    # Top-left compact HUD banner + subtle inline confidence gradient legend
-    hud = f"AUTOSCOPE [{state_label or mode.upper()} | LIVE:{visible_count}]"
-    if suppressed:
-        hud += f" | GATE:{suppressed}"
-    if recording:
-        hud += " | REC"
-    (hw, hh), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
-    bar_w = 56
-    total_w = hw + 22 + (bar_w + 46)
-    cv2.rectangle(out, (8, 8), (8 + total_w, 28), (20, 22, 26), -1)
-    cv2.rectangle(out, (8, 8), (8 + total_w, 28), (70, 74, 80), 1)
-    cv2.putText(
-        out,
-        hud,
-        (14, 22),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.44,
-        (90, 90, 245) if recording else (230, 230, 230),
-        1,
-        cv2.LINE_AA,
-    )
-    # Tiny confidence color gradient ramp inside top-left HUD bar (Amber -> Gold -> Cyan -> Emerald)
-    gx0 = 14 + hw + 12
-    cv2.putText(out, "CONF", (gx0, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.32, (165, 170, 178), 1, cv2.LINE_AA)
-    rx0 = gx0 + 30
-    for px_i in range(bar_w):
-        c_val = 0.35 + (px_i / max(1, bar_w - 1)) * 0.65
-        cv2.line(out, (rx0 + px_i, 14), (rx0 + px_i, 22), _confidence_color_bgr(c_val), 1)
-
-    # Bottom-right Species Diversity HUD strip (shows live classified morphotypes seen & filmed!)
-    if species_summary:
-        parts = [f"{lbl} x{seen}" + (f"[{rec}rec]" if rec > 0 else "") for lbl, seen, rec in species_summary[:3]]
-        taxa_hud = "TAXA: " + " | ".join(parts)
-        (tw, th), _ = cv2.getTextSize(taxa_hud, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
-        tx0 = max(160, w - tw - 22)
-        cv2.rectangle(out, (tx0, h - 32), (w - 10, h - 10), (22, 24, 28), -1)
-        cv2.rectangle(out, (tx0, h - 32), (w - 10, h - 10), (72, 92, 110), 1)
+    if not public_showcase:
+        # Top-left compact HUD banner + subtle inline confidence gradient legend (admin dashboard only)
+        hud = f"AUTOSCOPE [{state_label or mode.upper()} | LIVE:{visible_count}]"
+        if suppressed:
+            hud += f" | GATE:{suppressed}"
+        if recording:
+            hud += " | REC"
+        (hw, hh), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
+        bar_w = 56
+        total_w = hw + 22 + (bar_w + 46)
+        cv2.rectangle(out, (8, 8), (8 + total_w, 28), (20, 22, 26), -1)
+        cv2.rectangle(out, (8, 8), (8 + total_w, 28), (70, 74, 80), 1)
         cv2.putText(
             out,
-            taxa_hud,
-            (tx0 + 6, h - 16),
+            hud,
+            (14, 22),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.42,
-            (215, 235, 245),
+            0.44,
+            (90, 90, 245) if recording else (230, 230, 230),
             1,
             cv2.LINE_AA,
         )
+        # Tiny confidence color gradient ramp inside top-left HUD bar (Amber -> Gold -> Cyan -> Emerald)
+        gx0 = 14 + hw + 12
+        cv2.putText(out, "CONF", (gx0, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.32, (165, 170, 178), 1, cv2.LINE_AA)
+        rx0 = gx0 + 30
+        for px_i in range(bar_w):
+            c_val = 0.35 + (px_i / max(1, bar_w - 1)) * 0.65
+            cv2.line(out, (rx0 + px_i, 14), (rx0 + px_i, 22), _confidence_color_bgr(c_val), 1)
+
+        # Bottom-right Species Diversity HUD strip (admin only; public site renders its own clean pills)
+        if species_summary:
+            parts = [f"{lbl} x{seen}" + (f"[{rec}rec]" if rec > 0 else "") for lbl, seen, rec in species_summary[:3]]
+            taxa_hud = "TAXA: " + " | ".join(parts)
+            (tw, th), _ = cv2.getTextSize(taxa_hud, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
+            tx0 = max(160, w - tw - 22)
+            cv2.rectangle(out, (tx0, h - 32), (w - 10, h - 10), (22, 24, 28), -1)
+            cv2.rectangle(out, (tx0, h - 32), (w - 10, h - 10), (72, 92, 110), 1)
+            cv2.putText(
+                out,
+                taxa_hud,
+                (tx0 + 6, h - 16),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                (215, 235, 245),
+                1,
+                cv2.LINE_AA,
+            )
 
     # Bottom-left calibrated scale bar (100 um) with dark backing for crisp readability on luminous brightfield
     bar_um = 100.0 if um_per_px >= 0.35 else 25.0

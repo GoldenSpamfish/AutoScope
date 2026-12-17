@@ -4246,10 +4246,10 @@ class AutonomyController:
                             self._last_locked_snapshot = None
                             border_clip_streak = 0
                             self.z_chaser.reset()
-                            if camp_xy_exit and self.recorder.is_recording and self.recorder.active_duration_s < 10.0:
-                                # Cinema Tripod post-trims exact empty tails with zero penalty, so roll 3.5s
-                                # to keep filming giant organisms through brief tracker occlusions instead of chopping at 1-2s!
-                                outro_s = 3.5 if (self._zoom_setting == "auto" and w >= 1600) else 0.30
+                            if camp_xy_exit and self.recorder.is_recording and self.recorder.active_duration_s < 22.0:
+                                # Cinema Tripod post-trims exact empty tails with zero penalty, so roll 4.2s
+                                # to keep filming organisms through brief occlusions or catch new arrivals!
+                                outro_s = 4.2 if (self._zoom_setting == "auto" and w >= 1600) else 0.30
                                 self._habitat_outro_until = now_mono + outro_s
                             else:
                                 self._habitat_outro_until = 0.0
@@ -4666,17 +4666,20 @@ class AutonomyController:
                             rec_idle_streak += 1
                         else:
                             rec_idle_streak = 0
-                        # Cinema Tripod captures full 1080p and post-trims exact soft/border tails cleanly, so give it
-                        # longer breathing room (1.2s soft / 0.5s border / 4.2s min) to capture full 4-9s behavioral arcs!
+                        # Cinema Tripod v6.0 captures full native 1080p and post-trims exact soft/empty tails cleanly,
+                        # so give it generous 10-26s breathing room to capture complete journeys & multi-organism scenes!
                         is_cinema_tripod_rec = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
-                        soft_limit_f = 24 if is_cinema_tripod_rec else 10
-                        soft_min_s = 4.2 if is_cinema_tripod_rec else 2.6
-                        border_limit_f = 10 if is_cinema_tripod_rec else 6
+                        max_clip_dur_s = 26.0 if is_cinema_tripod_rec else 16.0
+                        soft_limit_f = 34 if is_cinema_tripod_rec else 10
+                        soft_min_s = 6.5 if is_cinema_tripod_rec else 2.6
+                        border_limit_f = 14 if is_cinema_tripod_rec else 6
+                        idle_limit_f = 70 if is_cinema_tripod_rec else 46
+                        idle_min_s = 7.0 if is_cinema_tripod_rec else 4.0
                         soft_tail_cut = (rec_soft_streak >= soft_limit_f) and (self.recorder.active_duration_s >= soft_min_s)
-                        idle_tail_cut = (rec_idle_streak >= 46) and (self.recorder.active_duration_s >= 4.0)
-                        if border_clip_streak >= border_limit_f or soft_tail_cut or idle_tail_cut or self.recorder.active_duration_s >= 14.0:
+                        idle_tail_cut = (rec_idle_streak >= idle_limit_f) and (self.recorder.active_duration_s >= idle_min_s)
+                        if border_clip_streak >= border_limit_f or soft_tail_cut or idle_tail_cut or self.recorder.active_duration_s >= max_clip_dur_s:
                             relay_peer = None
-                            if (border_clip_streak >= 6 or soft_tail_cut or idle_tail_cut) and self.recorder.active_duration_s < 14.0:
+                            if (border_clip_streak >= 6 or soft_tail_cut or idle_tail_cut) and self.recorder.active_duration_s < max_clip_dur_s:
                                 relay_peer = next(
                                     (
                                         t for t in sharp_live_tracks
@@ -4770,7 +4773,7 @@ class AutonomyController:
                                 len(sharp_live_tracks) >= 2
                                 or close_encounter
                                 or (len(motile_live) >= 2 and is_sharp)
-                                or diam_um >= 38.0
+                                or diam_um >= 24.0
                             )
                         if (
                             not on_cooldown
@@ -4952,7 +4955,7 @@ class AutonomyController:
                         except Exception as exc:
                             self._log("error", f"Dramatic recorder start failed: {exc}")
                 elif self.recorder.is_recording and (not self._manual_direct_rec) and (locked is None or not auto_record):
-                    if auto_record and camp_xy_mode and (now_mono < self._habitat_outro_until) and (not is_suppressed) and self.recorder.active_duration_s < 16.0:
+                    if auto_record and camp_xy_mode and (now_mono < self._habitat_outro_until) and (not is_suppressed) and self.recorder.active_duration_s < 28.0:
                         # Roll peaceful tripod habitat outro frames (and catch any new swimmer entering frame!)
                         self.recorder.write_frame(
                             bgr,
@@ -6096,6 +6099,9 @@ class AutonomyController:
             disp_src = cv2.resize(bgr, (out_w, out_h), interpolation=cv2.INTER_LINEAR) if orig_w > out_w else bgr
             out = self._enhance_frame_bgr(disp_src, clip_limit=1.75, look_mode=look_mode) if look_mode != "raw" else disp_src
 
+        clean_styled_bgr = out.copy() if out is bgr else out
+        public_cv_bgr = clean_styled_bgr
+
         sx = out_w / float(max(1, zcw))
         sy = out_h / float(max(1, zch))
 
@@ -6143,8 +6149,23 @@ class AutonomyController:
             else:
                 vis_tracks = tracks
 
+            # Clean public showcase CV frame (pale-mint boxes + trails + scale bar, ZERO orange/debug bars!)
+            public_cv_bgr = draw_tracking_overlay(
+                clean_styled_bgr,
+                vis_tracks,
+                locked_id,
+                mode,
+                state_label,
+                z_trend,
+                recording,
+                disp_um_per_px,
+                suppressed=None,
+                species_summary=None,
+                public_showcase=True,
+            )
+
             out = draw_tracking_overlay(
-                out,
+                clean_styled_bgr,
                 vis_tracks,
                 locked_id,
                 mode,
@@ -6154,7 +6175,11 @@ class AutonomyController:
                 disp_um_per_px,
                 suppressed=suppressed,
                 species_summary=self.diversity.summary_items(limit=3),
+                public_showcase=False,
             )
+
+        if hasattr(self.camera, "set_public_display_frames"):
+            self.camera.set_public_display_frames(public_cv_bgr, clean_styled_bgr)
 
         # Compact Optical Look & Digital Zoom badge (top-left under main banner when zoomed or stylized)
         if overlay_on and (z_eff > 1.04 or look_mode in ("dic", "rheinberg")):

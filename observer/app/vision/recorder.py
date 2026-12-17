@@ -1297,8 +1297,8 @@ class EncounterRecorder:
                 final_interact = int(interact_val)
                 cinema_done = False
 
-                # Studio Tripod 1080p Cinema Auto-Director: temporal-median foreground-only auto-trim +
-                # optimal subject-centered 1.45x-2.35x 1280x720 HD WebM re-framing + pure-foreground best crop!
+                # Studio Tripod 1080p Cinema Auto-Director (v6.0): streaming low-RAM foreground-only auto-trim +
+                # adaptive wide (1.00x) vs macro (1.40x-2.50x) framing rendered uniformly at 1920x1080 Full HD!
                 if (
                     cinema_tripod_local
                     and raw_capture_local is not None
@@ -1311,7 +1311,7 @@ class EncounterRecorder:
                             video_path_local,
                             best_frame_path=best_frame_local,
                             best_crop_path=best_crop_local,
-                            out_size=(1280, 720),
+                            out_size=(1920, 1080),
                             min_active_s=max(2.4, min_duration_s),
                         )
                     finally:
@@ -1344,6 +1344,13 @@ class EncounterRecorder:
                     c_mode = str(c_res.get("cinema_mode", "tripod_fixed"))
                     if f"cinema_{c_mode}" not in final_tags:
                         final_tags.append(f"cinema_{c_mode}")
+                    c_z_val = float(c_res.get("cinema_zoom", 1.0))
+                    if c_z_val <= 1.18 and "cinema_wide" not in final_tags:
+                        final_tags.append("cinema_wide")
+                    elif c_z_val >= 1.55 and "cinema_macro" not in final_tags:
+                        final_tags.append("cinema_macro")
+                    if int(c_res.get("output_width", 0)) >= 1920 and "1080p" not in final_tags:
+                        final_tags.append("1080p")
                     verified_blobs = max(1, int(c_res.get("max_blobs", 1)))
                     final_max_sharp = verified_blobs
                     # Keep multi/interaction tags 100% honest to the final cropped living tracks!

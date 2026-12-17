@@ -385,7 +385,7 @@
 
   function buildStreamUrl() {
     const ov = hudOverlayEnabled ? "1" : "0";
-    return `/api/camera/stream?overlay=${ov}&t=${Date.now()}`;
+    return `/api/camera/stream?overlay=${ov}&public_view=1&t=${Date.now()}`;
   }
 
   function showLiveFallback(title, subtitle, showRetry, isOffline = false) {
@@ -480,7 +480,7 @@
     el.hudToggleBtn.classList.toggle("active", hudOverlayEnabled);
     el.hudToggleBtn.setAttribute("aria-pressed", String(hudOverlayEnabled));
     if (el.hudToggleLabel) {
-      el.hudToggleLabel.textContent = hudOverlayEnabled ? "HUD On" : "Clean View";
+      el.hudToggleLabel.textContent = hudOverlayEnabled ? "CV Boxes" : "Clean View";
     }
   }
 
