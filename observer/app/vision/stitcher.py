@@ -1097,10 +1097,15 @@ class SlideMosaicScanner:
         obj_name: str,
         af_mode: str,
         look_mode: str,
+        step_override_deg: Optional[float] = None,
     ) -> tuple[np.ndarray, float, float]:
         """Acquire a crisp focused (or 3-plane EDF focus-stacked) tile at current XY."""
         prof = get_objective_vision_profile(obj_name)
-        step_deg = 3.2 if obj_name == "40x" else (float(prof.get("med_step_deg", 14.0)) * (0.75 if obj_name == "10x" else 0.85))
+        step_deg = (
+            float(step_override_deg)
+            if step_override_deg is not None
+            else (3.2 if obj_name == "40x" else (float(prof.get("med_step_deg", 14.0)) * (0.75 if obj_name == "10x" else 0.85)))
+        )
         z_bl = 7.0  # Measured 5.0 deg Z backlash + 2 deg safety margin for crisp +Z flank loading
 
         def _style(raw_bgr: np.ndarray) -> np.ndarray:
@@ -1346,11 +1351,11 @@ class SlideMosaicScanner:
                         z_seed_c = min(focus_anchors, key=lambda p: math.hypot(ctx - p[0], cty - p[1]))[2]
                     else:
                         z_seed_c = z_running
-                    # Asymmetric biological focus-surface clamp on 10x: allow up to -42 deg downward for
-                    # real slide tilt, while STRICTLY capping upward climb at +18 deg so anchors NEVER walk
-                    # +40..50 deg up onto the empty top coverslip glass/dust plane!
-                    surf_lo_pad = 70.0 if obj_name == "4x" else (16.0 if obj_name in ("40x", "100x") else 42.0)
-                    surf_hi_pad = 70.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 18.0)
+                    # Asymmetric biological focus-surface clamp on 10x: allow -45 deg downward and +34 deg
+                    # upward around the visually locked biological center plane (tracks full slide tilt &
+                    # pumped coverslip flex without jumping 100+ deg to distant bubbles/glass!).
+                    surf_lo_pad = 70.0 if obj_name == "4x" else (16.0 if obj_name in ("40x", "100x") else 45.0)
+                    surf_hi_pad = 70.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 34.0)
                     surf_lo = max(z_lo, cur_z - surf_lo_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_lo
                     surf_hi = min(z_hi, cur_z + surf_hi_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_hi
                     best_zc, sc_c = float(np.clip(z_seed_c, surf_lo, surf_hi)), 0.0
@@ -1374,6 +1379,13 @@ class SlideMosaicScanner:
                         # Stop once the peak lands at the center slice (no further slope in either direction!)
                         if abs(cand_z - prev_zc) < 2.0 or cand_sc < sc_c:
                             break
+                    # Fine +/-3.8 deg 10x DOF polish pass around the bracketed peak (10x DOF is ~+/-4 deg!)
+                    if len(grid_plan) >= 120 and obj_name == "10x" and not self._stop_event.is_set():
+                        _im_f, f_z, f_sc = self._micro_focus_tile(
+                            best_zc, surf_lo, surf_hi, obj_name, "fast", look_mode, step_override_deg=3.8
+                        )
+                        if f_sc >= sc_c:
+                            best_zc, sc_c, best_im_c = f_z, f_sc, _im_f
                     is_bub_anchor = best_im_c is not None and self._is_bubble_contaminated(best_im_c)
                     # Reject bubble anchors & weak outlier jumps so focus surface stays dead-on the biological plane!
                     outlier_jump = bool(focus_anchors) and abs(best_zc - z_seed_c) > 36.0 and sc_c < 140.0
