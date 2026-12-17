@@ -905,6 +905,12 @@ class AutonomyController:
         min_peak_f = 3000.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
         min_med_f = 1650.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
         min_dur_s = 2.0 if bool(self._mission.get("camp_xy", False)) else 3.2
+        def _on_discarded(disc_d: dict) -> None:
+            try:
+                self._log("info", f"Async discarded clip {disc_d.get('id')}: {disc_d.get('reason', 'low quality')}")
+            except Exception:
+                pass
+
         res = self.recorder.stop(
             discard_if_poor=True,
             min_duration_s=min_dur_s,
@@ -913,6 +919,7 @@ class AutonomyController:
             async_finalize=True,
             on_complete=_on_saved,
             auto_stabilize=True,
+            on_discard=_on_discarded,
         )
         if not res:
             return None
@@ -4713,10 +4720,15 @@ class AutonomyController:
                                 clip_cx = float(self._clip_locked_cx)
                                 clip_cy = float(self._clip_locked_cy)
                                 clip_look = self._look_mode if self._contrast_enhance else "raw"
-                                clip_enh_fn = lambda img, _z=clip_z, _cx=clip_cx, _cy=clip_cy, _lk=clip_look: self._render_clip_frame_bgr(
-                                    img, fixed_zoom=_z, fixed_look=_lk, fixed_cx=_cx, fixed_cy=_cy
-                                )
                                 clip_still_fn = lambda img, _lk=clip_look: self._enhance_clip_still_bgr(img, fixed_look=_lk)
+                                # CRITICAL: when use_cinema_tripod=True, enhance at FULL NATIVE 1920x1080
+                                # (clip_still_fn) so we NEVER downscale to 720p and upscale back to 1080p!
+                                if use_cinema_tripod:
+                                    clip_enh_fn = clip_still_fn
+                                else:
+                                    clip_enh_fn = lambda img, _z=clip_z, _cx=clip_cx, _cy=clip_cy, _lk=clip_look: self._render_clip_frame_bgr(
+                                        img, fixed_zoom=_z, fixed_look=_lk, fixed_cx=_cx, fixed_cy=_cy
+                                    )
                                 # Fixed honest 20.0 FPS CFR matches drift-free phase accumulator for exact 1.00x playback!
                                 rec_fps = 20.0
                                 rec_soft_streak = 0

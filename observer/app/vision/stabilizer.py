@@ -477,11 +477,11 @@ def cinema_polish_tripod_clip(
     best_frame_path: Optional[Path] = None,
     best_crop_path: Optional[Path] = None,
     out_size: tuple[int, int] = (1280, 720),
-    min_active_s: float = 2.6,
+    min_active_s: float = 2.2,
     min_zoom: float = 1.55,
     max_zoom: float = 2.35,
-    min_fg_area_1080p: float = 480.0,
-    min_fg_sharp: float = 1250.0,
+    min_fg_area_1080p: float = 320.0,
+    min_fg_sharp: float = 550.0,
 ) -> dict:
     """Post-capture Cinema Auto-Director for stationary Studio Tripod 1080p recordings.
 
@@ -533,7 +533,7 @@ def cinema_polish_tripod_clip(
     bg_stack_full = np.stack([cv2.cvtColor(frames[idx], cv2.COLOR_BGR2GRAY) for idx in bg_idxs], axis=0)
     bg_med_full = np.median(bg_stack_full, axis=0).astype(np.float32)
 
-    tw, th = 480, max(120, int(round(h * (480.0 / max(1, w)))))
+    tw, th = 640, max(180, int(round(h * (640.0 / max(1, w)))))
     sx = float(w) / float(tw)
     sy = float(h) / float(th)
     bg_med_small = cv2.resize(bg_med_full, (tw, th), interpolation=cv2.INTER_AREA)
@@ -546,7 +546,7 @@ def cinema_polish_tripod_clip(
         d0 = np.abs(gs - bg_med_small)
         noise_samples.append(float(np.median(d0)) * 1.4826)
     noise_sigma = max(0.8, float(np.median(noise_samples)) if noise_samples else 1.5)
-    fg_thr = max(13.0, min(32.0, 5.2 * noise_sigma + 5.5))
+    fg_thr = max(11.0, min(28.0, 4.8 * noise_sigma + 4.5))
     min_blob_small = max(8, int(round(eff_min_area_full / max(1.0, sx * sy))))
 
     k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
@@ -695,7 +695,7 @@ def cinema_polish_tripod_clip(
     step_d = np.hypot(np.diff(interp_cx), np.diff(interp_cy))
     total_path_px = float(np.sum(step_d))
     scale_lin = float(w) / 1920.0
-    if net_disp_px < (55.0 * scale_lin) and total_path_px < (135.0 * scale_lin):
+    if net_disp_px < (45.0 * scale_lin) and total_path_px < (95.0 * scale_lin):
         return {
             "ok": False,
             "reason": f"insufficient foreground travel (net={net_disp_px:.0f}px, path={total_path_px:.0f}px)",

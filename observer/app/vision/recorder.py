@@ -960,6 +960,7 @@ class EncounterRecorder:
         async_finalize: bool = False,
         on_complete: Optional[Callable[[dict], None]] = None,
         auto_stabilize: bool = False,
+        on_discard: Optional[Callable[[dict], None]] = None,
     ) -> Optional[dict]:
         with self._lock:
             if self._active_id is None:
@@ -1208,7 +1209,7 @@ class EncounterRecorder:
                             best_frame_path=best_frame_local,
                             best_crop_path=best_crop_local,
                             out_size=(1280, 720),
-                            min_active_s=max(2.6, min_duration_s),
+                            min_active_s=max(2.2, min_duration_s),
                         )
                     finally:
                         try:
@@ -1217,7 +1218,7 @@ class EncounterRecorder:
                             pass
                     if not c_res.get("ok"):
                         self.catalog.delete_encounter(enc_id)
-                        return {
+                        disc_d = {
                             "id": enc_id,
                             "discarded": True,
                             "reason": f"cinema_polish: {c_res.get('reason', 'failed')}",
@@ -1225,6 +1226,12 @@ class EncounterRecorder:
                             "peak_focus": round(peak_focus_val, 1),
                             "avg_speed_um_s": round(avg_speed, 1),
                         }
+                        if on_discard is not None:
+                            try:
+                                on_discard(disc_d)
+                            except Exception:
+                                pass
+                        return disc_d
                     cinema_done = True
                     final_duration_s = float(c_res.get("trimmed_duration_s", duration_s))
                     final_frames = int(c_res.get("trimmed_frames", frames))
