@@ -143,9 +143,15 @@ def fuse_motion_gated_edf(
     # Fallback cleanly to sharpest slice if all gated weights are tiny
     w_norm = np.where(w_sum > 1e-6, w_stack / np.maximum(w_sum, 1e-6), (en_stack >= en_max * 0.999).astype(np.float32))
     w_norm = w_norm / np.maximum(np.sum(w_norm, axis=0, keepdims=True), 1e-6)
+    # Equalize per-slice background median to the best frame so Z-dependent condenser
+    # stray-light drift never creates dark/bright patch halos around EDF depth seams!
+    best_med_bgr = np.median(best_frame[::8, ::8].reshape(-1, 3), axis=0).astype(np.float32)
     acc = np.zeros_like(best_frame, dtype=np.float32)
     for k, im in enumerate(sub_frames):
-        acc += im.astype(np.float32) * w_norm[k, :, :, None]
+        im_f = im.astype(np.float32)
+        s_med = np.median(im[::8, ::8].reshape(-1, 3), axis=0).astype(np.float32)
+        im_f = np.clip(im_f + np.clip(best_med_bgr - s_med, -12.0, 12.0)[None, None, :], 0.0, 255.0)
+        acc += im_f * w_norm[k, :, :, None]
 
     # Blend Motion-Gated regions smoothly back to the crisp single Lucky-Focus frame
     best_f = best_frame.astype(np.float32)

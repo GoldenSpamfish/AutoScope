@@ -5367,9 +5367,17 @@ class AutonomyController:
                     for cnt in cnts:
                         if cv2.contourArea(cnt) >= 30.0:
                             cv2.drawContours(air_cav, [cnt], -1, 255, thickness=cv2.FILLED)
+                    # Also catch border-clipped large air cavities (which touch canvas edges so ring_cl isn't closed!)
+                    dark_cav = ((g_sm > 4) & (g_sm < (med_g - 5.0))).astype(np.uint8) * 255
+                    dark_cav = cv2.morphologyEx(dark_cav, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+                    dark_cav = cv2.morphologyEx(dark_cav, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+                    cnts_d, _ = cv2.findContours(dark_cav, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    for cnt in cnts_d:
+                        if cv2.contourArea(cnt) >= 55.0:
+                            cv2.drawContours(air_cav, [cnt], -1, 255, thickness=cv2.FILLED)
                     air_inner = cv2.erode(air_cav, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
                     air_soft = cv2.GaussianBlur(air_inner.astype(np.float32) / 255.0, (7, 7), 0)
-                    bg_small = np.clip(bg_f * 1.01 + air_soft[:, :, None] * 24.0, 0.0, 255.0).astype(np.uint8)
+                    bg_small = np.clip(bg_f * 1.01 + air_soft[:, :, None] * 26.0, 0.0, 255.0).astype(np.uint8)
                 else:
                     bg_small = np.clip(bg_f * 1.01, 0.0, 255.0).astype(np.uint8)
                 bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)

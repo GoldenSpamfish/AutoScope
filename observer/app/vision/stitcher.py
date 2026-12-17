@@ -424,10 +424,10 @@ def stitch_grid_tiles(
         # strictly cap shifts to <=10px and SKIP bubble-contaminated tiles (aoi_score==0) so
         # curved 3D bubble reflections can NEVER tear a tile off its calibrated encoder coordinate!
         if is_huge_grid and unidirectional:
-            ov_cap_x, ov_cap_y = 10.0, 8.0
-            max_shift = 12.0
-            max_global_drift_x, max_global_drift_y = 12.0, 10.0
-            min_ncc = 0.56
+            ov_cap_x, ov_cap_y = 6.0, 5.0
+            max_shift = 8.0
+            max_global_drift_x, max_global_drift_y = 8.0, 6.0
+            min_ncc = 0.62
         else:
             ov_cap_x = 20.0 if is_huge_grid else max(24.0, 0.45 * overlap_frac * tile_w)
             ov_cap_y = 16.0 if is_huge_grid else max(20.0, 0.45 * overlap_frac * tile_h)
@@ -489,11 +489,10 @@ def stitch_grid_tiles(
 
     tw_s = max(16, int(round(tile_w * scale)))
     th_s = max(16, int(round(tile_h * scale)))
-    # Voronoi-tighter raised-cosine center-core feather (OpenFlexure low-parallax principle!) with ZERO
-    # border trim: overlap pixels strongly favor the tile whose optical axis is closest (smoothing
-    # faceted off-axis bubble arcs while guaranteeing 0 rotated-corner pinprick holes!).
-    feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.22, min(0.34, overlap_frac * 1.38)))
-    feather = np.maximum(1e-4, np.power(feather, 2.5))
+    # Silky wide raised-cosine overlap feather (Hann^1.6, zero border trim) blends subtle illumination
+    # flares seamlessly across 4-tile intersections without sharp horizontal cutoffs or pinprick holes!
+    feather = _make_feather_mask(th_s, tw_s, margin_frac=max(0.28, min(0.44, overlap_frac * 1.85)))
+    feather = np.maximum(1e-4, np.power(feather, 1.6))
 
     # 2x2 Quadrant Spatially-Varying Two-Medium Empirical Flat-Field & Stray-Light Equalizer (BaSiC-inspired):
     #   Stage A1 (Water medium, n=1.33): Computes global + 2x2 quadrant clean-water empirical flat-fields
@@ -530,12 +529,12 @@ def stitch_grid_tiles(
             if tile_meds[i] >= (global_luma_est - 4.5)
             and float(np.mean(np.mean(small_stack[i], axis=2) < (global_luma_est - 12.0))) < 0.06
         ]
-        air_void_cut = min(28.0, global_luma_est - 13.0)
+        air_void_cut = min(31.0, global_luma_est - 7.5)
         air_idx = (
             [
                 i for i in range(len(sampled))
-                if tile_meds[i] < (global_luma_est - 6.0)
-                or float(np.mean(np.mean(small_stack[i], axis=2) < air_void_cut)) >= 0.35
+                if tile_meds[i] < (global_luma_est - 4.5)
+                or float(np.mean(np.mean(small_stack[i], axis=2) < air_void_cut)) >= 0.30
             ]
             if (len(tile_by_rc) >= 16 and 20.0 <= global_luma_est <= 72.0)
             else []
@@ -569,14 +568,15 @@ def stitch_grid_tiles(
         flat_w = w_stack - delta_w[None, :, :, :]
         global_bg_bgr = np.percentile(flat_w, 45, axis=(0, 1, 2)).astype(np.float32)
 
-        if len(air_idx) >= 8 and len(air_idx) < int(len(sampled) * 0.75):
+        if len(air_idx) >= 6 and len(air_idx) < int(len(sampled) * 0.75):
             a_stack = small_stack[air_idx]
             med_a = np.median(a_stack, axis=0)
             med_a = cv2.GaussianBlur(med_a, (7, 7), 0, borderType=cv2.BORDER_REFLECT_101)
-            # Target smooth dark baseline inside air pockets so repeating dry-glass glare waves cancel cleanly!
-            base_a = np.percentile(med_a.reshape(-1, 3), 25, axis=0).reshape(1, 1, 3)
-            delta_a = np.clip(med_a - base_a, -18.0, 28.0)
-            if float(np.std(delta_a)) >= 0.6:
+            # Zero-mean per-tile empirical air flat-field cancels repeating dry-glass TIR puck-rib checkerboards
+            # directly in mosaic_raw.jpg while keeping average air brightness continuous across bubble boundaries!
+            mean_a = np.mean(med_a, axis=(0, 1), keepdims=True)
+            delta_a = np.clip(med_a - mean_a, -24.0, 24.0)
+            if float(np.std(delta_a)) >= 0.45:
                 shade_delta_air = cv2.resize(delta_a, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
 
     accum = np.zeros((out_h, out_w, 3), dtype=np.float32)
@@ -595,10 +595,10 @@ def stitch_grid_tiles(
         if shade_delta_water is not None or shade_delta_air is not None:
             luma_t = np.mean(img_f, axis=2)
             # Smoothly blend water-medium vs air-medium empirical flat-field by local tile medium!
-            air_cut_loc = min(28.0, global_bg_luma - 13.0)
+            air_cut_loc = min(31.0, global_bg_luma - 7.5)
             is_air_tile = shade_delta_air is not None and (20.0 <= global_bg_luma <= 72.0) and (
-                float(np.median(luma_t[::4, ::4])) < (global_bg_luma - 6.0)
-                or float(np.mean(luma_t[::4, ::4] < air_cut_loc)) >= 0.35
+                float(np.median(luma_t[::4, ::4])) < (global_bg_luma - 4.5)
+                or float(np.mean(luma_t[::4, ::4] < air_cut_loc)) >= 0.30
             )
             if is_air_tile and shade_delta_air is not None:
                 img_f = img_f - shade_delta_air
@@ -1645,16 +1645,23 @@ class SlideMosaicScanner:
                                 ctx, cty = tx_t, ty_t
                                 break
                     if len(grid_plan) >= 120 and obj_name == "10x":
+                        is_lower_band = ctx < (center_x - 15.0)
+                        sc_min_req = 95.0 if is_lower_band else 140.0
+                        vf4_min_req = 0.14 if is_lower_band else 0.20
+                        pr_min_req = 2.0 if is_lower_band else 2.2
                         best_zc, sc_c, vf4_c, peak_ratio_c, best_im_c = _sweep_anchor_10x(best_zc, surf_lo, surf_hi)
                         has_real_peak = (
-                            (sc_c >= 140.0 and vf4_c >= 0.20 and peak_ratio_c >= 2.2)
-                            or (sc_c >= 400.0 and peak_ratio_c >= 1.75)
+                            (sc_c >= sc_min_req and vf4_c >= vf4_min_req and peak_ratio_c >= pr_min_req)
+                            or (sc_c >= 380.0 and peak_ratio_c >= 1.75)
                         )
-                        # If anchor landed on blank empty water (flat Z-curve), nudge once toward nearby
-                        # interior floc/diatoms and re-sweep so we lock true biological focus!
-                        if (not has_real_peak) and (not self._stop_event.is_set()):
-                            nx_t = float(np.clip(ctx + (6.0 if ctx < center_x else -6.0), x_lo, x_hi))
-                            ny_t = float(np.clip(cty + (14.0 if cty < center_y else -14.0), y_lo, y_hi))
+                        # If anchor landed on blank empty water (flat Z-curve), nudge toward nearby
+                        # interior floc/diatoms (up to 2 nudges on the lower slide band so bottom rows NEVER starve!)
+                        nudge_offsets = ((6.0, 14.0), (10.0, -16.0)) if is_lower_band else ((6.0, 14.0),)
+                        for n_ox, n_oy in nudge_offsets:
+                            if has_real_peak or self._stop_event.is_set():
+                                break
+                            nx_t = float(np.clip(ctx + (n_ox if ctx < center_x else -n_ox), x_lo, x_hi))
+                            ny_t = float(np.clip(cty + (n_oy if cty < center_y else -n_oy), y_lo, y_hi))
                             _safe_move("X", nx_t)
                             _safe_move("Y", ny_t)
                             self._wait_stage_idle(4.5)
@@ -1663,8 +1670,8 @@ class SlideMosaicScanner:
                                 ctx, cty = nx_t, ny_t
                                 best_zc, sc_c, vf4_c, peak_ratio_c, best_im_c = z2, sc2, vf4_2, pr2, im2
                                 has_real_peak = (
-                                    (sc_c >= 140.0 and vf4_c >= 0.20 and peak_ratio_c >= 2.2)
-                                    or (sc_c >= 400.0 and peak_ratio_c >= 1.75)
+                                    (sc_c >= sc_min_req and vf4_c >= vf4_min_req and peak_ratio_c >= pr_min_req)
+                                    or (sc_c >= 380.0 and peak_ratio_c >= 1.75)
                                 )
                         # Fine +/-3.5 deg 10x DOF polish pass ONLY when a genuine biological peak was found!
                         if has_real_peak and not self._stop_event.is_set():
@@ -1725,7 +1732,13 @@ class SlideMosaicScanner:
                             break
 
                 if len(focus_anchors) >= 3:
-                    tilt_plane, inlier_idx = fit_ransac_focus_surface(focus_anchors, inlier_tol_deg=9.0)
+                    # Physically bounded slide-mount slope on huge 10x full-slide scans prevents sparse bottom
+                    # anchors from over-steepening dZ/dX and defocusing rows 26-33!
+                    sx_lim = 0.62 if (len(grid_plan) >= 120 and obj_name == "10x") else 1.6
+                    sy_lim = 0.30 if (len(grid_plan) >= 120 and obj_name == "10x") else 0.85
+                    tilt_plane, inlier_idx = fit_ransac_focus_surface(
+                        focus_anchors, inlier_tol_deg=9.0, max_slope_x=sx_lim, max_slope_y=sy_lim
+                    )
                     inlier_anchors = [focus_anchors[i] for i in inlier_idx]
                     inlier_set = set(inlier_idx)
                     acc_k = 0
