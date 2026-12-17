@@ -624,8 +624,9 @@ def stitch_grid_tiles(
             sub_luma = np.mean(sub, axis=2)
             # Exclude dark bubble voids & bright specular glares before computing per-tile pedestal shift!
             dark_void_frac = float(np.mean(sub_luma < (global_bg_luma - 20.0)))
+            bright_glare_frac = float(np.mean(sub_luma > (global_bg_luma + 45.0)))
             clean_mask = (sub_luma >= (global_bg_luma - 18.0)) & (sub_luma <= (global_bg_luma + 22.0))
-            if dark_void_frac < 0.03 and float(np.mean(clean_mask)) >= 0.45:
+            if dark_void_frac < 0.025 and bright_glare_frac < 0.015 and float(np.mean(clean_mask)) >= 0.55:
                 clean_px = sub[clean_mask]
                 tile_med = np.median(clean_px, axis=0).astype(np.float32)
                 max_bg_step = 5.0 if is_huge_grid else 12.0

@@ -5365,11 +5365,11 @@ class AutonomyController:
                     cnts, _ = cv2.findContours(ring_cl, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                     air_cav = np.zeros_like(ring_cl)
                     for cnt in cnts:
-                        if cv2.contourArea(cnt) >= 45.0:
+                        if cv2.contourArea(cnt) >= 30.0:
                             cv2.drawContours(air_cav, [cnt], -1, 255, thickness=cv2.FILLED)
                     air_inner = cv2.erode(air_cav, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
                     air_soft = cv2.GaussianBlur(air_inner.astype(np.float32) / 255.0, (7, 7), 0)
-                    bg_small = np.clip(bg_f * 1.01 + air_soft[:, :, None] * 10.0, 0.0, 255.0).astype(np.uint8)
+                    bg_small = np.clip(bg_f * 1.01 + air_soft[:, :, None] * 24.0, 0.0, 255.0).astype(np.uint8)
                 else:
                     bg_small = np.clip(bg_f * 1.01, 0.0, 255.0).astype(np.uint8)
                 bg_floor = cv2.resize(bg_small, (w_df, h_df), interpolation=cv2.INTER_LINEAR)
