@@ -202,6 +202,44 @@ class Test40xFineFocusController(unittest.TestCase):
         t1.join(); t2.join()
         self.assertEqual(errors, [], f"Concurrent tracker.reset()/process() crashed: {errors}")
 
+    def test_map_seeded_hotspot_patrol_and_tilt_z_hints(self):
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            scans_dir = td_p / "scans" / "scan_20261218_100916"
+            scans_dir.mkdir(parents=True, exist_ok=True)
+            (scans_dir / "specimens.json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "label": "Colonial Green Alga Spheres",
+                            "verified": True,
+                            "x_deg": -70.71,
+                            "y_deg": -231.03,
+                            "z_deg": -2467.96,
+                        },
+                        {
+                            "label": "Forked Emerald Stalked Organism",
+                            "verified": True,
+                            "x_deg": -26.93,
+                            "y_deg": -242.11,
+                            "z_deg": -2439.72,
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            st = _StubStage40x(z_pos=-2378.0, z_up_sign=1, z_ceil=-2139.3)
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=td_p))
+            with ac._lock:
+                ac._build_patrol_grid_locked()
+            # First two patrol waypoints MUST be our verified map specimens (with -0.71, -1.93 40x parcentric offset)!
+            self.assertGreaterEqual(len(ac._patrol_waypoints), 2)
+            first_two = set(ac._patrol_waypoints[:2])
+            self.assertIn((-71.42, -232.96), first_two)
+            self.assertIn((-27.64, -244.04), first_two)
+            self.assertIn((-71.42, -232.96), ac._patrol_waypoint_z_hints)
+
 
 if __name__ == "__main__":
     unittest.main()

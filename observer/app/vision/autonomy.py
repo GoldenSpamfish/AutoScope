@@ -1118,6 +1118,7 @@ class AutonomyController:
         self._idle_flush_timeout_s: float = 1800.0
         self._flush_duration_s: float = 8.0
         self._patrol_waypoints: list[tuple[float, float]] = []
+        self._patrol_waypoint_z_hints: dict[tuple[float, float], float] = {}
         self._patrol_idx: int = 0
         self._last_patrol_step_mono: float = 0.0
         self._patrol_anchor_z: Optional[float] = None
@@ -6595,7 +6596,10 @@ class AutonomyController:
         safe_y_hi = (y_max - y_pad) if (y_ready and y_span > (2.0 * y_pad + 4.0)) else (0.5 * (y_min + y_max) if y_ready else None)
 
         pts: list[tuple[Optional[float], Optional[float]]] = []
-        obj_name = self.stage.get_calibration().get("active_objective", "10x")
+        z_hints: dict[tuple[float, float], float] = {}
+        cal_all = self.stage.get_calibration()
+        obj_name = str(cal_all.get("active_objective", "10x")).strip().lower()
+        obj_cfg_p = cal_all.get("objectives", {}).get(obj_name, {})
         hop_x, hop_y = {"4x": (20.0, 16.0), "10x": (9.5, 8.5), "40x": (3.0, 2.8), "100x": (1.2, 1.2)}.get(obj_name, (9.5, 8.5))
 
         def _append_unique(xv: Optional[float], yv: Optional[float], min_sep: float = 3.5) -> None:
@@ -6610,11 +6614,72 @@ class AutonomyController:
                     return
             pts.append((rx, ry))
 
-        # 1) Local 2-ring spiral centered on the current sharp biological FOV (~2 FOV per hop!)
         cur_x = x_ax.get("position_deg")
         cur_y = y_ax.get("position_deg")
         cx_a = float(np.clip(cur_x, safe_x_lo, safe_x_hi)) if (cur_x is not None and safe_x_lo is not None and safe_x_hi is not None) else safe_x_lo
         cy_a = float(np.clip(cur_y, safe_y_lo, safe_y_hi)) if (cur_y is not None and safe_y_lo is not None and safe_y_hi is not None) else safe_y_lo
+
+        # 0) Map-Seeded Biological Hotspot Queue (for 40x/100x and 10x!):
+        # Prioritize verified giant organisms & rich biofilm oases from the newest full-slide map
+        # (transformed by parcentric XY + tilt Z hints) BEFORE falling back to blind geometric rings!
+        try:
+            scans_root = Path(self.catalog.encounters_dir).parent / "scans"
+            if x_ready and y_ready and scans_root.exists():
+                par_xy = obj_cfg_p.get("parcentric_xy_deg") or [0.0, 0.0]
+                px_off = float(par_xy[0]) if len(par_xy) >= 2 else 0.0
+                py_off = float(par_xy[1]) if len(par_xy) >= 2 else 0.0
+                # If 40x parcentric hasn't been calibrated yet, use our verified live HS#1 offset (-0.71, -1.93)
+                if obj_name == "40x" and abs(px_off) < 0.01 and abs(py_off) < 0.01:
+                    px_off, py_off = -0.71, -1.93
+                map_cands: list[tuple[float, float, Optional[float], str]] = []
+                for scan_dir in sorted(scans_root.iterdir(), reverse=True)[:4]:
+                    sp_file = scan_dir / "specimens.json"
+                    if not sp_file.exists():
+                        continue
+                    try:
+                        sp_list = json.loads(sp_file.read_text(encoding="utf-8", errors="ignore"))
+                    except Exception:
+                        continue
+                    if not isinstance(sp_list, list) or not sp_list:
+                        continue
+                    for sp in sp_list:
+                        if not isinstance(sp, dict) or not sp.get("verified", True):
+                            continue
+                        sx_v = sp.get("x_deg")
+                        sy_v = sp.get("y_deg")
+                        if sx_v is None or sy_v is None:
+                            continue
+                        tx_m = float(sx_v) + px_off
+                        ty_m = float(sy_v) + py_off
+                        if safe_x_lo is not None and safe_x_hi is not None:
+                            if not (safe_x_lo <= tx_m <= safe_x_hi):
+                                continue
+                        if safe_y_lo is not None and safe_y_hi is not None:
+                            if not (safe_y_lo <= ty_m <= safe_y_hi):
+                                continue
+                        sz_v = sp.get("z_deg")
+                        map_cands.append((round(tx_m, 2), round(ty_m, 2), (float(sz_v) if sz_v is not None else None), str(sp.get("label") or "")))
+                    if map_cands:
+                        break
+                # Nearest-neighbor ordering from current XY so stage travels smoothly across verified hotspots
+                if map_cands:
+                    rem = list(map_cands)
+                    ref_x = float(cur_x) if cur_x is not None else float(cx_a or 0.0)
+                    ref_y = float(cur_y) if cur_y is not None else float(cy_a or 0.0)
+                    ordered_map: list[tuple[float, float, Optional[float], str]] = []
+                    while rem:
+                        best_i = min(range(len(rem)), key=lambda i: math.hypot(rem[i][0] - ref_x, rem[i][1] - ref_y))
+                        pick = rem.pop(best_i)
+                        ordered_map.append(pick)
+                        ref_x, ref_y = pick[0], pick[1]
+                    for tx_m, ty_m, sz_m, _lbl_m in ordered_map:
+                        _append_unique(tx_m, ty_m, min_sep=2.2 if obj_name in ("40x", "100x") else 5.0)
+                        if sz_m is not None:
+                            z_hints[(tx_m, ty_m)] = sz_m
+        except Exception:
+            pass
+
+        # 1) Local 2-ring spiral centered on the current sharp biological FOV (~2 FOV per hop!)
         spiral_offsets = (
             (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1),
             (2, 0), (2, 1), (1, 2), (0, 2), (-1, 2), (-2, 1), (-2, 0), (-2, -1),
@@ -6642,6 +6707,7 @@ class AutonomyController:
                 _append_unique(xv, yv, min_sep=4.5)
 
         self._patrol_waypoints = pts
+        self._patrol_waypoint_z_hints = z_hints
         self._patrol_idx = 0
 
     # ------------------------------------------------------------------
@@ -8893,10 +8959,25 @@ class AutonomyController:
                 fracs = (0.15, 0.35, 0.55, 0.75, 0.90)
                 tz = round(band[0] + fracs[step_i % len(fracs)] * (band[1] - band[0]), 1)
             elif m_zstrat != "hold_plane":
-                surf_anchor = self._patrol_upper_z if self._patrol_active_surface == "upper" else self._patrol_lower_z
-                cur_z_p = self.stage.get_positions_snapshot().get("Z")
-                if surf_anchor is not None and cur_z_p is not None and abs(float(cur_z_p) - surf_anchor) >= 2.0:
-                    tz = round(float(surf_anchor), 1)
+                # If this waypoint came from a verified 10x map specimen with known tilt Z, pre-aim Z right at the tilted wall!
+                hint_z10 = self._patrol_waypoint_z_hints.get((tx, ty)) if (tx is not None and ty is not None) else None
+                if hint_z10 is not None and obj_name == "40x":
+                    # Calibrated 10x -> 40x Upper (+78 deg) / Lower (+198 deg) surface offset, strictly ceiling-clamped
+                    z_off_m = 78.0 if self._patrol_active_surface == "upper" else 198.0
+                    cand_zm = float(hint_z10) + z_off_m
+                    try:
+                        lo_m, hi_m, _ = self._resolve_z_sweep_bounds()
+                        cg_m = getattr(self.stage, "z_crash_ceiling_deg", None) or cal["objectives"][obj_name].get("z_ceiling_deg")
+                        z_up_m = int(cal.get("z_up_sign", 1))
+                        hi_safe_m = min(hi_m - 6.0, float(cg_m) - 18.0) if (z_up_m >= 0 and cg_m is not None) else (hi_m - 6.0)
+                        tz = round(max(lo_m + 6.0, min(hi_safe_m, cand_zm)), 1)
+                    except Exception:
+                        tz = None
+                else:
+                    surf_anchor = self._patrol_upper_z if self._patrol_active_surface == "upper" else self._patrol_lower_z
+                    cur_z_p = self.stage.get_positions_snapshot().get("Z")
+                    if surf_anchor is not None and cur_z_p is not None and abs(float(cur_z_p) - surf_anchor) >= 2.0:
+                        tz = round(float(surf_anchor), 1)
         except Exception:
             tz = None
         return (tx, ty, tz)
