@@ -2003,16 +2003,20 @@ class SlideMosaicScanner:
         initial_raw: np.ndarray,
         initial_sharp: float,
         half_span_deg: float = 7.5,
+        span_down_deg: Optional[float] = None,
+        span_up_deg: Optional[float] = None,
+        fuse_edf: bool = True,
     ) -> tuple[np.ndarray, float, float]:
-        """Fast (~0.45 s) on-the-fly continuous Z micro-dive for textured/soft tiles.
+        """Fast on-the-fly continuous Z micro-dive for textured/soft tiles & wide soft-row Z-drift rescue.
 
-        Pre-loads Z slightly below `z_center - half_span_deg`, glides continuously upward across
-        `+/-half_span_deg` while grabbing live 24 FPS frames without per-step stops, picks the
-        single sharpest frame (or fuses top-2 distinct Z peaks via mini-EDF for thick 3D debris!),
-        and restores normal Z profile before returning.
+        Pre-loads Z slightly below `z_center - span_down`, glides continuously upward to
+        `z_center + span_up` with span-scaled timeout (never truncating wide +/-20..+28 deg rescues!),
+        picks the sharpest frame (or mini-EDF for local tiles), and restores normal Z profile.
         """
-        z_start = float(np.clip(z_center - half_span_deg, z_lo, z_hi))
-        z_end = float(np.clip(z_center + half_span_deg, z_lo, z_hi))
+        s_dn = float(half_span_deg if span_down_deg is None else span_down_deg)
+        s_up = float(half_span_deg if span_up_deg is None else span_up_deg)
+        z_start = float(np.clip(z_center - s_dn, z_lo, z_hi))
+        z_end = float(np.clip(z_center + s_up, z_lo, z_hi))
         if (z_end - z_start) < 4.0:
             return initial_raw, z_center, initial_sharp
 
@@ -2022,12 +2026,14 @@ class SlideMosaicScanner:
         self.stage.move_abs("Z", z_start)
         self._wait_stage_idle(1.8)
 
+        # Span-scaled glide timeout: ~1.4s for +/-7.5 deg micro-dive, ~2.8-3.4s for wide [-10,+28] rescue!
+        glide_timeout_s = max(1.45, ((z_end - z_start) / 20.0) + 1.15)
         samples: list[tuple[float, float, np.ndarray]] = [(z_center, float(initial_sharp), initial_raw)]
         try:
             self.stage.start_synchronized_glide({"Z": z_end}, {"Z": 62}, accel=28)
             t0 = time.monotonic()
             last_seq = -1
-            while (time.monotonic() - t0) < 1.35 and not self._stop_event.is_set():
+            while (time.monotonic() - t0) < glide_timeout_s and not self._stop_event.is_set():
                 seq, _ts, frm = self.camera.wait_for_bgr_frame(last_seq, timeout_s=0.08)
                 if frm is not None and seq != last_seq:
                     last_seq = seq
@@ -2039,7 +2045,7 @@ class SlideMosaicScanner:
                     if z_now >= z_end - 0.8:
                         break
                 fr = self.stage.get_motion_flags()
-                if not fr.get("Z") and (time.monotonic() - t0) >= 0.20:
+                if not fr.get("Z") and (time.monotonic() - t0) >= 0.25:
                     break
         finally:
             try:
@@ -2049,15 +2055,16 @@ class SlideMosaicScanner:
 
         best_z, best_sc, best_frm = max(samples, key=lambda item: item[1])
         # If a second distinct Z plane (>=3.0 deg away) is also strong (>=0.72x peak) on thick 3D debris,
-        # fuse top-2 planes via mini-EDF so both upper and lower layers of the clump stay razor-sharp!
-        second_cands = [
-            item for item in samples
-            if abs(item[0] - best_z) >= 3.0 and item[1] >= max(160.0, best_sc * 0.72)
-        ]
-        if second_cands and best_sc >= max(160.0, initial_sharp * 1.08):
-            sec_z, _sec_sc, sec_frm = max(second_cands, key=lambda item: item[1])
-            fused = fuse_focus_stack_edf([best_frm, sec_frm])
-            return fused, float(0.5 * (best_z + sec_z)), float(best_sc)
+        # fuse top-2 planes via mini-EDF (while still returning true peak best_z for accurate drift tracking!).
+        if fuse_edf:
+            second_cands = [
+                item for item in samples
+                if abs(item[0] - best_z) >= 3.0 and item[1] >= max(160.0, best_sc * 0.72)
+            ]
+            if second_cands and best_sc >= max(160.0, initial_sharp * 1.08):
+                sec_z, _sec_sc, sec_frm = max(second_cands, key=lambda item: item[1])
+                fused = fuse_focus_stack_edf([best_frm, sec_frm])
+                return fused, float(best_z), float(best_sc)
         if best_sc > initial_sharp * 1.06:
             return best_frm, float(best_z), float(best_sc)
         return initial_raw, z_center, initial_sharp
@@ -3139,15 +3146,17 @@ class SlideMosaicScanner:
                             raw_frm = self._grab_clean_frame(0.06)
                             best_z = z_plane_target if z_plane_target is not None else z_running
                             sharp = 0.0
-                            # 1) Non-saturating closed-loop Z-drift & Soft-Row Rescue strictly at ROW START
-                            #    (every 3 rows OR immediately if previous row softened <180) — NEVER steps mid-row!
-                            need_soft_row_rescue = (rows_visited >= 2 and prev_row_med_sharp < 180.0)
+                            # 1) Non-saturating closed-loop Z-drift & Wide Upward-Biased Soft-Row Rescue
+                            #    strictly near ROW START (every 3 rows OR immediately if previous row <220)
+                            #    — catches +0.7 deg/min thermal/gravity Z drift across 40-min scans!
+                            need_soft_row_rescue = (rows_visited >= 2 and prev_row_med_sharp < 220.0)
+                            max_drift_col_i = 18 if need_soft_row_rescue else 4
                             if (
                                 obj_name == "10x"
                                 and z_plane_target is not None
                                 and ((rows_visited % 3 == 2) or need_soft_row_rescue)
                                 and (r != last_drift_check_row)
-                                and (cur_row_tile_i <= 4)
+                                and (cur_row_tile_i <= max_drift_col_i)
                                 and (not self._is_bubble_contaminated(raw_frm))
                                 and (not self._stop_event.is_set())
                             ):
@@ -3175,22 +3184,34 @@ class SlideMosaicScanner:
                                         with self._lock:
                                             self._message = f"Skipped R{r + 1} drift check ({drift_exc}) — continuing scan"
                                 elif need_soft_row_rescue or (sc0_d < 110.0 and cur_row_tile_i >= 1):
-                                    # Wide +-20 deg continuous rescue (~0.85s) so thermal/gear drift can NEVER blind lower rows!
-                                    last_drift_check_row = r
+                                    # Upward-biased [-10, +28] deg continuous rescue with dynamic ~3s timeout
+                                    # (thermal/gravity Z drift is +0.7 deg/min upward -> locks straight back on peak!)
                                     try:
                                         im_r, zr_best, sc_r_best = self._continuous_micro_dive_tile(
-                                            z_plane_target, z_lo, z_hi, obj_name, raw_frm, sc0_d, half_span_deg=20.0
+                                            z_plane_target,
+                                            z_lo,
+                                            z_hi,
+                                            obj_name,
+                                            raw_frm,
+                                            sc0_d,
+                                            span_down_deg=10.0,
+                                            span_up_deg=28.0,
+                                            fuse_edf=False,
                                         )
                                         if (
                                             not self._is_bubble_contaminated(im_r)
-                                            and sc_r_best >= max(220.0, sc0_d * 1.35)
+                                            and sc_r_best >= max(240.0, sc0_d * 1.30)
                                         ):
+                                            last_drift_check_row = r
                                             dz_r = float(zr_best - z_plane_target)
-                                            z_drift_offset = float(np.clip(z_drift_offset + 0.85 * dz_r, -65.0, 65.0))
+                                            z_drift_offset = float(np.clip(z_drift_offset + 0.90 * dz_r, -65.0, 65.0))
                                             raw_frm = im_r
                                             best_z = zr_best
                                             last_z_step = zr_best
                                             sharp = float(sc_r_best)
+                                        elif cur_row_tile_i >= 4:
+                                            # Avoid repeating rescue on empty-water stretch; retry next soft row
+                                            last_drift_check_row = r
                                     except Exception as rescue_exc:
                                         _wait_bus_online_step(10.0)
                                         with self._lock:
