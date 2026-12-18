@@ -483,31 +483,50 @@ def score_macro_object_frame(
     sm_blur = cv2.GaussianBlur(small, (5, 5), 0)
     sigma_bg = max(1.0, min(14.0, 1.4826 * float(np.median(np.abs(small - sm_blur)))))
 
-    # 2-pass robust 2D linear illumination plane on inner subsampled grid (cancels oblique ramps!)
+    # 2-pass robust 2D quadratic illumination surface [1, x, y, x^2, xy, y^2] on inner subsampled grid
+    # (cancels BOTH linear oblique ramps AND radial condenser bright hotspots on 40x brightfield/oblique!)
     ys_all = np.linspace(-1.0, 1.0, work_h, dtype=np.float32)
     xs_all = np.linspace(-1.0, 1.0, work_w, dtype=np.float32)
     step_sub = 8
     sub = small[iy0:iy1:step_sub, ix0:ix1:step_sub]
-    if sub.size >= 12:
+    if sub.size >= 18:
         ys_s = ys_all[iy0:iy1:step_sub]
         xs_s = xs_all[ix0:ix1:step_sub]
         gx_s, gy_s = np.meshgrid(xs_s, ys_s)
-        a_mat = np.column_stack([np.ones(sub.size, dtype=np.float32), gx_s.ravel(), gy_s.ravel()])
+        x_r = gx_s.ravel()
+        y_r = gy_s.ravel()
+        a_mat = np.column_stack([
+            np.ones(sub.size, dtype=np.float32),
+            x_r,
+            y_r,
+            x_r * x_r,
+            x_r * y_r,
+            y_r * y_r,
+        ])
         b_vec = sub.ravel()
         valid_p1 = (b_vec >= max(12.0, 0.22 * bg_med)) if bg_med >= 80.0 else np.ones(b_vec.size, dtype=bool)
-        if int(np.count_nonzero(valid_p1)) < max(12, int(0.25 * b_vec.size)):
+        if int(np.count_nonzero(valid_p1)) < max(18, int(0.25 * b_vec.size)):
             valid_p1 = np.ones(b_vec.size, dtype=bool)
         coef, _, _, _ = np.linalg.lstsq(a_mat[valid_p1], b_vec[valid_p1], rcond=None)
         res = b_vec - (a_mat @ coef)
         mad = float(np.median(np.abs(res[valid_p1])))
         inliers = valid_p1 & (np.abs(res) <= max(10.0, 2.8 * max(mad, sigma_bg)))
         inlier_frac = float(np.count_nonzero(inliers)) / float(max(1, b_vec.size))
-        if inlier_frac >= 0.45 and int(np.count_nonzero(inliers)) >= 12:
+        if inlier_frac >= 0.45 and int(np.count_nonzero(inliers)) >= 18:
             coef, _, _, _ = np.linalg.lstsq(a_mat[inliers], b_vec[inliers], rcond=None)
             res_in = b_vec[inliers] - (a_mat[inliers] @ coef)
             inlier_mad = float(np.median(np.abs(res_in)))
             if inlier_mad <= max(8.0, 2.5 * sigma_bg):
-                bg_plane = coef[0] + coef[1] * xs_all[None, :] + coef[2] * ys_all[:, None]
+                xx = xs_all[None, :]
+                yy = ys_all[:, None]
+                bg_plane = (
+                    coef[0]
+                    + coef[1] * xx
+                    + coef[2] * yy
+                    + coef[3] * (xx * xx)
+                    + coef[4] * (xx * yy)
+                    + coef[5] * (yy * yy)
+                )
             else:
                 bg_plane = np.full_like(small, bg_med)
         else:
@@ -538,11 +557,14 @@ def score_macro_object_frame(
     abs_diff = np.abs(diff_signed)
     contrast_thr = max(10.0, 0.08 * max(bg_med, 40.0), 4.0 * sigma_bg)
     dark_thr = max(16.0, 0.14 * max(bg_med, 40.0), 5.0 * sigma_bg)
-    contrast_mask = (abs_diff > contrast_thr).astype(np.uint8)
     if bg_med >= 80.0:
+        # Brightfield / oblique mode: real organisms absorb light (darker than quadratic illumination dome),
+        # never treat a smooth bright condenser hotspot (diff_signed < 0) as an organism!
+        contrast_mask = (diff_signed > contrast_thr).astype(np.uint8)
         dark_mask = (diff_signed > dark_thr).astype(np.uint8)
     else:
         # Darkfield / oblique low-bg mode: dense organism body scatters strongly or absorbs dark core
+        contrast_mask = (abs_diff > contrast_thr).astype(np.uint8)
         core_thr_df = max(18.0, 0.35 * max(bg_med, 30.0), 5.5 * sigma_bg)
         dark_mask = ((diff_signed > max(12.0, 4.0 * sigma_bg)) | ((-diff_signed) > core_thr_df)).astype(np.uint8)
 
