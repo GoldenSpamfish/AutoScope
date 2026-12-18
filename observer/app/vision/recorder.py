@@ -1040,6 +1040,40 @@ class EncounterRecorder:
                 }
                 self._telemetry_fp.write(json.dumps(rec) + "\n")
 
+    def _append_clip_audit(self, entry: dict) -> None:
+        """Append a compact saved/discarded outcome record to data/clip_audit_log.jsonl (capped at 400 lines)."""
+        try:
+            audit_path = Path(self.catalog.encounters_dir).parent / "clip_audit_log.jsonl"
+            rec = {"ts": datetime.now().isoformat(timespec="seconds"), **entry}
+            line = json.dumps(rec, separators=(",", ":"))
+            with self._lock:
+                lines: list[str] = []
+                if audit_path.exists():
+                    lines = audit_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                lines.append(line)
+                if len(lines) > 400:
+                    lines = lines[-400:]
+                audit_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+
+    def read_clip_audit(self, limit: int = 40) -> list[dict]:
+        """Return most-recent saved/discarded clip audit records (newest first)."""
+        try:
+            audit_path = Path(self.catalog.encounters_dir).parent / "clip_audit_log.jsonl"
+            if not audit_path.exists():
+                return []
+            raw_lines = [l for l in audit_path.read_text(encoding="utf-8", errors="ignore").splitlines() if l.strip()]
+            out: list[dict] = []
+            for l in reversed(raw_lines[-max(1, min(400, int(limit))):]):
+                try:
+                    out.append(json.loads(l))
+                except Exception:
+                    continue
+            return out
+        except Exception:
+            return []
+
     def wait_pending_finalizers(self, timeout_s: float = 30.0) -> None:
         """Wait for any background WebM encoding finalizers to flush cleanly."""
         with self._lock:
@@ -1299,7 +1333,7 @@ class EncounterRecorder:
                     if raw_capture_local is not None and raw_capture_local.exists():
                         raw_capture_local.unlink(missing_ok=True)
                     self.catalog.delete_encounter(enc_id)
-                    return {
+                    disc_pre = {
                         "id": enc_id,
                         "discarded": True,
                         "reason": discard_reason,
@@ -1307,6 +1341,8 @@ class EncounterRecorder:
                         "peak_focus": round(peak_focus_val, 1),
                         "avg_speed_um_s": round(avg_speed, 1),
                     }
+                    self._append_clip_audit(disc_pre)
+                    return disc_pre
                 final_duration_s = duration_s
                 final_frames = frames
                 final_peak_focus = peak_focus_val
@@ -1350,6 +1386,7 @@ class EncounterRecorder:
                             "peak_focus": round(peak_focus_val, 1),
                             "avg_speed_um_s": round(avg_speed, 1),
                         }
+                        self._append_clip_audit(disc_d)
                         if on_discard is not None:
                             try:
                                 on_discard(disc_d)
@@ -1408,6 +1445,7 @@ class EncounterRecorder:
                                 "peak_focus": round(final_peak_focus, 1),
                                 "avg_speed_um_s": round(avg_speed, 1),
                             }
+                            self._append_clip_audit(disc_r)
                             if on_discard is not None:
                                 try:
                                     on_discard(disc_r)
@@ -1443,6 +1481,7 @@ class EncounterRecorder:
                         "peak_focus": round(final_peak_focus, 1),
                         "avg_speed_um_s": round(avg_speed, 1),
                     }
+                    self._append_clip_audit(disc_s)
                     if on_discard is not None:
                         try:
                             on_discard(disc_s)
@@ -1490,6 +1529,20 @@ class EncounterRecorder:
                     stabilized=did_stab,
                 )
                 saved = self.catalog.get_encounter(enc_id)
+                self._append_clip_audit(
+                    {
+                        "id": enc_id,
+                        "discarded": False,
+                        "reason": "saved",
+                        "duration_s": round(final_duration_s, 2),
+                        "peak_focus": round(final_peak_focus, 1),
+                        "quality_score": round(final_quality, 1),
+                        "smoothness_score": round(final_smooth, 1),
+                        "org_count": int(final_max_sharp),
+                        "cinema_done": bool(cinema_done),
+                        "max_step_px": round(after_max_step, 2),
+                    }
+                )
                 if on_complete is not None and saved is not None:
                     try:
                         on_complete(saved)

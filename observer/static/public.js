@@ -223,6 +223,11 @@
     mapActiveSpecs: $("map-active-specs"),
     mapsCountLabel: $("maps-count-label"),
     mapsList: $("maps-list"),
+    mapSpecReticle: $("public-map-reticle"),
+    mapSpecReticleTag: $("public-map-reticle-tag"),
+    mapSpecimensPanel: $("public-map-specimens-panel"),
+    mapSpecimensCount: $("public-specimens-count"),
+    mapSpecimensList: $("public-specimens-list"),
 
     // Photos view
     photosCountLabel: $("photos-count-label"),
@@ -286,6 +291,8 @@
   let activeMapLook = "darkfield";
   let mapReqToken = 0;
   let mapHasUserInteracted = false;
+  let publicMapSpecimens = [];
+  let activePublicSpecimen = null;
 
   const mapView = {
     scale: 1,
@@ -1316,6 +1323,86 @@
     }
 
     loadMapLook(sc, defaultLook, true);
+    loadPublicMapSpecimens(sc.id);
+  }
+
+  async function loadPublicMapSpecimens(scanId) {
+    publicMapSpecimens = [];
+    activePublicSpecimen = null;
+    updatePublicReticle();
+    if (!el.mapSpecimensPanel || !el.mapSpecimensList) return;
+    el.mapSpecimensPanel.classList.add("hidden");
+    el.mapSpecimensList.innerHTML = "";
+    try {
+      const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/specimens`, { cache: "no-store" });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (selectedScanId !== scanId) return;
+      publicMapSpecimens = Array.isArray(data.specimens) ? data.specimens : [];
+      if (!publicMapSpecimens.length) return;
+      if (el.mapSpecimensCount) el.mapSpecimensCount.textContent = `${publicMapSpecimens.length}`;
+      el.mapSpecimensPanel.classList.remove("hidden");
+      renderPublicMapSpecimens(scanId);
+    } catch (_err) {
+      // Read-only best effort
+    }
+  }
+
+  function renderPublicMapSpecimens(scanId) {
+    if (!el.mapSpecimensList) return;
+    el.mapSpecimensList.innerHTML = "";
+    for (const sp of publicMapSpecimens) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `public-spec-card${activePublicSpecimen && activePublicSpecimen.id === sp.id ? " active" : ""}`;
+      btn.setAttribute("role", "listitem");
+      const cropUrl = `/api/scans/${encodeURIComponent(scanId)}/specimen-crop?norm_x=${Number(sp.norm_x).toFixed(5)}&norm_y=${Number(sp.norm_y).toFixed(5)}&span_um=190`;
+      const badge = sp.source === "map" ? "MAP ID" : (sp.quality_score ? `Q:${Math.round(sp.quality_score)}` : "LIVE ID");
+      const sz = sp.size_um ? `${Math.round(sp.size_um)} \u00b5m` : "";
+      btn.innerHTML = `
+        <img class="public-spec-thumb" src="${cropUrl}" alt="${escapeHtml(sp.label || "Specimen")}" loading="lazy" decoding="async" />
+        <div class="public-spec-body">
+          <div class="public-spec-title">${escapeHtml(sp.label || "Confirmed Specimen")}</div>
+          <div class="public-spec-sub mono">${escapeHtml([badge, sp.group || "", sz].filter(Boolean).join(" \u00b7 "))}</div>
+        </div>
+      `;
+      btn.addEventListener("click", () => focusPublicSpecimen(sp, scanId));
+      el.mapSpecimensList.appendChild(btn);
+    }
+  }
+
+  function focusPublicSpecimen(sp, scanId) {
+    activePublicSpecimen = sp;
+    renderPublicMapSpecimens(scanId);
+    if (!el.mapViewport || !el.mapImg || !el.mapImg.naturalWidth) {
+      updatePublicReticle();
+      return;
+    }
+    const vw = el.mapViewport.clientWidth;
+    const vh = el.mapViewport.clientHeight;
+    const iw = el.mapImg.naturalWidth;
+    const ih = el.mapImg.naturalHeight;
+    const targetScale = Math.min(Math.max(mapView.fitScale * 5.2, 1.5), Math.max(mapView.fitScale * 12, 6));
+    mapHasUserInteracted = true;
+    mapView.scale = targetScale;
+    mapView.tx = vw * 0.5 - Number(sp.norm_x) * iw * targetScale;
+    mapView.ty = vh * 0.5 - Number(sp.norm_y) * ih * targetScale;
+    applyMapTransform();
+  }
+
+  function updatePublicReticle() {
+    if (!el.mapSpecReticle) return;
+    if (!activePublicSpecimen || !el.mapImg || !el.mapImg.naturalWidth || el.mapImg.classList.contains("hidden")) {
+      el.mapSpecReticle.classList.add("hidden");
+      return;
+    }
+    const x = mapView.tx + Number(activePublicSpecimen.norm_x) * el.mapImg.naturalWidth * mapView.scale;
+    const y = mapView.ty + Number(activePublicSpecimen.norm_y) * el.mapImg.naturalHeight * mapView.scale;
+    el.mapSpecReticle.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+    if (el.mapSpecReticleTag) {
+      el.mapSpecReticleTag.textContent = activePublicSpecimen.label || "Specimen";
+    }
+    el.mapSpecReticle.classList.remove("hidden");
   }
 
   function loadMapLook(sc, look, refit) {
@@ -1409,6 +1496,7 @@
       const pct = Math.round((mapView.scale / mapView.fitScale) * 100);
       el.mapZoomReadout.textContent = `${pct}%`;
     }
+    updatePublicReticle();
   }
 
   function fitMapToViewport() {

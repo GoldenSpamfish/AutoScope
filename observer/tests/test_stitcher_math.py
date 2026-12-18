@@ -111,6 +111,23 @@ class TestOrthogonalXYCalibration(unittest.TestCase):
         # Emerald green organism must stay vividly green (G > R and G > B)
         self.assertGreater(float(alga[1]), float(alga[2]) + 15.0, f"Green alga lost emerald tint: BGR={alga}")
 
+    def test_clip_audit_ledger_roundtrip_and_newest_first(self):
+        import tempfile
+        from pathlib import Path
+        from app.vision.recorder import EncounterCatalog, EncounterRecorder
+
+        with tempfile.TemporaryDirectory() as td:
+            cat = EncounterCatalog(Path(td) / "encounters")
+            rec = EncounterRecorder(cat)
+            rec._append_clip_audit({"id": "enc_1", "discarded": True, "reason": "too short"})
+            rec._append_clip_audit({"id": "enc_2", "discarded": False, "reason": "saved", "quality_score": 89.5})
+            rows = rec.read_clip_audit(limit=10)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["id"], "enc_2")
+            self.assertFalse(rows[0]["discarded"])
+            self.assertEqual(rows[1]["id"], "enc_1")
+            self.assertTrue(rows[1]["discarded"])
+
 
 if __name__ == "__main__":
     unittest.main()

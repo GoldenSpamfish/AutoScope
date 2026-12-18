@@ -2115,6 +2115,97 @@ a {
   }
 }
 
+/* Read-Only Confirmed Specimen IDs on Public Map */
+.map-spec-reticle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 28px;
+  height: 28px;
+  margin-left: -14px;
+  margin-top: -14px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(5, 8, 7, 0.72), 0 0 14px rgba(167, 243, 200, 0.55);
+  pointer-events: none;
+  z-index: 6;
+}
+.map-spec-reticle-tag {
+  position: absolute;
+  left: 34px;
+  top: 50%;
+  transform: translateY(-50%);
+  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(5, 8, 7, 0.86);
+  border: 1px solid rgba(167, 243, 200, 0.45);
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 600;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.public-specimens-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.public-spec-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  text-align: left;
+  transition: background 140ms var(--ease), border-color 140ms var(--ease);
+}
+.public-spec-card:hover {
+  background: var(--bg-card-elevated);
+  border-color: var(--border-strong);
+}
+.public-spec-card.active {
+  background: rgba(167, 243, 200, 0.09);
+  border-color: rgba(167, 243, 200, 0.48);
+}
+.public-spec-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: #030605;
+  flex-shrink: 0;
+  border: 1px solid rgba(167, 243, 200, 0.16);
+}
+.public-spec-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.public-spec-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.public-spec-sub {
+  font-size: 0.69rem;
+  color: var(--accent);
+  opacity: 0.88;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Respect reduced motion preferences */
 @media (prefers-reduced-motion: reduce) {
   *,

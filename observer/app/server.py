@@ -1165,6 +1165,11 @@ async def list_encounters(request: Request, limit: int = Query(default=100, ge=1
     return {"encounters": encs}
 
 
+@app.get("/api/encounters/audit-log")
+async def get_encounter_audit_log(limit: int = Query(default=40, ge=1, le=400)) -> dict:
+    return {"records": autonomy.recorder.read_clip_audit(limit=limit)}
+
+
 @app.post("/api/encounters/regrade")
 async def regrade_encounters(body: EncounterRegradeRequest = EncounterRegradeRequest()) -> dict:
     """Re-grade one or all encounter clips using unified pixel-space documentary quality scoring."""

@@ -5072,11 +5072,18 @@ class AutonomyController:
                     # Velocity feedforward requires genuine world displacement (>=20 px if history populated)
                     # so static split/merge boulder jitter NEVER fires bogus feedforward kicks!
                     truly_moving_world = (len(locked.world_hist) < 8) or (w_disp_ff >= 20.0)
+                    # In sparse obsidian darkfield (97% black water), background phase-correlation NCC
+                    # naturally sits at 0.35-0.60 during XY glides; keep Kalman velocity lead & edge-urgency alive!
+                    chase_ncc_min = 0.38 if (self._look_mode == "darkfield") else 0.62
                     vel_clean = (
                         locked.misses == 0
                         and truly_moving_world
                         and sup_now_str not in ("FOCUS/ZOOM", "EXPOSURE", "XY-JOG")
-                        and ((settled_frames_now >= 2) or (sup_now_str == "XY-CHASE" and shift_ncc_now >= 0.65))
+                        and (
+                            (settled_frames_now >= 2)
+                            or (settled_frames_now >= 1 and locked.age_frames >= 5)
+                            or (sup_now_str == "XY-CHASE" and shift_ncc_now >= chase_ncc_min)
+                        )
                         and spd_um_locked >= 18.0
                     )
                     ff_lead = (0.30 if is_turbo_chase else (0.25 if is_fast_chase else 0.14)) if vel_clean else 0.0
@@ -5101,7 +5108,9 @@ class AutonomyController:
                     pos_err_mag = math.hypot(pos_ex, pos_ey)
                     self._prev_err_xy = (ex, ey)
 
-                    # Predictive Edge-Escape Guard (only on clean settled/tracked hit!)
+                    # Predictive + Position-Backed Edge-Escape Guard:
+                    # Fires on EITHER predictive time-to-border < 1.30 s OR physical proximity (<145 px)
+                    # while chasing/pinned so transient darkfield NCC dips never let a swimmer walk off-screen!
                     t_border = 99.0
                     margin_b = 75.0 * res_scale
                     if locked.misses == 0 and vel_clean:
@@ -5113,7 +5122,18 @@ class AutonomyController:
                             t_border = min(t_border, max(0.0, (h - margin_b - locked.cy) / v_ff_y))
                         elif v_ff_y < -12.0:
                             t_border = min(t_border, max(0.0, (locked.cy - margin_b) / (-v_ff_y)))
-                    edge_urgent = vel_clean and (spd_um_locked >= 26.0) and (t_border < 1.25)
+                    near_edge_margin = 145.0 * res_scale
+                    phys_near_edge = (
+                        locked.misses == 0
+                        and (is_fast_chase or is_user_pin)
+                        and (
+                            locked.cx <= near_edge_margin
+                            or locked.cx >= (w - near_edge_margin)
+                            or locked.cy <= near_edge_margin
+                            or locked.cy >= (h - near_edge_margin)
+                        )
+                    )
+                    edge_urgent = (vel_clean and (spd_um_locked >= 26.0) and (t_border < 1.30)) or phys_near_edge
 
                     in_rec_safe_zone = (
                         self.recorder.is_recording
@@ -5127,12 +5147,13 @@ class AutonomyController:
                         else (22.0 if (is_fast_chase or is_user_pin) else (28.0 if is_active_swimmer else self._deadband_px))
                     ) * res_scale
 
-                    # HARD ANTI-RUNAWAY INTERLOCK + BRIEF VELOCITY COAST-THROUGH (1-4 missed frames):
-                    # When a confirmed fast swimmer suffers 1-4 frames of pan blur or crosses bright debris,
+                    # HARD ANTI-RUNAWAY INTERLOCK + BRIEF VELOCITY COAST-THROUGH (1-5 missed frames on turbo):
+                    # When a confirmed fast swimmer suffers brief pan blur or crosses bright debris,
                     # coast-pursue gently along its last clean velocity instead of freezing XY dead and losing it!
                     in_frame_ok = (4.0 <= locked.cx <= (w - 4.0)) and (4.0 <= locked.cy <= (h - 4.0))
+                    max_coast_misses = 5 if is_turbo_chase else 4
                     coast_ok = (
-                        (1 <= locked.misses <= 4)
+                        (1 <= locked.misses <= max_coast_misses)
                         and in_frame_ok
                         and (locked.age_frames >= 6)
                         and truly_moving_world
@@ -5150,14 +5171,14 @@ class AutonomyController:
                         # Habitat Watch tripod mode: NEVER yank XY motors mid-clip! Keep camera rock-steady!
                         raw_dx = raw_dy = 0.0
                     elif coast_ok:
-                        # Damped predictive coast-through (<=0.55 deg/step, decays with miss count -> zero runaway)
-                        decay = 0.55 * (0.82 ** (locked.misses - 1))
+                        # Damped predictive coast-through (<=0.58 deg/step, decays with miss count -> zero runaway)
+                        decay = (0.60 if is_turbo_chase else 0.55) * (0.80 ** (locked.misses - 1))
                         c_vx = float(np.clip(locked.vx_px_s, -650.0, 650.0))
                         c_vy = float(np.clip(locked.vy_px_s, -650.0, 650.0))
                         c_ex = (locked.cx + c_vx * 0.14) - cx0
                         c_ey = (locked.cy + c_vy * 0.14) - cy0
                         cmd_slide = mat @ np.array([c_ex * decay * kp_scale, c_ey * decay * kp_scale], dtype=np.float64)
-                        cap_c = min(0.55, self._max_step_deg * 0.85)
+                        cap_c = min(0.58 if is_turbo_chase else 0.55, self._max_step_deg * 0.85)
                         raw_dx = float(np.clip(cmd_slide[0], -cap_c, cap_c))
                         raw_dy = float(np.clip(cmd_slide[1], -cap_c * self._y_gear_scale, cap_c * self._y_gear_scale))
                     elif edge_urgent:

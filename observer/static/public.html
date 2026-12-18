@@ -448,6 +448,10 @@
 
               <!-- Bottom-Left Subtle Zoom Readout & Gesture Hint -->
               <div class="map-gesture-hud mono" id="map-zoom-readout">100%</div>
+              <!-- Read-Only Specimen Reticle Overlay (tracks pinch/pan/zoom seamlessly) -->
+              <div class="map-spec-reticle hidden" id="public-map-reticle" aria-hidden="true">
+                <span class="map-spec-reticle-tag" id="public-map-reticle-tag"></span>
+              </div>
             </div>
 
             <!-- Active Map Metadata Strip -->
@@ -465,6 +469,13 @@
             <span class="catalog-count mono" id="maps-count-label">0</span>
           </div>
           <div class="maps-list" id="maps-list" role="list"></div>
+          <div class="map-specimens-panel hidden" id="public-map-specimens-panel">
+            <div class="map-list-head" style="margin-top:14px;">
+              <span class="map-list-title">Confirmed IDs on Map</span>
+              <span class="catalog-count mono" id="public-specimens-count">0</span>
+            </div>
+            <div class="public-specimens-list" id="public-specimens-list" role="list"></div>
+          </div>
         </aside>
       </div>
     </section>
