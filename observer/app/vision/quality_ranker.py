@@ -47,6 +47,13 @@ GENERIC_TAXA = frozenset(
         "oval ciliate",
         "microbe",
         "protist",
+        "biofilm_grazer",
+        "generic_flagellate",
+        "emerald_ovoid_ciliate",
+        "paramecium_like",
+        "ovoid_ciliate",
+        "generic_ciliate",
+        "small_green_protist",
     }
 )
 
@@ -105,7 +112,56 @@ DEFAULT_VISUAL_SIG: dict[str, float] = {
 
 
 def normalize_taxon_key(taxon_label: Any) -> str:
-    return " ".join(str(taxon_label or "Unclassified").strip().lower().split())
+    """Map descriptive taxon labels to canonical biological clades/families so phrasing
+    variations of common organisms (e.g. 'Biofilm Grazers in Detritus' vs 'Biofilm Oasis')
+    never fake count=1 species rarity, while genuinely distinct rare taxa stay unique!
+    """
+    s = " ".join(str(taxon_label or "Unclassified").strip().lower().split())
+    if not s or s in ("unclassified", "unknown"):
+        return "unclassified"
+    # Specific rare biological taxa stay distinct clades
+    if "predat" in s or "rotifer" in s:
+        if "spirostomum" in s:
+            return "spirostomum_glider"
+        return "predatory_rotifer"
+    if "gonium pectorale" in s or "16-cell" in s:
+        return "gonium_pectorale"
+    if "gonium sociale" in s or "4-cell" in s:
+        return "gonium_sociale"
+    if "pandorina" in s or "tandem" in s:
+        return "pandorina_tandem"
+    if "stentor" in s:
+        return "stentor"
+    if "vorticella" in s:
+        return "vorticella"
+    if "halteria" in s:
+        return "halteria"
+    if "spirostomum" in s:
+        return "spirostomum_glider"
+    if "stigma" in s or "euglen" in s or "spindle" in s:
+        return "euglenoid_flagellate"
+    if "chlorella" in s or "symbiotic ciliate" in s:
+        return "chlorella_symbiotic_ciliate"
+    if "frontonia" in s or "holotrich" in s:
+        return "large_holotrich_ciliate"
+    if "diatom" in s and "biofilm" not in s and "ciliate" not in s:
+        return "pennate_diatom"
+    # Common ecological/morphotype buckets collapse phrasing variants honestly
+    if "biofilm" in s or "detritus" in s:
+        return "biofilm_grazer"
+    if "flagellate" in s:
+        return "generic_flagellate"
+    if "emerald" in s and ("ovoid" in s or "ciliate" in s or "bean" in s):
+        return "emerald_ovoid_ciliate"
+    if "paramecium" in s:
+        return "paramecium_like"
+    if "ovoid" in s or "oval" in s or "globular" in s:
+        return "ovoid_ciliate"
+    if "ciliate" in s:
+        return "generic_ciliate"
+    if "green protist" in s:
+        return "small_green_protist"
+    return s
 
 
 def _parse_iso_ts(val: Any) -> float:
@@ -378,10 +434,10 @@ def recalibrate_encounters_corpus(
         else:
             dur_adj = 3.0
 
-        is_native_hd = ("1080p" in tags) and ("cinema_macro" not in tags)
-        res_adj = 2.5 if is_native_hd else (-2.0 if "cinema_macro" in tags else 0.0)
-        multi_adj = min(3.6, 1.2 * max(0, org - 1))
-        craft_adj = float(np.clip(rc * 0.94 + dur_adj + res_adj + multi_adj, 15.0, 99.5))
+        is_native_hd = ("1080p" in tags or "full360_darkfield" in tags) and ("cinema_macro" not in tags)
+        res_adj = 2.5 if is_native_hd else (-5.0 if "cinema_macro" in tags else -1.0)
+        multi_adj = min(3.0, 1.0 * max(0, org - 1))
+        craft_adj = float(np.clip(rc * 0.95 + dur_adj + res_adj + multi_adj, 15.0, 99.5))
 
         # A. Distinct-sighting Taxon Rarity (0-32 pts)
         nt = normalize_taxon_key(r.get("taxon_label"))

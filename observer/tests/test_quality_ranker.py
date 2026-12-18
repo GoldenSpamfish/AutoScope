@@ -59,13 +59,14 @@ class TestQualityRankerV2(unittest.TestCase):
         rows = [
             {"taxon_label": "Gonium pectorale", "started_at": "2026-12-18T07:01:57"},
             {"taxon_label": "Gonium pectorale", "started_at": "2026-12-18T07:02:18"},
-            {"taxon_label": "Agile Flagellate", "started_at": "2026-12-18T01:00:00"},
-            {"taxon_label": "Agile Flagellate", "started_at": "2026-12-18T02:00:00"},
+            {"taxon_label": "Biofilm Grazers in Dense Detritus", "started_at": "2026-12-18T01:00:00"},
+            {"taxon_label": "Biofilm Oasis with Grazing Ciliates", "started_at": "2026-12-18T02:00:00"},
             {"taxon_label": "Agile Flagellate", "started_at": "2026-12-18T03:00:00"},
         ]
         counts = count_distinct_taxon_sightings(rows, window_s=180.0)
-        self.assertEqual(counts["gonium pectorale"], 1)
-        self.assertEqual(counts["agile flagellate"], 3)
+        self.assertEqual(counts["gonium_pectorale"], 1)
+        self.assertEqual(counts["biofilm_grazer"], 2)
+        self.assertEqual(counts["generic_flagellate"], 1)
 
     def test_anti_saturation_and_uniqueness_ranking(self):
         corpus = []
