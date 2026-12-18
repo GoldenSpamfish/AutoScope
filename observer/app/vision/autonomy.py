@@ -4849,13 +4849,24 @@ class AutonomyController:
                                 # (cinema_polish_tripod_clip automatically trims any empty leading frames with 0 penalty!);
                                 # 1.4s on direct chase clips.
                                 use_cinema_tripod = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
-                                pre_sec = 2.2 if use_cinema_tripod else 1.4
+                                base_pre = 2.2 if use_cinema_tripod else 1.4
+                                # Cap pre-roll strictly to settled motionless time so stage pans or Z-sweeps
+                                # that ended <2.5s ago NEVER leak rigid background jumps into frame 0 of a clip!
+                                stage_quiet_s = min(
+                                    now_mono - max(self._axis_last_moving_mono["X"], self._axis_last_moving_mono["Y"]),
+                                    now_mono - max(self._last_z_moving_mono, self._camp_last_z_step_mono),
+                                )
+                                pre_sec = max(0.0, min(base_pre, stage_quiet_s - 0.35))
                                 preroll_bgr = (
                                     self.camera.get_preroll_frames(max_seconds=pre_sec)
-                                    if hasattr(self.camera, "get_preroll_frames")
+                                    if (pre_sec >= 0.15 and hasattr(self.camera, "get_preroll_frames"))
                                     else None
                                 )
-                                preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=pre_sec)
+                                preroll_jpg = (
+                                    None
+                                    if (preroll_bgr or pre_sec < 0.15)
+                                    else self.camera.get_preroll_jpegs(max_seconds=pre_sec)
+                                )
                                 # Studio Tripod Cinema Auto-Director (1080p full-FOV capture -> post-capture active-span
                                 # auto-trim + optimal 1.45x-2.35x subject-centered HD WebM reframing!):
                                 # Capturing full 1920x1080 eliminates premature zoomed border-clipping (2x-4x longer
