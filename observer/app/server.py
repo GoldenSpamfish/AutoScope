@@ -261,6 +261,20 @@ class SlideScanGotoRequest(BaseModel):
     move_z: bool = True
 
 
+class SlideScanSpecimenRequest(BaseModel):
+    label: str = Field(..., min_length=1, max_length=64)
+    norm_x: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    norm_y: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    x_deg: Optional[float] = None
+    y_deg: Optional[float] = None
+    z_deg: Optional[float] = None
+    group: str = Field(default="confirmed_id", max_length=32)
+    size_um: float = Field(default=0.0, ge=0.0, le=2000.0)
+    confidence: float = Field(default=0.95, ge=0.0, le=1.0)
+    verified: bool = True
+    notes: str = Field(default="", max_length=180)
+
+
 class VisionUserRoiRequest(BaseModel):
     x: int = Field(..., ge=0)
     y: int = Field(..., ge=0)
@@ -459,7 +473,12 @@ def _is_local_client(request: Request) -> bool:
 def _is_public_safe_path(path: str) -> bool:
     if path in ("/", "/live", "/public", "/favicon.ico"):
         return True
-    if path.startswith("/api/scans/") and not (path == "/api/scans/status" or path.endswith("/image")):
+    if path.startswith("/api/scans/") and not (
+        path == "/api/scans/status"
+        or path.endswith("/image")
+        or path.endswith("/specimens")
+        or path.endswith("/specimen-crop")
+    ):
         return False
     return any(path == p or path.startswith(p) for p in PUBLIC_SAFE_GET_PREFIXES)
 
@@ -1311,6 +1330,29 @@ async def get_scan_image(
     return FileResponse(p, media_type="image/jpeg", filename=f"{scan_id}{look_tag}{'_preview' if preview else '_full'}.jpg")
 
 
+@public_app.get("/api/scans/{scan_id}/specimens")
+async def public_scan_specimens(scan_id: str) -> dict:
+    try:
+        encs = autonomy.catalog.list_encounters(limit=200)
+        specs = await asyncio.to_thread(scanner.list_scan_specimens, scan_id, encs)
+        return {"scan_id": scan_id, "specimens": specs}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@public_app.get("/api/scans/{scan_id}/specimen-crop")
+async def public_scan_specimen_crop(
+    scan_id: str,
+    norm_x: float = Query(..., ge=0.0, le=1.0),
+    norm_y: float = Query(..., ge=0.0, le=1.0),
+    span_um: float = Query(default=180.0, ge=40.0, le=600.0),
+) -> Response:
+    jpg = await asyncio.to_thread(scanner.get_specimen_crop_jpeg, scan_id, norm_x, norm_y, span_um)
+    if not jpg:
+        raise HTTPException(status_code=404, detail="Specimen crop unavailable.")
+    return Response(content=jpg, media_type="image/jpeg")
+
+
 @app.post("/api/scans/{scan_id}/goto")
 async def goto_scan_point(scan_id: str, body: SlideScanGotoRequest) -> dict:
     try:
@@ -1329,6 +1371,60 @@ async def get_scan_hotspots(scan_id: str, top_k: int = Query(default=8, ge=1, le
         return {"scan_id": scan_id, "hotspots": spots}
     except RuntimeError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/scans/{scan_id}/specimens")
+async def get_scan_specimens(scan_id: str) -> dict:
+    try:
+        encs = autonomy.catalog.list_encounters(limit=200)
+        specs = await asyncio.to_thread(scanner.list_scan_specimens, scan_id, encs)
+        return {"scan_id": scan_id, "specimens": specs}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/scans/{scan_id}/specimens")
+async def add_scan_specimen(scan_id: str, body: SlideScanSpecimenRequest) -> dict:
+    try:
+        rec = await asyncio.to_thread(
+            scanner.add_scan_specimen,
+            scan_id,
+            body.label,
+            body.norm_x,
+            body.norm_y,
+            body.x_deg,
+            body.y_deg,
+            body.z_deg,
+            body.group,
+            body.size_um,
+            body.confidence,
+            body.verified,
+            body.notes,
+        )
+        return {"specimen": rec}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.delete("/api/scans/{scan_id}/specimens/{spec_id}")
+async def delete_scan_specimen(scan_id: str, spec_id: str) -> dict:
+    ok = await asyncio.to_thread(scanner.delete_scan_specimen, scan_id, spec_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Specimen not found.")
+    return {"deleted": True, "id": spec_id}
+
+
+@app.get("/api/scans/{scan_id}/specimen-crop")
+async def get_scan_specimen_crop(
+    scan_id: str,
+    norm_x: float = Query(..., ge=0.0, le=1.0),
+    norm_y: float = Query(..., ge=0.0, le=1.0),
+    span_um: float = Query(default=180.0, ge=40.0, le=600.0),
+) -> Response:
+    jpg = await asyncio.to_thread(scanner.get_specimen_crop_jpeg, scan_id, norm_x, norm_y, span_um)
+    if not jpg:
+        raise HTTPException(status_code=404, detail="Specimen crop unavailable.")
+    return Response(content=jpg, media_type="image/jpeg")
 
 
 @app.delete("/api/scans/{scan_id}")
@@ -1832,6 +1928,29 @@ async def public_scan_image(
         raise HTTPException(status_code=404, detail="Scan image not found.")
     look_tag = f"_{look.lower()}" if look else ""
     return FileResponse(p, media_type="image/jpeg", filename=f"{scan_id}{look_tag}{'_preview' if preview else '_full'}.jpg")
+
+
+@public_app.get("/api/scans/{scan_id}/specimens")
+async def public_scan_specimens(scan_id: str) -> dict:
+    try:
+        encs = autonomy.catalog.list_encounters(limit=200)
+        specs = await asyncio.to_thread(scanner.list_scan_specimens, scan_id, encs)
+        return {"scan_id": scan_id, "specimens": specs}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@public_app.get("/api/scans/{scan_id}/specimen-crop")
+async def public_scan_specimen_crop(
+    scan_id: str,
+    norm_x: float = Query(..., ge=0.0, le=1.0),
+    norm_y: float = Query(..., ge=0.0, le=1.0),
+    span_um: float = Query(default=180.0, ge=40.0, le=600.0),
+) -> Response:
+    jpg = await asyncio.to_thread(scanner.get_specimen_crop_jpeg, scan_id, norm_x, norm_y, span_um)
+    if not jpg:
+        raise HTTPException(status_code=404, detail="Specimen crop unavailable.")
+    return Response(content=jpg, media_type="image/jpeg")
 
 
 @public_app.get("/api/photos")

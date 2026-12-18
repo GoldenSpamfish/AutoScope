@@ -128,6 +128,10 @@
     scanErrorBanner: document.getElementById("scan-error-banner"),
     scanRefreshBtn: document.getElementById("scan-refresh-btn"),
     scanHistoryList: document.getElementById("scan-history-list"),
+    scanSpecimensList: document.getElementById("scan-specimens-list"),
+    scanSpecimensCount: document.getElementById("scan-specimens-count"),
+    scanPinsToggleBtn: document.getElementById("scan-pins-toggle-btn"),
+    scanSpecimenPins: document.getElementById("scan-specimen-pins"),
     scanMapTitle: document.getElementById("scan-map-title"),
     scanMapMeta: document.getElementById("scan-map-meta"),
     scanGotoToggleBtn: document.getElementById("scan-goto-toggle-btn"),
@@ -4300,6 +4304,9 @@
   let selectedScanId = null;
   let scanPollTimer = null;
   let scanGotoArmed = false;
+  let scanSpecimens = [];
+  let selectedSpecimenId = null;
+  let scanPinsVisible = true;
   let mapTransform = { tx: 0, ty: 0, scale: 1 };
   let mapDragging = false;
   let mapDragMoved = false;
@@ -4319,6 +4326,149 @@
   function applyMapTransform() {
     if (!el.scanMapStage) return;
     el.scanMapStage.style.transform = `translate(${mapTransform.tx.toFixed(1)}px, ${mapTransform.ty.toFixed(1)}px) scale(${mapTransform.scale.toFixed(4)})`;
+    const inv = 1.0 / Math.max(0.03, mapTransform.scale);
+    el.scanMapStage.style.setProperty("--map-inv-scale", inv.toFixed(4));
+  }
+
+  function zoomToScanNorm(normX, normY) {
+    if (!el.scanMapViewport || !el.scanMapImg || !el.scanMapImg.naturalWidth) return;
+    const vw = el.scanMapViewport.clientWidth;
+    const vh = el.scanMapViewport.clientHeight;
+    const iw = el.scanMapImg.naturalWidth;
+    const ih = el.scanMapImg.naturalHeight;
+    if (!vw || !vh || !iw || !ih) return;
+    // Zoom in so ~320 native px (~500 um on full mosaic) fill the viewport cleanly
+    const targetSpanPx = Math.max(180, Math.min(iw * 0.16, 420));
+    const targetScale = Math.max(0.08, Math.min(4.5, Math.min(vw, vh) / targetSpanPx));
+    mapTransform.scale = targetScale;
+    mapTransform.tx = vw * 0.5 - normX * iw * targetScale;
+    mapTransform.ty = vh * 0.5 - normY * ih * targetScale;
+    applyMapTransform();
+  }
+
+  async function gotoSpecimenLive(spec) {
+    if (!spec || !selectedScanId || isReadOnlyViewer) return;
+    if (latestScanStatus?.running) {
+      showScanError("Slide scan is currently running — zoomed to specimen on map (wait for scan to finish before moving stage).");
+      return;
+    }
+    showScanError(null);
+    try {
+      const res = await apiPost(`/api/scans/${encodeURIComponent(selectedScanId)}/goto`, {
+        norm_x: spec.norm_x,
+        norm_y: spec.norm_y,
+        move_z: true,
+      });
+      if (res.stage) renderStageState(res.stage);
+      if (el.footerStatus && res.target) {
+        el.footerStatus.textContent = `Looking at ${spec.label} -> X=${res.target.x_deg}°, Y=${res.target.y_deg}°, Z=${res.target.z_deg}°`;
+      }
+      switchWorkspaceView("home");
+    } catch (err) {
+      showScanError(err.message);
+    }
+  }
+
+  function renderScanSpecimenPins() {
+    if (!el.scanSpecimenPins) return;
+    el.scanSpecimenPins.innerHTML = "";
+    el.scanSpecimenPins.classList.toggle("hidden", !scanPinsVisible);
+    if (!scanPinsVisible || !scanSpecimens.length) return;
+    for (const sp of scanSpecimens) {
+      const pin = document.createElement("button");
+      pin.type = "button";
+      const isActive = sp.id === selectedSpecimenId;
+      pin.className = `scan-specimen-pin${sp.source === "map" ? " pin-map" : " pin-clip"}${isActive ? " active" : ""}`;
+      pin.style.left = `${(Number(sp.norm_x || 0) * 100).toFixed(3)}%`;
+      pin.style.top = `${(Number(sp.norm_y || 0) * 100).toFixed(3)}%`;
+      pin.title = `${sp.label}${sp.size_um ? ` (${sp.size_um} µm)` : ""} — click to focus on map`;
+      pin.innerHTML = `<span class="pin-dot"></span><span class="pin-tag">${escapeHtml(sp.label)}</span>`;
+      pin.addEventListener("pointerdown", (e) => e.stopPropagation());
+      pin.addEventListener("click", (e) => {
+        e.stopPropagation();
+        selectedSpecimenId = sp.id;
+        zoomToScanNorm(Number(sp.norm_x), Number(sp.norm_y));
+        renderScanSpecimensList();
+        renderScanSpecimenPins();
+      });
+      el.scanSpecimenPins.appendChild(pin);
+    }
+  }
+
+  function renderScanSpecimensList() {
+    if (!el.scanSpecimensList) return;
+    if (el.scanSpecimensCount) el.scanSpecimensCount.textContent = String(scanSpecimens.length);
+    if (!scanSpecimens.length) {
+      el.scanSpecimensList.innerHTML = `<div class="muted-cell" style="padding:10px;text-align:center;">No confirmed IDs on this map yet</div>`;
+      return;
+    }
+    el.scanSpecimensList.innerHTML = "";
+    for (const sp of scanSpecimens) {
+      const row = document.createElement("div");
+      row.className = `scan-specimen-card${sp.id === selectedSpecimenId ? " active" : ""}`;
+      const badgeCls = sp.source === "map" ? "spec-badge-map" : "spec-badge-clip";
+      const badgeTxt = sp.source === "map" ? "MAP ID" : `Q:${Math.round(Number(sp.quality_score || 0))}`;
+      const sizeTxt = Number(sp.size_um || 0) > 0 ? `${Number(sp.size_um).toFixed(0)} µm` : "";
+      const liveBtnHtml = !isReadOnlyViewer
+        ? `<button type="button" class="ml-btn btn-xs spec-live-btn" title="Drive X, Y, Z stage straight to this organism and open Live View">Look Live</button>`
+        : "";
+      row.innerHTML = `
+        <img class="scan-specimen-thumb" src="${escapeHtml(sp.crop_url || "")}" alt="" loading="lazy" />
+        <div class="scan-specimen-body">
+          <div class="scan-specimen-top">
+            <strong class="scan-specimen-name">${escapeHtml(sp.label)}</strong>
+            <span class="spec-badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
+          </div>
+          <div class="scan-specimen-sub">
+            <span>${escapeHtml(sizeTxt)}${sizeTxt ? " · " : ""}X${Number(sp.x_deg || 0).toFixed(0)}° Y${Number(sp.y_deg || 0).toFixed(0)}°</span>
+            ${liveBtnHtml}
+          </div>
+        </div>
+      `;
+      row.addEventListener("click", () => {
+        selectedSpecimenId = sp.id;
+        zoomToScanNorm(Number(sp.norm_x), Number(sp.norm_y));
+        renderScanSpecimensList();
+        renderScanSpecimenPins();
+      });
+      const liveBtn = row.querySelector(".spec-live-btn");
+      if (liveBtn) {
+        liveBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          selectedSpecimenId = sp.id;
+          zoomToScanNorm(Number(sp.norm_x), Number(sp.norm_y));
+          gotoSpecimenLive(sp);
+        });
+      }
+      el.scanSpecimensList.appendChild(row);
+    }
+  }
+
+  async function loadScanSpecimens(scanId) {
+    scanSpecimens = [];
+    selectedSpecimenId = null;
+    renderScanSpecimensList();
+    renderScanSpecimenPins();
+    if (!scanId) return;
+    try {
+      const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}/specimens`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (selectedScanId !== scanId) return;
+      scanSpecimens = Array.isArray(data.specimens) ? data.specimens : [];
+      renderScanSpecimensList();
+      renderScanSpecimenPins();
+    } catch (_) {}
+  }
+
+  if (el.scanPinsToggleBtn) {
+    el.scanPinsToggleBtn.addEventListener("click", () => {
+      scanPinsVisible = !scanPinsVisible;
+      el.scanPinsToggleBtn.textContent = scanPinsVisible ? "IDs: ON" : "IDs: OFF";
+      el.scanPinsToggleBtn.classList.toggle("btn-active-pill", scanPinsVisible);
+      el.scanPinsToggleBtn.setAttribute("aria-pressed", String(scanPinsVisible));
+      renderScanSpecimenPins();
+    });
   }
 
   let scanLookReqToken = 0;
@@ -4446,6 +4596,7 @@
     if (el.scanMapStage) el.scanMapStage.classList.remove("hidden");
     const initLook = meta.look_mode || "raw";
     applyScanMapLook(meta, initLook, true);
+    loadScanSpecimens(meta.id);
   }
 
   let lastScanHistorySig = "";

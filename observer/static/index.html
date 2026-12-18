@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Microscope Continuous Observer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=40" />
+  <link rel="stylesheet" href="/static/styles.css?v=41" />
 </head>
 <body>
   <div id="matlab-app" class="matlab-app app-view-home">
@@ -971,6 +971,14 @@
             <div id="scan-error-banner" class="error-banner hidden" role="alert"></div>
 
             <div class="scan-list-header">
+              <span>Confirmed IDs on Map</span>
+              <span id="scan-specimens-count" class="mono-readout">0</span>
+            </div>
+            <div id="scan-specimens-list" class="scan-specimens-list">
+              <div class="muted-cell" style="padding:10px;text-align:center;">Select a map to view confirmed organism IDs</div>
+            </div>
+
+            <div class="scan-list-header">
               <span>Saved Slide Maps</span>
               <button id="scan-refresh-btn" class="ml-btn btn-xs" type="button">Refresh</button>
             </div>
@@ -989,6 +997,7 @@
             </div>
             <div class="dock-header-right">
               <span id="scan-map-meta" class="mono-readout">&mdash;</span>
+              <button id="scan-pins-toggle-btn" class="ml-btn btn-xs btn-active-pill" type="button" aria-pressed="true" title="Show/hide confirmed organism ID pins on map">IDs: ON</button>
               <button id="scan-goto-toggle-btn" class="ml-btn btn-xs" type="button" aria-pressed="false" title="When active, clicking any spot on the map moves X, Y, Z straight to that organism">Click-to-GoTo: OFF</button>
               <button id="scan-zoom-reset-btn" class="ml-btn btn-xs" type="button">Reset View</button>
               <a id="scan-download-link" class="ml-btn btn-xs disabled-link" href="#" download>Full-Res JPG</a>
@@ -1009,6 +1018,7 @@
           <div id="scan-map-viewport" class="scan-map-viewport">
             <div id="scan-map-stage" class="scan-map-stage hidden">
               <img id="scan-map-img" class="scan-map-img" alt="Stitched whole-slide microscope mosaic" draggable="false" />
+              <div id="scan-specimen-pins" class="scan-specimen-pins"></div>
             </div>
             <div class="scan-map-zoom-fab" aria-label="Map zoom controls">
               <button id="scan-zoom-in-btn" class="ml-btn scan-fab-btn" type="button" title="Zoom in" aria-label="Zoom in">+</button>
@@ -1105,6 +1115,6 @@
     </footer>
   </div>
 
-  <script src="/static/app.js?v=42"></script>
+  <script src="/static/app.js?v=43"></script>
 </body>
 </html>

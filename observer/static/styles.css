@@ -3138,3 +3138,154 @@ body.viewer-readonly .scan-controls-body {
 .limits-servo-fold .homing-config-row {
   margin-top: 6px;
 }
+
+/* Confirmed Specimen IDs on Slide Map */
+.scan-specimens-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 225px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.scan-specimen-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  background: #1a1a1a;
+  border: 1px solid #333333;
+  border-radius: 2px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.scan-specimen-card:hover {
+  border-color: #d95a11;
+  background: #202022;
+}
+.scan-specimen-card.active {
+  border-color: #f26c1d;
+  background: #241b16;
+}
+.scan-specimen-thumb {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border: 1px solid #2f2f34;
+  border-radius: 2px;
+  background: #0b0b0c;
+  flex-shrink: 0;
+}
+.scan-specimen-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.scan-specimen-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.scan-specimen-name {
+  font-size: 11.5px;
+  color: #f0f2f5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scan-specimen-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+.spec-badge {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.spec-badge-map {
+  background: #173024;
+  border: 1px solid #2e8b57;
+  color: #6ee7b7;
+}
+.spec-badge-clip {
+  background: #2e1d12;
+  border: 1px solid #d95a11;
+  color: #fdba74;
+}
+.spec-live-btn {
+  padding: 1px 6px !important;
+  font-size: 10px !important;
+  border-color: #d95a11 !important;
+  color: #ffedd5 !important;
+  background: #3a1f0f !important;
+}
+.spec-live-btn:hover {
+  background: #d95a11 !important;
+  color: #ffffff !important;
+}
+.scan-specimen-pins {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.scan-specimen-pin {
+  position: absolute;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  transform: translate(-50%, -50%) scale(var(--map-inv-scale, 1));
+  transform-origin: center center;
+}
+.scan-specimen-pin .pin-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #34d399;
+  background: rgba(16, 185, 129, 0.18);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.85);
+  flex-shrink: 0;
+}
+.scan-specimen-pin.pin-clip .pin-dot {
+  border-color: #f26c1d;
+  background: rgba(242, 108, 29, 0.22);
+}
+.scan-specimen-pin.active .pin-dot {
+  width: 18px;
+  height: 18px;
+  border-width: 2.5px;
+  border-color: #ffffff;
+  background: rgba(242, 108, 29, 0.45);
+}
+.scan-specimen-pin .pin-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: #f4f4f5;
+  background: rgba(18, 18, 20, 0.86);
+  border: 1px solid #3f3f46;
+  border-radius: 2px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.scan-specimen-pin.active .pin-tag {
+  border-color: #f26c1d;
+  color: #ffffff;
+}

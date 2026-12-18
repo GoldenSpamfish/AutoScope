@@ -1090,6 +1090,303 @@ class SlideMosaicScanner:
             "z_deg": round(tz, 2),
         }
 
+    def stage_to_map_norm(self, scan_id: str, x_deg: float, y_deg: float) -> Optional[tuple[float, float]]:
+        """Inverse of map_pixel_to_stage: project stage (X, Y) degrees into normalized (0..1, 0..1) map coords."""
+        meta = self.get_scan_meta(scan_id)
+        if not meta:
+            return None
+        tiles = meta.get("tiles") or []
+        if not tiles:
+            return None
+        w_px = float(meta.get("width_px") or 0)
+        h_px = float(meta.get("height_px") or 0)
+        if w_px <= 1.0 or h_px <= 1.0:
+            return None
+
+        best_d = float("inf")
+        t0 = tiles[0]
+        for t in tiles:
+            d = math.hypot(float(x_deg) - float(t["x_deg"]), float(y_deg) - float(t["y_deg"]))
+            if d < best_d:
+                best_d = d
+                t0 = t
+
+        mat = meta.get("deg_per_px_matrix_effective")
+        c_scale = max(1e-4, float(meta.get("canvas_scale", 1.0)))
+        tw_px = float(meta.get("tile_w_px", 1280)) * c_scale
+        th_px = float(meta.get("tile_h_px", 720)) * c_scale
+
+        if isinstance(mat, list) and len(mat) == 2:
+            m = np.array(mat, dtype=np.float64)
+            det = float(np.linalg.det(m))
+            if abs(det) > 1e-12:
+                d_px_unscaled = np.linalg.solve(
+                    m, np.array([float(x_deg) - float(t0["x_deg"]), float(y_deg) - float(t0["y_deg"])], dtype=np.float64)
+                )
+                px = float(t0["cx_px"]) + float(d_px_unscaled[0]) * c_scale
+                py = float(t0["cy_px"]) + float(d_px_unscaled[1]) * c_scale
+                # Reject points far outside any captured tile footprint
+                if abs(px - float(t0["cx_px"])) > tw_px * 1.45 or abs(py - float(t0["cy_px"])) > th_px * 1.45:
+                    return None
+                if px < -tw_px * 0.1 or px > w_px + tw_px * 0.1 or py < -th_px * 0.1 or py > h_px + th_px * 0.1:
+                    return None
+                return (
+                    round(float(np.clip(px / w_px, 0.0, 1.0)), 5),
+                    round(float(np.clip(py / h_px, 0.0, 1.0)), 5),
+                )
+        # Fallback if affine matrix absent: accept only when right on top of a tile
+        if best_d <= 8.0:
+            return (
+                round(float(np.clip(float(t0["cx_px"]) / w_px, 0.0, 1.0)), 5),
+                round(float(np.clip(float(t0["cy_px"]) / h_px, 0.0, 1.0)), 5),
+            )
+        return None
+
+    def _specimens_path(self, scan_id: str) -> Path:
+        return self.scans_dir / scan_id / "specimens.json"
+
+    def _load_saved_specimens(self, scan_id: str) -> list[dict]:
+        p = self._specimens_path(scan_id)
+        if not p.exists():
+            return []
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [d for d in data if isinstance(d, dict)]
+        except Exception:
+            pass
+        return []
+
+    def _save_specimens(self, scan_id: str, items: list[dict]) -> None:
+        p = self._specimens_path(scan_id)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        tmp.replace(p)
+
+    @staticmethod
+    def _read_encounter_stage_xyz(enc: dict) -> Optional[tuple[float, float, float]]:
+        tpath = enc.get("telemetry_path")
+        if not tpath:
+            return None
+        p = Path(str(tpath))
+        if not p.exists():
+            return None
+        try:
+            with p.open("r", encoding="utf-8") as fh:
+                first = fh.readline().strip()
+            if not first:
+                return None
+            row = json.loads(first)
+            st = row.get("stage") or {}
+            if st.get("X") is None or st.get("Y") is None:
+                return None
+            return float(st["X"]), float(st["Y"]), float(st.get("Z") or 0.0)
+        except Exception:
+            return None
+
+    def list_scan_specimens(self, scan_id: str, encounters: Optional[list[dict]] = None) -> list[dict]:
+        """Return confirmed map specimen IDs merged with verified high-quality live encounters projected onto this scan."""
+        meta = self.get_scan_meta(scan_id)
+        if not meta:
+            raise RuntimeError(f"Scan {scan_id!r} not found.")
+        scan_obj = str(meta.get("objective") or "10x").lower()
+        saved = self._load_saved_specimens(scan_id)
+        out: list[dict] = []
+        for item in saved:
+            nx = float(np.clip(float(item.get("norm_x", 0.5)), 0.0, 1.0))
+            ny = float(np.clip(float(item.get("norm_y", 0.5)), 0.0, 1.0))
+            rec = dict(item)
+            rec["norm_x"] = round(nx, 5)
+            rec["norm_y"] = round(ny, 5)
+            rec.setdefault("source", "map")
+            rec.setdefault("verified", True)
+            rec["crop_url"] = (
+                f"/api/scans/{scan_id}/specimen-crop?norm_x={rec['norm_x']:.5f}&norm_y={rec['norm_y']:.5f}"
+            )
+            out.append(rec)
+
+        scan_dt: Optional[datetime] = None
+        try:
+            if meta.get("created_at"):
+                scan_dt = datetime.fromisoformat(str(meta["created_at"]))
+        except Exception:
+            scan_dt = None
+
+        if encounters:
+            for enc in encounters:
+                if str(enc.get("objective") or "10x").lower() != scan_obj:
+                    continue
+                if scan_dt is not None and enc.get("started_at"):
+                    try:
+                        enc_dt = datetime.fromisoformat(str(enc["started_at"]))
+                        if abs((enc_dt - scan_dt).total_seconds()) > 12.0 * 3600.0:
+                            continue
+                    except Exception:
+                        pass
+                q = float(enc.get("quality_score") or 0.0)
+                tags = [str(t).lower() for t in (enc.get("behavior_tags") or [])]
+                if any(t.startswith("audit_flagged_") for t in tags):
+                    continue
+                if q < 72.0 and not bool(enc.get("starred")):
+                    continue
+                if int(enc.get("max_sharp_microbes") or 0) < 1:
+                    continue
+                xyz = self._read_encounter_stage_xyz(enc)
+                if xyz is None:
+                    continue
+                sx, sy, sz = xyz
+                norm = self.stage_to_map_norm(scan_id, sx, sy)
+                if norm is None:
+                    continue
+                nx, ny = norm
+                lbl = str(enc.get("taxon_label") or "Micro-Organism").strip()
+                # Deduplicate same-label clips at nearly identical stage spots (keep higher Q)
+                dup = None
+                for existing in out:
+                    if existing.get("source") == "clip" and math.hypot(existing["norm_x"] - nx, existing["norm_y"] - ny) < 0.022 and existing.get("label") == lbl:
+                        dup = existing
+                        break
+                if dup is not None:
+                    if q > float(dup.get("quality_score") or 0.0):
+                        dup["quality_score"] = round(q, 1)
+                        dup["encounter_id"] = enc.get("id")
+                        dup["crop_url"] = f"/api/encounters/{enc.get('id')}/thumbnail?kind=crop"
+                    continue
+                out.append({
+                    "id": f"clip_{enc.get('id')}",
+                    "label": lbl,
+                    "group": str(enc.get("taxon_group") or "live_clip"),
+                    "source": "clip",
+                    "verified": bool(enc.get("starred") or q >= 82.0),
+                    "confidence": round(float(enc.get("taxon_confidence") or 0.8), 2),
+                    "quality_score": round(q, 1),
+                    "size_um": round(float(enc.get("equiv_diam_um") or 0.0), 1),
+                    "norm_x": nx,
+                    "norm_y": ny,
+                    "x_deg": round(sx, 2),
+                    "y_deg": round(sy, 2),
+                    "z_deg": round(sz, 2),
+                    "notes": str(enc.get("agent_notes") or "").strip()[:140],
+                    "encounter_id": enc.get("id"),
+                    "crop_url": f"/api/encounters/{enc.get('id')}/thumbnail?kind=crop",
+                    "created_at": enc.get("started_at") or "",
+                })
+
+        out.sort(
+            key=lambda r: (
+                0 if r.get("source") == "map" else 1,
+                0 if r.get("verified") else 1,
+                -float(r.get("quality_score") or (float(r.get("confidence") or 0.0) * 100.0)),
+            )
+        )
+        return out
+
+    def add_scan_specimen(
+        self,
+        scan_id: str,
+        label: str,
+        norm_x: Optional[float] = None,
+        norm_y: Optional[float] = None,
+        x_deg: Optional[float] = None,
+        y_deg: Optional[float] = None,
+        z_deg: Optional[float] = None,
+        group: str = "confirmed_id",
+        size_um: float = 0.0,
+        confidence: float = 0.95,
+        verified: bool = True,
+        notes: str = "",
+    ) -> dict:
+        meta = self.get_scan_meta(scan_id)
+        if not meta:
+            raise RuntimeError(f"Scan {scan_id!r} not found.")
+        if norm_x is None or norm_y is None:
+            if x_deg is None or y_deg is None:
+                raise RuntimeError("Provide either (norm_x, norm_y) or (x_deg, y_deg).")
+            proj = self.stage_to_map_norm(scan_id, float(x_deg), float(y_deg))
+            if proj is None:
+                raise RuntimeError("Stage coordinates fall outside this slide map.")
+            norm_x, norm_y = proj
+        nx = round(float(np.clip(float(norm_x), 0.0, 1.0)), 5)
+        ny = round(float(np.clip(float(norm_y), 0.0, 1.0)), 5)
+        pt = self.map_pixel_to_stage(scan_id, nx, ny)
+        rec = {
+            "id": f"spec_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{int(round(nx * 1000)):03d}",
+            "label": str(label).strip()[:64] or "Confirmed Organism",
+            "group": str(group or "confirmed_id").strip()[:32],
+            "source": "map",
+            "verified": bool(verified),
+            "confidence": round(float(np.clip(float(confidence), 0.0, 1.0)), 2),
+            "size_um": round(max(0.0, float(size_um)), 1),
+            "norm_x": nx,
+            "norm_y": ny,
+            "x_deg": round(float(x_deg), 2) if x_deg is not None else pt["x_deg"],
+            "y_deg": round(float(y_deg), 2) if y_deg is not None else pt["y_deg"],
+            "z_deg": round(float(z_deg), 2) if z_deg is not None else pt["z_deg"],
+            "notes": str(notes or "").strip()[:180],
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        items = self._load_saved_specimens(scan_id)
+        items.append(rec)
+        self._save_specimens(scan_id, items)
+        rec["crop_url"] = f"/api/scans/{scan_id}/specimen-crop?norm_x={nx:.5f}&norm_y={ny:.5f}"
+        return rec
+
+    def delete_scan_specimen(self, scan_id: str, spec_id: str) -> bool:
+        items = self._load_saved_specimens(scan_id)
+        kept = [it for it in items if str(it.get("id")) != str(spec_id)]
+        if len(kept) == len(items):
+            return False
+        self._save_specimens(scan_id, kept)
+        return True
+
+    def get_specimen_crop_jpeg(
+        self, scan_id: str, norm_x: float, norm_y: float, span_um: float = 180.0
+    ) -> Optional[bytes]:
+        """Extract and disk-cache a crisp 220x220 darkfield thumbnail centered on (norm_x, norm_y)."""
+        meta = self.get_scan_meta(scan_id)
+        if not meta:
+            return None
+        nx = float(np.clip(float(norm_x), 0.0, 1.0))
+        ny = float(np.clip(float(norm_y), 0.0, 1.0))
+        cache_dir = self.scans_dir / scan_id / "specimen_crops"
+        cache_key = f"crop_{int(round(nx * 10000)):05d}_{int(round(ny * 10000)):05d}_{int(round(span_um))}.jpg"
+        cache_path = cache_dir / cache_key
+        if cache_path.exists():
+            try:
+                return cache_path.read_bytes()
+            except Exception:
+                pass
+        img_path = self.scans_dir / scan_id / "mosaic_darkfield.jpg"
+        if not img_path.exists():
+            img_path = self.scans_dir / scan_id / "mosaic.jpg"
+        if not img_path.exists():
+            return None
+        img = cv2.imread(str(img_path))
+        if img is None or img.size == 0:
+            return None
+        h, w = img.shape[:2]
+        um_px = max(0.1, float(meta.get("um_per_px") or 1.6))
+        half_px = max(36, min(min(w, h) // 4, int(round((float(span_um) / um_px) * 0.5))))
+        cx = int(round(nx * (w - 1)))
+        cy = int(round(ny * (h - 1)))
+        x0 = max(0, min(w - 2 * half_px, cx - half_px))
+        y0 = max(0, min(h - 2 * half_px, cy - half_px))
+        crop = img[y0 : min(h, y0 + 2 * half_px), x0 : min(w, x0 + 2 * half_px)]
+        if crop.size == 0:
+            return None
+        thumb = cv2.resize(crop, (220, 220), interpolation=cv2.INTER_LANCZOS4)
+        ok, buf = cv2.imencode(".jpg", thumb, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        if not ok:
+            return None
+        raw_bytes = buf.tobytes()
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cache_path.write_bytes(raw_bytes)
+        except Exception:
+            pass
+        return raw_bytes
+
     def goto_map_point(self, scan_id: str, norm_x: float, norm_y: float, move_z: bool = True) -> dict:
         """Drive the microscope straight to a clicked point on a stitched whole-slide mosaic
         using unidirectional anti-backlash approach on X, Y, and Z for crisp repeatability."""
