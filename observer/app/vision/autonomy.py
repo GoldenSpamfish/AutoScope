@@ -5966,6 +5966,10 @@ class AutonomyController:
                 if has_mosaic_pad:
                     abs_gray[np.max(bgr, axis=2) <= 3] = 0
                 abs_gain = cv2.LUT(abs_gray, lut_abs)
+                # Suppress UVC shadow magenta noise inside opaque detritus cores (prevents flat purple blotches!)
+                bal_g_m = bal[:, :, 1]
+                mag_excess_m = np.maximum(bal[:, :, 0], bal[:, :, 2]).astype(np.int16) - bal_g_m.astype(np.int16)
+                abs_gain[(bal_g_m <= 10) & (mag_excess_m >= 10)] >>= 2
                 for ch_i in range(3):
                     ch_abs = cv2.multiply(bal[:, :, ch_i], abs_gain, scale=1.0 / 56.0)
                     toned[:, :, ch_i] = cv2.add(toned[:, :, ch_i], ch_abs)
@@ -5997,6 +6001,10 @@ class AutonomyController:
                 lut_abs = np.clip(175.0 * ((2.20 * x_abs) / (1.0 + 1.45 * x_abs)), 0.0, 175.0).astype(np.uint8)
                 abs_gray = cv2.cvtColor(cv2.subtract(bg_bal, bal), cv2.COLOR_BGR2GRAY)
                 abs_gain = cv2.LUT(abs_gray, lut_abs)
+                # Suppress UVC shadow magenta noise inside opaque detritus cores (prevents flat purple blotches!)
+                bal_g_l = bal[:, :, 1]
+                mag_excess_l = np.maximum(bal[:, :, 0], bal[:, :, 2]).astype(np.int16) - bal_g_l.astype(np.int16)
+                abs_gain[(bal_g_l <= 10) & (mag_excess_l >= 10)] >>= 2
                 abs_toned = cv2.multiply(bal, cv2.cvtColor(abs_gain, cv2.COLOR_GRAY2BGR), scale=1.0 / 56.0)
                 toned = cv2.add(pos_toned, abs_toned)
                 if has_mosaic_pad:

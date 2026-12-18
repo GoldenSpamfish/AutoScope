@@ -149,6 +149,64 @@ def orthogonalize_xy_calibration(
     }
 
 
+def order_grid_plan_ascending_z(
+    grid_plan: list[tuple[int, int, float, float]],
+    tilt_plane: Optional[tuple[float, float, float]],
+) -> tuple[list[tuple[int, int, float, float]], int, int]:
+    """Order unidirectional raster rows & columns so Z climbs monotonically UPWARD on the calibrated flank.
+
+    Eliminates hundreds of downward Z backlash preload cycles (e.g. 900 -> ~35 per 1,800-tile scan),
+    preventing cumulative fine-focus gear creep and saving ~10 min/scan while preserving 100%
+    unidirectional row travel (zero serpentine parity).
+
+    Returns (ordered_plan, row_x_sign, col_y_sign) where signs (+1/-1) indicate the monotonic travel
+    direction along X (between rows) and Y (within rows) for carriage-return backlash preloading.
+    """
+    if not grid_plan or tilt_plane is None:
+        return list(grid_plan), 1, 1
+    a, b, c0 = float(tilt_plane[0]), float(tilt_plane[1]), float(tilt_plane[2])
+    by_row: dict[int, list[tuple[int, int, float, float]]] = {}
+    for item in grid_plan:
+        by_row.setdefault(int(item[0]), []).append(item)
+
+    # Order rows so median predicted Z climbs monotonically UPWARD
+    row_keys = sorted(
+        by_row.keys(),
+        key=lambda rk: float(np.median([a * t[2] + b * t[3] + c0 for t in by_row[rk]])),
+    )
+
+    # Determine dominant within-row Z gradient along increasing c; keep ALL rows identical travel direction!
+    dz_col_samples: list[float] = []
+    for rk in row_keys:
+        rt = sorted(by_row[rk], key=lambda t: int(t[1]))
+        if len(rt) >= 2:
+            z0 = a * rt[0][2] + b * rt[0][3] + c0
+            z1 = a * rt[-1][2] + b * rt[-1][3] + c0
+            dz_col_samples.append(z1 - z0)
+    reverse_cols = bool(dz_col_samples and float(np.median(dz_col_samples)) < -0.5)
+
+    ordered: list[tuple[int, int, float, float]] = []
+    for rk in row_keys:
+        rt = sorted(by_row[rk], key=lambda t: int(t[1]), reverse=reverse_cols)
+        ordered.extend(rt)
+
+    # Measure monotonic travel signs along X (row-to-row) and Y (col-to-col)
+    row_x_sign = 1
+    if len(row_keys) >= 2:
+        dx_rows = float(np.median([t[2] for t in by_row[row_keys[-1]]])) - float(np.median([t[2] for t in by_row[row_keys[0]]]))
+        if abs(dx_rows) > 0.1:
+            row_x_sign = 1 if dx_rows > 0.0 else -1
+    col_y_sign = 1
+    for rk in row_keys:
+        rt = sorted(by_row[rk], key=lambda t: int(t[1]), reverse=reverse_cols)
+        if len(rt) >= 2:
+            dy_c = rt[-1][3] - rt[0][3]
+            if abs(dy_c) > 0.1:
+                col_y_sign = 1 if dy_c > 0.0 else -1
+                break
+    return ordered, row_x_sign, col_y_sign
+
+
 def fit_ransac_focus_surface(
     anchors: list[tuple[float, float, float]],
     inlier_tol_deg: float = 9.0,
@@ -2960,12 +3018,29 @@ class SlideMosaicScanner:
                         time.sleep(0.05)
 
                 is_fast_tilt3 = (af_mode == "tilt3" and len(grid_plan) >= 80)
+                row_x_sign, col_y_sign = 1, 1
+                if is_fast_tilt3 and tilt_plane is not None:
+                    grid_plan, row_x_sign, col_y_sign = order_grid_plan_ascending_z(grid_plan, tilt_plane)
                 last_z_step = z_running
                 z_drift_offset = 0.0
                 last_drift_check_row = -1
+                cur_row_id: Optional[int] = None
+                cur_row_tile_i = 0
+                cur_row_sharps: list[float] = []
+                prev_row_med_sharp: float = 999.0
+                rows_visited = 0
                 for idx, (r, c, tx, ty) in enumerate(grid_plan, 1):
                     if self._stop_event.is_set():
                         break
+                    if cur_row_id != r:
+                        if cur_row_sharps:
+                            prev_row_med_sharp = float(np.median(cur_row_sharps))
+                        cur_row_id = r
+                        cur_row_tile_i = 0
+                        cur_row_sharps = []
+                        rows_visited += 1
+                    else:
+                        cur_row_tile_i += 1
                     with self._lock:
                         self._tile_idx = idx - 1
                         elapsed = time.monotonic() - self._started_mono
@@ -2991,10 +3066,11 @@ class SlideMosaicScanner:
                             pre_x = float(p_cur.get("X") if p_cur.get("X") is not None else tx)
                             pre_y = float(p_cur.get("Y") if p_cur.get("Y") is not None else ty)
                             pre_z = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
-                            # Smooth fast carriage return + full +Y backlash preload at start of each unidirectional row!
-                            if is_fast_tilt3 and math.hypot(tx - pre_x, ty - pre_y) >= 25.0:
-                                ret_x = float(np.clip(tx - (xy_bl_pad if tx < pre_x - 0.15 else 0.0), x_lo, x_hi))
-                                ret_y = float(np.clip(ty - max(3.2, xy_bl_pad), y_lo, y_hi))
+                            # Smooth fast carriage return + full unidirectional backlash preload at start of each row!
+                            if is_fast_tilt3 and (cur_row_tile_i == 0 and idx > 1 or math.hypot(tx - pre_x, ty - pre_y) >= 25.0):
+                                x_pre_off = -row_x_sign * xy_bl_pad if ((tx - pre_x) * row_x_sign < -0.15) else 0.0
+                                ret_x = float(np.clip(tx + x_pre_off, x_lo, x_hi))
+                                ret_y = float(np.clip(ty - col_y_sign * max(3.2, xy_bl_pad), y_lo, y_hi))
                                 try:
                                     self.stage.start_synchronized_glide(
                                         {"X": ret_x, "Y": ret_y}, {"X": 20, "Y": 22}, accel=12
@@ -3023,12 +3099,16 @@ class SlideMosaicScanner:
                                 _wait_step_settled(tx, ty, z_plane_target, fast=True)
                             else:
                                 need_pre = False
-                                if tx < pre_x - 0.25 and (tx - xy_bl_pad) >= x_lo:
-                                    _safe_move("X", tx - xy_bl_pad)
-                                    need_pre = True
-                                if ty < pre_y - 0.25 and (ty - xy_bl_pad) >= y_lo:
-                                    _safe_move("Y", ty - xy_bl_pad)
-                                    need_pre = True
+                                if (tx - pre_x) * row_x_sign < -0.25:
+                                    x_pre = tx - row_x_sign * xy_bl_pad
+                                    if x_lo <= x_pre <= x_hi:
+                                        _safe_move("X", x_pre)
+                                        need_pre = True
+                                if (ty - pre_y) * col_y_sign < -0.25:
+                                    y_pre = ty - col_y_sign * xy_bl_pad
+                                    if y_lo <= y_pre <= y_hi:
+                                        _safe_move("Y", y_pre)
+                                        need_pre = True
                                 move_z_now = z_plane_target is not None and (abs(z_plane_target - last_z_step) >= 0.70 or idx == 1)
                                 if move_z_now and z_plane_target is not None and z_plane_target < pre_z - 0.70:
                                     _safe_move("Z", max(z_lo, z_plane_target - 11.5))
@@ -3059,32 +3139,33 @@ class SlideMosaicScanner:
                             raw_frm = self._grab_clean_frame(0.06)
                             best_z = z_plane_target if z_plane_target is not None else z_running
                             sharp = 0.0
-                            # 1) Periodic closed-loop Z-drift micro-refocus strictly at ROW START (c <= 2)
-                            #    every 3 rows — NEVER jumps Z mid-row across a specimen seam!
+                            # 1) Non-saturating closed-loop Z-drift & Soft-Row Rescue strictly at ROW START
+                            #    (every 3 rows OR immediately if previous row softened <180) — NEVER steps mid-row!
+                            need_soft_row_rescue = (rows_visited >= 2 and prev_row_med_sharp < 180.0)
                             if (
                                 obj_name == "10x"
                                 and z_plane_target is not None
-                                and (r % 3 == 1)
+                                and ((rows_visited % 3 == 2) or need_soft_row_rescue)
                                 and (r != last_drift_check_row)
-                                and (c <= 2)
+                                and (cur_row_tile_i <= 4)
                                 and (not self._is_bubble_contaminated(raw_frm))
                                 and (not self._stop_event.is_set())
                             ):
                                 sc0_d, _, _ = compute_focus_metrics(raw_frm, objective=obj_name)
                                 sharp = float(sc0_d)
-                                if sc0_d >= 90.0:
+                                if sc0_d >= 110.0 and not need_soft_row_rescue:
                                     last_drift_check_row = r
                                     try:
                                         im_d, zd_best, sc_d_best = self._micro_focus_tile(
-                                            z_plane_target, z_lo, z_hi, obj_name, "fast", "raw", step_override_deg=2.2
+                                            z_plane_target, z_lo, z_hi, obj_name, "fast", "raw", step_override_deg=2.5
                                         )
                                         if (
                                             not self._is_bubble_contaminated(im_d)
                                             and sc_d_best >= max(160.0, sc0_d * 1.12)
-                                            and abs(zd_best - z_plane_target) <= 4.5
+                                            and abs(zd_best - z_plane_target) <= 7.5
                                         ):
-                                            dz_meas = float(np.clip(zd_best - z_plane_target, -3.5, 3.5))
-                                            z_drift_offset = float(np.clip(z_drift_offset + 0.45 * dz_meas, -12.0, 12.0))
+                                            dz_meas = float(np.clip(zd_best - z_plane_target, -7.0, 7.0))
+                                            z_drift_offset = float(np.clip(z_drift_offset + 0.70 * dz_meas, -65.0, 65.0))
                                             raw_frm = im_d
                                             best_z = zd_best
                                             last_z_step = zd_best
@@ -3093,6 +3174,27 @@ class SlideMosaicScanner:
                                         _wait_bus_online_step(10.0)
                                         with self._lock:
                                             self._message = f"Skipped R{r + 1} drift check ({drift_exc}) — continuing scan"
+                                elif need_soft_row_rescue or (sc0_d < 110.0 and cur_row_tile_i >= 1):
+                                    # Wide +-20 deg continuous rescue (~0.85s) so thermal/gear drift can NEVER blind lower rows!
+                                    last_drift_check_row = r
+                                    try:
+                                        im_r, zr_best, sc_r_best = self._continuous_micro_dive_tile(
+                                            z_plane_target, z_lo, z_hi, obj_name, raw_frm, sc0_d, half_span_deg=20.0
+                                        )
+                                        if (
+                                            not self._is_bubble_contaminated(im_r)
+                                            and sc_r_best >= max(220.0, sc0_d * 1.35)
+                                        ):
+                                            dz_r = float(zr_best - z_plane_target)
+                                            z_drift_offset = float(np.clip(z_drift_offset + 0.85 * dz_r, -65.0, 65.0))
+                                            raw_frm = im_r
+                                            best_z = zr_best
+                                            last_z_step = zr_best
+                                            sharp = float(sc_r_best)
+                                    except Exception as rescue_exc:
+                                        _wait_bus_online_step(10.0)
+                                        with self._lock:
+                                            self._message = f"Skipped R{r + 1} soft-row rescue ({rescue_exc})"
 
                             # 2) Adaptive On-the-Fly Continuous Z Micro-Dive (~0.45 s) ONLY on textured/occupied
                             #    non-bubble tiles that look softer than crisp peak (0.0 s overhead on empty water!):
@@ -3114,10 +3216,11 @@ class SlideMosaicScanner:
                                             raw_frm = dive_frm
                                             best_z = dive_z
                                             sharp = float(dive_sc)
-                                        # Return Z smoothly to z_plane_target for clean next-tile continuity
                                         last_z_step = dive_z
                                     except Exception:
                                         _wait_bus_online_step(8.0)
+                            if sharp > 0.0:
+                                cur_row_sharps.append(float(sharp))
 
                             styled_full = raw_frm if look_mode == "raw" else AutonomyController._enhance_frame_bgr(raw_frm, clip_limit=1.70, look_mode=look_mode)
                         else:

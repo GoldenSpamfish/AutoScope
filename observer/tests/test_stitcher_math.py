@@ -2,7 +2,7 @@ import math
 import unittest
 import numpy as np
 
-from app.vision.stitcher import measure_xy_matrix_skew, orthogonalize_xy_calibration
+from app.vision.stitcher import measure_xy_matrix_skew, order_grid_plan_ascending_z, orthogonalize_xy_calibration
 
 
 class TestOrthogonalXYCalibration(unittest.TestCase):
@@ -54,6 +54,62 @@ class TestOrthogonalXYCalibration(unittest.TestCase):
         self.assertIsNone(orthogonalize_xy_calibration(np.array([200.0, 0.0]), np.array([0.0, 100.0]), max_iso_ratio=1.35))
         self.assertIsNone(orthogonalize_xy_calibration(np.array([150.0, 10.0]), np.array([150.0, 12.0])))
         self.assertIsNone(orthogonalize_xy_calibration(np.array([0.0, 0.0]), np.array([0.0, 150.0])))
+
+    def test_ascending_z_grid_ordering_eliminates_within_row_z_reversals(self):
+        # Reproduce exact 36x50 slide geometry & tilt plane from scan_20261218_012120
+        plane = (0.60486, -0.11969, -2737.818)
+        plan = []
+        for r in range(36):
+            tx = -19.7 - r * 2.40
+            for c in range(50):
+                ty = -341.7 + c * 4.09
+                plan.append((r, c, tx, ty))
+
+        ordered, row_x_sign, col_y_sign = order_grid_plan_ascending_z(plan, plane)
+        self.assertEqual(len(ordered), len(plan))
+        self.assertEqual(row_x_sign, 1)
+        self.assertEqual(col_y_sign, -1)
+
+        # Verify ZERO within-row downward Z moves and monotonically ascending row-median Z!
+        prev_r = None
+        prev_z = None
+        within_row_down = 0
+        row_meds = []
+        cur_row_zs = []
+        for r, _c, tx, ty in ordered:
+            z = plane[0] * tx + plane[1] * ty + plane[2]
+            if prev_r == r and prev_z is not None and z < prev_z - 1e-6:
+                within_row_down += 1
+            if prev_r is not None and r != prev_r:
+                row_meds.append(float(np.median(cur_row_zs)))
+                cur_row_zs = []
+            cur_row_zs.append(z)
+            prev_r = r
+            prev_z = z
+        if cur_row_zs:
+            row_meds.append(float(np.median(cur_row_zs)))
+
+        self.assertEqual(within_row_down, 0, "Within-row Z MUST climb monotonically upward with zero downward reversals!")
+        for i in range(1, len(row_meds)):
+            self.assertGreater(row_meds[i], row_meds[i - 1], "Row median Z must climb monotonically upward!")
+
+    def test_darkfield_suppresses_opaque_shadow_purple_blotch_while_preserving_green(self):
+        from app.vision.autonomy import AutonomyController
+
+        # Synthetic brightfield raw frame (pinkish background B=66, G=38, R=56) with:
+        # 1) Opaque detritus core having UVC shadow magenta noise (B=20, G=2, R=24)
+        # 2) Chlorophyll-green algal patch (B=14, G=48, R=16)
+        raw = np.full((240, 320, 3), (66, 38, 56), dtype=np.uint8)
+        raw[80:110, 60:90] = (20, 2, 24)      # opaque magenta-noisy shadow core
+        raw[80:110, 180:210] = (14, 48, 16)   # emerald green organism
+        df = AutonomyController._enhance_frame_bgr(raw, clip_limit=1.70, look_mode="darkfield")
+        core = df[86:104, 66:84].mean(axis=(0, 1))
+        alga = df[86:104, 186:204].mean(axis=(0, 1))
+        # Opaque core must stay low/suppressed (NOT bright purple >35!)
+        self.assertLess(float(core[2]), 32.0, f"Opaque shadow core amplified into bright purple: BGR={core}")
+        self.assertLess(float(core[0]), 32.0, f"Opaque shadow core amplified into bright purple: BGR={core}")
+        # Emerald green organism must stay vividly green (G > R and G > B)
+        self.assertGreater(float(alga[1]), float(alga[2]) + 15.0, f"Green alga lost emerald tint: BGR={alga}")
 
 
 if __name__ == "__main__":
