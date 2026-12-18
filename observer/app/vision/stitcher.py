@@ -914,7 +914,7 @@ def stitch_grid_tiles(
                     ang_samples.append(math.degrees(math.atan2(vy_r, vx_r)))
         if ang_samples:
             yaw_deg = float(np.median(ang_samples))
-            if 2.0 <= abs(yaw_deg) <= 35.0:
+            if 2.0 <= abs(yaw_deg) <= 46.0:
                 rotation_deg = round(yaw_deg, 3)
                 # OpenCV getRotationMatrix2D positive angle rotates CCW; rotating by +yaw_deg flattens vector (cos y, sin y) -> (1, 0)!
                 M = cv2.getRotationMatrix2D((out_w * 0.5, out_h * 0.5), yaw_deg, 1.0)
@@ -2084,7 +2084,7 @@ class SlideMosaicScanner:
             base_skew_deg, _base_iso = measure_xy_matrix_skew(mat_base)
             if (scope_mode == "full_slide" or (cols * rows) >= 16 or base_skew_deg > 5.0) and not self._stop_event.is_set():
                 try:
-                    probe_step = {"4x": 2.2, "10x": 1.25, "40x": 0.45, "100x": 0.25}.get(obj_name, 1.25)
+                    probe_step = {"4x": 1.8, "10x": 0.85, "40x": 0.35, "100x": 0.20}.get(obj_name, 0.85)
                     pre_pad = 3.0 if obj_name in ("4x", "10x") else 1.8
                     if (x_hi - x_lo) >= 10.0 and (y_hi - y_lo) >= 10.0:
                         with self._lock:
@@ -2097,7 +2097,7 @@ class SlideMosaicScanner:
 
                         def _shift1280(h0: np.ndarray, h1: np.ndarray) -> tuple[float, float, float]:
                             hh, ww = h0.shape
-                            mx, my = int(ww * 0.28), int(hh * 0.28)
+                            mx, my = int(ww * 0.28), int(hh * 0.31)
                             tpl = h0[my : hh - my, mx : ww - mx]
                             if float(np.std(tpl)) < 0.85:
                                 return 0.0, 0.0, 0.0
