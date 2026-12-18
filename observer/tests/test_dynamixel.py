@@ -637,7 +637,7 @@ class TestDynamixelStageController(unittest.TestCase):
                 with ctrl._lock:
                     self.assertGreaterEqual(ctrl._axes["Z"].goal_logical_ticks, goal_after_first)
 
-                # 2. Simulate +Z moving fast upward & coasting +140 ticks forward while halting
+                # 2. Simulate +Z moving fast upward & coasting +90 ticks forward while torque-cut braking
                 with ctrl._lock:
                     ax_z = ctrl._axes["Z"]
                     s3.regs[ADDR_PRESENT_POSITION] = to_unsigned32(2500)
@@ -650,37 +650,28 @@ class TestDynamixelStageController(unittest.TestCase):
 
                 pkt = ctrl._packet_handler
                 assert pkt is not None
-                orig_write4 = pkt.write4ByteTxRx
-                vel_writes: list[int] = []
-                goal_writes: list[int] = []
+                orig_write1 = pkt.write1ByteTxRx
+                torque_seq: list[int] = []
 
-                def coasting_write4(ph, sid, addr, val):
-                    if sid == 3 and addr == ADDR_PROFILE_VEL:
-                        vel_writes.append(val)
-                        if val == 1:
-                            # Servo decelerates forward +80 ticks before stopping at 2580
-                            s3.regs[ADDR_PRESENT_POSITION] = to_unsigned32(2580)
+                def coasting_write1(ph, sid, addr, val):
+                    if sid == 3 and addr == ADDR_TORQUE_ENABLE:
+                        torque_seq.append(val)
+                        if val == 0:
+                            # Gearbox friction coasts +90 ticks forward & halts cleanly at 2590
+                            s3.regs[ADDR_PRESENT_POSITION] = to_unsigned32(2590)
                             s3.regs[ADDR_PRESENT_VELOCITY] = 0
                             s3.regs[ADDR_MOVING] = 0
-                    elif sid == 3 and addr == ADDR_GOAL_POSITION:
-                        goal_writes.append(to_signed32(val))
-                        # Simulate inertia/latency carrying shaft +60 ticks PAST first stop_raw (2580 -> 2640)!
-                        if len(goal_writes) == 1:
-                            s3.regs[ADDR_GOAL_POSITION] = val & 0xFFFFFFFF
-                            s3.regs[ADDR_PRESENT_POSITION] = to_unsigned32(2640)
-                            s3.regs[ADDR_MOVING] = 0
-                            return COMM_SUCCESS, 0
-                    return orig_write4(ph, sid, addr, val)
+                    return orig_write1(ph, sid, addr, val)
 
-                pkt.write4ByteTxRx = coasting_write4  # type: ignore[method-assign]
+                pkt.write1ByteTxRx = coasting_write1  # type: ignore[method-assign]
                 ctrl.stop_hold_jog("Z")
 
-                # Must have braked via PROFILE_VEL=1, then restored user profile_velocity
-                self.assertIn(1, vel_writes)
-                self.assertEqual(vel_writes[-1], ctrl._axes["Z"].profile_velocity)
-                # Final Goal Position must lock at landed 2640 (ZERO pullback to 2580!)
-                self.assertEqual(to_signed32(s3.regs[ADDR_GOAL_POSITION]), 2640)
-                self.assertEqual(ctrl._axes["Z"].goal_logical_ticks, 2640 - ctrl._axes["Z"].zero_raw)
+                # Must cut torque briefly (0 -> 1) to clear PID/trajectory windup, then lock Goal == landed 2590!
+                self.assertEqual(torque_seq, [0, 1])
+                self.assertTrue(ctrl._axes["Z"].torque_enabled)
+                self.assertEqual(to_signed32(s3.regs[ADDR_GOAL_POSITION]), 2590)
+                self.assertEqual(ctrl._axes["Z"].goal_logical_ticks, 2590 - ctrl._axes["Z"].zero_raw)
+                self.assertEqual(s3.regs[ADDR_PROFILE_VEL], ctrl._axes["Z"].profile_velocity)
             finally:
                 ctrl.shutdown()
 

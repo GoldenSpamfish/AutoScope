@@ -649,7 +649,7 @@
         axis: axisName,
         direction,
         speed,
-        ttl_s: 0.45,
+        ttl_s: 0.85,
       })
         .catch((err) => {
           if (!entry.stopped) {
