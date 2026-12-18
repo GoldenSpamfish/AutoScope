@@ -886,39 +886,44 @@ def cinema_polish_tripod_clip(
         sub_cx = t_cx[bs : be + 1]
         sub_cy = t_cy[bs : be + 1]
         valid_idx = np.where(sub_has)[0]
-        if len(valid_idx) < max(10, int(min_frames * 0.48)):
+        if len(valid_idx) < 10:
             return None, "too few valid track frames"
         med_sh = float(np.median(sub_sharp[valid_idx]))
         pk_sh = float(np.max(sub_sharp[valid_idx]))
         p80_sh = float(np.percentile(sub_sharp[valid_idx], 80))
         med_pres = float(np.median(sub_pres[valid_idx]))
         med_ar_pre = float(np.median(sub_area[valid_idx]))
-        # Fast bold swimmers (75-285 um/s Large Ciliate/Rotifer) cross the 10x FOV quickly:
-        # - Giant razor-sharp swimmers (pkSh>=18k, medSh>=6k, area>=2000px) pass at >=0.90s (18f)
-        # - Ultra-sharp bold swimmers (pkSh>=20k, medSh>=8k, area>=900px) pass at >=1.20s (24f)
-        # - Bold fast swimmers (pkSh>=7.5k, area>=1400px) pass at >=1.60s (32f)
-        is_giant_fast_hero = pk_sh >= 18000.0 and med_sh >= 6000.0 and med_ar_pre >= 2000.0 * (scale_lin ** 2)
-        is_ultra_fast_hero = pk_sh >= 20000.0 and med_sh >= 8000.0 and med_ar_pre >= 900.0 * (scale_lin ** 2)
+        # Fast bold swimmers (75-350 um/s Large Ciliate/Rotifer) cross the 10x FOV quickly:
+        # - Giant razor-sharp swimmers (pkSh>=16k, medSh>=5k, area>=1800px) pass at >=0.90s (18f)
+        # - Ultra-sharp bold swimmers (pkSh>=18k, medSh>=6k, area>=600px) pass at >=1.15s (23f)
+        # - Bold fast swimmers (pkSh>=7.5k, area>=1200px) pass at >=1.50s (30f)
+        is_giant_fast_hero = pk_sh >= 16000.0 and med_sh >= 5000.0 and med_ar_pre >= 1800.0 * (scale_lin ** 2)
+        is_ultra_fast_hero = pk_sh >= 18000.0 and med_sh >= 6000.0 and med_ar_pre >= 600.0 * (scale_lin ** 2)
         is_bold_fast_hero = (
-            (pk_sh >= 7500.0 and med_sh >= 3500.0 and med_ar_pre >= 1400.0 * (scale_lin ** 2))
-            or (pk_sh >= 20000.0 and med_sh >= 8000.0 and med_ar_pre >= 380.0 * (scale_lin ** 2))
+            (pk_sh >= 7500.0 and med_sh >= 3200.0 and med_ar_pre >= 1200.0 * (scale_lin ** 2))
+            or (pk_sh >= 18000.0 and med_sh >= 6500.0 and med_ar_pre >= 350.0 * (scale_lin ** 2))
         )
         if is_giant_fast_hero:
             eff_min_frames_loc = min(min_frames, max(18, int(round(0.90 * fps))))
         elif is_ultra_fast_hero:
-            eff_min_frames_loc = min(min_frames, max(24, int(round(1.20 * fps))))
+            eff_min_frames_loc = min(min_frames, max(23, int(round(1.15 * fps))))
         elif is_bold_fast_hero:
-            eff_min_frames_loc = min(min_frames, max(32, int(round(1.60 * fps))))
+            eff_min_frames_loc = min(min_frames, max(30, int(round(1.50 * fps))))
         else:
             eff_min_frames_loc = min_frames
+        if len(valid_idx) < max(12, int(eff_min_frames_loc * 0.50)):
+            return None, f"too few valid track frames ({len(valid_idx)} < {max(12, int(eff_min_frames_loc * 0.50))})"
         if span_n_loc < eff_min_frames_loc:
             return None, f"span too short ({span_dur_loc:.1f}s < {eff_min_frames_loc / fps:.1f}s)"
         active_frac = float(np.mean(sub_has))
-        min_occ_req = 0.56 if (pk_sh >= 8000.0 and len(valid_idx) >= max(24, int(eff_min_frames_loc * 0.56))) else 0.75
+        if pk_sh >= 12000.0 and len(valid_idx) >= max(18, int(eff_min_frames_loc * 0.55)):
+            min_occ_req = 0.40
+        elif pk_sh >= 8000.0 and len(valid_idx) >= max(22, int(eff_min_frames_loc * 0.56)):
+            min_occ_req = 0.52
+        else:
+            min_occ_req = 0.72
         if active_frac < min_occ_req:
             return None, f"low foreground occupancy ({active_frac * 100:.0f}% < {int(min_occ_req * 100)}%)"
-        if len(valid_idx) < max(10, int(eff_min_frames_loc * 0.56)):
-            return None, "too few valid track frames"
         if med_sh < (eff_min_sharp * 1.20) or pk_sh < (eff_min_sharp * 1.80) or med_pres < 26.0:
             return None, f"soft/dim foreground (medFG={med_sh:.0f}, peakFG={pk_sh:.0f}, medRes={med_pres:.0f})"
 
@@ -943,7 +948,8 @@ def cinema_polish_tripod_clip(
                     break
             anchor_ok.append(hit)
         anchor_hits = sum(1 for ok_a in anchor_ok if ok_a)
-        if anchor_hits < 5 or (not anchor_ok[0]) or (not anchor_ok[5]):
+        min_anch_req = 4 if (is_giant_fast_hero or is_ultra_fast_hero) else 5
+        if anchor_hits < min_anch_req or (not (is_giant_fast_hero or is_ultra_fast_hero) and ((not anchor_ok[0]) or (not anchor_ok[5]))):
             return None, f"anchor visibility dropout ({anchor_hits}/6, F1={anchor_ok[0]}, F6={anchor_ok[5]})"
 
         # Anti-Static Real-Body Translation Gate (kills 10-35px rocking specks like t480,
@@ -1191,10 +1197,11 @@ def cinema_polish_tripod_clip(
                             reject_reasons.append(why_cl)
                     c_s = -1
 
-        if span_len_f >= min_frames + 4 and (cand is None or (cand["cinema_zoom"] < 1.25 and (span_len_f / fps) >= 10.5)):
-            win_choices = (2.4, 3.6, 5.2, 7.5) if cand is None else (8.0, 12.0, 16.0)
+        if span_len_f >= pre_min_obs + 4 and (cand is None or (cand["cinema_zoom"] < 1.25 and (span_len_f / fps) >= 10.5)):
+            win_choices = (1.4, 2.2, 3.4, 5.2, 7.5) if cand is None else (8.0, 12.0, 16.0)
+            min_sub_f = pre_min_obs if cand is None else min_frames
             for win_s in win_choices:
-                win_f = max(min_frames, int(round(win_s * fps)))
+                win_f = max(min_sub_f, int(round(win_s * fps)))
                 if span_len_f <= win_f + 2:
                     continue
                 stride = max(6, win_f // 3) if cand is None else max(6, (span_len_f - win_f) // 4)
@@ -1208,7 +1215,7 @@ def cinema_polish_tripod_clip(
                         ws += 1
                     while we >= ws and (not good[we]):
                         we -= 1
-                    if (we - ws + 1) < min_frames or (ws, we) in tried_spans:
+                    if (we - ws + 1) < min_sub_f or (ws, we) in tried_spans:
                         continue
                     tried_spans.add((ws, we))
                     cand_sub, why_sub = _eval_span(t_has, t_sharp, t_pres, t_area, t_cx, t_cy, t_box, ws, we)

@@ -2400,21 +2400,22 @@ class UnsupervisedObservatoryDirector:
 
     def _navigate_to_habitat(self, spot: dict) -> dict:
         scan_id = spot.get("scan_id") or self._latest_scan_id
-        use_learned_z = (self._map_z_offset_samples > 0) and ("z_deg" in spot) and abs(self._map_z_offset_deg) >= 3.0
-        if scan_id and ("norm_x" in spot) and ("norm_y" in spot):
+        has_abs_z = spot.get("z_deg_abs") is not None
+        use_learned_z = (not has_abs_z) and (self._map_z_offset_samples > 0) and ("z_deg" in spot) and abs(self._map_z_offset_deg) >= 3.0
+        if scan_id and ("norm_x" in spot) and ("norm_y" in spot) and not has_abs_z:
             self.client.goto_scan_point(str(scan_id), float(spot["norm_x"]), float(spot["norm_y"]), move_z=(not use_learned_z))
         else:
             if "x_deg" in spot:
                 self.client.move_stage("X", float(spot["x_deg"]))
             if "y_deg" in spot:
                 self.client.move_stage("Y", float(spot["y_deg"]))
-            if (not use_learned_z) and ("z_deg" in spot):
+            if (not use_learned_z) and (not has_abs_z) and ("z_deg" in spot):
                 self.client.move_stage("Z", float(spot["z_deg"]))
-        if use_learned_z:
-            # Pre-compensate stale lower-wall map Z using our learned running offset (6x faster arrival lock!)
+        if has_abs_z or use_learned_z:
+            # Either land directly on a live-scout verified absolute Z (zero offset overshoot!) or pre-compensate map Z.
             st_z = self.client.get_stage_status()
             z_ax = next((a for a in (st_z.get("axes") or []) if a.get("name") == "Z"), None)
-            target_z = float(spot["z_deg"]) + float(self._map_z_offset_deg)
+            target_z = float(spot["z_deg_abs"]) if has_abs_z else (float(spot["z_deg"]) + float(self._map_z_offset_deg))
             if z_ax:
                 zlo = z_ax.get("effective_min_deg") if z_ax.get("effective_min_deg") is not None else z_ax.get("min_deg")
                 zhi = z_ax.get("effective_max_deg") if z_ax.get("effective_max_deg") is not None else z_ax.get("max_deg")
@@ -2809,6 +2810,7 @@ class UnsupervisedObservatoryDirector:
                         "x_deg": round(xv, 2),
                         "y_deg": round(yv, 2),
                         "z_deg": round(zv - float(self._map_z_offset_deg), 2),
+                        "z_deg_abs": round(zv, 2),
                         "live_motile": max_mot,
                         "live_bold": max_bold,
                         "sharp": round(best_sh, 1),
@@ -2832,12 +2834,14 @@ class UnsupervisedObservatoryDirector:
                     ny = max(y_lo_f + 6.0, min(y_hi_f - 6.0, st_h["y_deg"] + dy))
                     if math.hypot(nx - st_h["x_deg"], ny - st_h["y_deg"]) < 6.0:
                         continue
-                    nz = _pred_z(nx, ny) - float(self._map_z_offset_deg)
+                    nz_abs = _pred_z(nx, ny)
+                    nz = nz_abs - float(self._map_z_offset_deg)
                     injected.append(
                         {
                             "x_deg": round(nx, 2),
                             "y_deg": round(ny, 2),
                             "z_deg": round(nz, 2),
+                            "z_deg_abs": round(nz_abs, 2),
                             "aoi_score": 78.0,
                             "rank_score": 90.0 + st_h["activity_score"] * 5.0,
                             "source": "live_swarm_neighbor",
