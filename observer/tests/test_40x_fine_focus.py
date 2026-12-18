@@ -1,8 +1,60 @@
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from app.vision.autonomy import OBJECTIVE_VISION_PROFILES, ZFocusChaser
+from app.vision.autonomy import OBJECTIVE_VISION_PROFILES, AutonomyController, ZFocusChaser
+from app.vision.recorder import EncounterCatalog
+
+
+class _StubCam:
+    def set_overlay_renderer(self, fn):
+        self._r = fn
+
+    def get_status(self):
+        return {"streaming": True, "fps": 20.0, "width": 1920, "height": 1080}
+
+
+class _StubRelay:
+    def get_status(self):
+        return {"connected": False, "running": False}
+
+
+class _StubStage40x:
+    def __init__(self, z_pos: float = -2378.0, z_up_sign: int = 1, z_ceil: float = -2139.3):
+        self.z_pos = z_pos
+        self.z_up_sign = z_up_sign
+        self.z_crash_ceiling_deg = z_ceil
+        self.stop_generation = 0
+
+    def get_calibration(self):
+        return {
+            "active_objective": "40x",
+            "z_up_sign": self.z_up_sign,
+            "objectives": {
+                "40x": {
+                    "um_per_px": 0.16,
+                    "z_ceiling_deg": self.z_crash_ceiling_deg,
+                    "focus_band_deg": [-2419.5, -2355.8],
+                    "deg_per_px_matrix": [[0.001, 0.0], [0.0, 0.001]],
+                }
+            },
+        }
+
+    def get_status(self):
+        return {
+            "connected": True,
+            "calibration": self.get_calibration(),
+            "axes": [
+                {"name": "X", "online": True, "position_deg": -50.0, "min_deg": -100.0, "max_deg": 0.0},
+                {"name": "Y", "online": True, "position_deg": -240.0, "min_deg": -300.0, "max_deg": -150.0},
+                {"name": "Z", "online": True, "position_deg": self.z_pos, "min_deg": -2780.8, "max_deg": -2139.26},
+            ],
+        }
+
+    def get_positions_snapshot(self):
+        return {"X": -50.0, "Y": -240.0, "Z": self.z_pos}
 
 
 class Test40xFineFocusController(unittest.TestCase):
@@ -54,6 +106,71 @@ class Test40xFineFocusController(unittest.TestCase):
                     break
             self.assertTrue(settled, f"Expected 40x ZFocusChaser to halt & settle on flat soft blur (moves={moves})")
             self.assertLessEqual(moves, 4)
+
+    def test_dual_plane_serpentine_focus_pull_patrol_and_ceiling_clamp(self):
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x(z_pos=-2378.0, z_up_sign=1, z_ceil=-2139.3)
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._patrol_waypoints = [(-47.0, -240.0), (-44.0, -240.0)]
+            ac._patrol_idx = 0
+            ac._patrol_active_surface = "upper"
+            ac._patrol_planes_checked_here = 0
+            ac._patrol_focus_pulled_here = False
+            ac._mission["camp_xy"] = True
+            ac._mission["z_strategy"] = "habitat_planes"
+            ac._aoi_info = {"score": 52.0, "is_rich": True, "clump_pct": 14.0, "active_n": 0}
+
+            # 1) On arrival, MUST request FOCUS_PULL on upper plane first (after >= 0.35s settle)
+            ac._last_patrol_step_mono = 100.0
+            act1 = ac._step_autonomous_patrol_locked(100.5, xy_moving=False, z_moving=False, frame_sharpness=2.0)
+            self.assertEqual(act1, ("FOCUS_PULL", "upper", "40x"))
+
+            # 2) Simulate focus pull completed on blurry water (sharp=2.0): MUST NOT lock fake Habitat Camp!
+            ac._patrol_focus_pulled_here = True
+            ac._patrol_surface_arrived_mono = 105.0
+            ac._last_patrol_step_mono = 105.0
+            act_dwell = ac._step_autonomous_patrol_locked(106.0, xy_moving=False, z_moving=False, frame_sharpness=2.0)
+            self.assertIsNone(act_dwell)
+            self.assertEqual(ac._camp_started_mono, 0.0, "Blurry frame must never trigger 18s Habitat Camp")
+
+            # 3) After dwell on upper wall, MUST check LOWER floor at same XY (tx=None, ty=None, tz ~ -2260)
+            act_lower = ac._step_autonomous_patrol_locked(110.0, xy_moving=False, z_moving=False, frame_sharpness=2.0)
+            self.assertIsNotNone(act_lower)
+            tx, ty, tz = act_lower
+            self.assertIsNone(tx)
+            self.assertIsNone(ty)
+            self.assertIsNotNone(tz)
+            self.assertAlmostEqual(tz, -2260.0, delta=2.0)
+            self.assertLessEqual(tz, -2139.3 - 18.0, "Lower floor target must stay >=18 deg safe below crash ceiling")
+            self.assertEqual(ac._patrol_active_surface, "lower")
+            self.assertEqual(ac._patrol_planes_checked_here, 1)
+            self.assertFalse(ac._patrol_focus_pulled_here)
+
+            # 4) Arriving on lower floor -> MUST pull focus on lower plane!
+            st.z_pos = tz
+            act_pull_lo = ac._step_autonomous_patrol_locked(111.0, xy_moving=False, z_moving=False, frame_sharpness=20.0)
+            self.assertEqual(act_pull_lo, ("FOCUS_PULL", "lower", "40x"))
+
+            # 5) After lower floor dwell, MUST hop to next XY waypoint staying on "lower" (serpentine efficiency!)
+            ac._patrol_focus_pulled_here = True
+            ac._patrol_lower_z = -2258.0
+            ac._patrol_surface_arrived_mono = 115.0
+            ac._last_patrol_step_mono = 115.0
+            act_xy = ac._step_autonomous_patrol_locked(120.0, xy_moving=False, z_moving=False, frame_sharpness=10.0)
+            self.assertIsNotNone(act_xy)
+            self.assertEqual((act_xy[0], act_xy[1]), (-47.0, -240.0))
+            self.assertEqual(ac._patrol_active_surface, "lower")
+            self.assertEqual(ac._patrol_planes_checked_here, 0)
+            self.assertFalse(ac._patrol_focus_pulled_here)
+
+            # 6) At the new XY stop, after lower focus pull + dwell, MUST flip back to UPPER wall!
+            ac._patrol_upper_z = -2376.0
+            ac._patrol_focus_pulled_here = True
+            ac._patrol_surface_arrived_mono = 125.0
+            ac._last_patrol_step_mono = 125.0
+            act_back_up = ac._step_autonomous_patrol_locked(130.0, xy_moving=False, z_moving=False, frame_sharpness=10.0)
+            self.assertEqual(act_back_up, (None, None, -2376.0))
+            self.assertEqual(ac._patrol_active_surface, "upper")
 
 
 if __name__ == "__main__":

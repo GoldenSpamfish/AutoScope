@@ -1123,6 +1123,16 @@ class AutonomyController:
         self._patrol_anchor_z: Optional[float] = None
         self._patrol_anchor_xy: Optional[tuple[float, float]] = None
         self._patrol_blur_streak: int = 0
+        # Dual-plane (Upper Coverglass + Lower Slide Floor) per-stop focus-pull patrol state:
+        # Serpentine pattern: Upper -> focus pull -> dwell/camp -> Lower -> focus pull -> dwell/camp -> hop XY -> Lower -> Upper ...
+        self._patrol_upper_z: Optional[float] = None
+        self._patrol_lower_z: Optional[float] = None
+        self._patrol_channel_sep_deg: Optional[float] = None
+        self._patrol_active_surface: str = "upper"
+        self._patrol_planes_checked_here: int = 0
+        self._patrol_focus_pulled_here: bool = False
+        self._patrol_pull_inflight: bool = False
+        self._patrol_surface_arrived_mono: float = 0.0
         self._last_target_seen_mono: float = time.monotonic()
         self._prev_pump_running: bool = False
         self._post_pump_settle_until: float = 0.0
@@ -1284,12 +1294,26 @@ class AutonomyController:
             self._auto_state = "PATROL" if mode == "autonomous" else "OBSERVE"
             self._last_target_seen_mono = now_m
             if mode == "autonomous":
-                # Give the current focused FOV a full dwell window before hopping, and anchor Z to this plane!
+                # Pull sharp focus on the current surface right away, then check both Upper & Lower planes at every XY stop!
                 self._last_patrol_step_mono = now_m
+                self._patrol_surface_arrived_mono = now_m
                 self._patrol_blur_streak = 0
+                self._patrol_planes_checked_here = 0
+                self._patrol_focus_pulled_here = False
+                self._patrol_pull_inflight = False
                 pos_snap = self.stage.get_positions_snapshot()
                 if pos_snap.get("Z") is not None:
-                    self._patrol_anchor_z = float(pos_snap["Z"])
+                    z_start_f = float(pos_snap["Z"])
+                    self._patrol_anchor_z = z_start_f
+                    if self._patrol_upper_z is None and self._patrol_lower_z is None:
+                        self._patrol_active_surface = "upper"
+                        self._patrol_upper_z = z_start_f
+                    elif self._patrol_upper_z is not None and self._patrol_lower_z is not None:
+                        self._patrol_active_surface = (
+                            "upper"
+                            if abs(z_start_f - self._patrol_upper_z) <= abs(z_start_f - self._patrol_lower_z)
+                            else "lower"
+                        )
                 if pos_snap.get("X") is not None and pos_snap.get("Y") is not None:
                     self._patrol_anchor_xy = (float(pos_snap["X"]), float(pos_snap["Y"]))
             self._build_patrol_grid_locked()
@@ -8405,14 +8429,19 @@ class AutonomyController:
                 else:
                     pending_stream_cmd = None
                     pending_patrol_cmd = None
+                    pending_patrol_focus: Optional[tuple[str, str]] = None
                     self._last_cmd_deg = {"X": 0.0, "Y": 0.0, "Z": 0.0}
                     if mode == "autonomous":
-                        pending_patrol_cmd = self._step_autonomous_patrol_locked(
+                        patrol_act = self._step_autonomous_patrol_locked(
                             now_mono,
                             xy_moving=xy_moving,
                             z_moving=z_moving,
-                            frame_sharpness=float(_fm.get("sharpness", 0.0)),
+                            frame_sharpness=float(_fm.get("specimen_score", 0.0)),
                         )
+                        if isinstance(patrol_act, tuple) and len(patrol_act) == 3 and patrol_act[0] == "FOCUS_PULL":
+                            pending_patrol_focus = (str(patrol_act[1]), str(patrol_act[2]))
+                        else:
+                            pending_patrol_cmd = patrol_act
                     elif mode != "off":
                         self._auto_state = "OBSERVE"
 
@@ -8424,6 +8453,8 @@ class AutonomyController:
                     pending_stream_cmd[2],
                     allow_z_channel_clamp=True,
                 )
+            elif locked is None and pending_patrol_focus is not None:
+                self._launch_patrol_focus_pull(pending_patrol_focus[0], pending_patrol_focus[1])
             elif locked is None and pending_patrol_cmd is not None:
                 ptx, pty, ptz = pending_patrol_cmd
                 try:
@@ -8524,21 +8555,133 @@ class AutonomyController:
         self._last_xy_dir[axis] = new_dir
         return eff
 
+    def _compute_opposite_surface_z(
+        self,
+        cur_z: float,
+        target_surface: str,
+        obj_name: str,
+    ) -> Optional[float]:
+        """Compute safe Z target (deg) for the opposite channel wall (`upper` <-> `lower`).
+
+        Uses learned Upper/Lower Z anchors + channel thickness when available, otherwise objective-scaled
+        channel depth (e.g. ~118 deg on 40x), strictly clamped inside safe limits & Crash Guard ceiling!
+        """
+        try:
+            lo_lim, hi_lim, resolved_obj = self._resolve_z_sweep_bounds()
+        except Exception:
+            return None
+        cal = self.stage.get_calibration()
+        obj_k = str(obj_name or resolved_obj or "10x").strip().lower()
+        obj_cfg = cal.get("objectives", {}).get(obj_k, {})
+        z_up_sign = int(cal.get("z_up_sign", 1))
+        cg_ceil = getattr(self.stage, "z_crash_ceiling_deg", None)
+        if cg_ceil is None:
+            cg_ceil = obj_cfg.get("z_ceiling_deg")
+
+        safe_lo = float(lo_lim) + 6.0
+        safe_hi = float(hi_lim) - 6.0
+        if cg_ceil is not None:
+            if z_up_sign >= 0:
+                safe_hi = min(safe_hi, float(cg_ceil) - 18.0)
+            else:
+                safe_lo = max(safe_lo, float(cg_ceil) + 18.0)
+        if safe_hi <= safe_lo + 16.0:
+            return None
+
+        # Prefer already-learned opposite glass surface if clearly separated from cur_z
+        learned_target = self._patrol_lower_z if target_surface == "lower" else self._patrol_upper_z
+        if learned_target is not None:
+            cand_l = max(safe_lo, min(safe_hi, float(learned_target)))
+            if abs(cand_l - float(cur_z)) >= 24.0:
+                return round(cand_l, 1)
+
+        # Otherwise step cleanly across the water channel thickness (lower = +Z when z_up_sign >= 0)
+        default_sep = {"4x": 140.0, "10x": 85.0, "40x": 118.0, "100x": 65.0}.get(obj_k, 85.0)
+        band = obj_cfg.get("focus_band_deg")
+        if obj_k == "10x" and isinstance(band, list) and len(band) == 2 and (float(band[1]) - float(band[0])) >= 40.0:
+            default_sep = min(130.0, max(45.0, float(band[1]) - float(band[0]) - 12.0))
+        sep = (
+            float(self._patrol_channel_sep_deg)
+            if (self._patrol_channel_sep_deg is not None and 35.0 <= float(self._patrol_channel_sep_deg) <= 170.0)
+            else default_sep
+        )
+        # With z_up_sign >= 0: upper coverglass is MORE NEGATIVE, lower slide floor is MORE POSITIVE
+        dir_sign = (1.0 if target_surface == "lower" else -1.0) * (1.0 if z_up_sign >= 0 else -1.0)
+        cand = max(safe_lo, min(safe_hi, float(cur_z) + dir_sign * sep))
+        if abs(cand - float(cur_z)) < 16.0:
+            return None
+        return round(cand, 1)
+
+    def _launch_patrol_focus_pull(self, surface: str, obj_name: str) -> None:
+        """Run a non-blocking bounded local quick_focus pull on arrival at a patrol XY stop or surface."""
+        with self._lock:
+            if self._patrol_pull_inflight or self._focus_busy or self.recorder.is_recording or self._mode != "autonomous":
+                return
+            self._patrol_pull_inflight = True
+            self._auto_state = f"FOCUS-{surface.upper()}"
+
+        obj_k = str(obj_name or "10x").strip().lower()
+        span_q = {"4x": 160.0, "10x": 75.0, "40x": 42.0, "100x": 24.0}.get(obj_k, 60.0)
+        min_anchor_sharp = 260.0 if obj_k in ("40x", "100x") else 55.0
+
+        def _worker_pull() -> None:
+            try:
+                res = self.quick_focus(span_deg=span_q, full_range=False)
+                new_z = res.get("z_deg")
+                new_s = float(res.get("sharpness") or 0.0)
+                with self._lock:
+                    now_done = time.monotonic()
+                    self._patrol_focus_pulled_here = True
+                    self._patrol_surface_arrived_mono = now_done
+                    self._last_patrol_step_mono = now_done
+                    self._last_z_moving_mono = now_done
+                    self._parked_bg_small = None
+                    self._parked_bg_frames = 0
+                    if new_z is not None and new_s >= min_anchor_sharp:
+                        zf = float(new_z)
+                        self._patrol_anchor_z = zf
+                        if surface == "upper":
+                            self._patrol_upper_z = zf
+                        else:
+                            self._patrol_lower_z = zf
+                        if self._patrol_upper_z is not None and self._patrol_lower_z is not None:
+                            sep_m = abs(self._patrol_lower_z - self._patrol_upper_z)
+                            if 35.0 <= sep_m <= 170.0:
+                                self._patrol_channel_sep_deg = sep_m
+                        self._high_mag_peak_scene_sharp = max(self._high_mag_peak_scene_sharp, new_s)
+                    self.tracker.reset()
+                self._log(
+                    "ok" if new_s >= min_anchor_sharp else "info",
+                    f"Patrol focus [{surface}]: Z={float(new_z or 0.0):+.1f}° (sharp={new_s:.0f})",
+                )
+            except Exception as exc:
+                with self._lock:
+                    now_done = time.monotonic()
+                    self._patrol_focus_pulled_here = True
+                    self._patrol_surface_arrived_mono = now_done
+                    self._last_patrol_step_mono = now_done
+                self._log("warn", f"Patrol focus [{surface}] skipped: {exc}")
+            finally:
+                with self._lock:
+                    self._patrol_pull_inflight = False
+
+        threading.Thread(target=_worker_pull, name=f"autoscope-patrol-focus-{surface}", daemon=True).start()
+
     def _step_autonomous_patrol_locked(
         self,
         now_mono: float,
         xy_moving: bool = False,
         z_moving: bool = False,
         frame_sharpness: float = 0.0,
-    ) -> Optional[tuple[Optional[float], Optional[float], Optional[float]]]:
-        """Advance local-first spiral/serpentine patrol, post-pump re-search, or peristaltic replenish.
+    ) -> Optional[tuple[Any, Any, Any]]:
+        """Advance local-first dual-plane (Upper + Lower) focus-pulling patrol, post-pump search, or replenish.
 
         CRITICAL SAFETY & FOCUS DISCIPLINE:
-        - NEVER issues a new patrol move while XY or Z is still moving, and always counts stationary dwell
-          AFTER the previous move finishes settling (`max(_last_patrol_step_mono, _last_xy_moving_mono)`).
-        - NEVER blindly leaps Z across a wide `focus_band_deg` during `dive_oof` or `hold_plane` (which
-          previously threw away razor-sharp biological focal planes into empty blur!).
-        - Returns `(tx, ty, tz)` so `_vision_loop` executes `move_abs` OUTSIDE `self._lock`.
+        - NEVER moves while recording, focusing, or moving XY/Z.
+        - On arrival at EVERY XY waypoint AND after switching Upper <-> Lower wall, pulls sharp bounded local
+          focus BEFORE observing or Habitat-Camping so tilted slides never waste time staring at bokeh!
+        - Serpentine Z order (`Upper -> Lower -> hop XY -> Lower -> Upper -> hop XY`) checks BOTH channel
+          walls at every XY stop while cutting Z travel in half!
         """
         # Pause patrol during pumping or post-pump turbulence settle
         if self.relay.get_status().get("running"):
@@ -8567,27 +8710,43 @@ class AutonomyController:
 
         if not self.stage.get_status().get("connected") or not self._patrol_waypoints:
             return None
-        # NEVER move XY/Z patrol while an active recording is rolling (including dramatic arrivals!)
+        # NEVER move XY/Z patrol while an active recording or focus pull is rolling
         if self.recorder.is_recording:
             return None
-        # Wait for any active patrol or pursuit glide to complete cleanly before counting stationary dwell!
+        if self._focus_busy or self._patrol_pull_inflight:
+            self._auto_state = f"FOCUS-{self._patrol_active_surface.upper()}"
+            return None
+        # Wait for any active patrol or pursuit glide to complete cleanly before focusing or counting dwell!
         if xy_moving or z_moving:
             return None
 
-        # HABITAT WATCH / AOI CAMP MODE (`camp_xy=True`):
-        # When we land on a rich Area of Interest (large focused organic debris floc OR active microbes
-        # OR dramatic arrival), PARK XY DEAD-STILL like a tripod and step gently through fine focal planes
-        # ([0, +5, -5, +9] deg around the biological plane) to capture sharp, smooth cinema clips!
+        cal = self.stage.get_calibration()
+        obj_name = str(cal.get("active_objective", "10x")).strip().lower()
+        m_zstrat = str(self._mission.get("z_strategy", "dive_oof"))
+
+        # STEP 1: Pull sharp local focus right after settling on a new XY stop or opposite channel surface!
+        if (not self._patrol_focus_pulled_here) and (m_zstrat != "hold_plane"):
+            settled_for_pull = max(self._last_patrol_step_mono, self._last_xy_moving_mono, self._last_z_moving_mono)
+            if (now_mono - settled_for_pull) < 0.35:
+                self._auto_state = f"SETTLE-{self._patrol_active_surface.upper()}"
+                return None
+            self._auto_state = f"FOCUS-{self._patrol_active_surface.upper()}"
+            return ("FOCUS_PULL", self._patrol_active_surface, obj_name)
+
+        # STEP 2: HABITAT WATCH / AOI CAMP MODE (`camp_xy=True`):
+        # Lock XY dead-still on a genuinely FOCUSED rich habitat (never camp on a blurry bokeh shadow!).
         camp_xy_mode = bool(self._mission.get("camp_xy", False))
         sup_now = self._frame_metrics.get("suppressed")
+        min_camp_sharp = 320.0 if obj_name in ("40x", "100x") else 35.0
         if camp_xy_mode and sup_now not in ("MENISCUS", "DIFFUSER") and now_mono >= self._camp_cooldown_until:
             aoi = self._aoi_info or {}
-            # Once committed to camping on a rich AOI (`_camp_started_mono > 0`), STAY PARKED across all
-            # fine Z-focus planes even if a +5/-5 deg Z slice temporarily softens the debris floc!
             already_camped = self._camp_started_mono > 0.0
-            is_rich = already_camped or bool(aoi.get("is_rich", False)) or bool(self._dramatic_event.get("active", False))
+            sharp_enough_to_camp = (frame_sharpness >= min_camp_sharp) or (int(aoi.get("active_n", 0)) >= 1)
+            is_rich = already_camped or (
+                sharp_enough_to_camp and (bool(aoi.get("is_rich", False)) or bool(self._dramatic_event.get("active", False)))
+            )
             if is_rich:
-                self._auto_state = "HABITAT-CAMP"
+                self._auto_state = f"HABITAT-{self._patrol_active_surface.upper()}"
                 if not already_camped:
                     self._camp_started_mono = now_mono
                     self._camp_last_z_step_mono = now_mono
@@ -8595,36 +8754,30 @@ class AutonomyController:
                     self._camp_plane_idx = 0
                     self._log(
                         "ok",
-                        f"Habitat Camp locked on Area of Interest (AOI={aoi.get('score',0):.0f}, floc={aoi.get('clump_pct',0):.1f}%, active={aoi.get('active_n',0)})",
+                        f"Habitat Camp [{self._patrol_active_surface}] locked (AOI={aoi.get('score',0):.0f}, sharp={frame_sharpness:.0f}, active={aoi.get('active_n',0)})",
                     )
                 camp_age = now_mono - self._camp_started_mono
                 quiet_age = now_mono - max(self._camp_started_mono, self._camp_last_activity_mono)
-                mover_quiet_s = now_mono - max(self._camp_started_mono, self._camp_last_mover_mono)
                 has_seen_mover = self._camp_last_mover_mono >= self._camp_started_mono
-                # Stay parked up to 95s on a genuinely teeming living oasis, but leave dead static debris flocs
-                # briskly after 18s (2 depth planes) instead of wasting 52s staring at inert mud!
-                max_camp_s = 95.0 if has_seen_mover else 18.0
-                max_quiet_s = 28.0 if has_seen_mover else 18.0
+                # Stay parked up to 95s on a genuinely teeming living oasis, but leave dead static flocs briskly
+                max_camp_s = 95.0 if has_seen_mover else 16.0
+                max_quiet_s = 28.0 if has_seen_mover else 16.0
                 if camp_age < max_camp_s and (quiet_age < max_quiet_s or (has_seen_mover and self._camp_plane_idx < 4)):
                     z_strat = str(self._mission.get("z_strategy", "habitat_planes"))
-                    # NEVER step Z while an active living mover was seen in the last 6.0s (prevents yanking
-                    # focus off real organisms or injecting Z-parallax into pre-roll)!
                     no_recent_mover = (now_mono - self._camp_last_mover_mono) >= 6.0
                     if z_strat in ("habitat_planes", "cycle_planes") and no_recent_mover and (now_mono - self._camp_last_z_step_mono) >= 7.8:
-                        # Gently explore fine biological depth planes around the habitat (floc + lower + upper swimmers!)
                         anchor_z = self._patrol_anchor_z
                         if anchor_z is None:
                             anchor_z = self.stage.get_positions_snapshot().get("Z")
                             if anchor_z is not None:
                                 self._patrol_anchor_z = float(anchor_z)
                         if anchor_z is not None:
-                            camp_obj = str(self.stage.get_calibration().get("active_objective", "10x")).strip().lower()
                             offsets = {
                                 "4x": (0.0, -18.0, 18.0, 32.0),
                                 "10x": (0.0, -8.0, 8.0, 14.0),
                                 "40x": (0.0, -2.5, 2.5, 4.5),
                                 "100x": (0.0, -1.5, 1.5, 2.5),
-                            }.get(camp_obj, (0.0, -8.0, 8.0, 14.0))
+                            }.get(obj_name, (0.0, -8.0, 8.0, 14.0))
                             self._camp_plane_idx += 1
                             off_z = offsets[self._camp_plane_idx % len(offsets)]
                             tz_camp = round(float(anchor_z) + off_z, 1)
@@ -8632,47 +8785,72 @@ class AutonomyController:
                             self._last_z_moving_mono = now_mono
                             self._parked_bg_small = None
                             self._parked_bg_frames = 0
-                            # Reset tracker velocity/world history so non-telecentric Z parallax can NEVER synthesize fake displacement!
                             self.tracker.reset()
-                            self._log("info", f"Habitat fine-focus plane {self._camp_plane_idx % len(offsets) + 1}/4 -> Z={tz_camp:.1f} deg ({off_z:+.0f} deg)")
+                            self._log("info", f"Habitat fine-focus plane {self._camp_plane_idx % len(offsets) + 1}/4 -> Z={tz_camp:.1f} deg ({off_z:+.1f} deg)")
                             return (None, None, tz_camp)
                     return None
-                # Camp session complete -> advance cleanly to next AOI waypoint and cool down until XY settles
                 self._camp_started_mono = 0.0
-                self._camp_cooldown_until = now_mono + 3.0
+                self._camp_cooldown_until = now_mono + 2.5
                 self._camp_plane_idx = 0
-                self._log("info", f"Habitat Camp complete ({camp_age:.0f}s) — scanning next Area of Interest")
+                self._log("info", f"Habitat Camp [{self._patrol_active_surface}] complete ({camp_age:.0f}s)")
             else:
                 self._camp_started_mono = 0.0
                 self._camp_plane_idx = 0
 
-        # Mission-paced search discipline: honors Ryan's chosen search_pace & z_strategy!
+        # STEP 3: Dwell cleanly on the freshly focused surface before switching plane or hopping XY
         pace = str(self._mission.get("search_pace", "balanced"))
         pace_mult = 0.70 if pace == "rapid" else (1.55 if pace == "linger" else 1.0)
         if sup_now in ("MENISCUS", "DIFFUSER"):
             dwell_s = 1.5
         elif camp_xy_mode:
-            # Skip empty water briskly in Habitat Watch so we spend 90% of time camped on rich habitats!
-            dwell_s = 3.2
+            dwell_s = 3.8
         elif not self._tracks:
             dwell_s = (3.2 if self._post_pump_search_active else 4.2) * pace_mult
         else:
             dwell_s = (4.5 if self._post_pump_search_active else 6.0) * pace_mult
-        settled_since = max(self._last_patrol_step_mono, self._last_xy_moving_mono)
+        settled_since = max(self._last_patrol_step_mono, self._last_xy_moving_mono, self._patrol_surface_arrived_mono)
         if (now_mono - settled_since) < dwell_s:
             return None
 
+        # STEP 4: Before leaving this XY stop, check the OPPOSITE channel surface (Upper <-> Lower)
+        # and pull sharp focus there too! (Serpentine Z: Upper->Lower->hop->Lower->Upper->hop)
+        if m_zstrat != "hold_plane" and self._patrol_planes_checked_here == 0:
+            cur_z_now = self.stage.get_positions_snapshot().get("Z")
+            next_surface = "lower" if self._patrol_active_surface == "upper" else "upper"
+            if cur_z_now is not None:
+                tz_opp = self._compute_opposite_surface_z(float(cur_z_now), next_surface, obj_name)
+                if tz_opp is not None:
+                    self._patrol_active_surface = next_surface
+                    self._patrol_planes_checked_here = 1
+                    self._patrol_focus_pulled_here = False
+                    self._last_patrol_step_mono = now_mono
+                    self._last_z_moving_mono = now_mono
+                    self._parked_bg_small = None
+                    self._parked_bg_frames = 0
+                    self._camp_started_mono = 0.0
+                    self._camp_plane_idx = 0
+                    self.tracker.reset()
+                    self._log(
+                        "info",
+                        f"Patrol checking {next_surface} plane at same XY -> Z={tz_opp:+.1f}°",
+                    )
+                    return (None, None, tz_opp)
+
+        # STEP 5: Both Upper & Lower planes checked here -> advance to next XY waypoint (stay on current surface!)
+        self._patrol_planes_checked_here = 0
+        self._patrol_focus_pulled_here = False
         self._last_patrol_step_mono = now_mono
         self._parked_bg_small = None
         self._parked_bg_frames = 0
+        self._camp_started_mono = 0.0
+        self._camp_plane_idx = 0
         tx, ty = self._patrol_waypoints[self._patrol_idx % len(self._patrol_waypoints)]
         step_i = self._patrol_idx
         self._patrol_idx += 1
 
+        # Keep Z right on our current surface anchor (upper or lower) so serpentine XY hops arrive close to focus
         tz: Optional[float] = None
         try:
-            m_zstrat = str(self._mission.get("z_strategy", "dive_oof"))
-            cal = self.stage.get_calibration()
             band = cal["objectives"][cal["active_objective"]].get("focus_band_deg")
             if m_zstrat == "cycle_planes" and len(self._focus_peaks) >= 2:
                 active_pks = [p for p in self._focus_peaks if float(p.get("sharpness", 0.0)) >= 40.0][:4]
@@ -8682,17 +8860,10 @@ class AutonomyController:
                 fracs = (0.15, 0.35, 0.55, 0.75, 0.90)
                 tz = round(band[0] + fracs[step_i % len(fracs)] * (band[1] - band[0]), 1)
             elif m_zstrat != "hold_plane":
-                # Default `dive_oof` & `habitat_planes`: PRESERVE the verified sharp biological focal plane on XY hops!
+                surf_anchor = self._patrol_upper_z if self._patrol_active_surface == "upper" else self._patrol_lower_z
                 cur_z_p = self.stage.get_positions_snapshot().get("Z")
-                if self._patrol_anchor_z is not None and cur_z_p is not None and abs(float(cur_z_p) - self._patrol_anchor_z) >= 2.0:
-                    tz = round(self._patrol_anchor_z, 1)
-                elif frame_sharpness > 0.0 and frame_sharpness < 260.0 and not self._tracks:
-                    self._patrol_blur_streak += 1
-                    if self._patrol_blur_streak >= 2 and self._patrol_anchor_z is not None:
-                        offsets = (0.0, 3.0, -3.0, 6.0, -6.0)
-                        tz = round(self._patrol_anchor_z + offsets[step_i % len(offsets)], 1)
-                else:
-                    self._patrol_blur_streak = 0
+                if surf_anchor is not None and cur_z_p is not None and abs(float(cur_z_p) - surf_anchor) >= 2.0:
+                    tz = round(float(surf_anchor), 1)
         except Exception:
             tz = None
         return (tx, ty, tz)
