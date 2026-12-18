@@ -2221,6 +2221,16 @@ a {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.map-specimens-panel {
+  margin-top: 14px;
+  padding: 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.map-specimens-panel .map-list-head {
+  margin-bottom: 10px;
+}
 .public-specimens-list {
   display: flex;
   flex-direction: column;
@@ -2228,6 +2238,17 @@ a {
   max-height: 290px;
   overflow-y: auto;
   padding-right: 2px;
+}
+@media (min-width: 960px) {
+  .map-specimens-panel {
+    margin-top: 16px;
+  }
+  .public-specimens-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 10px;
+    max-height: 380px;
+  }
 }
 .public-spec-card {
   display: flex;
