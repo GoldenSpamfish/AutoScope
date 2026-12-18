@@ -133,14 +133,14 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertIsNone(act_dwell)
             self.assertEqual(ac._camp_started_mono, 0.0, "Blurry frame must never trigger 18s Habitat Camp")
 
-            # 3) After dwell on upper wall, MUST check LOWER floor at same XY (tx=None, ty=None, tz ~ -2260)
+            # 3) After dwell on upper wall, MUST check LOWER floor at same XY (tx=None, ty=None, tz ~ -2241 = -2378 + 137)
             act_lower = ac._step_autonomous_patrol_locked(110.0, xy_moving=False, z_moving=False, frame_sharpness=2.0)
             self.assertIsNotNone(act_lower)
             tx, ty, tz = act_lower
             self.assertIsNone(tx)
             self.assertIsNone(ty)
             self.assertIsNotNone(tz)
-            self.assertAlmostEqual(tz, -2253.0, delta=2.0)
+            self.assertAlmostEqual(tz, -2241.0, delta=2.0)
             self.assertLessEqual(tz, -2139.3 - 18.0, "Lower floor target must stay >=18 deg safe below crash ceiling")
             self.assertEqual(ac._patrol_active_surface, "lower")
             self.assertEqual(ac._patrol_planes_checked_here, 1)
@@ -239,6 +239,37 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertIn((-71.42, -232.96), first_two)
             self.assertIn((-27.64, -244.04), first_two)
             self.assertIn((-71.42, -232.96), ac._patrol_waypoint_z_hints)
+
+    def test_40x_quick_focus_preloads_pos_z_backlash_before_stage1_probes(self):
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x(z_pos=-2360.0, z_up_sign=1, z_ceil=-2139.3)
+            moves = []
+            st.read_axis_live = lambda ax: (st.z_pos, False, False)
+
+            def _move_wait(ax, target, **kw):
+                moves.append(round(float(target), 2))
+                st.z_pos = float(target)
+                return float(target)
+
+            st.move_axis_and_wait = _move_wait
+            st.record_focus_sample = lambda *a, **kw: None
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._z_backlash_deg = 5.0
+
+            # Peak sits right at -2360.0 with sharp=950 -> Stage 1 MUST preload below -2365 before probing!
+            def _fake_settled(target_z, bbox, vel=24, last_seq=-1):
+                st.z_pos = float(target_z)
+                dist = abs(float(target_z) - (-2360.0))
+                s = 950.0 if dist < 0.8 else 420.0
+                return float(target_z), s, last_seq + 1
+
+            ac._measure_settled_sharpness = _fake_settled
+            ac._fine_polish_z = lambda cz, obj, lo, hi, bbox=None: (cz, 980.0)
+            res = ac.quick_focus(span_deg=24.0, full_range=False)
+            self.assertEqual(res["stage"], "peak-lock")
+            self.assertGreaterEqual(len(moves), 2)
+            self.assertLessEqual(moves[0], -2366.0, f"Expected +Z preload dip <= -2366 deg before Stage 1, got {moves}")
+            self.assertAlmostEqual(moves[1], -2360.0, delta=0.5)
 
 
 if __name__ == "__main__":

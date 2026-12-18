@@ -2487,9 +2487,10 @@ class AutonomyController:
             last_seq, s, cue = self._sample_fresh_sharpness(last_seq, bbox=bbox)
             measured.append((actual_z, s, cue))
 
-        # If the highest point sits at an edge (still climbing!), walk up to 4 extra steps in the
+        # If the highest point sits at an edge (still climbing!), walk extra steps in the
         # improving direction so we ALWAYS bracket the true razor-sharp vertex instead of stopping on a flank!
-        for _ in range(4):
+        max_walk = 6 if obj_name in ("40x", "100x") else 4
+        for _ in range(max_walk):
             if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
                 raise RuntimeError("Focus polish cancelled by Stop.")
             best_i = max(range(len(measured)), key=lambda i: measured[i][1])
@@ -4491,13 +4492,34 @@ class AutonomyController:
             z_bl = self._z_backlash_deg if not is_high_mag else min(self._z_backlash_deg, 6.0)
             safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
 
+            if is_high_mag and z_bl > 0.0:
+                # Pre-load the +Z gear flank cleanly before Stage 1 probes!
+                # Without this, arriving via a -Z hop leaves +tiny_step (1.0 deg) absorbed
+                # inside the 5 deg backlash deadzone so +Z looks flat and quick_focus falsely
+                # peak-locks 6-10 deg off focus!
+                preload_s1 = max(bubble_lo, cur_z - (z_bl + 1.5))
+                if preload_s1 < cur_z - 0.5:
+                    self.stage.move_axis_and_wait(
+                        "Z", preload_s1, profile_velocity=42, profile_acceleration=16,
+                        goal_pwm=safe_z_pwm, timeout_s=4.0, tol_deg=1.2,
+                    )
+                    if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                        raise RuntimeError("Quick Focus cancelled by Stop.")
+                    self.stage.move_axis_and_wait(
+                        "Z", cur_z, profile_velocity=32, profile_acceleration=12,
+                        goal_pwm=safe_z_pwm, timeout_s=4.5, tol_deg=0.9,
+                    )
+                    if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                        raise RuntimeError("Quick Focus cancelled by Stop.")
+
             z0, s0, last_seq = self._measure_settled_sharpness(cur_z, None, vel=24)
             if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
                 raise RuntimeError("Quick Focus cancelled by Stop.")
 
-            # Probe gently +tiny_step and -tiny_step (with -Z backlash take-up)
-            z_pos = min(bubble_hi, z0 + tiny_step)
-            z_neg = max(bubble_lo, z0 - (tiny_step + z_bl))
+            # Probe gently +probe_step and -probe_step (with -Z backlash take-up)
+            probe_step = max(tiny_step, 1.8) if is_high_mag else tiny_step
+            z_pos = min(bubble_hi, z0 + probe_step)
+            z_neg = max(bubble_lo, z0 - (probe_step + z_bl))
             chosen_dir = 0
             hill_z, hill_s = z0, s0
             sa = sb = s0
@@ -4539,12 +4561,13 @@ class AutonomyController:
                 peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
                 sample_count += 12
                 # If hill-climb only settled on a soft/barely-moved shoulder, escalate cleanly into local-bubble!
-                if best_s < max(s0 * 1.35, 320.0) and abs(best_z - z0) < 12.0:
+                min_hill_s = 500.0 if is_high_mag else 320.0
+                if best_s < max(s0 * 1.35, min_hill_s) and abs(best_z - z0) < 12.0:
                     chosen_dir = 0
                     used_stage = ""
             elif probed_pos and probed_neg and (
-                s0 >= max(30.0, max(sa, sb) * 1.06)
-                or (s0 >= (200.0 if is_high_mag else 45.0) and s0 >= max(sa, sb) * 0.92)
+                s0 >= max(30.0, max(sa, sb) * (1.15 if is_high_mag else 1.06))
+                or (s0 >= (600.0 if is_high_mag else 45.0) and s0 >= max(sa, sb) * 0.92)
             ):
                 # Already right on top of a real focal peak/plateau -> polish right in place!
                 used_stage = "peak-lock"
@@ -7944,8 +7967,8 @@ class AutonomyController:
                                 # auto-trim + optimal 1.45x-2.35x subject-centered HD WebM reframing!):
                                 # Capturing full 1920x1080 eliminates premature zoomed border-clipping (2x-4x longer
                                 # unobstructed organism transit!) and guarantees 0% empty intro/tail & dead-center framing!
-                                if use_cinema_tripod or is_cinema_follow:
-                                    # Lock 1.0x full native 1080p on BOTH Cinema Tripod and Cinema Smooth Follow:
+                                if use_cinema_tripod or is_cinema_follow or (locked_is_rare and w >= 1600):
+                                    # Lock 1.0x full native 1080p on Cinema Tripod, Cinema Smooth Follow, and Rare Follows:
                                     # zero jarring zoom-pumping & maximum border headroom for 7-24s following shots!
                                     self._clip_locked_zoom = 1.0
                                     self._clip_locked_cx = 0.5
@@ -7978,9 +8001,9 @@ class AutonomyController:
                                 clip_cy = float(self._clip_locked_cy)
                                 clip_look = self._look_mode if self._contrast_enhance else "raw"
                                 clip_still_fn = lambda img, _lk=clip_look: self._enhance_clip_still_bgr(img, fixed_look=_lk)
-                                # CRITICAL: when use_cinema_tripod=True, enhance at FULL NATIVE 1920x1080
-                                # (clip_still_fn) so we NEVER downscale to 720p and upscale back to 1080p!
-                                if use_cinema_tripod:
+                                # CRITICAL: enhance at FULL NATIVE 1920x1080 (clip_still_fn) for Cinema Tripod,
+                                # Cinema Follow, and Rare-Specimen Follow so we NEVER downscale to 720p and upscale back to 1080p!
+                                if use_cinema_tripod or ((is_cinema_follow or locked_is_rare) and clip_z <= 1.02 and w >= 1600):
                                     clip_enh_fn = clip_still_fn
                                 else:
                                     clip_enh_fn = lambda img, _z=clip_z, _cx=clip_cx, _cy=clip_cy, _lk=clip_look: self._render_clip_frame_bgr(
@@ -8695,7 +8718,8 @@ class AutonomyController:
                 return round(cand_l, 1)
 
         # Otherwise step cleanly across the water channel thickness (lower = +Z when z_up_sign >= 0)
-        default_sep = {"4x": 140.0, "10x": 85.0, "40x": 125.0, "100x": 65.0}.get(obj_k, 85.0)
+        # Live-measured 40x channel depth: S4=+143 deg, S5=+134 deg -> 137 deg mean (clamped safely below z_ceiling)
+        default_sep = {"4x": 140.0, "10x": 85.0, "40x": 137.0, "100x": 65.0}.get(obj_k, 85.0)
         band = obj_cfg.get("focus_band_deg")
         if obj_k == "10x" and isinstance(band, list) and len(band) == 2 and (float(band[1]) - float(band[0])) >= 40.0:
             default_sep = min(130.0, max(45.0, float(band[1]) - float(band[0]) - 12.0))
@@ -8720,7 +8744,7 @@ class AutonomyController:
             self._auto_state = f"FOCUS-{surface.upper()}"
 
         obj_k = str(obj_name or "10x").strip().lower()
-        span_q = {"4x": 160.0, "10x": 75.0, "40x": 42.0, "100x": 24.0}.get(obj_k, 60.0)
+        span_q = {"4x": 160.0, "10x": 75.0, "40x": 52.0, "100x": 28.0}.get(obj_k, 60.0)
         min_anchor_sharp = 260.0 if obj_k in ("40x", "100x") else 55.0
 
         def _worker_pull() -> None:
@@ -8962,8 +8986,8 @@ class AutonomyController:
                 # If this waypoint came from a verified 10x map specimen with known tilt Z, pre-aim Z right at the tilted wall!
                 hint_z10 = self._patrol_waypoint_z_hints.get((tx, ty)) if (tx is not None and ty is not None) else None
                 if hint_z10 is not None and obj_name == "40x":
-                    # Calibrated 10x -> 40x Upper (+97 deg) / Lower (+222 deg, 125 deg channel) offset, strictly ceiling-clamped
-                    z_off_m = 97.0 if self._patrol_active_surface == "upper" else 222.0
+                    # Calibrated 10x -> 40x Upper (+97 deg) / Lower (+235 deg, ~137 deg channel) offset, strictly ceiling-clamped
+                    z_off_m = 97.0 if self._patrol_active_surface == "upper" else 235.0
                     cand_zm = float(hint_z10) + z_off_m
                     try:
                         lo_m, hi_m, _ = self._resolve_z_sweep_bounds()
