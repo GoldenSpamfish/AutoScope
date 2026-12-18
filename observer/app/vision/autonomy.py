@@ -8889,8 +8889,13 @@ class AutonomyController:
             aoi = self._aoi_info or {}
             already_camped = self._camp_started_mono > 0.0
             sharp_enough_to_camp = (frame_sharpness >= min_camp_sharp) or (int(aoi.get("active_n", 0)) >= 1)
+            sharp_habitat_hm = bool(obj_name in ("40x", "100x") and frame_sharpness >= 750.0)
             is_rich = already_camped or (
-                sharp_enough_to_camp and (bool(aoi.get("is_rich", False)) or bool(self._dramatic_event.get("active", False)))
+                sharp_enough_to_camp and (
+                    bool(aoi.get("is_rich", False))
+                    or bool(self._dramatic_event.get("active", False))
+                    or sharp_habitat_hm
+                )
             )
             if is_rich:
                 self._auto_state = f"HABITAT-{self._patrol_active_surface.upper()}"
@@ -8906,13 +8911,15 @@ class AutonomyController:
                 camp_age = now_mono - self._camp_started_mono
                 quiet_age = now_mono - max(self._camp_started_mono, self._camp_last_activity_mono)
                 has_seen_mover = self._camp_last_mover_mono >= self._camp_started_mono
-                # Stay parked up to 95s on a genuinely teeming living oasis, but leave dead static flocs briskly
-                max_camp_s = 95.0 if has_seen_mover else 16.0
-                max_quiet_s = 28.0 if has_seen_mover else 16.0
+                # Stay parked up to 95s on a genuinely teeming living oasis, or 20s on a razor-sharp 40x habitat
+                max_camp_s = 95.0 if has_seen_mover else (20.0 if obj_name in ("40x", "100x") else 16.0)
+                max_quiet_s = 28.0 if has_seen_mover else (20.0 if obj_name in ("40x", "100x") else 16.0)
                 if camp_age < max_camp_s and (quiet_age < max_quiet_s or (has_seen_mover and self._camp_plane_idx < 4)):
                     z_strat = str(self._mission.get("z_strategy", "habitat_planes"))
                     no_recent_mover = (now_mono - self._camp_last_mover_mono) >= 6.0
-                    if z_strat in ("habitat_planes", "cycle_planes") and no_recent_mover and (now_mono - self._camp_last_z_step_mono) >= 7.8:
+                    # On 40x/100x, NEVER detune a razor-sharp locked focal plane (sharp>=500) by stepping off-peak!
+                    hold_sharp_hm = bool(obj_name in ("40x", "100x") and frame_sharpness >= 500.0)
+                    if (not hold_sharp_hm) and z_strat in ("habitat_planes", "cycle_planes") and no_recent_mover and (now_mono - self._camp_last_z_step_mono) >= 7.8:
                         anchor_z = self._patrol_anchor_z
                         if anchor_z is None:
                             anchor_z = self.stage.get_positions_snapshot().get("Z")
@@ -8950,7 +8957,10 @@ class AutonomyController:
         if sup_now in ("MENISCUS", "DIFFUSER"):
             dwell_s = 1.5
         elif camp_xy_mode:
-            dwell_s = 3.8
+            if obj_name in ("40x", "100x") and frame_sharpness >= 350.0:
+                dwell_s = 10.0 * pace_mult
+            else:
+                dwell_s = 3.8
         elif not self._tracks:
             dwell_s = (3.2 if self._post_pump_search_active else 4.2) * pace_mult
         else:
