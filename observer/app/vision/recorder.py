@@ -742,6 +742,7 @@ class EncounterRecorder:
         self._video_path: Optional[Path] = None
         self._raw_capture_path: Optional[Path] = None
         self._cinema_tripod_1080p: bool = False
+        self._objective: str = "10x"
         self._best_frame_path: Optional[Path] = None
         self._best_crop_path: Optional[Path] = None
         self._enc_dir: Optional[Path] = None
@@ -950,6 +951,7 @@ class EncounterRecorder:
             self._video_path = video_path
             self._raw_capture_path = raw_capture_path
             self._cinema_tripod_1080p = use_cinema_raw
+            self._objective = str(objective or "10x").strip().lower()
             self._best_frame_path = best_frame_path
             self._best_crop_path = best_crop_path
             self._enc_dir = enc_dir
@@ -1194,6 +1196,7 @@ class EncounterRecorder:
             video_path_local = self._video_path
             raw_capture_local = self._raw_capture_path
             cinema_tripod_local = bool(self._cinema_tripod_1080p)
+            obj_local = str(getattr(self, "_objective", "10x") or "10x").strip().lower()
             best_frame_local = self._best_frame_path
             best_crop_local = self._best_crop_path
             eff_med_min = float(min_med_focus) if min_med_focus is not None else min(900.0, min_peak_focus * 0.67)
@@ -1290,7 +1293,12 @@ class EncounterRecorder:
                     too_short = duration_s < min_duration_s or self._valid_frames < 4
                     too_empty = False
                     too_blurry = peak_focus_val < min_peak_focus and self._dramatic_frames < 4
-                    tiny_phantom = avg_diam < 14.5 and self._peak_diam_um < 17.5
+                    if obj_local in ("40x", "100x"):
+                        tiny_phantom = avg_diam < 6.5 and self._peak_diam_um < 8.5
+                    elif peak_focus_val >= 12000.0:
+                        tiny_phantom = avg_diam < 11.8 and self._peak_diam_um < 14.5
+                    else:
+                        tiny_phantom = avg_diam < 14.5 and self._peak_diam_um < 17.5
                     too_static = (
                         self._max_net_disp_um < max(24.0, min(65.0, avg_diam * 1.10))
                         and self._stage_travel_deg < 1.2
@@ -1311,11 +1319,14 @@ class EncounterRecorder:
                         or self._sharp_frames < 14
                         or sharp_ratio_valid < 0.45
                     )
-                    # Kill sub-resolution pinpoint specks (<17.5um solo or <15um multi) so saved clips show clear morphology!
-                    tiny_phantom = (
-                        (avg_diam < 15.0 and self._peak_diam_um < 18.0)
-                        or (avg_diam < 17.5 and self._peak_diam_um < 20.5 and self._max_sharp_microbes < 2)
-                    )
+                    # Kill sub-resolution pinpoint specks scaled to active objective magnification!
+                    if obj_local in ("40x", "100x"):
+                        tiny_phantom = avg_diam < 6.5 and self._peak_diam_um < 8.5
+                    else:
+                        tiny_phantom = (
+                            (avg_diam < 15.0 and self._peak_diam_um < 18.0)
+                            or (avg_diam < 17.5 and self._peak_diam_um < 20.5 and self._max_sharp_microbes < 2)
+                        )
                     # Body-diameter-scaled net-displacement gate: kills shimmering large debris flocs (where a 45um
                     # clump wobbles 20-35um on its own rim = <0.8x diameter) while capping at 68um so 70-150um giant
                     # organisms moving 70+ um cleanly across the FOV are never falsely rejected as static!

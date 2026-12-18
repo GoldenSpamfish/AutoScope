@@ -2605,6 +2605,13 @@ class DynamixelStageController:
             else:
                 drop_deg = float(self._calibration.get("swap_drop_delta_deg", 4500.0))
                 target_z_deg = ax_z.position_deg - z_up_sign * drop_deg
+            # Hard physical direction guard: a lens-swap RETRACT must NEVER move the stage UPWARD toward
+            # the objective lens (protects 0.20mm coverslips & 0.6mm WD 40x lenses from stale retract presets!).
+            if z_up_sign * (target_z_deg - ax_z.position_deg) > 0.5:
+                raise StageLimitError(
+                    f"Refused Swap Retract: target Z ({target_z_deg:+.1f}°) is ABOVE current Z ({ax_z.position_deg:+.1f}°) "
+                    f"and would move the stage UPWARD toward the objective! Clear stale z_swap_retract_deg or drop Z manually."
+                )
             # Safety guard: never allow retract target to move past the active coverslip ceiling toward the lens
             obj_cfg = self._calibration["objectives"][self._calibration["active_objective"]]
             z_ceil = obj_cfg.get("z_ceiling_deg")

@@ -678,6 +678,32 @@ class TestDynamixelStageController(unittest.TestCase):
             finally:
                 ctrl.shutdown()
 
+    def test_retract_for_lens_swap_refuses_stale_upward_target(self) -> None:
+        """Lens-swap retract must NEVER move Z upward toward the objective when z_swap_retract_deg is stale."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory.json"
+            s1 = FakeXL430(1, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s2 = FakeXL430(2, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s3 = FakeXL430(3, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            ctrl = self._make_controller({1: s1, 2: s2, 3: s3}, mem_path)
+            try:
+                ctrl.connect(port="COM9")
+                ctrl.set_zero("Z")
+                # Simulate stale saved retract preset ABOVE current Z=0.0 (+350 deg upward toward lens!)
+                with ctrl._lock:
+                    ctrl._calibration["z_up_sign"] = 1
+                    ctrl._calibration["z_swap_retract_deg"] = 350.0
+                with self.assertRaises(StageLimitError):
+                    ctrl.retract_for_lens_swap()
+                # Safe downward retract (-800 deg) must still succeed cleanly
+                with ctrl._lock:
+                    ctrl._calibration["z_swap_retract_deg"] = -800.0
+                st = ctrl.retract_for_lens_swap()
+                z_ax = next(a for a in st["axes"] if a["name"] == "Z")
+                self.assertLess(z_ax["goal_deg"], -790.0)
+            finally:
+                ctrl.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

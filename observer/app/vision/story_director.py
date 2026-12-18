@@ -2408,6 +2408,10 @@ class UnsupervisedObservatoryDirector:
         """
         self.client.set_vision_mode("observe", auto_record=False)
         vis = self.client.get_vision_status()
+        active_obj = str(vis.get("active_objective") or "10x").strip().lower()
+        is_high_mag = active_obj in ("40x", "100x")
+        eff_span = min(float(span_deg), 32.0 if active_obj == "40x" else 18.0) if is_high_mag else float(span_deg)
+        lower_wall_step = 10.0 if is_high_mag else 35.0
         fm = vis.get("frame_metrics") or {}
         f_sharp = float(fm.get("frame_sharpness") or 0.0)
         dog_c = float(fm.get("dog_contrast") or 0.0)
@@ -2417,27 +2421,27 @@ class UnsupervisedObservatoryDirector:
         # can momentarily read 0.0 before the vision loop updates — skip wasteful 95 deg sweeps when sharp >= 140!)
         if (f_sharp < 140.0 or (dog_c > 0.0 and dog_c < 28.0)) and callable(qf_fn):
             logger.info(
-                "Habitat focus soft on %s (frame_sharpness=%.1f, dog=%.1f) — running quick_focus(span=%.0f deg).",
-                reason, f_sharp, dog_c, span_deg,
+                "Habitat focus soft on %s (frame_sharpness=%.1f, dog=%.1f, obj=%s) — running quick_focus(span=%.0f deg).",
+                reason, f_sharp, dog_c, active_obj, eff_span,
             )
             try:
                 self.client.set_agent_control(True, f"Habitat Autofocus ({reason})")
             except Exception:
                 pass
             try:
-                qf_res = qf_fn(span_deg=span_deg, full_range=False) or {}
+                qf_res = qf_fn(span_deg=eff_span, full_range=False) or {}
                 did_qf = True
-                # If quick_focus landed on a weak lower-wall ghost (<120 sharp), step +35 deg toward the
-                # upper biological wall and re-sweep once BEFORE wasting time on fine_focus!
+                # If quick_focus landed on a weak lower-wall ghost (<120 sharp), step up toward the
+                # upper biological wall (+35 deg on 10x, +10 deg on 40x) and re-sweep once BEFORE fine_focus!
                 qf_sh = float(qf_res.get("sharpness") or 0.0)
                 if 0.0 < qf_sh < 120.0:
                     st_q = self.client.get_stage_status()
                     z_ax = next((a for a in (st_q.get("axes") or []) if a.get("name") == "Z"), None)
                     if z_ax and z_ax.get("position_deg") is not None:
                         z_hi_lim = z_ax.get("effective_max_deg") if z_ax.get("effective_max_deg") is not None else z_ax.get("max_deg")
-                        z_up = float(z_ax["position_deg"]) + 35.0
+                        z_up = float(z_ax["position_deg"]) + lower_wall_step
                         if z_hi_lim is None or z_up <= float(z_hi_lim) - 8.0:
-                            logger.info("Weak lower-wall peak (sharp=%.0f) — stepping +35 deg to upper biological plane.", qf_sh)
+                            logger.info("Weak lower-wall peak (sharp=%.0f) — stepping +%.0f deg to upper biological plane.", qf_sh, lower_wall_step)
                             self.client.move_stage("Z", z_up)
                             self._wait_stage_idle(timeout_s=6.0)
                             qf_fn(span_deg=65.0, full_range=False)
@@ -2711,19 +2715,24 @@ class UnsupervisedObservatoryDirector:
                         if (z_ax and z_ax.get("effective_max_deg") is not None)
                         else (z_ax.get("max_deg") if z_ax else None)
                     )
-                    can_peek_up = (zhi is None) or ((float(zhi) - wall_z) >= 36.0)
+                    cur_obj_sw = str(vis.get("active_objective") or "10x").strip().lower()
+                    is_hm_sw = cur_obj_sw in ("40x", "100x")
+                    peek_up_d = 8.0 if is_hm_sw else 22.0
+                    peek_dn_d = 8.0 if is_hm_sw else 20.0
+                    pre_d = 4.5 if is_hm_sw else 12.0
+                    can_peek_up = (zhi is None) or ((float(zhi) - wall_z) >= (peek_up_d + 10.0))
                     if can_peek_up:
-                        z_swim = wall_z + 22.0
+                        z_swim = wall_z + peek_up_d
                         if zhi is not None:
-                            z_swim = min(float(zhi) - 12.0, z_swim)
-                        peek_lbl = "+22 deg"
+                            z_swim = min(float(zhi) - 6.0, z_swim)
+                        peek_lbl = f"+{peek_up_d:.0f} deg"
                     else:
-                        z_swim = wall_z - 20.0
+                        z_swim = wall_z - peek_dn_d
                         if zlo is not None:
-                            z_swim = max(float(zlo) + 14.0, z_swim)
-                        peek_lbl = "-20 deg"
+                            z_swim = max(float(zlo) + 8.0, z_swim)
+                        peek_lbl = f"-{peek_dn_d:.0f} deg"
                     swim_z = z_swim
-                    z_pre = z_swim - 12.0
+                    z_pre = z_swim - pre_d
                     if zlo is not None:
                         z_pre = max(float(zlo) + 2.0, z_pre)
                     logger.info(

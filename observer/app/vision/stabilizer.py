@@ -698,8 +698,8 @@ def cinema_polish_tripod_clip(
             mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open)
             mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close)
 
-            # Reject global flash/bump (>18% of entire frame lighting up at once)
-            if float(np.count_nonzero(mask)) / float(mask.size) > 0.18:
+            # Reject global flash/bump (>36% of entire frame lighting up at once; allows giant 40x macro rotifers!)
+            if float(np.count_nonzero(mask)) / float(mask.size) > 0.36:
                 continue
 
             n_lbl, _lbls, stats, cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
@@ -712,8 +712,8 @@ def cinema_polish_tripod_clip(
                 by = int(stats[lbl, cv2.CC_STAT_TOP])
                 bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
                 bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
-                # Ignore huge optical boundary arcs spanning >42% of frame
-                if bw > int(tw * 0.42) or bh > int(th * 0.42):
+                # Ignore huge optical boundary arcs spanning >68% of frame (allows 40x giant rotifers/ciliates!)
+                if bw > int(tw * 0.68) or bh > int(th * 0.68):
                     continue
                 raw_blobs.append((area_s, bx, by, bw, bh, float(cents[lbl, 0]), float(cents[lbl, 1])))
 
