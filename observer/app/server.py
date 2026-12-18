@@ -1334,29 +1334,6 @@ async def get_scan_image(
     return FileResponse(p, media_type="image/jpeg", filename=f"{scan_id}{look_tag}{'_preview' if preview else '_full'}.jpg")
 
 
-@public_app.get("/api/scans/{scan_id}/specimens")
-async def public_scan_specimens(scan_id: str) -> dict:
-    try:
-        encs = autonomy.catalog.list_encounters(limit=200)
-        specs = await asyncio.to_thread(scanner.list_scan_specimens, scan_id, encs)
-        return {"scan_id": scan_id, "specimens": specs}
-    except RuntimeError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
-@public_app.get("/api/scans/{scan_id}/specimen-crop")
-async def public_scan_specimen_crop(
-    scan_id: str,
-    norm_x: float = Query(..., ge=0.0, le=1.0),
-    norm_y: float = Query(..., ge=0.0, le=1.0),
-    span_um: float = Query(default=180.0, ge=40.0, le=600.0),
-) -> Response:
-    jpg = await asyncio.to_thread(scanner.get_specimen_crop_jpeg, scan_id, norm_x, norm_y, span_um)
-    if not jpg:
-        raise HTTPException(status_code=404, detail="Specimen crop unavailable.")
-    return Response(content=jpg, media_type="image/jpeg")
-
-
 @app.post("/api/scans/{scan_id}/goto")
 async def goto_scan_point(scan_id: str, body: SlideScanGotoRequest) -> dict:
     try:
