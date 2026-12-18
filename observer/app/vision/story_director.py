@@ -569,15 +569,15 @@ class HardwareSafetyWatchdog:
             online_count = int(st.get("online_count", sum(1 for a in axes if a.get("online"))))
             if (not connected or online_count != cfg.required_online_axes) and not _has_hw_err(st):
                 # During an active full-slide scan, give stitcher's own 20s bus-recovery + X-nudge full room
-                # to heal before aborting! Outside a scan, nudge X +4 deg on retry 3 if X is online & Y/Z flexed.
-                max_polls = 12 if during_scan else 6
+                # to heal before aborting! Outside a scan, nudge X +4 deg on first retry >= 3 when X is online.
+                max_polls = 12 if during_scan else 9
                 nudged_x = False
                 for retry_i in range(1, max_polls + 1):
                     logger.warning(
                         "Transient stage comm dip (connected=%s, online_count=%d/%d) — re-polling %d/%d...",
                         connected, online_count, cfg.required_online_axes, retry_i, max_polls,
                     )
-                    if (not during_scan) and (not nudged_x) and retry_i == 3 and connected:
+                    if (not during_scan) and (not nudged_x) and retry_i >= 3 and connected:
                         ax_x = next((a for a in axes if a.get("name") == "X"), None)
                         if ax_x and ax_x.get("online") and ax_x.get("position_deg") is not None:
                             nudged_x = True
@@ -1525,7 +1525,7 @@ class ShiftConfig:
     story_chapter_dwell_s: float = 35.0
     story_reacquire_timeout_s: float = 12.0
     story_poll_interval_s: float = 0.5
-    sr_min_quality: float = 88.0
+    sr_min_quality: float = 84.0
     sr_min_duration_s: float = 3.5
     sr_max_per_cycle: int = 1
     data_dir: Path = field(default_factory=lambda: DEFAULT_DATA_DIR)
@@ -1665,6 +1665,7 @@ class UnsupervisedObservatoryDirector:
         self._latest_scan_id: Optional[str] = None
         self._map_z_offset_deg: float = 0.0
         self._map_z_offset_samples: int = 0
+        self._last_landed_sharpness: Optional[float] = None
         self._best_habitat: Optional[dict] = None
         self._photographed_enc_ids: set[str] = self._load_existing_sr_source_ids()
         self._shift_state: dict[str, Any] = {
@@ -1758,8 +1759,14 @@ class UnsupervisedObservatoryDirector:
         self._consecutive_empty_scouts = 0
         return {"pumped": True, "seconds": cfg.pump_seconds, "settle_s": cfg.pump_settle_s, "reason": reason}
 
-    def _lock_safe_bio_plane(self) -> dict:
-        """Verify Z is strictly inside current soft limits, then lock onto the biological focal plane."""
+    def _lock_safe_bio_plane(self, cycle_idx: int = 1) -> dict:
+        """Verify Z is strictly inside current soft limits, then lock onto the biological focal plane.
+
+        On Cycle >= 2 when we already have a verified learned map Z-offset, uses a gentle local
+        quick_focus(span=95 deg) + fine_focus() FIRST (10x less Z travel -> stops full-1000-deg
+        gear-slip creep toward z_max and avoids ID 3 RS-485 fatigue!), falling back to full-range
+        find_bio_plane() only if local focus stays soft (< 220).
+        """
         st = self.client.get_stage_status()
         axes = {a.get("name"): a for a in (st.get("axes") or [])}
         ax_z = axes.get("Z") or {}
@@ -1775,6 +1782,30 @@ class UnsupervisedObservatoryDirector:
                 self.client.move_stage("Z", clamped_z)
                 self._wait_stage_idle(timeout_s=8.0)
 
+        qf_fn = getattr(self.client, "quick_focus", None)
+        if (cycle_idx > 1 or bool(self._cached_hotspots)) and callable(qf_fn):
+            self.client.set_agent_control(True, "Local Biological Z-Plane Polish")
+            try:
+                qf_res = qf_fn(span_deg=95.0, full_range=False) or {}
+                ff_res = self.client.fine_focus() or {}
+                local_sh = max(float(qf_res.get("sharpness") or 0.0), float(ff_res.get("sharpness") or 0.0))
+                if local_sh >= 220.0:
+                    st_loc = self.client.get_stage_status()
+                    z_now = _extract_stage_xyz(st_loc).get("z_deg")
+                    logger.info(
+                        "Cycle %d local bio-plane lock succeeded (Z=%.1f deg, sharp=%.0f) — skipped 1000-deg full sweep.",
+                        cycle_idx, float(z_now or 0.0), local_sh,
+                    )
+                    return {
+                        "z_deg": z_now,
+                        "sharpness": local_sh,
+                        "confirmed_life": False,
+                        "moving_organisms": 0,
+                        "method": "local_quick_focus",
+                    }
+            except Exception as exc:
+                logger.warning("Local bio-plane lock failed on Cycle %d (%s) — falling back to full find_bio_plane.", cycle_idx, exc)
+
         self.client.set_agent_control(True, "Biological Z-Plane Lock")
         res = self.client.find_bio_plane()
         return {
@@ -1782,6 +1813,7 @@ class UnsupervisedObservatoryDirector:
             "sharpness": res.get("sharpness"),
             "confirmed_life": bool(res.get("confirmed_life", False)),
             "moving_organisms": int(res.get("moving_organisms") or 0),
+            "method": "full_bio_plane",
         }
 
     def _wait_stage_idle(self, timeout_s: float = 8.0) -> dict:
@@ -1994,6 +2026,7 @@ class UnsupervisedObservatoryDirector:
         self._sleep(0.4)
         # Lock crisp biological focus at the new habitat (bridges lower-vs-upper wall & tilt drift!)
         xyz, landed_sh = self._ensure_habitat_razor_focus(reason="habitat arrival", span_deg=95.0)
+        self._last_landed_sharpness = landed_sh
         # Learn running map Z offset whenever we lock a genuinely sharp biological plane!
         if ("z_deg" in spot) and landed_sh >= 250.0 and xyz.get("z_deg") is not None:
             dz_obs = max(-180.0, min(220.0, float(xyz["z_deg"]) - float(spot["z_deg"])))
@@ -2044,6 +2077,24 @@ class UnsupervisedObservatoryDirector:
         blurry_streak = 0
         refocused_in_camp = False
         wall_z = float(xyz.get("z_deg") or 0.0)
+        # If the glass wall is clipped right against the z_max soft ceiling (<=5 deg margin & soft <800),
+        # drop cleanly -20 deg into the sharp open-water swim lane after 4s instead of wasting 24s on blurred glass!
+        wall_quiet_wait_s = 24.0
+        if enable_fast_scout and self._last_landed_sharpness is not None and self._last_landed_sharpness < 800.0:
+            try:
+                st_lim = self.client.get_stage_status()
+                z_ax_lim = next((a for a in (st_lim.get("axes") or []) if a.get("name") == "Z"), None)
+                if z_ax_lim:
+                    zhi_l = z_ax_lim.get("effective_max_deg") if z_ax_lim.get("effective_max_deg") is not None else z_ax_lim.get("max_deg")
+                    if zhi_l is not None and (float(zhi_l) - wall_z) <= 5.0:
+                        wall_quiet_wait_s = 4.0
+                        logger.info(
+                            "Habitat wall clipped near z_max (margin=%.1f deg, sharp=%.0f) — fast-peeking swim lane in 4s.",
+                            float(zhi_l) - wall_z,
+                            float(self._last_landed_sharpness),
+                        )
+            except Exception:
+                pass
         is_rec_now = False
         max_rec_grace_s = min(22.0, max(0.0, float(dwell_s) * 0.5))
         rec_grace_logged = False
@@ -2122,10 +2173,10 @@ class UnsupervisedObservatoryDirector:
             else:
                 blurry_streak = 0
 
-            # Fast Living-Oasis Scout: if wall plane has 0 living swimmers after 24s, peek -20 deg into
-            # the open-water swim lane for 18s; if STILL 0 swimmers by 42s, bail fast to next habitat!
+            # Fast Living-Oasis Scout: if wall plane has 0 living swimmers after wall_quiet_wait_s (24s, or 4s if ceiling-clipped),
+            # peek -20 deg into the open-water swim lane for 18s; if STILL 0 swimmers, bail fast to next habitat!
             if enable_fast_scout and (not living_seen) and (not is_rec_now):
-                if (not in_swim_lane) and elapsed_c >= 24.0:
+                if (not in_swim_lane) and elapsed_c >= wall_quiet_wait_s:
                     in_swim_lane = True
                     swim_lane_entered_mono = self._monotonic()
                     z_swim = wall_z - 20.0
@@ -2213,6 +2264,29 @@ class UnsupervisedObservatoryDirector:
         if not fresh_spots:
             cur_xyz = _extract_stage_xyz(self.client.get_stage_status())
             fresh_spots = [dict(cur_xyz, rank_score=0.0)]
+        elif len(fresh_spots) > 1 and self._map_z_offset_samples > 0:
+            # Prioritize habitats with >=12 deg Z-ceiling headroom below z_max before ceiling-clipped corners!
+            try:
+                st_h = self.client.get_stage_status()
+                z_ax_h = next((a for a in (st_h.get("axes") or []) if a.get("name") == "Z"), None)
+                zhi_h = (
+                    z_ax_h.get("effective_max_deg")
+                    if (z_ax_h and z_ax_h.get("effective_max_deg") is not None)
+                    else (z_ax_h.get("max_deg") if z_ax_h else None)
+                )
+                if zhi_h is not None:
+                    zhi_f = float(zhi_h)
+                    off_f = float(self._map_z_offset_deg)
+
+                    def _z_headroom_tier(sp: dict) -> int:
+                        if "z_deg" not in sp:
+                            return 0
+                        margin = zhi_f - (float(sp["z_deg"]) + off_f)
+                        return 0 if margin >= 12.0 else (1 if margin >= 5.0 else 2)
+
+                    fresh_spots = sorted(fresh_spots, key=_z_headroom_tier)
+            except Exception:
+                pass
 
         stories: list[StoryResult] = []
         crossroads_runs = 0
@@ -2483,7 +2557,7 @@ class UnsupervisedObservatoryDirector:
         if self._stop_requested:
             cycle_rec["status"] = "STOPPED"
             return cycle_rec
-        cycle_rec["bio_plane"] = self._lock_safe_bio_plane()
+        cycle_rec["bio_plane"] = self._lock_safe_bio_plane(cycle_idx=cycle_idx)
         if self._stop_requested:
             cycle_rec["status"] = "STOPPED"
             return cycle_rec

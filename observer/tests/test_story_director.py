@@ -1492,6 +1492,57 @@ class TestStoryStitcher(unittest.TestCase):
             self.assertEqual(len(qf_calls), 0, "dog_contrast=0.0 (uninitialized) with sharp=950 must NOT trigger wasteful 95 deg quick_focus!")
             self.assertEqual(landed_sh, 4200.0)
 
+    def test_cycle2_bio_plane_uses_local_focus_and_ceiling_clipped_camp_fast_peeks_swim_lane(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock()
+            client = MockAutoScopeClient()
+            client.axis_pos["Z"] = -2853.0
+            qf_calls: list[dict] = []
+            fbp_calls: list[int] = []
+
+            orig_stage = client.get_stage_status
+
+            def _stage_with_zmax():
+                st = orig_stage()
+                for ax in st["axes"]:
+                    if ax["name"] == "Z":
+                        ax["max_deg"] = -2850.64
+                        ax["effective_max_deg"] = -2850.64
+                return st
+
+            client.get_stage_status = _stage_with_zmax  # type: ignore[method-assign]
+            client.quick_focus = lambda span_deg=95.0, full_range=False: (qf_calls.append({"span": span_deg}) or {"sharpness": 3100.0})  # type: ignore[attr-defined]
+            client.fine_focus = lambda: {"sharpness": 3400.0}  # type: ignore[method-assign]
+            orig_fbp = client.find_bio_plane
+            client.find_bio_plane = lambda: (fbp_calls.append(1) or orig_fbp())  # type: ignore[method-assign]
+
+            wd = HardwareSafetyWatchdog(
+                client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0),
+                sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            director = UnsupervisedObservatoryDirector(
+                client=client, config=ShiftConfig(data_dir=Path(td)), watchdog=wd,
+                sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            director._map_z_offset_samples = 5
+            director._map_z_offset_deg = 98.0
+
+            res_bp = director._lock_safe_bio_plane(cycle_idx=2)
+            self.assertEqual(res_bp.get("method"), "local_quick_focus")
+            self.assertEqual(len(qf_calls), 1, "Cycle >= 2 must use gentle local quick_focus instead of 1000-deg find_bio_plane!")
+            self.assertEqual(len(fbp_calls), 0, "Cycle >= 2 must skip full-range find_bio_plane when local focus >= 220!")
+
+            # Now test fast 4s swim-lane drop when habitat is clipped <=5 deg below z_max with soft sharp=314
+            client.tracks = []
+            director._last_landed_sharpness = 314.0
+            t0 = clock.monotonic()
+            camp_res = director._run_crossroads_camp({"x_deg": -28.0, "y_deg": -263.9, "z_deg": -2853.0}, dwell_s=110.0)
+            elapsed = clock.monotonic() - t0
+            self.assertTrue(camp_res["swim_lane_checked"])
+            self.assertEqual(camp_res["bail_reason"], "quiet_habitat_fast_bail")
+            # 4s wall + 18s swim lane ≈ 22-25s (instead of 44s!)
+            self.assertLess(elapsed, 30.0, f"Ceiling-clipped habitat must peek swim lane in 4s & bail <30s, took {elapsed:.1f}s!")
+
 
 if __name__ == "__main__":
     unittest.main()
