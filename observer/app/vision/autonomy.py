@@ -21,7 +21,15 @@ from app.hardware.camera import CameraController
 from app.hardware.dynamixel import DynamixelStageController
 from app.hardware.relay import SHUR01AController
 from app.vision.classifier import SpeciesDiversityTracker, classify_track_morphology
-from app.vision.recorder import EncounterCatalog, EncounterRecorder
+from app.vision.recorder import (
+    RARE_EXTRA_IDLE_GRACE_S,
+    RARE_MAX_RECORD_DURATION_S,
+    STANDARD_IDLE_GRACE_S,
+    STANDARD_MAX_RECORD_DURATION_S,
+    EncounterCatalog,
+    EncounterRecorder,
+    is_rare_specimen,
+)
 from app.vision.tracker import MicrobeTracker, TrackedMicrobe, draw_tracking_overlay
 
 VisionMode = Literal["off", "observe", "track_dry_run", "track_live", "autonomous"]
@@ -879,6 +887,9 @@ class AutonomyController:
         self._clip_locked_cx: float = 0.5
         self._clip_locked_cy: float = 0.5
         self._active_clip_taxon: tuple[str, float] = ("", 0.0)
+        self._active_clip_rare: bool = False
+        self._active_clip_rare_reason: str = ""
+        self._rare_follow_override: bool = False
         # Habitat Watch (AOI camping) + Dramatic Large-Organism Arrival detector state
         self._parked_bg_small: Optional[np.ndarray] = None
         self._parked_bg_frames: int = 0
@@ -1049,6 +1060,8 @@ class AutonomyController:
         obj_prof = self._active_vision_profile()
         tx_lbl, tx_conf = self._active_clip_taxon
         self._active_clip_taxon = ("", 0.0)
+        self._active_clip_rare = False
+        self._active_clip_rare_reason = ""
 
         def _on_saved(saved_enc: dict) -> None:
             if tx_lbl:
@@ -1202,6 +1215,7 @@ class AutonomyController:
         auto_record: Optional[bool] = None,
         z_chase_enabled: Optional[bool] = None,
         camp_xy: Optional[bool] = None,
+        rare_follow_override: Optional[bool] = None,
     ) -> dict:
         """Configure live AI chase & search mission strategy (presets + granular target/Z/pace controls)."""
         with self._lock:
@@ -1228,6 +1242,8 @@ class AutonomyController:
                 self._mission["camp_xy"] = bool(camp_xy)
                 if preset is None:
                     self._mission["preset"] = "custom"
+            if rare_follow_override is not None:
+                self._rare_follow_override = bool(rare_follow_override)
             self._max_chase_s = float(self._mission.get("max_chase_s", 65.0))
             self._camp_started_mono = 0.0
             self._camp_plane_idx = 0
@@ -1243,6 +1259,203 @@ class AutonomyController:
                 z_chase_enabled=z_chase_enabled,
             )
         return self.get_status()
+
+    def get_recording_budget(
+        self,
+        is_rare: bool,
+        *,
+        is_cinema_tripod: bool = False,
+        is_cinema_follow: bool = False,
+    ) -> dict[str, float | int]:
+        """Compute recording max duration, idle/focus/border patience, and lost-track tolerance.
+
+        Genuinely rare specimens receive an extended 28.0 s recording ceiling and +1.8 s extra
+        idle & lost-track patience so brief pauses, feeding flexes, or edge dips never slice a
+        rotifer or colonial alga clip short at 3-4 seconds.
+        """
+        max_dur_s = 26.0 if is_cinema_tripod else (24.0 if is_cinema_follow else STANDARD_MAX_RECORD_DURATION_S)
+        soft_limit_f = 34 if is_cinema_tripod else (24 if is_cinema_follow else 10)
+        soft_min_s = 6.5 if is_cinema_tripod else (7.0 if is_cinema_follow else 2.6)
+        border_limit_f = 14 if is_cinema_tripod else (12 if is_cinema_follow else 6)
+        idle_limit_f = 70 if is_cinema_tripod else (64 if is_cinema_follow else 46)
+        idle_min_s = 7.0 if (is_cinema_tripod or is_cinema_follow) else 4.0
+        idle_grace_s = float(idle_limit_f) / 20.0
+        lost_track_grace_s = 0.8
+        max_lock_misses_rec = 16
+        max_lock_misses_idle = 10
+
+        if is_rare:
+            extra_frames = int(round(RARE_EXTRA_IDLE_GRACE_S * 20.0))  # +36 frames (+1.8 s @ 20 FPS)
+            max_dur_s = max(max_dur_s, RARE_MAX_RECORD_DURATION_S)
+            idle_grace_s = idle_grace_s + RARE_EXTRA_IDLE_GRACE_S
+            lost_track_grace_s = lost_track_grace_s + RARE_EXTRA_IDLE_GRACE_S
+            idle_limit_f = idle_limit_f + extra_frames
+            idle_min_s = max(idle_min_s, 10.0)
+            soft_limit_f = max(soft_limit_f, 42)
+            soft_min_s = max(soft_min_s, 8.5)
+            border_limit_f = max(border_limit_f, 28)
+            max_lock_misses_rec = 36
+            max_lock_misses_idle = 20
+
+        return {
+            "max_duration_s": round(float(max_dur_s), 2),
+            "idle_grace_s": round(float(idle_grace_s), 2),
+            "lost_track_grace_s": round(float(lost_track_grace_s), 2),
+            "max_lock_misses_rec": int(max_lock_misses_rec),
+            "max_lock_misses_idle": int(max_lock_misses_idle),
+            "soft_limit_f": int(soft_limit_f),
+            "soft_min_s": round(float(soft_min_s), 2),
+            "border_limit_f": int(border_limit_f),
+            "idle_limit_f": int(idle_limit_f),
+            "idle_min_s": round(float(idle_min_s), 2),
+        }
+
+    def score_lock_candidate(
+        self,
+        cand: TrackedMicrobe,
+        all_cands: list[TrackedMicrobe],
+        *,
+        um_per_px: float,
+        objective: str,
+        sharp_track_min: float,
+        group_frame_um: float,
+        hint: Optional[dict] = None,
+        hint_active: bool = False,
+    ) -> float:
+        """Rank a candidate track for auto-lock, giving genuinely rare specimens a decisive priority boost."""
+        m_pref = str(self._mission.get("target_pref", "balanced"))
+        m_zstrat = str(self._mission.get("z_strategy", "dive_oof"))
+        c_spd = cand.speed_px_s * um_per_px
+        c_disp = cand.net_disp_px * um_per_px
+        c_diam = 2.0 * math.sqrt(max(1.0, cand.area_px) / math.pi) * um_per_px
+        motile_bonus = 140.0 if (c_spd >= 7.0 or c_disp >= 16.0) else (-80.0 if (c_spd < 3.0 and c_disp < 10.0) else 0.0)
+        hint_bonus = 0.0
+        if hint_active and hint is not None and c_spd >= 18.0:
+            hvx, hvy = float(hint.get("vx", 0.0)), float(hint.get("vy", 0.0))
+            hmag = math.hypot(hvx, hvy)
+            cmag = math.hypot(cand.vx_px_s, cand.vy_px_s)
+            if hmag > 5.0 and cmag > 5.0:
+                cos_sim = (hvx * cand.vx_px_s + hvy * cand.vy_px_s) / (hmag * cmag)
+                if cos_sim > 0.25:
+                    hint_bonus = 240.0 * cos_sim
+        novelty_pts = 0.0
+        if cand.taxon_label and (c_spd >= 6.0 or c_disp >= 14.0):
+            from app.vision.classifier import TaxonGuess
+            novelty_pts = self.diversity.novelty_bonus(
+                TaxonGuess(cand.taxon_label, cand.taxon_confidence, cand.taxon_group)
+            )
+        peers = sum(
+            1 for p in all_cands
+            if p.track_id != cand.track_id
+            and p.focus_score >= sharp_track_min * 0.85
+            and (math.hypot(p.cx - cand.cx, p.cy - cand.cy) * um_per_px) <= group_frame_um
+            and ((p.speed_px_s * um_per_px) >= 5.0 or (p.net_disp_px * um_per_px) >= 10.0)
+        )
+        sharp_bonus = 25.0 if cand.focus_score >= sharp_track_min else 0.0
+
+        rare_ok, rare_reason = is_rare_specimen(cand, objective=objective, um_per_px=um_per_px)
+        rare_bonus = 0.0
+        if rare_ok:
+            rare_bonus = 320.0
+            if any(k in rare_reason for k in ("rotifer", "pulsating", "predat", "colonial", "gonium", "pandorina", "stentor", "vorticella", "tardigrade")):
+                rare_bonus += 60.0
+            # Never penalize an anchored telescoping/feeding rare specimen with negative motile_bonus
+            if motile_bonus < 0.0:
+                motile_bonus = 60.0
+
+        if m_pref == "big_fast":
+            size_boost = c_diam * 4.2
+            spd_boost = min(260.0, c_spd * 2.2)
+            oof_ok = 40.0 if (m_zstrat == "dive_oof" and c_diam >= 22.0 and c_spd >= 15.0) else 0.0
+            return cand.interest_score + motile_bonus + hint_bonus + size_boost + spd_boost + oof_ok + sharp_bonus + rare_bonus
+        if m_pref == "groups":
+            return cand.interest_score + motile_bonus + hint_bonus + sharp_bonus + peers * 85.0 + novelty_pts * 0.6 + rare_bonus
+        if m_pref == "diversity":
+            return cand.interest_score + motile_bonus + hint_bonus + novelty_pts * 2.4 + sharp_bonus + peers * 20.0 + rare_bonus
+        return cand.interest_score + motile_bonus + hint_bonus + novelty_pts + sharp_bonus + peers * 35.0 + rare_bonus
+
+    def pick_rare_preemption_candidate(
+        self,
+        locked: Optional[TrackedMicrobe],
+        tracks: list[TrackedMicrobe],
+        *,
+        objective: str,
+        um_per_px: float,
+        sharp_track_min: float,
+        group_frame_um: float,
+        recent_recorded_tracks: Optional[dict[int, float]] = None,
+        now_mono: float = 0.0,
+    ) -> Optional[tuple[TrackedMicrobe, str]]:
+        """If locked onto a common small organism and a sharp rare specimen enters view, return it for immediate lock-on."""
+        if self._user_locked_id is not None or self._agent_directive.get("hold_current_target"):
+            return None
+        if locked is not None:
+            locked_rare, _ = is_rare_specimen(locked, objective=objective, um_per_px=um_per_px)
+            if locked_rare:
+                return None
+        cooldowns = recent_recorded_tracks or {}
+        rare_cands: list[tuple[TrackedMicrobe, str]] = []
+        for tr in tracks:
+            if locked is not None and tr.track_id == locked.track_id:
+                continue
+            if tr.misses != 0 or tr.hits < 5 or getattr(tr, "is_static_bg", False):
+                continue
+            if tr.focus_score < (sharp_track_min * 0.80):
+                continue
+            if now_mono > 0.0 and (now_mono - cooldowns.get(tr.track_id, -1e9)) < 15.0:
+                continue
+            is_r, reason = is_rare_specimen(tr, objective=objective, um_per_px=um_per_px)
+            if is_r:
+                rare_cands.append((tr, reason))
+        if not rare_cands:
+            return None
+        rare_tracks = [t for t, _ in rare_cands]
+        best_pair = max(
+            rare_cands,
+            key=lambda pair: self.score_lock_candidate(
+                pair[0],
+                rare_tracks,
+                um_per_px=um_per_px,
+                objective=objective,
+                sharp_track_min=sharp_track_min,
+                group_frame_um=group_frame_um,
+            ),
+        )
+        return best_pair
+
+    def should_smooth_xy_follow_rare(
+        self,
+        track: TrackedMicrobe,
+        frame_size: tuple[int, int],
+        *,
+        mode: Optional[str] = None,
+        camp_xy: Optional[bool] = None,
+        is_user_pin: bool = False,
+        objective: Optional[str] = None,
+        um_per_px: float = 0.65,
+    ) -> tuple[bool, str]:
+        """Allow smooth continuous XY following whenever a genuinely rare specimen drifts >24% from center.
+
+        Respects explicit `camp_xy=True` in `track_live` unless `rare_follow_override=True` or user-pinned,
+        while ALWAYS allowing smooth rare XY follow in `autonomous` mode or when `camp_xy=False` (incl. `cinema_follow`).
+        """
+        eff_mode = str(mode if mode is not None else self._mode)
+        if eff_mode not in ("track_live", "autonomous", "track_dry_run"):
+            return False, ""
+        obj = str(objective or self.stage.get_calibration().get("active_objective", "10x"))
+        is_rare, reason = is_rare_specimen(track, objective=obj, um_per_px=um_per_px)
+        if not is_rare:
+            return False, ""
+        eff_camp = bool(self._mission.get("camp_xy", False)) if camp_xy is None else bool(camp_xy)
+        if eff_camp and eff_mode == "track_live" and (not is_user_pin) and (not self._rare_follow_override):
+            return False, ""
+        fw = max(1.0, float(frame_size[0]))
+        fh = max(1.0, float(frame_size[1]))
+        off_x = abs(float(track.cx) - fw * 0.5) / fw
+        off_y = abs(float(track.cy) - fh * 0.5) / fh
+        if max(off_x, off_y) > 0.24:
+            return True, reason
+        return False, ""
 
     @staticmethod
     def _downsample_z_profile(samples: list[tuple[float, float]], max_pts: int = 90) -> list[list[float]]:
@@ -2695,57 +2908,117 @@ class AutonomyController:
                     req_vels[name] = abs(eff_d[name]) / max(0.25, glide_budget_s * deg_per_s_unit)
 
                 max_req = max(req_vels.values()) if req_vels else 1.0
-                for name in active_axes:
-                    glide_targets[name] = round(end_pt[name], 3)
-                    if max_req > float(vel_cap):
-                        scaled = float(vel_cap) * (req_vels[name] / max_req)
-                        glide_vels[name] = max(1, min(vel_cap, int(round(scaled))))
-                    elif max_req >= 1.0:
-                        glide_vels[name] = max(1, min(vel_cap, int(round(req_vels[name]))))
-                    else:
-                        has_xy = any(a in ("X", "Y") for a in active_axes)
-                        prim_vel = min(vel_cap, 2 if has_xy else 1)
-                        scaled = float(prim_vel) * (req_vels[name] / max(max_req, 1e-6))
-                        glide_vels[name] = max(1, min(vel_cap, int(round(scaled))))
-
-                self.stage.start_synchronized_glide(
-                    glide_targets,
-                    glide_vels,
-                    accel=accel_glide,
-                    z_goal_pwm=z_pwm if "Z" in glide_targets else None,
-                )
-
-                est_glide_s = max(
-                    abs(eff_d[n]) / max(0.4, glide_vels[n] * (1.374 / gr_map[n]))
-                    for n in active_axes
-                )
-                glide_deadline = time.monotonic() + max(glide_budget_s + 3.0, est_glide_s + 4.0)
-                t_glide_start = time.monotonic()
-                settled_ticks = 0
-                while time.monotonic() < glide_deadline:
-                    if _is_cancelled():
-                        cancelled = True
-                        break
-                    _capture_live_tick()
-                    all_arrived = True
+                if max_req < 1.0:
+                    # Sub-minimum-velocity cinema glide (e.g., 40x XY dolly at 0.25 deg/s, well below
+                    # XL430's 1.374 deg/s vel=1 floor): stream smooth 10 Hz S-curve waypoints over the
+                    # full glide_budget_s at vel=1, accel=2 so the motion stays silky & blur-free!
+                    wp_vels = {name: 1 for name in active_axes}
+                    glide_targets = {name: round(end_pt[name], 3) for name in active_axes}
+                    t_glide_start = time.monotonic()
+                    wp_interval_s = 0.10
+                    next_wp_mono = t_glide_start
+                    last_wp_sent: dict[str, float] = {n: round(start_pt[n], 3) for n in active_axes}
                     crash_hit = False
+                    while True:
+                        if _is_cancelled():
+                            cancelled = True
+                            break
+                        now_m = time.monotonic()
+                        u = min(1.0, max(0.0, (now_m - t_glide_start) / max(0.25, glide_budget_s)))
+                        if now_m >= next_wp_mono or u >= 1.0:
+                            # Smoothstep S-curve (gentle ease-in / ease-out, zero jerk)
+                            s_curve = (3.0 * u * u) - (2.0 * u * u * u)
+                            wp_targets: dict[str, float] = {}
+                            changed = False
+                            for name in active_axes:
+                                tgt_val = round(
+                                    _clamp(start_pt[name] + s_curve * eff_d[name], bounds[name]),
+                                    3,
+                                )
+                                wp_targets[name] = tgt_val
+                                if abs(tgt_val - last_wp_sent[name]) >= 0.015 or u >= 1.0:
+                                    changed = True
+                            if changed:
+                                self.stage.start_synchronized_glide(
+                                    wp_targets,
+                                    wp_vels,
+                                    accel=2,
+                                    z_goal_pwm=z_pwm if "Z" in active_axes else None,
+                                )
+                                last_wp_sent = dict(wp_targets)
+                            next_wp_mono = now_m + wp_interval_s
+                        _capture_live_tick()
+                        for name in active_axes:
+                            _p_now, _is_mv, cg_trip = self.stage.read_axis_live(name)
+                            if cg_trip:
+                                crash_hit = True
+                                break
+                        if crash_hit:
+                            self._log("warn", f"Macro Reveal {enc_id}: Crash Guard tripped during paced glide — halting cleanly")
+                            break
+                        if u >= 1.0:
+                            break
+                    # Brief final settle onto exact end_pt (<= 0.8s)
+                    if (not cancelled) and (not crash_hit):
+                        t_fin_end = time.monotonic() + 0.8
+                        while time.monotonic() < t_fin_end:
+                            if _is_cancelled():
+                                cancelled = True
+                                break
+                            _capture_live_tick()
+                            if all(
+                                (not self.stage.read_axis_live(n)[1])
+                                and abs(self.stage.read_axis_live(n)[0] - glide_targets[n]) <= (0.8 if n == "Z" else 0.35)
+                                for n in active_axes
+                            ):
+                                break
+                else:
                     for name in active_axes:
-                        p_now, is_mv, cg_trip = self.stage.read_axis_live(name)
-                        if cg_trip:
-                            crash_hit = True
+                        glide_targets[name] = round(end_pt[name], 3)
+                        if max_req > float(vel_cap):
+                            scaled = float(vel_cap) * (req_vels[name] / max_req)
+                            glide_vels[name] = max(1, min(vel_cap, int(round(scaled))))
+                        else:
+                            glide_vels[name] = max(1, min(vel_cap, int(round(req_vels[name]))))
+
+                    self.stage.start_synchronized_glide(
+                        glide_targets,
+                        glide_vels,
+                        accel=accel_glide,
+                        z_goal_pwm=z_pwm if "Z" in glide_targets else None,
+                    )
+
+                    est_glide_s = max(
+                        abs(eff_d[n]) / max(0.4, glide_vels[n] * (1.374 / gr_map[n]))
+                        for n in active_axes
+                    )
+                    glide_deadline = time.monotonic() + max(glide_budget_s + 3.0, est_glide_s + 4.0)
+                    t_glide_start = time.monotonic()
+                    settled_ticks = 0
+                    while time.monotonic() < glide_deadline:
+                        if _is_cancelled():
+                            cancelled = True
                             break
-                        tol = 0.8 if name == "Z" else 0.35
-                        if is_mv or abs(p_now - glide_targets[name]) > tol:
-                            all_arrived = False
-                    if crash_hit:
-                        self._log("warn", f"Macro Reveal {enc_id}: Crash Guard tripped during glide — halting cleanly")
-                        break
-                    if all_arrived and (time.monotonic() - t_glide_start) >= 0.08:
-                        settled_ticks += 1
-                        if settled_ticks >= 2:
+                        _capture_live_tick()
+                        all_arrived = True
+                        crash_hit = False
+                        for name in active_axes:
+                            p_now, is_mv, cg_trip = self.stage.read_axis_live(name)
+                            if cg_trip:
+                                crash_hit = True
+                                break
+                            tol = 0.8 if name == "Z" else 0.35
+                            if is_mv or abs(p_now - glide_targets[name]) > tol:
+                                all_arrived = False
+                        if crash_hit:
+                            self._log("warn", f"Macro Reveal {enc_id}: Crash Guard tripped during glide — halting cleanly")
                             break
-                    else:
-                        settled_ticks = 0
+                        if all_arrived and (time.monotonic() - t_glide_start) >= 0.08:
+                            settled_ticks += 1
+                            if settled_ticks >= 2:
+                                break
+                        else:
+                            settled_ticks = 0
 
                 try:
                     self.stage.restore_axis_profiles(tuple(active_axes))
@@ -5733,16 +6006,33 @@ class AutonomyController:
                     self.stage.record_focus_sample(float(z_live), reset=False)
 
             with self._lock:
+                camp_xy_mode = bool(self._mission.get("camp_xy", False)) and (self._user_locked_id is None)
 
                 # Keep existing lock if track is still alive; otherwise auto-pick best organism
                 locked: Optional[TrackedMicrobe] = None
+                locked_is_rare = False
+                locked_rare_reason = ""
                 settled_frames_now = int(metrics.get("settled_frames", 0))
                 if self._locked_id is not None:
                     locked = next((t for t in tracks if t.track_id == self._locked_id), None)
+                    if locked is not None:
+                        locked_is_rare, locked_rare_reason = is_rare_specimen(
+                            locked, objective=obj_name, um_per_px=um_per_px
+                        )
+                    eff_rare_lock = bool(locked_is_rare or self._active_clip_rare or self.recorder.is_rare_recording)
                     fast_init_m = max(self._user_locked_init_spd_um, self._locked_init_spd_um) >= 35.0
-                    # Drop fast swimmers cleanly at misses>=7 (~230ms) — survives brief cross-focus blinks
-                    # while preventing 10-frame empty-water coast & dirt re-bind (guarded by motion_cue>=10)!
-                    max_lock_misses = 16 if self.recorder.is_recording else (7 if (fast_init_m and mode == "track_live") else (10 if mode in ("track_live", "autonomous") else 8))
+                    # Drop fast swimmers cleanly at misses>=7 (~230ms), while giving genuinely rare specimens
+                    # extended lost-track hold patience (+1.8 s) so brief dips/pauses never slice a rotifer clip!
+                    rare_b = self.get_recording_budget(is_rare=eff_rare_lock)
+                    max_lock_misses = (
+                        int(rare_b["max_lock_misses_rec"])
+                        if self.recorder.is_recording
+                        else (
+                            int(rare_b["max_lock_misses_idle"])
+                            if eff_rare_lock
+                            else (7 if (fast_init_m and mode == "track_live") else (10 if mode in ("track_live", "autonomous") else 8))
+                        )
+                    )
                     if locked is None or locked.misses >= max_lock_misses:
                         # Multi-microbe relay handoff: if we're actively recording and another sharp in-frame
                         # swimmer is visible, hand off lock seamlessly to keep the multi-organism scene rolling!
@@ -5921,7 +6211,15 @@ class AutonomyController:
                             and (cur_spd_l < 14.0)
                             and (locked.focus_score < 600.0)
                         )
-                        is_static_dirt = (
+                        pulsating_rare_ok = (
+                            locked_is_rare
+                            and (not bool(getattr(locked, "is_static_bg", False)))
+                            and (
+                                float(getattr(locked, "area_pulsation_ratio", 0.0)) >= 0.24
+                                or float(getattr(locked, "extent_pulsation_ratio", 0.0)) >= 0.24
+                            )
+                        )
+                        is_static_dirt = (not pulsating_rare_ok) and (
                             proven_static_bg
                             or ((not is_user_pin) and (not rec_alive_grace) and (w_disp_um < 30.0) and (xy_settled_now or xy_idle_s >= 1.3) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
                             or zombie_fast
@@ -5952,6 +6250,43 @@ class AutonomyController:
                         else:
                             self._sluggish_since_mono = 0.0
 
+                # Rare-specimen preemption: if currently locked onto a common small flagellate and a
+                # genuinely rare specimen (rotifer / giant ciliate / colonial alga) appears sharply, switch immediately!
+                if locked is not None and (not locked_is_rare) and tracks and mode in ("track_dry_run", "track_live", "autonomous"):
+                    preempt = self.pick_rare_preemption_candidate(
+                        locked,
+                        tracks,
+                        objective=obj_name,
+                        um_per_px=um_per_px,
+                        sharp_track_min=sharp_track_min,
+                        group_frame_um=group_frame_um,
+                        recent_recorded_tracks=recent_recorded_tracks,
+                        now_mono=now_mono,
+                    )
+                    if preempt is not None:
+                        rare_cand, rare_why = preempt
+                        if self.recorder.is_recording:
+                            done_pre = self._finish_auto_recording()
+                            if done_pre and not done_pre.get("discarded"):
+                                recent_recorded_tracks[locked.track_id] = now_mono
+                        rare_cand.pin_lock_appearance()
+                        self._locked_id = rare_cand.track_id
+                        self._locked_init_spd_um = rare_cand.speed_px_s * um_per_px
+                        self._locked_acq_mono = now_mono
+                        self._chase_started_mono = now_mono
+                        self._sluggish_since_mono = 0.0
+                        border_clip_streak = 0
+                        rec_soft_streak = 0
+                        rec_idle_streak = 0
+                        self.z_chaser.reset()
+                        locked = rare_cand
+                        locked_is_rare = True
+                        locked_rare_reason = rare_why
+                        self._log(
+                            "ok",
+                            f"Rare specimen priority switch -> #{rare_cand.track_id} ({rare_cand.taxon_label or rare_why})",
+                        )
+
                 z_quiet_s = now_mono - max(self._last_z_moving_mono, self._camp_last_z_step_mono)
                 stage_settled_for_acq = (
                     (not xy_moving)
@@ -5962,30 +6297,44 @@ class AutonomyController:
                     and (mode != "autonomous" or now_mono >= self._post_chase_settle_until)
                 )
                 if locked is None and tracks and stage_settled_for_acq and mode in ("track_dry_run", "track_live", "autonomous"):
-                    # Strict settled auto-acquire: ban edge artifacts (110px margin) and require sustained real motion!
+                    # Strict settled auto-acquire: ban edge artifacts (110px margin) and require sustained real motion
+                    # (with relaxed edge/pulsation admission for genuinely rare specimens like anchored rotifers!)
                     hint = self._exit_reacquire_hint
                     hint_active = hint is not None and (now_mono - float(hint.get("ts", 0.0))) < 2.5
                     min_acq_hits = 4 if hint_active else 6
                     edge_pad = int(round(110.0 * res_scale))
+                    rare_edge_pad = int(round(36.0 * res_scale))
                     min_acq_diam_um = (
                         (14.5 if camp_xy_mode else 18.0)
                         if (mode in ("track_live", "autonomous") and obj_name == "10x")
                         else 0.0
                     )
-                    cands = [
-                        t for t in tracks
-                        if t.hits >= min_acq_hits
-                        and t.misses == 0
-                        and (not getattr(t, "is_static_bg", False))
-                        and (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= min_acq_diam_um
-                        and (
-                            ((t.speed_px_s * um_per_px) >= 20.0 and (t.net_disp_px * um_per_px) >= 28.0)
+                    cands: list[TrackedMicrobe] = []
+                    for t in tracks:
+                        if t.hits < min_acq_hits or t.misses != 0 or getattr(t, "is_static_bg", False):
+                            continue
+                        t_diam = 2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px
+                        t_spd = t.speed_px_s * um_per_px
+                        t_disp = t.net_disp_px * um_per_px
+                        t_rare, _t_rare_why = is_rare_specimen(t, objective=obj_name, um_per_px=um_per_px)
+                        if t_rare and t.focus_score >= (sharp_track_min * 0.75):
+                            if not (
+                                t.bbox[0] <= rare_edge_pad or t.bbox[1] <= rare_edge_pad
+                                or (t.bbox[0] + t.bbox[2]) >= (w - rare_edge_pad)
+                                or (t.bbox[1] + t.bbox[3]) >= (h - rare_edge_pad)
+                            ):
+                                cands.append(t)
+                                continue
+                        if t_diam < min_acq_diam_um:
+                            continue
+                        motile_acq = (
+                            (t_spd >= 20.0 and t_disp >= 28.0)
                             or (
                                 mode in ("track_live", "autonomous")
                                 and t.hits >= 10
                                 and t.focus_score >= sharp_track_min
-                                and (t.speed_px_s * um_per_px) >= 12.0
-                                and (t.net_disp_px * um_per_px) >= 24.0
+                                and t_spd >= 12.0
+                                and t_disp >= 24.0
                             )
                             or (
                                 # Large sharp grazing rotifers / paramecia / hypotrichs / amoebae moving steadily
@@ -5993,74 +6342,47 @@ class AutonomyController:
                                 and t.hits >= 12
                                 and bool(getattr(t, "rel_disp_valid", False))
                                 and t.focus_score >= (sharp_track_min * 1.15)
-                                and (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= 32.0
-                                and (t.speed_px_s * um_per_px) >= 6.0
-                                and (t.net_disp_px * um_per_px) >= max(24.0, (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) * 0.90)
+                                and t_diam >= 32.0
+                                and t_spd >= 6.0
+                                and t_disp >= max(24.0, t_diam * 0.90)
                             )
                         )
-                        and (len(t.world_hist) < 6 or (t.world_net_disp_window_px(ts, window_s=1.5) * um_per_px) >= 20.0)
-                        and not (
-                            (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= 42.0
-                            and t.focus_score < 2200.0
-                        )
-                        and not (
+                        if not motile_acq:
+                            continue
+                        if not (len(t.world_hist) < 6 or (t.world_net_disp_window_px(ts, window_s=1.5) * um_per_px) >= 20.0):
+                            continue
+                        if t_diam >= 42.0 and t.focus_score < 2200.0:
+                            continue
+                        if (
                             t.bbox[0] <= edge_pad or t.bbox[1] <= edge_pad
                             or (t.bbox[0] + t.bbox[2]) >= (w - edge_pad)
                             or (t.bbox[1] + t.bbox[3]) >= (h - edge_pad)
-                        )
-                    ]
+                        ):
+                            continue
+                        cands.append(t)
                     if cands:
-                        # Mission-driven target ranking: honors Ryan's selected target_pref, min_size_um & z_strategy!
-                        m_pref = str(self._mission.get("target_pref", "balanced"))
-                        m_zstrat = str(self._mission.get("z_strategy", "dive_oof"))
+                        # Mission-driven target ranking: honors selected target_pref, min_size_um, z_strategy & rare priority!
                         m_min_um = float(self._mission.get("min_size_um", 10.0))
                         sized_cands = [
                             t for t in cands
                             if (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= m_min_um
+                            or is_rare_specimen(t, objective=obj_name, um_per_px=um_per_px)[0]
                         ]
                         rank_pool = sized_cands if sized_cands else cands
 
-                        def _group_rank(cand: TrackedMicrobe) -> float:
-                            c_spd = cand.speed_px_s * um_per_px
-                            c_disp = cand.net_disp_px * um_per_px
-                            c_diam = 2.0 * math.sqrt(max(1.0, cand.area_px) / math.pi) * um_per_px
-                            motile_bonus = 140.0 if (c_spd >= 7.0 or c_disp >= 16.0) else (-80.0 if (c_spd < 3.0 and c_disp < 10.0) else 0.0)
-                            hint_bonus = 0.0
-                            if hint_active and hint is not None and c_spd >= 18.0:
-                                hvx, hvy = float(hint.get("vx", 0.0)), float(hint.get("vy", 0.0))
-                                hmag = math.hypot(hvx, hvy)
-                                cmag = math.hypot(cand.vx_px_s, cand.vy_px_s)
-                                if hmag > 5.0 and cmag > 5.0:
-                                    cos_sim = (hvx * cand.vx_px_s + hvy * cand.vy_px_s) / (hmag * cmag)
-                                    if cos_sim > 0.25:
-                                        hint_bonus = 240.0 * cos_sim
-                            novelty_pts = 0.0
-                            if cand.taxon_label and (c_spd >= 6.0 or c_disp >= 14.0):
-                                from app.vision.classifier import TaxonGuess
-                                novelty_pts = self.diversity.novelty_bonus(
-                                    TaxonGuess(cand.taxon_label, cand.taxon_confidence, cand.taxon_group)
-                                )
-                            peers = sum(
-                                1 for p in cands
-                                if p.track_id != cand.track_id
-                                and p.focus_score >= sharp_track_min * 0.85
-                                and (math.hypot(p.cx - cand.cx, p.cy - cand.cy) * um_per_px) <= group_frame_um
-                                and ((p.speed_px_s * um_per_px) >= 5.0 or (p.net_disp_px * um_per_px) >= 10.0)
-                            )
-                            sharp_bonus = 25.0 if cand.focus_score >= sharp_track_min else 0.0
-                            if m_pref == "big_fast":
-                                # Macro Hunter: heavily prioritize large & fast organisms (even OOF ones if dive_oof is active!)
-                                size_boost = c_diam * 4.2
-                                spd_boost = min(260.0, c_spd * 2.2)
-                                oof_ok = 40.0 if (m_zstrat == "dive_oof" and c_diam >= 22.0 and c_spd >= 15.0) else 0.0
-                                return cand.interest_score + motile_bonus + hint_bonus + size_boost + spd_boost + oof_ok + sharp_bonus
-                            if m_pref == "groups":
-                                return cand.interest_score + motile_bonus + hint_bonus + sharp_bonus + peers * 85.0 + novelty_pts * 0.6
-                            if m_pref == "diversity":
-                                return cand.interest_score + motile_bonus + hint_bonus + novelty_pts * 2.4 + sharp_bonus + peers * 20.0
-                            return cand.interest_score + motile_bonus + hint_bonus + novelty_pts + sharp_bonus + peers * 35.0
-
-                        best = max(rank_pool, key=_group_rank)
+                        best = max(
+                            rank_pool,
+                            key=lambda cand: self.score_lock_candidate(
+                                cand,
+                                cands,
+                                um_per_px=um_per_px,
+                                objective=obj_name,
+                                sharp_track_min=sharp_track_min,
+                                group_frame_um=group_frame_um,
+                                hint=hint,
+                                hint_active=hint_active,
+                            ),
+                        )
                         best.pin_lock_appearance()
                         self._locked_id = best.track_id
                         self._locked_init_spd_um = best.speed_px_s * um_per_px
@@ -6069,8 +6391,12 @@ class AutonomyController:
                         if hint_active:
                             self._exit_reacquire_hint = None
                         locked = best
+                        locked_is_rare, locked_rare_reason = is_rare_specimen(
+                            best, objective=obj_name, um_per_px=um_per_px
+                        )
                         self.z_chaser.reset()
-                        self._log("ok", f"Acquired target #{best.track_id} ({best.speed_px_s * um_per_px:.0f} um/s)")
+                        rare_tag_msg = f" [RARE:{locked_rare_reason}]" if locked_is_rare else ""
+                        self._log("ok", f"Acquired target #{best.track_id} ({best.speed_px_s * um_per_px:.0f} um/s){rare_tag_msg}")
 
                 if locked is not None:
                     self._last_target_seen_mono = now_mono
@@ -6106,7 +6432,7 @@ class AutonomyController:
                         if t.hits >= 4 and t.misses == 0 and t.focus_score >= sharp_track_min
                         and ((t.speed_px_s * um_per_px) >= 5.0 or (t.net_disp_px * um_per_px) >= 10.0)
                     )
-                    eff_max_chase = self._max_chase_s + (15.0 if live_sharp_peers >= 2 else 0.0)
+                    eff_max_chase = self._max_chase_s + (15.0 if live_sharp_peers >= 2 else 0.0) + (25.0 if locked_is_rare else 0.0)
                     if (
                         mode == "autonomous"
                         and not self._agent_directive.get("hold_current_target")
@@ -6268,16 +6594,26 @@ class AutonomyController:
                             rec_idle_streak += 1
                         else:
                             rec_idle_streak = 0
-                        # Cinema Tripod v6.0 and Cinema Smooth Follow capture full native 1080p with generous
-                        # 10-26s breathing room to capture watchable >=7s journeys & smooth creature follows!
+                        # Cinema Tripod v6.0, Cinema Smooth Follow, and Rare-Specimen Follow budgets:
+                        # Genuinely rare specimens get 28.0 s max duration and +1.8 s extra idle/border/soft patience!
+                        if locked_is_rare and not self.recorder.is_rare_recording:
+                            self.recorder.promote_to_rare(reason=locked_rare_reason)
+                            self._active_clip_rare = True
+                            self._active_clip_rare_reason = locked_rare_reason
                         is_cinema_tripod_rec = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
                         is_cinema_follow_rec = bool((not camp_xy_mode) and str(self._mission.get("preset") or "") == "cinema_follow")
-                        max_clip_dur_s = 26.0 if is_cinema_tripod_rec else (24.0 if is_cinema_follow_rec else 16.0)
-                        soft_limit_f = 34 if is_cinema_tripod_rec else (24 if is_cinema_follow_rec else 10)
-                        soft_min_s = 6.5 if is_cinema_tripod_rec else (7.0 if is_cinema_follow_rec else 2.6)
-                        border_limit_f = 14 if is_cinema_tripod_rec else (12 if is_cinema_follow_rec else 6)
-                        idle_limit_f = 70 if is_cinema_tripod_rec else (64 if is_cinema_follow_rec else 46)
-                        idle_min_s = 7.0 if (is_cinema_tripod_rec or is_cinema_follow_rec) else 4.0
+                        is_rare_rec_now = bool(locked_is_rare or self._active_clip_rare or self.recorder.is_rare_recording)
+                        rec_budget = self.get_recording_budget(
+                            is_rare=is_rare_rec_now,
+                            is_cinema_tripod=is_cinema_tripod_rec,
+                            is_cinema_follow=is_cinema_follow_rec,
+                        )
+                        max_clip_dur_s = max(float(rec_budget["max_duration_s"]), float(self.recorder.max_duration_s))
+                        soft_limit_f = int(rec_budget["soft_limit_f"])
+                        soft_min_s = float(rec_budget["soft_min_s"])
+                        border_limit_f = int(rec_budget["border_limit_f"])
+                        idle_limit_f = int(rec_budget["idle_limit_f"])
+                        idle_min_s = float(rec_budget["idle_min_s"])
                         soft_tail_cut = (rec_soft_streak >= soft_limit_f) and (self.recorder.active_duration_s >= soft_min_s)
                         idle_tail_cut = (rec_idle_streak >= idle_limit_f) and (self.recorder.active_duration_s >= idle_min_s)
                         if border_clip_streak >= border_limit_f or soft_tail_cut or idle_tail_cut or self.recorder.active_duration_s >= max_clip_dur_s:
@@ -6365,7 +6701,15 @@ class AutonomyController:
                         # Slow-gliding giants (>=30um rotifers, Gonium, Frontonia, grazing ciliates) move
                         # 6-18 um/s — requiring 40-58um in a 2.0s window previously blocked EVERY slow giant!
                         min_w_disp_um = 12.0 if diam_um >= 30.0 else max(14.0, min_body_start_um * 0.70)
-                        is_motile = (
+                        rare_puls_start = (
+                            locked_is_rare
+                            and (not getattr(locked, "is_static_bg", False))
+                            and (
+                                float(getattr(locked, "area_pulsation_ratio", 0.0)) >= 0.24
+                                or float(getattr(locked, "extent_pulsation_ratio", 0.0)) >= 0.24
+                            )
+                        )
+                        is_motile = rare_puls_start or (
                             bool(getattr(locked, "rel_disp_valid", False))
                             and (not getattr(locked, "is_static_bg", False))
                             and w_disp_clip_um >= min_w_disp_um
@@ -6381,11 +6725,12 @@ class AutonomyController:
                         # In Group Action + Studio Tripod mode (`preset == "group_action"` & `camp_xy_mode`),
                         # prioritize multi-organism & close-interaction events (2+ live movers or >=38um macro arrival)
                         # instead of filling clip cooldowns on lone tiny specks!
-                        is_sharp = foc_now >= (clip_start_multi if len(sharp_live_tracks) >= 2 else clip_start_solo)
+                        is_sharp = foc_now >= (clip_start_multi if (len(sharp_live_tracks) >= 2 or locked_is_rare) else clip_start_solo)
                         group_tripod_ok = True
                         if camp_xy_mode and str(self._mission.get("preset") or "") == "group_action":
                             group_tripod_ok = bool(
-                                len(sharp_live_tracks) >= 2
+                                locked_is_rare
+                                or len(sharp_live_tracks) >= 2
                                 or close_encounter
                                 or (len(motile_live) >= 2 and is_sharp)
                                 or diam_um >= 14.8
@@ -6434,8 +6779,25 @@ class AutonomyController:
                                 # 2.2s pre-roll on Cinema Tripod captures 100% of the organism's entrance from frame 0
                                 # (cinema_polish_tripod_clip automatically trims any empty leading frames with 0 penalty!);
                                 # 1.4s on direct chase clips.
-                                use_cinema_tripod = bool(camp_xy_mode and self._zoom_setting in ("auto", "1.0") and w >= 1600)
-                                is_cinema_follow = bool((not camp_xy_mode) and str(self._mission.get("preset") or "") == "cinema_follow")
+                                rare_will_xy_follow = bool(
+                                    locked_is_rare
+                                    and (mode == "autonomous" or (not camp_xy_mode) or self._rare_follow_override)
+                                )
+                                use_cinema_tripod = bool(
+                                    camp_xy_mode
+                                    and (not rare_will_xy_follow)
+                                    and self._zoom_setting in ("auto", "1.0")
+                                    and w >= 1600
+                                )
+                                is_cinema_follow = bool(
+                                    rare_will_xy_follow
+                                    or ((not camp_xy_mode) and str(self._mission.get("preset") or "") == "cinema_follow")
+                                )
+                                start_budget = self.get_recording_budget(
+                                    is_rare=locked_is_rare,
+                                    is_cinema_tripod=use_cinema_tripod,
+                                    is_cinema_follow=is_cinema_follow,
+                                )
                                 base_pre = 2.2 if use_cinema_tripod else 1.4
                                 # Cap pre-roll strictly to settled motionless time so stage pans or Z-sweeps
                                 # that ended <2.5s ago NEVER leak rigid background jumps into frame 0 of a clip!
@@ -6516,11 +6878,18 @@ class AutonomyController:
                                     enhance_still_fn=clip_still_fn,
                                     max_encode_fps=20.0,
                                     cinema_tripod_1080p=use_cinema_tripod,
+                                    is_rare=locked_is_rare,
+                                    rare_reason=locked_rare_reason,
+                                    max_duration_s=float(start_budget["max_duration_s"]),
+                                    idle_grace_s=float(start_budget["idle_grace_s"]),
                                 )
                                 self._active_clip_taxon = (locked.taxon_label, locked.taxon_confidence)
+                                self._active_clip_rare = bool(locked_is_rare)
+                                self._active_clip_rare_reason = str(locked_rare_reason or "")
                                 multi_note = f" [{len(sharp_live_tracks)}x IN FOCUS!]" if len(sharp_live_tracks) >= 2 else ""
                                 tx_note = f" [{locked.taxon_label}]" if locked.taxon_label else ""
-                                self._log("ok", f"Recording sharp encounter {enc_id}{tx_note} (F:{foc_now:.0f}, V:{spd_um:.0f}um/s){multi_note}")
+                                rare_rec_note = f" [RARE:{locked_rare_reason} max={start_budget['max_duration_s']:.0f}s]" if locked_is_rare else ""
+                                self._log("ok", f"Recording sharp encounter {enc_id}{tx_note}{rare_rec_note} (F:{foc_now:.0f}, V:{spd_um:.0f}um/s){multi_note}")
                                 self.recorder.write_frame(
                                     bgr,
                                     t_dict,
@@ -6708,9 +7077,21 @@ class AutonomyController:
                     )
                     edge_urgent = (vel_clean and (spd_um_locked >= 26.0) and (t_border < 1.30)) or phys_near_edge
 
-                    is_cinema_follow_mode = (not camp_xy_mode) and (str(self._mission.get("preset") or "") == "cinema_follow")
+                    rare_xy_follow_now, _rare_xy_why = self.should_smooth_xy_follow_rare(
+                        locked,
+                        (w, h),
+                        mode=mode,
+                        camp_xy=bool(self._mission.get("camp_xy", False)),
+                        is_user_pin=is_user_pin,
+                        objective=obj_name,
+                        um_per_px=um_per_px,
+                    )
+                    is_cinema_follow_mode = rare_xy_follow_now or (
+                        (not camp_xy_mode) and (str(self._mission.get("preset") or "") == "cinema_follow")
+                    )
                     in_rec_safe_zone = (
                         self.recorder.is_recording
+                        and (not rare_xy_follow_now)
                         and (not is_fast_chase or is_cinema_follow_mode)
                         and (not is_user_pin or is_cinema_follow_mode)
                         and ((360.0 if is_cinema_follow_mode else 230.0) * res_scale <= locked.cx <= (w - (360.0 if is_cinema_follow_mode else 230.0) * res_scale))
@@ -6718,7 +7099,7 @@ class AutonomyController:
                     )
                     eff_deadband = (
                         18.0 if is_turbo_chase
-                        else (22.0 if (is_fast_chase or is_user_pin) else (28.0 if is_active_swimmer else self._deadband_px))
+                        else (22.0 if (is_fast_chase or is_user_pin or rare_xy_follow_now) else (28.0 if is_active_swimmer else self._deadband_px))
                     ) * res_scale
 
                     # HARD ANTI-RUNAWAY INTERLOCK + BRIEF VELOCITY COAST-THROUGH (1-5 missed frames on turbo):
@@ -6741,7 +7122,8 @@ class AutonomyController:
                         and (sup_now_str != "EXPOSURE")
                     )
                     kp_scale = max(0.45, self._kp_xy / 0.62)
-                    if (not track_valid_for_xy and not coast_ok) or (camp_xy_mode and not is_user_pin):
+                    block_tripod_xy = bool(camp_xy_mode and (not is_user_pin) and (not rare_xy_follow_now))
+                    if (not track_valid_for_xy and not coast_ok) or block_tripod_xy:
                         # Habitat Watch tripod mode: NEVER yank XY motors mid-clip! Keep camera rock-steady!
                         raw_dx = raw_dy = 0.0
                     elif coast_ok:
@@ -6765,14 +7147,16 @@ class AutonomyController:
                         raw_dx = float(np.clip(cmd_slide[0], -max_x_urg, max_x_urg))
                         raw_dy = float(np.clip(cmd_slide[1], -max_y_urg, max_y_urg))
                     elif (not in_rec_safe_zone) and (pos_err_mag > eff_deadband or (vel_clean and err_mag > eff_deadband * 1.15)):
-                        # Smith-Predictor balanced tracking authority; cinema_follow uses gentle silky pan damping
-                        # so 7-24s creature follows glide smoothly without stepper-hunting!
+                        # Smith-Predictor balanced tracking authority; cinema_follow & rare XY follow use gentle
+                        # silky pan damping so 14-28s creature follows glide smoothly without stepper-hunting!
                         if is_cinema_follow_mode:
-                            kp_eff = (0.50 if is_fast_chase else 0.42) * kp_scale
+                            kp_eff = (0.50 if is_fast_chase else (0.44 if rare_xy_follow_now else 0.42)) * kp_scale
                             step_cap_x = min(0.42, self._max_step_deg * 0.85)
                             cmd_slide = mat @ np.array([ex * kp_eff, ey * kp_eff], dtype=np.float64)
                             raw_dx = float(np.clip(cmd_slide[0], -step_cap_x, step_cap_x))
                             raw_dy = float(np.clip(cmd_slide[1], -step_cap_x * self._y_gear_scale, step_cap_x * self._y_gear_scale))
+                            if rare_xy_follow_now and self.recorder.is_recording and (abs(raw_dx) > 0.02 or abs(raw_dy) > 0.02):
+                                self.recorder.mark_rare_followed()
                         else:
                             kp_eff = (
                                 0.78 if is_turbo_chase

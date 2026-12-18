@@ -44,11 +44,59 @@ from typing import Any, Callable, Literal, Optional, Protocol
 
 import cv2
 
+from app.vision.recorder import RARE_MAX_RECORD_DURATION_S, is_rare_specimen
 from app.vision.story_stitcher import assemble_story_documentary
 
 logger = logging.getLogger("autoscope.story_director")
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
+
+STORY_TARGET_SPECS: dict[str, dict[str, Any]] = {
+    "rare_specimen": {
+        "mode": "cinema_follow",
+        "target_duration_s": 18.0,
+        "min_duration_s": 14.0,
+        "max_duration_s": float(RARE_MAX_RECORD_DURATION_S),
+        "dwell_s": float(RARE_MAX_RECORD_DURATION_S),
+        "grace_s": 14.0,
+        "lost_timeout_s": 12.0,
+        "priority_bonus": 55.0,
+    },
+    "standard": {
+        "mode": "standard",
+        "target_duration_s": 10.0,
+        "min_duration_s": 8.0,
+        "max_duration_s": 16.0,
+        "dwell_s": 16.0,
+        "grace_s": 8.0,
+        "lost_timeout_s": 9.0,
+        "priority_bonus": 0.0,
+    },
+}
+
+
+def plan_follow_budget_for_track(
+    track: Optional[dict[str, Any]],
+    objective: str = "10x",
+) -> dict[str, Any]:
+    """Return documentary follow duration & grace budget for a candidate track.
+
+    Genuinely rare specimens (rotifers, giant 40x/10x macro-swimmers, colonial algae,
+    predators, pulsating anchored feeders, etc.) immediately receive an extended
+    documentary follow budget (`target_duration_s >= 14.0`, `max_duration_s = 28.0`).
+    """
+    is_rare, rare_reason = is_rare_specimen(track or {}, objective=objective)
+    if (not is_rare) and isinstance(track, dict):
+        if bool(track.get("edge_telescoping")):
+            is_rare, rare_reason = True, "edge_telescoping"
+        elif bool(track.get("is_rotifer_priority")):
+            is_rare, rare_reason = True, "rotifer_priority"
+        elif bool(track.get("is_rare_specimen")):
+            is_rare, rare_reason = True, str(track.get("rarity_reason") or "rare_specimen")
+    spec = dict(STORY_TARGET_SPECS["rare_specimen" if is_rare else "standard"])
+    spec["is_rare"] = bool(is_rare)
+    spec["rarity_reason"] = str(rare_reason or "")
+    return spec
 
 BOLD_HERO_TAXA_KEYWORDS = (
     "rotifer",
@@ -1227,6 +1275,7 @@ class StepAndCampChapterFollower:
         min_size_um: float = 16.0,
         min_focus_score: float = 450.0,
         min_confidence: float = 0.45,
+        objective: str = "10x",
     ) -> Optional[dict]:
         """Score active non-static tracks and pick the boldest wildlife documentary lead."""
         fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
@@ -1255,21 +1304,26 @@ class StepAndCampChapterFollower:
             diam = float(tr.get("equiv_diam_um") or 0.0)
             taxon_raw = f"{tr.get('taxon_label') or ''} {tr.get('taxon_group') or ''}".lower()
             is_bold_taxon = any(k in taxon_raw for k in BOLD_HERO_TAXA_KEYWORDS)
-            if diam < min_size_um and not (is_bold_taxon and diam >= max(14.0, min_size_um * 0.72)):
+            is_rare, rare_reason = is_rare_specimen(tr, objective=objective)
+            if diam < min_size_um and not (is_bold_taxon and diam >= max(14.0, min_size_um * 0.72)) and not (is_rare and diam >= 12.0):
                 continue
 
             speed = float(tr.get("speed_um_s") or 0.0)
             net_disp = float(tr.get("net_disp_um") or 0.0)
             travel = float(tr.get("total_travel_um") or 0.0)
             rel_disp = float(tr.get("rel_disp_1s_px") or 0.0)
+            area_puls = float(tr.get("area_pulsation_ratio") or 0.0)
+            extent_puls = float(tr.get("extent_pulsation_ratio") or 0.0)
             hits = int(tr.get("hits") or 0)
             is_feeding_taxon = any(k in taxon_raw for k in FEEDING_OR_FLEXING_TAXA)
+            is_pulsating = (area_puls >= 0.24) or (extent_puls >= 0.24)
 
             is_active = (
                 net_disp >= 12.0
                 or (speed >= 12.0 and travel >= 18.0 and net_disp >= 6.0)
                 or (rel_disp >= 6.0 and net_disp >= 6.0)
                 or (is_feeding_taxon and diam >= 30.0 and hits >= 5 and (rel_disp >= 3.0 or travel >= 10.0 or net_disp >= 5.0))
+                or (is_rare and is_pulsating and hits >= 4)
             )
             if not is_active:
                 continue
@@ -1277,12 +1331,13 @@ class StepAndCampChapterFollower:
             # Weighted documentary hero score
             size_pts = min(45.0, (min(diam, 160.0) / 36.0) * 28.0)
             focus_pts = min(35.0, ((focus - min_focus_score) / 2800.0) * 20.0 + 15.0)
-            if is_feeding_taxon and speed < 15.0:
+            if (is_feeding_taxon or is_pulsating) and speed < 15.0:
                 motion_pts = 20.0
             else:
                 # Peak reward for readable, cinematic locomotion (15..160 um/s)
                 motion_pts = min(28.0, (min(speed, 160.0) / 55.0) * 22.0 + min(6.0, net_disp / 20.0))
             taxon_pts = 18.0 if any(k in taxon_raw for k in ("rotifer", "colony", "gonium", "volvox", "stentor", "tardigrade")) else (10.0 if is_bold_taxon else 0.0)
+            rare_pts = 35.0 if is_rare else 0.0
             conf_pts = conf * 18.0 + min(6.0, hits * 0.6)
 
             nx = float(tr.get("cx") or fw * 0.5) / float(fw)
@@ -1290,11 +1345,16 @@ class StepAndCampChapterFollower:
             margin = min(nx, ny, 1.0 - nx, 1.0 - ny)
             frame_w = 1.0 if margin >= 0.12 else (0.78 if margin >= 0.05 else 0.45)
 
-            score = (size_pts + focus_pts + motion_pts + taxon_pts + conf_pts) * frame_w
+            score = (size_pts + focus_pts + motion_pts + taxon_pts + rare_pts + conf_pts) * frame_w
             if score > best_score:
                 best_score = score
+                budget = plan_follow_budget_for_track(tr, objective=objective)
                 cand = dict(tr)
                 cand["hero_score"] = round(score, 2)
+                cand["is_rare_specimen"] = bool(is_rare)
+                cand["rarity_reason"] = str(rare_reason or "")
+                cand["target_duration_s"] = float(budget["target_duration_s"])
+                cand["max_duration_s"] = float(budget["max_duration_s"])
                 best_track = cand
 
         return best_track
@@ -1325,9 +1385,10 @@ class StepAndCampChapterFollower:
         tracks: list[dict],
         frame_size: tuple[int, int] = (1920, 1080),
         min_focus_score: float = 750.0,
+        objective: str = "10x",
     ) -> Optional[dict]:
-        """Identify rotifers, unusual morphotypes, border-edge telescoping macro-organisms, or bold macro
-        creatures worth a continuous smooth XY-following shot (`cinema_follow`, 7-24s stabilized pan)."""
+        """Identify rotifers, genuinely rare specimens, border-edge telescoping macro-organisms, or bold macro
+        creatures worth an extended continuous smooth XY-following shot (`cinema_follow`, 14-28s stabilized pan)."""
         fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
         ODD_KEYWORDS = (
             "rotifer", "stentor", "vorticella", "gonium", "volvox", "colonial",
@@ -1371,6 +1432,7 @@ class StepAndCampChapterFollower:
                     elif diam > 0.0:
                         major_um = diam * math.sqrt(max(1.0, aspect))
             taxon_raw = f"{tr.get('taxon_label') or ''} {tr.get('taxon_group') or ''}".lower()
+            is_rare, rare_reason = is_rare_specimen(tr, objective=objective)
             is_edge = StepAndCampChapterFollower.is_border_edge_track(tr, frame_size=frame_size, edge_margin=0.12)
             is_pulsating = (area_puls >= 0.22) or (extent_puls >= 0.18)
             is_edge_telescoping = bool(
@@ -1384,7 +1446,7 @@ class StepAndCampChapterFollower:
             is_odd_taxon = any(k in taxon_raw for k in ODD_KEYWORDS)
             is_bold_macro = diam >= 26.0
             is_odd_shape = (aspect >= 2.15 and diam >= 18.0)
-            if not (is_edge_telescoping or is_rotifer or is_odd_taxon or is_bold_macro or is_odd_shape):
+            if not (is_edge_telescoping or is_rotifer or is_rare or is_odd_taxon or is_bold_macro or is_odd_shape):
                 continue
             # Must be genuinely alive/moving or actively telescoping/pulsating (never hyper-twitchy >125 um/s darts)
             is_moving = (
@@ -1392,13 +1454,14 @@ class StepAndCampChapterFollower:
                 or net_disp >= 10.0
                 or (speed >= 6.0 and travel >= 14.0)
                 or (is_rotifer and (rel_disp >= 3.0 or travel >= 8.0 or net_disp >= 5.0 or is_pulsating))
-                or (is_odd_taxon and is_pulsating and hits >= 5 and focus >= 900.0)
+                or ((is_odd_taxon or is_rare) and is_pulsating and hits >= 4 and focus >= 750.0)
+                or (is_rare and speed >= 5.0)
             )
-            if (not is_moving) or speed > 125.0:
+            if (not is_moving) or speed > 135.0:
                 continue
             odd_pts = (
                 62.0 if is_edge_telescoping
-                else (55.0 if is_rotifer else (40.0 if is_odd_taxon else (28.0 if is_bold_macro else 24.0)))
+                else (56.0 if (is_rotifer or is_rare) else (40.0 if is_odd_taxon else (28.0 if is_bold_macro else 24.0)))
             )
             eff_size_um = max(diam, major_um * 0.55)
             size_pts = min(30.0, (min(eff_size_um, 140.0) / 40.0) * 20.0)
@@ -1414,8 +1477,15 @@ class StepAndCampChapterFollower:
                 cand["is_rotifer_priority"] = bool(is_rotifer or is_edge_telescoping)
                 cand["edge_telescoping"] = bool(is_edge_telescoping)
                 cand["border_edge_candidate"] = bool(is_edge)
+                budget = plan_follow_budget_for_track(cand, objective=objective)
+                cand["is_rare_specimen"] = bool(budget["is_rare"])
+                cand["rarity_reason"] = str(budget["rarity_reason"] or rare_reason or "")
+                cand["target_duration_s"] = float(budget["target_duration_s"])
+                cand["max_duration_s"] = float(budget["max_duration_s"])
                 if is_edge_telescoping:
                     cand["odd_follow_reason"] = "edge_telescoping"
+                elif budget["is_rare"]:
+                    cand["odd_follow_reason"] = str(budget["rarity_reason"] or "rare_specimen")
                 best_tr = cand
         return best_tr if (best_tr is not None and best_score >= 45.0) else None
 
@@ -1782,6 +1852,14 @@ class StepAndCampChapterFollower:
         story_id = self._next_story_id()
         taxon_label = str(hero.get("taxon_label") or "Micro-Organism")
         title = f"{taxon_label} Story"
+        story_obj = self._resolve_active_objective(stage_status=st_ref)
+        hero_budget = plan_follow_budget_for_track(hero, objective=story_obj)
+        hero_is_rare = bool(hero_budget["is_rare"])
+        eff_chapter_dwell_s = (
+            max(float(chapter_dwell_s), float(hero_budget["max_duration_s"]))
+            if (hero_is_rare and float(chapter_dwell_s) >= 22.0)
+            else float(chapter_dwell_s)
+        )
         self.cooldown_ledger.record_visit(xyz0["x_deg"], xyz0["y_deg"], story_id=story_id, label=taxon_label)
 
         chapters: list[ChapterRecord] = []
@@ -1850,7 +1928,7 @@ class StepAndCampChapterFollower:
                 exit_reason = "dwell_elapsed"
                 saved_enc: Optional[dict] = None
 
-                while (self._monotonic() - ch_start) < float(chapter_dwell_s):
+                while (self._monotonic() - ch_start) < float(eff_chapter_dwell_s):
                     if stop_flag is not None and stop_flag():
                         exit_reason = "shutdown_requested"
                         break
@@ -1899,12 +1977,13 @@ class StepAndCampChapterFollower:
                             break
 
                     # Trigger B: hero approached outer border -> close chapter cleanly and pan ahead!
-                    # Active-recording grace: during the first 3.5s of an active recording, hold until outer 9%
-                    # so we don't prematurely truncate a 2s clip right before it crosses the 2.4s quality bar!
+                    # Active-recording grace: hold until outer 9% early in a clip so we don't slice a short
+                    # fragment (extended to up to 7.5s for genuinely rare specimens on full-length chapters!).
                     ch_elapsed_s = self._monotonic() - ch_start
+                    edge_grace_s = min(7.5, float(eff_chapter_dwell_s) * 0.35) if hero_is_rare else 3.5
                     eff_edge_margin = (
                         min(float(edge_margin_norm), 0.09)
-                        if (is_rec and ch_elapsed_s < 3.5)
+                        if (is_rec and ch_elapsed_s < edge_grace_s)
                         else float(edge_margin_norm)
                     )
                     if matched is not None and self.is_near_edge(matched, frame_size=frame_size, margin=eff_edge_margin):
@@ -1940,6 +2019,11 @@ class StepAndCampChapterFollower:
                     for tg in (story_id, f"chapter_{ch_num}", "story_follow"):
                         if tg not in new_tags:
                             new_tags.append(tg)
+                    if hero_is_rare:
+                        if "rare_specimen" not in new_tags:
+                            new_tags.append("rare_specimen")
+                        if float(saved_enc.get("duration_s") or 0.0) >= 8.0 and "rare_long_follow" not in new_tags:
+                            new_tags.append("rare_long_follow")
                     ch_label = _infer_chapter_subtitle(ch_num, last_hero, exit_reason)
                     notes_payload = {
                         "story_id": story_id,
@@ -3021,11 +3105,15 @@ class UnsupervisedObservatoryDirector:
                     )
                     break
 
-            # Immediate Rotifer / Odd-Creature Smooth-Follow Handoff:
-            # Whenever a rotifer, elongated/unusual morphotype, or bold macro swimmer appears (even at the frame
+            # Immediate Rotifer / Rare-Creature Smooth-Follow Handoff:
+            # Whenever a rotifer, genuinely rare specimen, or bold macro swimmer appears (even at the frame
             # edge!) and is confirmed across 2 polls while NOT mid-recording, immediately pivot to smooth XY follow!
-            if (not is_rec_now) and elapsed_c >= 3.0:
-                odd_cand = self.chapter_follower.select_odd_follow_subject(tracks, frame_size=camp_frame_size)
+            camp_obj = self._resolve_active_objective(vision_status=vis)
+            odd_min_elapsed = 2.0 if float(dwell_s) >= 10.0 else 3.0
+            if (not is_rec_now) and elapsed_c >= odd_min_elapsed:
+                odd_cand = self.chapter_follower.select_odd_follow_subject(
+                    tracks, frame_size=camp_frame_size, objective=camp_obj
+                )
                 if odd_cand is not None:
                     oid = odd_cand.get("track_id")
                     if oid is not None and oid == odd_streak_id:
@@ -3036,12 +3124,13 @@ class UnsupervisedObservatoryDirector:
                     if odd_streak_count >= 2:
                         odd_follow_target = odd_cand
                         logger.info(
-                            "Spotted %s #%s (D=%.1fum, V=%.1fum/s, odd=%.1f) — launching Smooth Cinema Follow!",
+                            "Spotted %s #%s (D=%.1fum, V=%.1fum/s, odd=%.1f, target=%.0fs) — launching Smooth Cinema Follow!",
                             odd_cand.get("taxon_label") or "Odd Creature",
                             oid,
                             float(odd_cand.get("equiv_diam_um") or 0.0),
                             float(odd_cand.get("speed_um_s") or 0.0),
                             float(odd_cand.get("odd_follow_score") or 0.0),
+                            float(odd_cand.get("target_duration_s") or 18.0),
                         )
                         break
                 else:
@@ -3054,7 +3143,7 @@ class UnsupervisedObservatoryDirector:
             #  - either the hero is heading near the outer 26% border, OR >=35s elapsed with no active lock!
             min_handoff_s = min(35.0, float(dwell_s) * 0.30)
             if (not is_rec_now) and elapsed_c >= min(12.0, float(dwell_s) * 0.30):
-                cand = self.chapter_follower.select_hero_subject(tracks)
+                cand = self.chapter_follower.select_hero_subject(tracks, objective=camp_obj)
                 if cand is not None:
                     cid = cand.get("track_id")
                     if cid is not None and cid == hero_streak_id:
@@ -3087,9 +3176,9 @@ class UnsupervisedObservatoryDirector:
             "odd_follow_target": odd_follow_target,
         }
 
-    def _run_smooth_creature_follow(self, target: dict, dwell_s: float = 28.0) -> dict:
+    def _run_smooth_creature_follow(self, target: dict, dwell_s: Optional[float] = None) -> dict:
         """Execute a continuous silky-smooth motorized XY follow (`cinema_follow`, 1.0x 1080p,
-        steadycam stabilized in post) to capture watchable 7-24s shots of rotifers & odd creatures!
+        steadycam stabilized in post) to capture extended 14-28s documentary shots of rotifers & rare creatures!
 
         When `target` is a border-edge candidate (`border_clipped` or within 12% of frame edge),
         executes ONE gentle stage-bounds-clamped `pan_px` centering nudge + 1.2s settle BEFORE
@@ -3103,6 +3192,9 @@ class UnsupervisedObservatoryDirector:
             st_pre = self.client.get_stage_status()
         except Exception:
             st_pre = None
+        active_obj = self._resolve_active_objective(stage_status=st_pre)
+        budget = plan_follow_budget_for_track(target, objective=active_obj)
+        eff_dwell_s = float(dwell_s) if dwell_s is not None else float(budget["dwell_s"])
         look_mode = self._preferred_filming_look(stage_status=st_pre)
         self.client.set_agent_control(True, f"Smooth Cinema Follow: {lbl}")
         self.client.set_vision_optics(look_mode=look_mode, digital_zoom="1.0")
@@ -3150,6 +3242,7 @@ class UnsupervisedObservatoryDirector:
             camp_xy=False,
             mode="track_live",
             auto_record=True,
+            max_chase_s=max(38.0, float(budget["max_duration_s"]) + 10.0),
         )
         if tid is not None:
             try:
@@ -3159,7 +3252,8 @@ class UnsupervisedObservatoryDirector:
         t0 = self._monotonic()
         last_seen = t0
         saw_recording = False
-        grace_s = 12.0
+        grace_s = float(budget["grace_s"])
+        lost_timeout_s = float(budget["lost_timeout_s"])
         while True:
             elapsed = self._monotonic() - t0
             if self._stop_requested:
@@ -3176,19 +3270,22 @@ class UnsupervisedObservatoryDirector:
                 tracks = [t for t in (vis.get("tracks") or []) if not t.get("is_static_bg")]
                 if tracks:
                     last_seen = self._monotonic()
-            if elapsed >= float(dwell_s):
-                if (not is_rec) or elapsed >= (float(dwell_s) + grace_s):
+            if elapsed >= eff_dwell_s:
+                if (not is_rec) or elapsed >= (eff_dwell_s + grace_s):
                     break
-            elif (not is_rec) and (self._monotonic() - last_seen) >= 9.0:
+            elif (not is_rec) and (self._monotonic() - last_seen) >= lost_timeout_s:
                 break
-            self._sleep(min(0.6, max(0.05, float(dwell_s) * 0.1)))
+            self._sleep(min(0.6, max(0.05, eff_dwell_s * 0.1)))
         self.client.set_vision_mode("observe", auto_record=False)
         self.client.set_vision_optics(look_mode=look_mode, digital_zoom="auto")
         xyz_end = _extract_stage_xyz(self.client.get_stage_status())
         logger.info(
-            "Smooth Cinema Follow finished for %s (%.1fs, rec=%s, centered=%s) @ (%.1f, %.1f).",
+            "Smooth Cinema Follow finished for %s (%.1fs, target=%.0fs, max=%.0fs, rare=%s, rec=%s, centered=%s) @ (%.1f, %.1f).",
             lbl,
             self._monotonic() - t0,
+            float(budget["target_duration_s"]),
+            float(budget["max_duration_s"]),
+            bool(budget["is_rare"]),
             saw_recording,
             centered_from_edge,
             xyz_end.get("x_deg", 0.0),
@@ -3197,6 +3294,11 @@ class UnsupervisedObservatoryDirector:
         return {
             "ok": True,
             "label": lbl,
+            "is_rare": bool(budget["is_rare"]),
+            "rarity_reason": str(budget["rarity_reason"]),
+            "target_duration_s": float(budget["target_duration_s"]),
+            "max_duration_s": float(budget["max_duration_s"]),
+            "dwell_s": round(eff_dwell_s, 1),
             "saw_recording": saw_recording,
             "centered_from_edge": centered_from_edge,
             "center_nudge_norm": center_nudge_norm,
@@ -3494,19 +3596,24 @@ class UnsupervisedObservatoryDirector:
 
             cam = self.client.get_camera_status()
             frame_size = (int(cam.get("width") or 1920), int(cam.get("height") or 1080))
-            odd_lead = self.chapter_follower.select_odd_follow_subject(tracks, frame_size=frame_size)
-            hero = self.chapter_follower.select_hero_subject(tracks, frame_size=frame_size)
+            hunt_obj = self._resolve_active_objective(vision_status=vis)
+            odd_lead = self.chapter_follower.select_odd_follow_subject(
+                tracks, frame_size=frame_size, objective=hunt_obj
+            )
+            hero = self.chapter_follower.select_hero_subject(
+                tracks, frame_size=frame_size, objective=hunt_obj
+            )
 
             # Alternate Multi-Chapter Story Follow (even visits, incl. stitched documentaries) &
             # Crossroads Multi-Interaction Camp (odd visits with >=2 organisms, catching multi-organism
-            # interactions first and handing off within 3s to Smooth Cinema Follow for rotifers/odd creatures!).
-            # Solo rotifers/odd creatures on odd visits launch Smooth Cinema Follow immediately.
+            # interactions first and handing off within 2s to Smooth Cinema Follow for rotifers/rare creatures!).
+            # Solo rotifers/rare/odd creatures on odd visits launch Smooth Cinema Follow immediately.
             prefer_story = (v_idx % 2 == 0)
             if odd_lead is not None and (
                 (odd_lead.get("edge_telescoping") and hero is None)
                 or ((not prefer_story) and len(active_tracks) <= 1)
             ):
-                follow_res = self._run_smooth_creature_follow(odd_lead, dwell_s=28.0)
+                follow_res = self._run_smooth_creature_follow(odd_lead)
                 if is_revisit:
                     self.revisit_queue.mark_visit(
                         float(spot["x_deg"]), float(spot["y_deg"]), produced_activity=bool(active_tracks or follow_res.get("saw_recording"))
@@ -3539,7 +3646,7 @@ class UnsupervisedObservatoryDirector:
                         produced_activity=bool(camp_res.get("living_seen") or active_tracks),
                     )
                 if camp_res.get("odd_follow_target") is not None and not self._stop_requested:
-                    self._run_smooth_creature_follow(camp_res["odd_follow_target"], dwell_s=28.0)
+                    self._run_smooth_creature_follow(camp_res["odd_follow_target"])
                 elif camp_res.get("spotted_hero") is not None and not self._stop_requested:
                     story = self.chapter_follower.follow_organism_story(
                         initial_hero=camp_res["spotted_hero"],
@@ -3733,7 +3840,9 @@ class UnsupervisedObservatoryDirector:
             if any(tg.startswith("audit_flagged_") for tg in tags_e):
                 continue
             lbl_e = str(enc.get("taxon_label") or "")
-            is_rare = any(k in lbl_e.lower() for k in SpecimenRevisitQueue.RARE_TAXA_KEYWORDS)
+            is_rare_kw = any(k in lbl_e.lower() for k in SpecimenRevisitQueue.RARE_TAXA_KEYWORDS)
+            is_rare_cls, _ = is_rare_specimen(enc)
+            is_rare = is_rare_kw or is_rare_cls
             n_org = int(enc.get("max_sharp_microbes") or 1)
             starred_e = bool(enc.get("starred"))
             if not (

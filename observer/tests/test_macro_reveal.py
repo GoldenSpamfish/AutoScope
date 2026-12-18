@@ -531,6 +531,49 @@ class TestMacroReveal(unittest.TestCase):
         with self.assertRaises(ValueError):
             mcp_record_macro_reveal(z_sweep_deg=400.0)
 
+    def test_sub_min_velocity_timed_pacing_for_40x_slow_dolly(self) -> None:
+        """Slow 40x XY dolly (1.8 deg over 4.0s -> req_vel ~0.55 < 1.0) streams smooth progressive
+        S-curve waypoints at vel=1 instead of sprinting to the end in one jump."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory_slow.json"
+            stage, bus = self._make_stage(mem_path, x_deg=-50.0, y_deg=-200.0, z_deg=-2400.0)
+            try:
+                cam = _SyntheticMacroCamera(_make_1080p_macro_filament_renderer(), stage, width=640, height=360)
+                cat = EncounterCatalog(Path(tmp) / "cat_slow")
+                auto = AutonomyController(camera=cam, stage=stage, relay=_DummyRelay(), catalog=cat)
+
+                t0 = time.monotonic()
+                res = auto.record_macro_reveal(
+                    pan_dx_deg=1.8,
+                    pan_dy_deg=-0.9,
+                    z_sweep_deg=0.0,
+                    centered=True,
+                    duration_s=4.0,
+                    settle_s=0.05,
+                    pan_vel=6,
+                    look_mode="raw_wb",
+                    label="40x Ultra-Slow Paced Dolly",
+                    return_to_start=True,
+                )
+                elapsed = time.monotonic() - t0
+
+                self.assertTrue(res["ok"], f"Slow paced dolly failed: {res}")
+                self.assertGreaterEqual(elapsed, 3.2, f"Slow dolly sprinted too fast ({elapsed:.2f}s)")
+                self.assertAlmostEqual(res["travel_deg"]["dx"], 1.8, delta=0.25)
+                self.assertAlmostEqual(res["travel_deg"]["dy"], -0.9, delta=0.25)
+
+                # Must have written multiple progressive X goal waypoints (>= 8 unique ticks)
+                unique_x_goals = set(bus.axis_raw_goals[1])  # type: ignore[attr-defined]
+                self.assertGreaterEqual(
+                    len(unique_x_goals),
+                    8,
+                    f"Expected progressive S-curve waypoints, got only {len(unique_x_goals)} unique X goals",
+                )
+                # Vel=1 must have been commanded during paced glide
+                self.assertIn(1, bus.vel_writes[1])  # type: ignore[attr-defined]
+            finally:
+                stage.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

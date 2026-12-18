@@ -11,12 +11,322 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 import cv2
 import numpy as np
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
+
+# Shared deterministic rare-specimen & watchable-duration policy constants
+SHORT_CLIP_THRESHOLD_S: float = 7.5
+RARE_LONG_FOLLOW_THRESHOLD_S: float = 8.0
+RARE_UNIQUENESS_THRESHOLD: float = 65.0
+STANDARD_MAX_RECORD_DURATION_S: float = 16.0
+RARE_MAX_RECORD_DURATION_S: float = 28.0
+STANDARD_IDLE_GRACE_S: float = 2.3
+RARE_EXTRA_IDLE_GRACE_S: float = 1.8
+
+RARE_SPECIMEN_KEYWORDS: tuple[str, ...] = (
+    "rotifer",
+    "bdelloid",
+    "predat",
+    "feeding",
+    "strike",
+    "stentor",
+    "paramecium",
+    "frontonia",
+    "spirostomum",
+    "vorticella",
+    "pandorina",
+    "gonium",
+    "volvox",
+    "desmid",
+    "cosmarium",
+    "tardigrade",
+    "nematode",
+    "amoeba",
+    "euglen",
+    "colonial",
+    "macro_reveal",
+    "budding",
+    "dividing",
+    "conjugat",
+    "bilobed",
+    "rare_specimen",
+)
+
+
+def _extract_tags_list(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple, set)):
+        return [str(t).strip() for t in raw if str(t).strip()]
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return []
+        if s.startswith("["):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, list):
+                    return [str(t).strip() for t in parsed if str(t).strip()]
+            except Exception:
+                pass
+        return [p.strip() for p in s.split(",") if p.strip()]
+    return []
+
+
+def is_rare_specimen(
+    specimen: Any = None,
+    *,
+    objective: Optional[str] = None,
+    um_per_px: float = 0.65,
+    taxon_label: Optional[str] = None,
+    taxon_group: Optional[str] = None,
+    behavior_tags: Any = None,
+    agent_notes: Optional[str] = None,
+    uniqueness_score: Optional[float] = None,
+    starred: Optional[bool] = None,
+    equiv_diam_um: Optional[float] = None,
+    major_um: Optional[float] = None,
+    speed_um_s: Optional[float] = None,
+    net_disp_um: Optional[float] = None,
+    total_travel_um: Optional[float] = None,
+    rel_disp_1s_px: Optional[float] = None,
+    area_pulsation_ratio: Optional[float] = None,
+    extent_pulsation_ratio: Optional[float] = None,
+    focus_score: Optional[float] = None,
+    is_static_bg: Optional[bool] = None,
+) -> tuple[bool, str]:
+    """Deterministic classifier for genuinely rare / high-value living specimens.
+
+    Accepts a live `TrackedMicrobe`, a track/encounter dict, and/or explicit keyword fields.
+    Returns `(is_rare: bool, rarity_reason: str)` and rejects audit-flagged artifacts and
+    rigid static background debris.
+    """
+    is_map = isinstance(specimen, Mapping)
+
+    def _get(key: str, default: Any = None) -> Any:
+        if specimen is None:
+            return default
+        if is_map:
+            return specimen.get(key, default)
+        return getattr(specimen, key, default)
+
+    # 1. Extract tags and guard against audit-flagged artifacts
+    raw_tags = behavior_tags if behavior_tags is not None else _get("behavior_tags", None)
+    tags_list = _extract_tags_list(raw_tags)
+    tags_low = [t.lower() for t in tags_list]
+    if any(t.startswith("audit_flagged_") for t in tags_low):
+        return False, "artifact_flagged"
+
+    # 2. Guard against static background debris
+    static_flag = is_static_bg if is_static_bg is not None else bool(_get("is_static_bg", False))
+    if static_flag:
+        return False, "static_bg"
+
+    # 3. Extract textual & catalog rarity signals
+    obj_str = str(objective if objective is not None else (_get("objective", None) or "10x")).strip().lower()
+    lbl = str(taxon_label if taxon_label is not None else (_get("taxon_label", None) or "")).strip()
+    grp = str(taxon_group if taxon_group is not None else (_get("taxon_group", None) or "")).strip()
+    notes = str(agent_notes if agent_notes is not None else (_get("agent_notes", None) or "")).strip()
+    star_v = starred if starred is not None else bool(_get("starred", False))
+    uniq_raw = uniqueness_score if uniqueness_score is not None else _get("uniqueness_score", None)
+
+    if star_v:
+        return True, "starred"
+
+    if "macro_reveal" in tags_low:
+        return True, "macro_reveal"
+
+    combined_text = " ".join(part for part in (lbl, grp, " ".join(tags_low), notes) if part).lower()
+    if combined_text:
+        for kw in RARE_SPECIMEN_KEYWORDS:
+            if kw in combined_text:
+                return True, f"keyword:{kw}"
+
+    if uniq_raw is not None:
+        try:
+            uniq_f = float(uniq_raw)
+            if uniq_f >= RARE_UNIQUENESS_THRESHOLD:
+                return True, f"uniqueness:{uniq_f:.1f}"
+        except Exception:
+            pass
+
+    # 4. Extract live morphological & kinematic features (works on TrackedMicrobe OR dicts)
+    um_px = max(1e-4, float(um_per_px))
+    diam_raw = equiv_diam_um if equiv_diam_um is not None else _get("equiv_diam_um", None)
+    if diam_raw is None:
+        area_px_v = _get("area_px", None)
+        if area_px_v is not None and float(area_px_v) > 0.0:
+            diam_val = 2.0 * math.sqrt(max(1.0, float(area_px_v)) / math.pi) * um_px
+        else:
+            diam_val = 0.0
+    else:
+        diam_val = float(diam_raw or 0.0)
+
+    major_raw = major_um if major_um is not None else _get("major_um", None)
+    if major_raw is None:
+        bbox_v = _get("bbox", None)
+        if isinstance(bbox_v, (list, tuple)) and len(bbox_v) >= 4:
+            major_val = max(float(bbox_v[2]), float(bbox_v[3])) * um_px
+        else:
+            major_val = 0.0
+    else:
+        major_val = float(major_raw or 0.0)
+
+    focus_raw = focus_score if focus_score is not None else _get("focus_score", None)
+    if focus_raw is None:
+        focus_raw = _get("peak_focus", None)
+    focus_val = float(focus_raw or 0.0)
+
+    area_puls_raw = area_pulsation_ratio if area_pulsation_ratio is not None else _get("area_pulsation_ratio", 0.0)
+    ext_puls_raw = extent_pulsation_ratio if extent_pulsation_ratio is not None else _get("extent_pulsation_ratio", 0.0)
+    area_puls = float(area_puls_raw or 0.0)
+    ext_puls = float(ext_puls_raw or 0.0)
+
+    # Telescoping / pulsating anchored rotifer / Vorticella signature:
+    # tracker.py reports relative swing `(max - min) / min` (so a 1.24x stretch is 0.24; callers passing >= 1.24 also pass!)
+    is_pulsating = (area_puls >= 0.24) or (ext_puls >= 0.24)
+    if is_pulsating:
+        size_ok = (diam_val <= 0.0 and major_val <= 0.0) or (diam_val >= 14.0) or (major_val >= 26.0)
+        focus_ok = (focus_val <= 0.0) or (focus_val >= 250.0)
+        if size_ok and focus_ok:
+            return True, "pulsating_telescoping"
+
+    # 5. Unusually large genuinely motile macro-swimmer
+    speed_raw = speed_um_s
+    if speed_raw is None:
+        speed_raw = _get("speed_um_s", None)
+    if speed_raw is None:
+        speed_raw = _get("avg_speed_um_s", None)
+    if speed_raw is None:
+        s_px = _get("speed_px_s", None)
+        if s_px is not None:
+            speed_raw = float(s_px) * um_px
+    speed_val = float(speed_raw or 0.0)
+
+    net_disp_raw = net_disp_um if net_disp_um is not None else _get("net_disp_um", None)
+    if net_disp_raw is None and _get("net_disp_px", None) is not None:
+        net_disp_raw = float(_get("net_disp_px")) * um_px
+
+    travel_raw = total_travel_um if total_travel_um is not None else _get("total_travel_um", None)
+    if travel_raw is None and _get("total_travel_px", None) is not None:
+        travel_raw = float(_get("total_travel_px")) * um_px
+
+    rel_disp_raw = rel_disp_1s_px if rel_disp_1s_px is not None else _get("rel_disp_1s_px", None)
+
+    is_high_mag = obj_str in ("40x", "100x")
+    macro_diam_thr = 22.0 if is_high_mag else 42.0
+    if diam_val >= macro_diam_thr:
+        has_disp_telemetry = (net_disp_raw is not None) or (travel_raw is not None) or (rel_disp_raw is not None)
+        net_disp_val = float(net_disp_raw or 0.0)
+        travel_val = float(travel_raw or 0.0)
+        rel_disp_val = float(rel_disp_raw if (rel_disp_raw is not None and float(rel_disp_raw) >= 0.0) else 0.0)
+
+        # Reject static debris clumps (near-zero speed or zero-active-frames catalog entries)
+        is_catalog_row = is_map and ("avg_speed_um_s" in specimen or "ended_at" in specimen)
+        if is_catalog_row:
+            fc = int(specimen.get("frame_count") or 0)
+            af = specimen.get("active_frames")
+            active_ok = True if (af is None or fc <= 10) else (int(af) >= 4)
+            genuinely_motile = (speed_val >= 5.0) and active_ok
+        elif has_disp_telemetry:
+            genuinely_motile = (speed_val >= 5.0) and (
+                net_disp_val >= 10.0 or travel_val >= 14.0 or rel_disp_val >= 6.0
+            )
+        else:
+            genuinely_motile = speed_val >= 5.0
+
+        if genuinely_motile:
+            return True, f"macro_swimmer_{obj_str or '10x'}"
+
+    return False, ""
+
+
+def apply_short_clip_penalty(
+    quality_score: float,
+    encounter: Mapping[str, Any],
+    *,
+    short_threshold_s: float = SHORT_CLIP_THRESHOLD_S,
+    uniqueness_score: Optional[float] = None,
+    raw_craft_score: Optional[float] = None,
+) -> tuple[float, bool, str]:
+    """Demote routine clips shorter than `short_threshold_s` (default 7.5 s) while exempting
+    genuinely rare specimens (`is_rare_specimen`, `uniqueness >= 65`, `starred`, `macro_reveal`)
+    and rewarding longer >= 8 s rare documentary follows even higher.
+
+    Returns `(adjusted_quality, is_rare, reason)`.
+    """
+    q = float(quality_score or 0.0)
+    tags_low = [t.lower() for t in _extract_tags_list(encounter.get("behavior_tags"))]
+    if any(t.startswith("audit_flagged_") for t in tags_low):
+        return round(min(q, 15.0), 1), False, "artifact_capped"
+
+    rc = float(
+        raw_craft_score
+        if raw_craft_score is not None
+        else (encounter.get("raw_craft_score") if encounter.get("raw_craft_score") is not None else q)
+    )
+    if q <= 22.0 or rc <= 22.0:
+        return round(q, 1), False, "low_craft_preserved"
+
+    dur = max(0.0, float(encounter.get("duration_s") or 0.0))
+    is_rare, rare_reason = is_rare_specimen(encounter, uniqueness_score=uniqueness_score)
+    if is_rare:
+        if dur >= RARE_LONG_FOLLOW_THRESHOLD_S and rc > 35.0:
+            long_rare_bonus = 2.0 + 3.0 * float(
+                np.clip((dur - RARE_LONG_FOLLOW_THRESHOLD_S) / 10.0, 0.0, 1.0)
+            )
+            adj = float(np.clip(q + long_rare_bonus, 22.0, 99.5))
+            return round(adj, 1), True, f"rare_long_bonus:{rare_reason}"
+        return round(float(np.clip(q, 0.0, 99.5)), 1), True, f"rare_exempt:{rare_reason}"
+
+    if dur < float(short_threshold_s):
+        short_frac = float(np.clip((float(short_threshold_s) - dur) / max(0.5, float(short_threshold_s)), 0.0, 1.0))
+        sf_pow = short_frac ** 0.75
+        # Monotonic in both duration and base quality: demotes routine <7.5s clips firmly
+        # so short routine snippets cannot crowd >=7.5s watchable arcs at the top of rankings.
+        base_pen = 6.8 * sf_pow
+        crowd_pen = max(0.0, (q - 62.5) * 0.55) * sf_pow
+        adj = max(16.0, q - (base_pen + crowd_pen))
+        return round(adj, 1), False, f"short_common_penalty:{dur:.1f}s"
+
+    if rc > 35.0:
+        watchable_bonus = 3.0 + 3.5 * float(
+            np.clip((dur - float(short_threshold_s)) / 8.5, 0.0, 1.0)
+        )
+        adj = float(np.clip(q + watchable_bonus, 22.0, 99.5))
+        return round(adj, 1), False, "watchable_arc_bonus"
+
+    return round(float(np.clip(q, 0.0, 99.5)), 1), False, "low_craft_no_bonus"
+
+
+def compute_quality_score(
+    encounter: Mapping[str, Any],
+    *,
+    base_quality: Optional[float] = None,
+    short_threshold_s: float = SHORT_CLIP_THRESHOLD_S,
+) -> float:
+    """Compute final duration- and rarity-calibrated quality score (0-100) for an encounter dict."""
+    q0 = float(
+        base_quality
+        if base_quality is not None
+        else (
+            encounter.get("quality_score")
+            if encounter.get("quality_score") is not None
+            else (encounter.get("raw_craft_score") or 0.0)
+        )
+    )
+    adj_q, _is_rare, _reason = apply_short_clip_penalty(
+        q0,
+        encounter,
+        short_threshold_s=short_threshold_s,
+        uniqueness_score=encounter.get("uniqueness_score"),
+        raw_craft_score=encounter.get("raw_craft_score"),
+    )
+    return adj_q
 
 
 def verify_clip_living_motion(video_path: Path) -> tuple[bool, float, int]:
@@ -583,16 +893,28 @@ class EncounterCatalog:
             if not items:
                 return {"calibrated_count": 0}
             scored = recalibrate_encounters_corpus(items, extract_missing_sigs=extract_missing_sigs)
-            updates = [
-                (
-                    vals["quality_score"],
-                    vals["raw_craft_score"],
-                    vals["uniqueness_score"],
-                    vals["visual_sig"],
-                    eid,
+            items_by_id = {str(it["id"]): it for it in items}
+            updates = []
+            for eid, vals in scored.items():
+                enc_item = items_by_id.get(eid)
+                final_q = float(vals["quality_score"])
+                if enc_item is not None:
+                    final_q, _is_rare, _reason = apply_short_clip_penalty(
+                        final_q,
+                        enc_item,
+                        uniqueness_score=float(vals["uniqueness_score"]),
+                        raw_craft_score=float(vals["raw_craft_score"]),
+                    )
+                    vals["quality_score"] = final_q
+                updates.append(
+                    (
+                        vals["quality_score"],
+                        vals["raw_craft_score"],
+                        vals["uniqueness_score"],
+                        vals["visual_sig"],
+                        eid,
+                    )
                 )
-                for eid, vals in scored.items()
-            ]
             conn.executemany(
                 """
                 UPDATE encounters
@@ -910,6 +1232,12 @@ class EncounterRecorder:
         self._target_fps: float = 20.0
         self._last_video_write_mono: float = 0.0
         self._next_video_write_mono: float = 0.0
+        self._is_rare_specimen: bool = False
+        self._rare_reason: str = ""
+        self._max_duration_s: float = STANDARD_MAX_RECORD_DURATION_S
+        self._idle_grace_s: float = STANDARD_IDLE_GRACE_S
+        self._rare_followed_xy: bool = False
+        self._pulsating_frames: int = 0
 
     @property
     def is_recording(self) -> bool:
@@ -928,6 +1256,51 @@ class EncounterRecorder:
         with self._lock:
             return self._active_id
 
+    @property
+    def is_rare_recording(self) -> bool:
+        with self._lock:
+            return bool(self._active_id is not None and self._is_rare_specimen)
+
+    @property
+    def rare_reason(self) -> str:
+        with self._lock:
+            return self._rare_reason if self._active_id is not None else ""
+
+    @property
+    def max_duration_s(self) -> float:
+        with self._lock:
+            return float(self._max_duration_s)
+
+    @property
+    def idle_grace_s(self) -> float:
+        with self._lock:
+            return float(self._idle_grace_s)
+
+    def promote_to_rare(
+        self,
+        reason: str = "",
+        max_duration_s: float = RARE_MAX_RECORD_DURATION_S,
+        extra_idle_grace_s: float = RARE_EXTRA_IDLE_GRACE_S,
+    ) -> bool:
+        """Upgrade an active recording to rare-specimen budget (extended max duration & idle grace)."""
+        with self._lock:
+            if self._active_id is None:
+                return False
+            was_rare = self._is_rare_specimen
+            self._is_rare_specimen = True
+            if reason and not self._rare_reason:
+                self._rare_reason = str(reason)
+            self._max_duration_s = max(float(self._max_duration_s), float(max_duration_s))
+            if not was_rare:
+                self._idle_grace_s = float(self._idle_grace_s) + max(0.0, float(extra_idle_grace_s))
+            return not was_rare
+
+    def mark_rare_followed(self) -> None:
+        """Record that active XY stage tracking followed a rare specimen during this clip."""
+        with self._lock:
+            if self._active_id is not None:
+                self._rare_followed_xy = True
+
     def start(
         self,
         frame_shape: tuple[int, int],
@@ -944,6 +1317,10 @@ class EncounterRecorder:
         capture_mode: str = "standard",
         allow_intentional_pan: bool = False,
         reveal_tags: Optional[list[str]] = None,
+        is_rare: bool = False,
+        rare_reason: str = "",
+        max_duration_s: Optional[float] = None,
+        idle_grace_s: Optional[float] = None,
     ) -> str:
         with self._lock:
             if self._active_id is not None:
@@ -1132,6 +1509,22 @@ class EncounterRecorder:
             self._enc_dir = enc_dir
             self._size = (w, h)
             self._sharp_frame_thresh = max(120.0, float(sharp_frame_thresh))
+            self._is_rare_specimen = bool(is_rare)
+            self._rare_reason = str(rare_reason or "")
+            if max_duration_s is not None:
+                self._max_duration_s = float(max_duration_s)
+            else:
+                self._max_duration_s = RARE_MAX_RECORD_DURATION_S if is_rare else STANDARD_MAX_RECORD_DURATION_S
+            if idle_grace_s is not None:
+                self._idle_grace_s = float(idle_grace_s)
+            else:
+                self._idle_grace_s = (
+                    (STANDARD_IDLE_GRACE_S + RARE_EXTRA_IDLE_GRACE_S)
+                    if is_rare
+                    else STANDARD_IDLE_GRACE_S
+                )
+            self._rare_followed_xy = False
+            self._pulsating_frames = 0
 
             self.catalog.create_encounter(
                 enc_id=enc_id,
@@ -1280,6 +1673,14 @@ class EncounterRecorder:
                     self._active_frames += 1
                 if speed > self._peak_speed:
                     self._peak_speed = speed
+                area_puls_f = float(track_dict.get("area_pulsation_ratio", 0.0) or 0.0) if track_dict else 0.0
+                ext_puls_f = float(track_dict.get("extent_pulsation_ratio", 0.0) or 0.0) if track_dict else 0.0
+                if area_puls_f >= 0.22 or ext_puls_f >= 0.18:
+                    self._pulsating_frames += 1
+                if (not self._is_rare_specimen) and track_dict is not None:
+                    tr_rare, tr_rare_reason = is_rare_specimen(track_dict, objective=self._objective)
+                    if tr_rare:
+                        self.promote_to_rare(reason=tr_rare_reason)
 
                 # Multi-microbe, habitat camp & dramatic large-organism arrival tracking (documentary gold!)
                 if scene_dict and not suppressed:
@@ -1415,6 +1816,9 @@ class EncounterRecorder:
             cinema_tripod_local = bool(self._cinema_tripod_1080p)
             macro_reveal_local = bool(self._capture_mode == "macro_reveal" or self._allow_intentional_pan)
             reveal_tags_local = list(self._reveal_tags)
+            is_rare_local = bool(self._is_rare_specimen)
+            rare_followed_local = bool(self._rare_followed_xy)
+            pulsating_frames_local = int(self._pulsating_frames)
             best_reveal_bgr_local = self._best_reveal_bgr
             still_fn_local = self._enhance_still_fn
             enc_size_local = self._enc_size
@@ -1526,10 +1930,16 @@ class EncounterRecorder:
                             tiny_phantom = avg_diam < 11.8 and self._peak_diam_um < 14.5
                         else:
                             tiny_phantom = avg_diam < 14.5 and self._peak_diam_um < 17.5
+                        has_pulsating_rare = (
+                            is_rare_local
+                            and pulsating_frames_local >= 6
+                            and peak_focus_val >= (min_peak_focus * 0.70)
+                        )
                         too_static = (
                             self._max_net_disp_um < max(24.0, min(65.0, avg_diam * 1.10))
                             and self._stage_travel_deg < 1.2
                             and self._dramatic_frames < 2
+                            and (not has_pulsating_rare)
                         )
                     else:
                         too_short = duration_s < min_duration_s or self._valid_frames < 14
@@ -1588,17 +1998,23 @@ class EncounterRecorder:
                             and self._peak_scene_change_pct >= 1.5
                             and self._valid_frames >= 12
                         )
+                        has_pulsating_rare = (
+                            is_rare_local
+                            and pulsating_frames_local >= 6
+                            and peak_focus_val >= (min_peak_focus * 0.70)
+                        )
                         if has_dramatic_arrival and peak_focus_val >= (min_peak_focus * 0.50):
                             too_blurry = False
-                        too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35 and (not has_dramatic_arrival)
+                        too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35 and (not has_dramatic_arrival) and (not has_pulsating_rare)
                         too_idle = (
                             active_ratio_valid < 0.35
                             and self._max_net_disp_um < 80.0
                             and (not has_amoeba_motion)
                             and (not has_dramatic_arrival)
+                            and (not has_pulsating_rare)
                             and self._multi_frames < 14
                         )
-                        too_static = too_static_hijack or too_idle or (not (has_swim_motion or has_grazing_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival))
+                        too_static = too_static_hijack or too_idle or (not (has_swim_motion or has_grazing_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival or has_pulsating_rare))
                     if too_short or too_empty or too_blurry or tiny_phantom or too_static:
                         if too_short:
                             discard_reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
@@ -1634,6 +2050,13 @@ class EncounterRecorder:
                     auto_tags.append("dramatic_arrival")
                 if self._habitat_camp_frames >= 14 and self._stage_travel_deg < 0.35:
                     auto_tags.append("habitat_camp")
+                if is_rare_local:
+                    if "rare_specimen" not in auto_tags:
+                        auto_tags.append("rare_specimen")
+                    if (rare_followed_local or self._stage_travel_deg >= 0.35) and "rare_follow" not in auto_tags:
+                        auto_tags.append("rare_follow")
+                    if duration_s >= RARE_LONG_FOLLOW_THRESHOLD_S and "rare_long_follow" not in auto_tags:
+                        auto_tags.append("rare_long_follow")
 
             wq = self._write_q
             wt = self._write_thread
@@ -1647,6 +2070,12 @@ class EncounterRecorder:
             self._capture_mode = "standard"
             self._allow_intentional_pan = False
             self._reveal_tags = []
+            self._is_rare_specimen = False
+            self._rare_reason = ""
+            self._max_duration_s = STANDARD_MAX_RECORD_DURATION_S
+            self._idle_grace_s = STANDARD_IDLE_GRACE_S
+            self._rare_followed_xy = False
+            self._pulsating_frames = 0
             if self._telemetry_fp is not None:
                 try:
                     self._telemetry_fp.flush()
@@ -1888,6 +2317,15 @@ class EncounterRecorder:
                     final_tags.append("stabilized")
                 if final_smooth >= 86.0 and "cinema_smooth" not in final_tags:
                     final_tags.append("cinema_smooth")
+                if is_rare_local:
+                    if "rare_specimen" not in final_tags:
+                        final_tags.append("rare_specimen")
+                    if (rare_followed_local or stage_travel_local >= 0.35) and "rare_follow" not in final_tags:
+                        final_tags.append("rare_follow")
+                    if final_duration_s >= RARE_LONG_FOLLOW_THRESHOLD_S and "rare_long_follow" not in final_tags:
+                        final_tags.append("rare_long_follow")
+                    elif final_duration_s < RARE_LONG_FOLLOW_THRESHOLD_S and "rare_long_follow" in final_tags:
+                        final_tags.remove("rare_long_follow")
                 self.catalog.finish_encounter(
                     enc_id=enc_id,
                     ended_at=datetime.now().isoformat(timespec="seconds"),
