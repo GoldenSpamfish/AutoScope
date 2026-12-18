@@ -368,7 +368,7 @@ class VisionUserRoiLabelRequest(BaseModel):
 
 
 class VisionMissionRequest(BaseModel):
-    preset: Optional[Literal["habitat", "balanced", "macro_hunter", "group_action", "species_hunter", "z_layer_patrol"]] = None
+    preset: Optional[Literal["habitat", "balanced", "macro_hunter", "group_action", "species_hunter", "z_layer_patrol", "cinema_follow"]] = None
     target_pref: Optional[Literal["balanced", "big_fast", "groups", "diversity"]] = None
     z_strategy: Optional[Literal["hold_plane", "dive_oof", "cycle_planes", "full_band", "habitat_planes"]] = None
     search_pace: Optional[Literal["linger", "balanced", "rapid"]] = None
