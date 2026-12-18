@@ -161,9 +161,9 @@ HOLD_JOG_PRESETS = {
         "fast": (19.2, 14, 18),    # ~19.2 deg/s (~4s across full X travel)
     },
     "Z": {
-        "fine": (20.0, 20, 20),    # ~11 um/s (crisp 10x fine focus)
-        "normal": (110.0, 70, 35), # ~61 um/s
-        "fast": (320.0, 180, 60),  # ~180 um/s
+        "fine": (20.0, 20, 12),    # ~11 um/s (silky 10x fine focus, zero jerk)
+        "normal": (110.0, 70, 30), # ~61 um/s
+        "fast": (320.0, 180, 55),  # ~180 um/s
     },
 }
 
@@ -586,9 +586,16 @@ class DynamixelStageController:
     # ------------------------------------------------------------------
     # Low-level Dynamixel Protocol 2.0 I/O helpers (call with lock held)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _reset_port_busy_locked(ph: Optional[PortHandler]) -> None:
+        """Clear leaked dynamixel_sdk PortHandler.is_using flag (self._lock already serializes all COM3 I/O)."""
+        if ph is not None and getattr(ph, "is_using", False):
+            ph.is_using = False
+
     def _require_connected_locked(self) -> tuple[PortHandler, PacketHandler]:
         if not self._connected or self._port_handler is None or self._packet_handler is None:
             raise StageConnectionError("U2D2 stage controller is not connected.")
+        self._reset_port_busy_locked(self._port_handler)
         return self._port_handler, self._packet_handler
 
     def _get_axis_locked(self, axis_name: str) -> AxisState:
@@ -599,15 +606,21 @@ class DynamixelStageController:
 
     def _ping_locked(self, servo_id: int) -> Optional[int]:
         ph, pkt = self._require_connected_locked()
-        model, comm, _err = pkt.ping(ph, int(servo_id))
-        if comm == COMM_SUCCESS:
-            return int(model)
+        try:
+            model, comm, _err = pkt.ping(ph, int(servo_id))
+            if comm == COMM_SUCCESS:
+                return int(model)
+        except Exception:
+            pass
+        finally:
+            self._reset_port_busy_locked(ph)
         return None
 
     def _read1_locked(self, servo_id: int, addr: int) -> int:
         ph, pkt = self._require_connected_locked()
         last_err_str = "truncated packet"
         for attempt, delay_s in enumerate((0.015, 0.04, 0.09, 0.0)):
+            self._reset_port_busy_locked(ph)
             try:
                 val, comm, err = pkt.read1ByteTxRx(ph, int(servo_id), addr)
                 if comm == COMM_SUCCESS:
@@ -619,6 +632,8 @@ class DynamixelStageController:
             except (IndexError, TypeError) as exc:
                 # dynamixel_sdk can raise IndexError when a noisy RS-485 bus returns a truncated status packet
                 last_err_str = f"corrupt/truncated status packet ({exc})"
+            finally:
+                self._reset_port_busy_locked(ph)
             if delay_s > 0.0:
                 try:
                     ph.clearPort()
@@ -631,6 +646,7 @@ class DynamixelStageController:
         ph, pkt = self._require_connected_locked()
         last_err_str = "truncated packet"
         for attempt, delay_s in enumerate((0.015, 0.04, 0.09, 0.0)):
+            self._reset_port_busy_locked(ph)
             try:
                 val, comm, _err = pkt.read2ByteTxRx(ph, int(servo_id), addr)
                 if comm == COMM_SUCCESS:
@@ -638,6 +654,8 @@ class DynamixelStageController:
                 last_err_str = pkt.getTxRxResult(comm)
             except (IndexError, TypeError) as exc:
                 last_err_str = f"corrupt/truncated status packet ({exc})"
+            finally:
+                self._reset_port_busy_locked(ph)
             if delay_s > 0.0:
                 try:
                     ph.clearPort()
@@ -650,6 +668,7 @@ class DynamixelStageController:
         ph, pkt = self._require_connected_locked()
         last_err_str = "truncated packet"
         for attempt, delay_s in enumerate((0.015, 0.04, 0.09, 0.0)):
+            self._reset_port_busy_locked(ph)
             try:
                 val, comm, _err = pkt.read4ByteTxRx(ph, int(servo_id), addr)
                 if comm == COMM_SUCCESS:
@@ -657,6 +676,8 @@ class DynamixelStageController:
                 last_err_str = pkt.getTxRxResult(comm)
             except (IndexError, TypeError) as exc:
                 last_err_str = f"corrupt/truncated status packet ({exc})"
+            finally:
+                self._reset_port_busy_locked(ph)
             if delay_s > 0.0:
                 try:
                     ph.clearPort()
@@ -670,6 +691,7 @@ class DynamixelStageController:
         ph, pkt = self._require_connected_locked()
         last_err_str = "truncated packet"
         for attempt in range(retries + 1):
+            self._reset_port_busy_locked(ph)
             try:
                 data, comm, err = pkt.readTxRx(ph, int(servo_id), addr, length)
                 if comm == COMM_SUCCESS and len(data) == length:
@@ -677,6 +699,8 @@ class DynamixelStageController:
                 last_err_str = pkt.getTxRxResult(comm) if comm != COMM_SUCCESS else f"short read ({len(data)}/{length} bytes)"
             except (IndexError, TypeError) as exc:
                 last_err_str = f"corrupt/truncated status packet ({exc})"
+            finally:
+                self._reset_port_busy_locked(ph)
             if attempt < retries:
                 try:
                     ph.clearPort()
@@ -688,7 +712,8 @@ class DynamixelStageController:
     def _write1_locked(self, servo_id: int, addr: int, val: int) -> None:
         ph, pkt = self._require_connected_locked()
         last_err_str = "truncated packet"
-        for delay_s in (0.02, 0.05, 0.12, 0.0):
+        for delay_s in (0.015, 0.035, 0.075, 0.0):
+            self._reset_port_busy_locked(ph)
             try:
                 comm, _err = pkt.write1ByteTxRx(ph, int(servo_id), addr, int(val) & 0xFF)
                 if comm == COMM_SUCCESS:
@@ -696,6 +721,8 @@ class DynamixelStageController:
                 last_err_str = pkt.getTxRxResult(comm)
             except (IndexError, TypeError) as exc:
                 last_err_str = f"corrupt/truncated status packet ({exc})"
+            finally:
+                self._reset_port_busy_locked(ph)
             if delay_s > 0.0:
                 try:
                     ph.clearPort()
@@ -708,7 +735,8 @@ class DynamixelStageController:
         ph, pkt = self._require_connected_locked()
         u16 = int(val) & 0xFFFF
         last_err_str = "truncated packet"
-        for delay_s in (0.02, 0.05, 0.12, 0.0):
+        for delay_s in (0.015, 0.035, 0.075, 0.0):
+            self._reset_port_busy_locked(ph)
             try:
                 comm, _err = pkt.write2ByteTxRx(ph, int(servo_id), addr, u16)
                 if comm == COMM_SUCCESS:
@@ -716,6 +744,8 @@ class DynamixelStageController:
                 last_err_str = pkt.getTxRxResult(comm)
             except (IndexError, TypeError) as exc:
                 last_err_str = f"corrupt/truncated status packet ({exc})"
+            finally:
+                self._reset_port_busy_locked(ph)
             if delay_s > 0.0:
                 try:
                     ph.clearPort()
@@ -728,7 +758,8 @@ class DynamixelStageController:
         ph, pkt = self._require_connected_locked()
         u32 = to_unsigned32(val)
         last_err_str = "truncated packet"
-        for delay_s in (0.02, 0.05, 0.12, 0.0):
+        for delay_s in (0.015, 0.035, 0.075, 0.0):
+            self._reset_port_busy_locked(ph)
             try:
                 comm, _err = pkt.write4ByteTxRx(ph, int(servo_id), addr, u32)
                 if comm == COMM_SUCCESS:
@@ -736,6 +767,8 @@ class DynamixelStageController:
                 last_err_str = pkt.getTxRxResult(comm)
             except (IndexError, TypeError) as exc:
                 last_err_str = f"corrupt/truncated status packet ({exc})"
+            finally:
+                self._reset_port_busy_locked(ph)
             if delay_s > 0.0:
                 try:
                     ph.clearPort()
@@ -999,19 +1032,26 @@ class DynamixelStageController:
         if len(online_axes) < 2:
             return updated
         sr = self._sync_read
+        self._reset_port_busy_locked(self._port_handler)
         sr.clearParam()
         for ax in online_axes:
             sr.addParam(ax.servo_id)
-        comm = sr.txRxPacket()
+        try:
+            comm = sr.txRxPacket()
+        except Exception:
+            self._reset_port_busy_locked(self._port_handler)
+            if self._port_handler is not None:
+                try:
+                    self._port_handler.clearPort()
+                except Exception:
+                    pass
+            return updated
+        finally:
+            self._reset_port_busy_locked(self._port_handler)
         # Harvest any axes whose CRC-verified 25-byte response arrived even if a later ID timed out!
         for ax in online_axes:
             buf = sr.data_dict.get(ax.servo_id)
-            if buf is not None and len(buf) >= TELEMETRY_BLOCK_LEN and (
-                comm == COMM_SUCCESS or sr.isAvailable(ax.servo_id, TELEMETRY_BLOCK_START, TELEMETRY_BLOCK_LEN)
-            ):
-                self._apply_telemetry_bytes_locked(ax, buf[:TELEMETRY_BLOCK_LEN], update_memory=True)
-                updated.add(ax.name)
-            elif comm != COMM_SUCCESS and buf is not None and len(buf) >= TELEMETRY_BLOCK_LEN:
+            if buf is not None and len(buf) >= TELEMETRY_BLOCK_LEN:
                 self._apply_telemetry_bytes_locked(ax, buf[:TELEMETRY_BLOCK_LEN], update_memory=True)
                 updated.add(ax.name)
         return updated
@@ -1371,11 +1411,18 @@ class DynamixelStageController:
             ax._fast_slew_active = False
 
         if fire_and_forget and self._use_group_sync and self._sync_write_goal is not None:
+            self._reset_port_busy_locked(self._port_handler)
             sw = self._sync_write_goal
             sw.clearParam()
             u32 = to_unsigned32(raw_goal)
             sw.addParam(ax.servo_id, [u32 & 0xFF, (u32 >> 8) & 0xFF, (u32 >> 16) & 0xFF, (u32 >> 24) & 0xFF])
-            if sw.txPacket() != COMM_SUCCESS:
+            try:
+                sw_comm = sw.txPacket()
+            except Exception:
+                sw_comm = -1
+            finally:
+                self._reset_port_busy_locked(self._port_handler)
+            if sw_comm != COMM_SUCCESS:
                 self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, raw_goal)
         else:
             self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, raw_goal)
@@ -1552,6 +1599,12 @@ class DynamixelStageController:
                 except Exception:
                     pass
 
+    def _hold_jog_runway_deg(self, axis_name: str, speed: str, direction: int) -> float:
+        """Long continuous runway (>=1.6s ahead) so XL430 never hits a trapezoidal ramp-down knee mid-hold."""
+        rate_deg_s, _pvel, _pacc = self._hold_jog_params(axis_name, speed)
+        min_runway = 30.0 if axis_name == "Z" else 15.0
+        return float(direction) * max(rate_deg_s * 1.6, min_runway)
+
     def _step_hold_jogs_locked(self, now_mono: float) -> bool:
         if not self._hold_jogs or not self._connected:
             return False
@@ -1563,16 +1616,18 @@ class DynamixelStageController:
                 expired.append(name)
                 continue
             if ax.comm_failures > 0:
-                # Hold steady on existing forward goal until a clean telemetry packet arrives;
-                # never compute a fresh lookahead from stale ax.logical_ticks!
                 active_any = True
                 continue
-            rate_deg_s, _pvel, _pacc = self._hold_jog_params(name, spec["speed"])
-            # Keep goal far enough ahead (>=3 deg on XY, >=6 deg on Z) to break stiction smoothly,
-            # while ADDR_PROFILE_VEL governs glide speed and fire_and_forget avoids RX stall delays.
-            lead_scale = 0.35 if name == "Z" else 0.45
-            lead_deg = spec["dir"] * max(rate_deg_s * lead_scale, 3.0 if name != "Z" else 6.0)
-            target_logical = ax.logical_ticks + ax.deg_to_logical_ticks(lead_deg)
+            lead_deg = self._hold_jog_runway_deg(name, spec["speed"], int(spec["dir"]))
+            lead_ticks = ax.deg_to_logical_ticks(lead_deg)
+            # Only extend Goal Position when remaining runway drops below 55% (~0.9s left) —
+            # prevents 30 Hz Goal-Position re-triggers so XL430 glides silkily at constant velocity!
+            if ax.goal_logical_ticks is not None:
+                rem_ticks = (ax.goal_logical_ticks - ax.logical_ticks) * int(spec["dir"])
+                if rem_ticks >= int(abs(lead_ticks) * 0.55):
+                    active_any = True
+                    continue
+            target_logical = ax.logical_ticks + lead_ticks
             if ax.goal_logical_ticks is not None:
                 if spec["dir"] > 0:
                     target_logical = max(target_logical, ax.goal_logical_ticks)
@@ -1604,10 +1659,11 @@ class DynamixelStageController:
 
         with self._lock:
             ax = self._require_axis_online_locked(axis_name)
-            rate_deg_s, pvel, pacc = self._hold_jog_params(ax.name, speed)
+            _rate_deg_s, pvel, pacc = self._hold_jog_params(ax.name, speed)
             prev = self._hold_jogs.get(ax.name)
             same_dir = prev is not None and int(prev["dir"]) == int(direction)
-            if prev is None or prev["speed"] != speed:
+            speed_changed = prev is None or prev["speed"] != speed
+            if speed_changed:
                 self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, pacc)
                 self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, pvel)
             self._hold_jogs[ax.name] = {
@@ -1615,17 +1671,24 @@ class DynamixelStageController:
                 "speed": speed,
                 "expires_mono": time.monotonic() + max(0.25, min(2.0, float(ttl_s))),
             }
-            # Immediately issue breakaway lookahead step (monotonic in active hold direction so
-            # a delayed telemetry poll can never pull Goal Position backward mid-hold!).
-            lead_scale = 0.35 if ax.name == "Z" else 0.45
-            lead_deg = int(direction) * max(rate_deg_s * lead_scale, 3.0 if ax.name != "Z" else 6.0)
-            target_logical = ax.logical_ticks + ax.deg_to_logical_ticks(lead_deg)
-            if same_dir and ax.goal_logical_ticks is not None:
-                if direction > 0:
-                    target_logical = max(target_logical, ax.goal_logical_ticks)
-                else:
-                    target_logical = min(target_logical, ax.goal_logical_ticks)
-            self._command_logical_ticks_locked(ax, target_logical, clamp_limits=True, fire_and_forget=same_dir)
+            # Refresh runway ONLY on initial start, direction/speed change, or when remaining runway < 55%.
+            # Keeping a long continuous runway prevents trapezoidal deceleration stepping on Z fine!
+            lead_deg = self._hold_jog_runway_deg(ax.name, speed, int(direction))
+            lead_ticks = ax.deg_to_logical_ticks(lead_deg)
+            need_extend = (not same_dir) or speed_changed or (ax.goal_logical_ticks is None)
+            if not need_extend and ax.goal_logical_ticks is not None:
+                rem_ticks = (ax.goal_logical_ticks - ax.logical_ticks) * int(direction)
+                need_extend = rem_ticks < int(abs(lead_ticks) * 0.55)
+            if need_extend:
+                target_logical = ax.logical_ticks + lead_ticks
+                if same_dir and ax.goal_logical_ticks is not None:
+                    if direction > 0:
+                        target_logical = max(target_logical, ax.goal_logical_ticks)
+                    else:
+                        target_logical = min(target_logical, ax.goal_logical_ticks)
+                self._command_logical_ticks_locked(
+                    ax, target_logical, clamp_limits=True, fire_and_forget=(same_dir and not speed_changed)
+                )
             self._refresh_snapshots_locked()
         return self.get_status()
 
@@ -2825,13 +2888,19 @@ class DynamixelStageController:
             # ALWAYS prefer GroupSyncWrite.txPacket() for 1, 2, or 3 axes (0.3 ms fire-and-forget,
             # ZERO RX timeout wait — completely eliminates 1.44s single-axis Z-chase serial stalls!)
             if self._use_group_sync and self._sync_write_goal is not None and len(raw_commands) >= 1:
+                self._reset_port_busy_locked(self._port_handler)
                 sw = self._sync_write_goal
                 sw.clearParam()
                 for ax, target_logical, raw_goal in raw_commands:
                     u32 = to_unsigned32(raw_goal)
                     param = [u32 & 0xFF, (u32 >> 8) & 0xFF, (u32 >> 16) & 0xFF, (u32 >> 24) & 0xFF]
                     sw.addParam(ax.servo_id, param)
-                comm = sw.txPacket()
+                try:
+                    comm = sw.txPacket()
+                except Exception:
+                    comm = -1
+                finally:
+                    self._reset_port_busy_locked(self._port_handler)
                 if comm == COMM_SUCCESS:
                     for ax, target_logical, _raw_goal in raw_commands:
                         ax.goal_logical_ticks = target_logical

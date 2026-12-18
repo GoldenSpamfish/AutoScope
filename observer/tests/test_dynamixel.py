@@ -90,6 +90,7 @@ class FakePortHandler:
 
     def __init__(self, _port: str) -> None:
         self._port = _port
+        self.is_using = False
 
     def openPort(self) -> bool:
         self.bus.opened = True
@@ -555,11 +556,13 @@ class TestDynamixelStageController(unittest.TestCase):
                 orig_read4 = pkt.read4ByteTxRx
                 calls = {"n": 0}
 
-                # Transient IndexError on attempt 1 -> attempt 2 recovers cleanly!
+                # Transient IndexError on attempt 1 leaving port.is_using=True -> attempt 2 clears is_using & recovers!
                 def flaky_read4(ph, sid, addr):
                     calls["n"] += 1
                     if calls["n"] == 1:
+                        ph.is_using = True
                         raise IndexError("list index out of range")
+                    self.assertFalse(ph.is_using)
                     return orig_read4(ph, sid, addr)
 
                 pkt.read4ByteTxRx = flaky_read4  # type: ignore[method-assign]
