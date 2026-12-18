@@ -3243,6 +3243,11 @@ class SlideMosaicScanner:
                 **stitch_meta,
             }
             (scan_dir / "meta.json").write_text(json.dumps(full_meta, indent=2), encoding="utf-8")
+            if tilt_plane is not None and hasattr(self.autonomy, "set_slide_tilt_plane"):
+                try:
+                    self.autonomy.set_slide_tilt_plane(float(tilt_plane[0]), float(tilt_plane[1]))
+                except Exception:
+                    pass
 
             with self._lock:
                 self._latest_scan_id = scan_id

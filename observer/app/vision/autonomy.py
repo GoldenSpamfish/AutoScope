@@ -675,6 +675,8 @@ class AutonomyController:
         self._prefs_path = Path(self.catalog.encounters_dir).parent / "vision_prefs.json"
         self._load_vision_prefs()
         self._z_chase_enabled: bool = True
+        self._slide_tilt_ab: Optional[tuple[float, float]] = None
+        self._z_tilt_anchor_xy: Optional[tuple[float, float]] = None
 
         # Smooth dual-zone cinema + high-rate predictive fast-swimmer pursuit visual servoing
         # Empirically measured on 10x: X ~246 px/deg @1080p (1.42° backlash), Y ~232 px/deg @1080p (1.11° backlash)
@@ -820,6 +822,15 @@ class AutonomyController:
     # ------------------------------------------------------------------
     # Lifecycle & Mode Control
     # ------------------------------------------------------------------
+    def set_slide_tilt_plane(self, slope_x: float, slope_y: float) -> None:
+        """Store physical slide Z(X,Y) = slope_x*X + slope_y*Y + c gradient for mobile-tracking Z feed-forward."""
+        ax = float(slope_x)
+        ay = float(slope_y)
+        if abs(ax) <= 2.2 and abs(ay) <= 1.2:
+            with self._lock:
+                self._slide_tilt_ab = (ax, ay)
+                self._z_tilt_anchor_xy = None
+
     def set_mode(
         self,
         mode: VisionMode,
@@ -5213,6 +5224,21 @@ class AutonomyController:
                             )
                         if allow_z_now:
                             signed_hint = self._predict_z_direction(bgr, bbox=locked.bbox)
+                            # 3D slide-tilt gradient feed-forward hint for cross-slide mobile chases:
+                            # biases Z-probe toward the true physical focal plane slope instead of blind guessing!
+                            dz_tilt_need = 0.0
+                            tilt_ab = self._slide_tilt_ab
+                            if tilt_ab is not None and pos_now.get("X") is not None and pos_now.get("Y") is not None:
+                                cx_st, cy_st = float(pos_now["X"]), float(pos_now["Y"])
+                                if self._z_tilt_anchor_xy is None:
+                                    self._z_tilt_anchor_xy = (cx_st, cy_st)
+                                else:
+                                    dz_tilt_need = (
+                                        tilt_ab[0] * (cx_st - self._z_tilt_anchor_xy[0])
+                                        + tilt_ab[1] * (cy_st - self._z_tilt_anchor_xy[1])
+                                    )
+                                    if signed_hint == 0 and abs(dz_tilt_need) >= 1.2:
+                                        signed_hint = 1 if dz_tilt_need > 0.0 else -1
                             m_zstrat = str(self._mission.get("z_strategy", "dive_oof"))
                             if m_zstrat == "dive_oof" and locked.focus_score < 260.0:
                                 d_boost = 2.0
@@ -5233,8 +5259,13 @@ class AutonomyController:
                                 target_sharp=sharp_track_min,
                                 dive_boost=d_boost,
                             )
+                            # Monotonic upward tilt feed-forward (zero Z backlash reversal!) when chasing upslope
+                            if abs(raw_dz) < 0.45 and dz_tilt_need >= 2.4 and (not self.recorder.is_recording or locked.focus_score < z_chase_base_min):
+                                raw_dz = float(min(1.25, dz_tilt_need * 0.65))
                             # Hard-cap ANY single chase Z micro-dither to +-1.25 deg (<=1/3 DOF -> NEVER blinds a sharp track!)
                             raw_dz = float(np.clip(raw_dz, -1.25, 1.25))
+                            if abs(raw_dz) >= 0.45 and pos_now.get("X") is not None and pos_now.get("Y") is not None:
+                                self._z_tilt_anchor_xy = (float(pos_now["X"]), float(pos_now["Y"]))
                         # Enforce >=0.45 deg minimum Z motor step deadband so sub-encoder 0.059 deg ticks
                         # NEVER fire empty stream_delta_deg calls or useless FOCUS/ZOOM suppression!
                         if abs(raw_dz) < 0.45:

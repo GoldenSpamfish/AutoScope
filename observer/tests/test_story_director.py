@@ -1610,6 +1610,84 @@ class TestStoryStitcher(unittest.TestCase):
             self.assertEqual(q.count, 0)
             self.assertIsNone(q.pick_next_target())
 
+    def test_step_pan_tilt_feedforward_and_foreground_aware_focus_gate(self) -> None:
+        clock = FakeClock()
+        client = MockAutoScopeClient()
+        client.axis_pos = {"X": -50.0, "Y": -250.0, "Z": -3150.0}
+        client.frame_sharpness = 80.0
+        # Pan simulates moving X by +6.0 deg -> on tilt_a = +0.62, focal plane rises +3.72 deg!
+        orig_pan = client.pan_px
+
+        def pan_and_shift(dx_norm: float, dy_norm: float, backlash_comp: bool = True, stream: bool = False) -> dict:
+            res = orig_pan(dx_norm, dy_norm, backlash_comp=backlash_comp, stream=stream)
+            client.axis_pos["X"] = -50.0 + 6.0
+            client.axis_pos["Y"] = -250.0
+            client.frame_sharpness = 42.0  # Global drops because bright debris left FOV
+            # Active organism IS sharp (>=320 focus)!
+            client.tracks = [{"track_id": 77, "is_static_bg": False, "misses": 0, "focus_score": 680.0}]
+            return res
+
+        client.pan_px = pan_and_shift  # type: ignore[method-assign]
+        follower = StepAndCampChapterFollower(client=client, sleep_fn=clock.sleep, monotonic_fn=clock.monotonic)
+        follower.set_tilt_plane(0.62, -0.19)
+
+        _res, did_focus = follower._execute_step_pan(dx_norm=0.2, dy_norm=0.0, pan_focus_max_sharpness=75.0)
+        self.assertFalse(did_focus, "Must NOT run 15s fine_focus when active foreground organism is sharp (focus=680)!")
+        z_moves = [kw["target_deg"] for n, kw in client.calls if n == "move_stage" and kw.get("axis") == "Z"]
+        self.assertEqual(len(z_moves), 1, f"Expected direct upward tilt Z feed-forward, got {z_moves}")
+        self.assertAlmostEqual(z_moves[0], -3150.0 + 3.72, delta=0.1)
+
+        # Downward pan (-6 deg X -> -3.72 deg Z) with NO sharp tracks MUST preload -10.5 deg & trigger fine_focus!
+        client.calls.clear()
+        client.axis_pos = {"X": -50.0, "Y": -250.0, "Z": -3150.0}
+        client.frame_sharpness = 80.0
+
+        def pan_down_blurry(dx_norm: float, dy_norm: float, backlash_comp: bool = True, stream: bool = False) -> dict:
+            res = orig_pan(dx_norm, dy_norm, backlash_comp=backlash_comp, stream=stream)
+            client.axis_pos["X"] = -50.0 - 6.0
+            client.axis_pos["Y"] = -250.0
+            client.frame_sharpness = 35.0
+            client.tracks = [{"track_id": 77, "is_static_bg": False, "misses": 0, "focus_score": 110.0}]
+            return res
+
+        client.pan_px = pan_down_blurry  # type: ignore[method-assign]
+        _res2, did_focus2 = follower._execute_step_pan(dx_norm=-0.2, dy_norm=0.0, pan_focus_max_sharpness=75.0)
+        self.assertTrue(did_focus2, "Genuine post-pan blur (max_fg=110) must still trigger fine_focus")
+        z_moves2 = [kw["target_deg"] for n, kw in client.calls if n == "move_stage" and kw.get("axis") == "Z"]
+        self.assertEqual(len(z_moves2), 2, f"Downward tilt feed-forward must preload -10.5 deg before landing, got {z_moves2}")
+        self.assertLess(z_moves2[0], z_moves2[1] - 9.0)
+        self.assertAlmostEqual(z_moves2[1], -3150.0 - 3.72, delta=0.1)
+
+    def test_seed_from_scan_loads_hotspots_map_specimens_and_tilt_plane(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock()
+            client = MockAutoScopeClient()
+            client.get_scan_hotspots = lambda scan_id, top_k=20: {  # type: ignore[method-assign]
+                "hotspots": [{"scan_id": scan_id, "x_deg": -50.0, "y_deg": -240.0, "z_deg": -2750.0, "score": 95.0}]
+            }
+            client.get_scan_specimens = lambda scan_id: {  # type: ignore[attr-defined]
+                "specimens": [
+                    {"source": "map", "label": "Gonium 4-Cell Tetrad", "x_deg": -69.1, "y_deg": -233.0, "z_deg": -2773.8},
+                    {"source": "live_clip", "label": "Ignored Clip", "x_deg": -40.0, "y_deg": -250.0, "z_deg": -2740.0},
+                ]
+            }
+            client.get_scans_status = lambda: {  # type: ignore[method-assign]
+                "scans": [
+                    {"id": "scan_seed", "status": "DONE", "focus_surface": {"plane": [0.6185, -0.1889, -2780.4]}}
+                ]
+            }
+            wd = HardwareSafetyWatchdog(client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0))
+            director = UnsupervisedObservatoryDirector(
+                client=client, config=ShiftConfig(data_dir=Path(td)), watchdog=wd, sleep_fn=clock.sleep, monotonic_fn=clock.monotonic
+            )
+            hs = director.seed_from_scan("scan_seed")
+            self.assertGreater(len(hs), 0)
+            self.assertEqual(director.revisit_queue.count, 1)
+            self.assertIsNotNone(director.chapter_follower._tilt_plane_ab)
+            assert director.chapter_follower._tilt_plane_ab is not None
+            self.assertAlmostEqual(director.chapter_follower._tilt_plane_ab[0], 0.6185, places=4)
+            self.assertAlmostEqual(director.chapter_follower._tilt_plane_ab[1], -0.1889, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

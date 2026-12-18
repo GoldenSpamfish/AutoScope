@@ -1087,6 +1087,35 @@ class StepAndCampChapterFollower:
         self._monotonic = monotonic_fn
         self._story_counter = 0
         self._story_id_fn = story_id_fn
+        self._tilt_plane_ab: Optional[tuple[float, float]] = None
+
+    def set_tilt_plane(self, slope_x: float, slope_y: float) -> None:
+        """Store physical slide Z(X,Y) tilt slopes (a, b) for zero-delay post-pan Z feed-forward."""
+        ax, ay = float(slope_x), float(slope_y)
+        if abs(ax) <= 2.2 and abs(ay) <= 1.2:
+            self._tilt_plane_ab = (ax, ay)
+
+    @staticmethod
+    def compute_tilt_feedforward_dz(
+        dx_deg: float,
+        dy_deg: float,
+        tilt_ab: Optional[tuple[float, float]],
+        z_now: float,
+        z_min: Optional[float] = None,
+        z_max: Optional[float] = None,
+        max_step_deg: float = 15.0,
+    ) -> float:
+        """Compute clamped 3D slide-tilt Z compensation for an XY follow pan."""
+        if tilt_ab is None:
+            return 0.0
+        dz = float(tilt_ab[0]) * float(dx_deg) + float(tilt_ab[1]) * float(dy_deg)
+        dz = max(-abs(max_step_deg), min(abs(max_step_deg), dz))
+        z_tgt = float(z_now) + dz
+        if z_min is not None:
+            z_tgt = max(float(z_min) + 5.0, z_tgt)
+        if z_max is not None:
+            z_tgt = min(float(z_max) - 5.0, z_tgt)
+        return float(z_tgt - float(z_now))
 
     def _next_story_id(self) -> str:
         if self._story_id_fn is not None:
@@ -1310,23 +1339,83 @@ class StepAndCampChapterFollower:
         sharpness_drop_trigger: float = 0.25,
         pan_focus_max_sharpness: Optional[float] = None,
     ) -> tuple[dict, bool]:
-        """Run one backlash-compensated pan-px hop, wait for fluid settle, and fine-focus ONLY on genuine blur."""
+        """Run one backlash-compensated pan-px hop + 3D slide-tilt Z feed-forward, wait for settle,
+        and fine-focus ONLY on genuine blur (skipping false triggers when following off bright debris!)."""
         pre_vis = self.client.get_vision_status()
         pre_sharp = _extract_frame_sharpness(pre_vis)
+        pre_st = self.client.get_stage_status()
+        pre_ax = {a["name"]: a for a in (pre_st.get("axes") or []) if isinstance(a, dict) and a.get("name")}
+        x0 = float((pre_ax.get("X") or {}).get("position_deg") or 0.0)
+        y0 = float((pre_ax.get("Y") or {}).get("position_deg") or 0.0)
+        z0 = float((pre_ax.get("Z") or {}).get("position_deg") or 0.0)
 
         pan_res = self.client.pan_px(dx_norm=dx_norm, dy_norm=dy_norm, backlash_comp=True, stream=False)
-        self._wait_stage_settled(settle_s=settle_s)
+        post_st = self._wait_stage_settled(settle_s=0.12 if self._tilt_plane_ab else settle_s)
+
+        # 3D Slide-Tilt Feed-Forward Z compensation: keeps focal plane locked across tilted slides in <0.5s!
+        if self._tilt_plane_ab is not None:
+            post_ax = {a["name"]: a for a in (post_st.get("axes") or []) if isinstance(a, dict) and a.get("name")}
+            x1 = float((post_ax.get("X") or {}).get("position_deg") or x0)
+            y1 = float((post_ax.get("Y") or {}).get("position_deg") or y0)
+            z1 = float((post_ax.get("Z") or {}).get("position_deg") or z0)
+            z_ax = post_ax.get("Z") or {}
+            z_mn = z_ax.get("effective_min_deg") if z_ax.get("effective_min_deg") is not None else z_ax.get("min_deg")
+            z_mx = z_ax.get("effective_max_deg") if z_ax.get("effective_max_deg") is not None else z_ax.get("max_deg")
+            dz_ff = self.compute_tilt_feedforward_dz(x1 - x0, y1 - y0, self._tilt_plane_ab, z1, z_mn, z_mx)
+            if abs(dz_ff) >= 1.0:
+                z_tgt = z1 + dz_ff
+                try:
+                    if dz_ff < 0.0:
+                        # Engage upward Z gear flank after moving down so backlash never offsets focal plane
+                        z_pre = z_tgt - 10.5
+                        if z_mn is not None:
+                            z_pre = max(float(z_mn) + 2.0, z_pre)
+                        if z_pre < z_tgt - 0.5:
+                            self.client.move_stage("Z", z_pre)
+                            self._wait_stage_settled(settle_s=0.06, timeout_s=3.0)
+                    self.client.move_stage("Z", z_tgt)
+                    self._wait_stage_settled(settle_s=settle_s, timeout_s=3.5)
+                    logger.info(
+                        "Tilt-plane Z feed-forward: dXY=(%+.2f,%+.2f) -> dZ=%+.2f deg (Z=%.1f).",
+                        x1 - x0,
+                        y1 - y0,
+                        dz_ff,
+                        z_tgt,
+                    )
+                except Exception as exc:
+                    logger.debug("Tilt-plane Z feed-forward skipped: %s", exc)
+            elif settle_s > 0.12:
+                self._sleep(float(settle_s - 0.12))
 
         post_vis = self.client.get_vision_status()
         post_sharp = _extract_frame_sharpness(post_vis)
+        # Foreground-aware focus check: if an active non-static organism is already crisp (>=320 focus),
+        # do NOT freeze 15s for fine_focus just because static biofilm debris left the field of view!
+        max_fg_focus = max(
+            (
+                float(tr.get("focus_score") or 0.0)
+                for tr in (post_vis.get("tracks") or [])
+                if isinstance(tr, dict) and not tr.get("is_static_bg") and int(tr.get("misses") or 0) <= 1
+            ),
+            default=0.0,
+        )
         did_focus = False
         truly_soft = True if pan_focus_max_sharpness is None else (post_sharp < float(pan_focus_max_sharpness))
-        if pre_sharp > 10.0 and truly_soft and post_sharp < pre_sharp * (1.0 - float(sharpness_drop_trigger)):
+        # In sparse darkfield (pre_sharp < 250), bright static debris exiting FOV drops global sharpness
+        # even while the tracked swimmer stays razor-sharp (max_fg_focus >= 320) — don't freeze 15s!
+        fg_sharp_ok = (pre_sharp < 250.0) and (max_fg_focus >= 320.0)
+        if (
+            not fg_sharp_ok
+            and pre_sharp > 10.0
+            and truly_soft
+            and post_sharp < pre_sharp * (1.0 - float(sharpness_drop_trigger))
+        ):
             logger.info(
-                "Post-pan sharpness dropped %.1f -> %.1f (>%.0f%%) — running quick fine-focus.",
+                "Post-pan sharpness dropped %.1f -> %.1f (>%.0f%%, max_fg=%.0f) — running quick fine-focus.",
                 pre_sharp,
                 post_sharp,
                 sharpness_drop_trigger * 100.0,
+                max_fg_focus,
             )
             self.client.fine_focus()
             did_focus = True
@@ -2072,34 +2161,7 @@ class UnsupervisedObservatoryDirector:
         hotspots: list[dict] = []
         usable_map = (state == "DONE") or (int(last_st.get("tile_idx") or 0) >= 350 and bool(scan_id))
         if usable_map and scan_id:
-            self._latest_scan_id = str(scan_id)
-            try:
-                hs_resp = self.client.get_scan_hotspots(str(scan_id), top_k=20)
-                hotspots = list(hs_resp.get("hotspots") or [])
-            except Exception as exc:
-                logger.warning("Hotspot extraction on %s failed: %s", scan_id, exc)
-            if hotspots:
-                self._cached_hotspots = hotspots
-            # Also ingest any visually confirmed map specimen IDs into the priority Revisit Queue!
-            spec_fn = getattr(self.client, "get_scan_specimens", None)
-            if callable(spec_fn):
-                try:
-                    sp_resp = spec_fn(str(scan_id)) or {}
-                    for sp in sp_resp.get("specimens") or []:
-                        if sp.get("source") == "map" and sp.get("x_deg") is not None and sp.get("y_deg") is not None:
-                            self.revisit_queue.record_sighting(
-                                x_deg=float(sp["x_deg"]),
-                                y_deg=float(sp["y_deg"]),
-                                z_deg=float(sp["z_deg"]) if sp.get("z_deg") is not None else None,
-                                label=str(sp.get("label") or "Map Specimen"),
-                                quality_score=90.0,
-                                source="map",
-                                starred=True,
-                            )
-                except Exception:
-                    pass
-            self._map_z_offset_deg = 0.0
-            self._map_z_offset_samples = 0
+            hotspots = self.seed_from_scan(str(scan_id), reset_z_offset=True)
             if state == "DONE":
                 self._shift_state["total_maps"] += 1
 
@@ -2109,6 +2171,64 @@ class UnsupervisedObservatoryDirector:
             "state": state,
             "hotspots_found": len(hotspots),
         }
+
+    def seed_from_scan(self, scan_id: str, reset_z_offset: bool = False) -> list[dict]:
+        """Load hotspots, confirmed map specimens (into Revisit Queue), and 3D tilt-plane slopes from a scan."""
+        self._latest_scan_id = str(scan_id)
+        hotspots: list[dict] = []
+        try:
+            hs_resp = self.client.get_scan_hotspots(str(scan_id), top_k=20)
+            hotspots = list(hs_resp.get("hotspots") or [])
+        except Exception as exc:
+            logger.warning("Hotspot extraction on %s failed: %s", scan_id, exc)
+        if hotspots:
+            self._cached_hotspots = hotspots
+
+        # Ingest visually confirmed map specimens into priority Revisit Queue!
+        spec_fn = getattr(self.client, "get_scan_specimens", None)
+        ingested = 0
+        if callable(spec_fn):
+            try:
+                sp_resp = spec_fn(str(scan_id)) or {}
+                for sp in sp_resp.get("specimens") or []:
+                    if sp.get("source") == "map" and sp.get("x_deg") is not None and sp.get("y_deg") is not None:
+                        self.revisit_queue.record_sighting(
+                            x_deg=float(sp["x_deg"]),
+                            y_deg=float(sp["y_deg"]),
+                            z_deg=float(sp["z_deg"]) if sp.get("z_deg") is not None else None,
+                            label=str(sp.get("label") or "Map Specimen"),
+                            quality_score=90.0,
+                            source="map",
+                            starred=True,
+                        )
+                        ingested += 1
+            except Exception:
+                pass
+
+        # Load RANSAC 3D focus-surface tilt plane (a, b) for zero-delay post-pan Z feed-forward!
+        try:
+            st = self.client.get_scans_status() or {}
+            for sc in st.get("scans") or []:
+                if sc.get("id") == str(scan_id):
+                    fs = sc.get("focus_surface") or {}
+                    pl = fs.get("plane")
+                    if isinstance(pl, list) and len(pl) >= 2:
+                        self.chapter_follower.set_tilt_plane(float(pl[0]), float(pl[1]))
+                        logger.info(
+                            "Synced 3D slide tilt plane from %s -> dZ = %+.4f*dX %+.4f*dY (%d confirmed map IDs queued).",
+                            scan_id,
+                            float(pl[0]),
+                            float(pl[1]),
+                            ingested,
+                        )
+                    break
+        except Exception:
+            pass
+
+        if reset_z_offset:
+            self._map_z_offset_deg = 0.0
+            self._map_z_offset_samples = 0
+        return hotspots
 
     def _ensure_habitat_razor_focus(self, reason: str = "habitat arrival", span_deg: float = 95.0) -> tuple[dict, float]:
         """Guarantee crisp biological focus before scouting or camping — NEVER film a blurry map Z!
@@ -3035,10 +3155,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     director = UnsupervisedObservatoryDirector(client=client, config=cfg)
     if args.seed_scan_id:
         try:
-            hs = client.get_scan_hotspots(args.seed_scan_id, top_k=20).get("hotspots") or []
+            hs = director.seed_from_scan(args.seed_scan_id, reset_z_offset=False)
             if hs:
-                director._cached_hotspots = hs
-                director._latest_scan_id = args.seed_scan_id
                 logger.info("Seeded Cycle 1 with %d hotspots from %s", len(hs), args.seed_scan_id)
         except Exception as exc:
             logger.warning("Could not load seed hotspots from %s: %s", args.seed_scan_id, exc)

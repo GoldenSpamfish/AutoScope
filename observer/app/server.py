@@ -51,6 +51,16 @@ autonomy = AutonomyController(camera=camera, stage=stage, relay=relay)
 scanner = SlideMosaicScanner(camera=camera, stage=stage, autonomy=autonomy)
 photo_capturer = PhotoCapturer(camera=camera, stage=stage, autonomy=autonomy)
 
+# Seed live mobile tracker with latest completed full-slide 3D tilt-plane gradient (if available)
+try:
+    for _sc_m in scanner.list_scans(limit=6):
+        _pl = (_sc_m.get("focus_surface") or {}).get("plane")
+        if _sc_m.get("status") == "DONE" and isinstance(_pl, list) and len(_pl) >= 2:
+            autonomy.set_slide_tilt_plane(float(_pl[0]), float(_pl[1]))
+            break
+except Exception:
+    pass
+
 
 def _shutdown_all() -> None:
     scanner.abort()
