@@ -768,11 +768,11 @@ def cinema_polish_tripod_clip(
             pairs = []
             for t_idx, tr in enumerate(tracks):
                 gap = i - tr["last_frame"]
-                if gap <= 0 or gap > 20:
+                if gap <= 0 or gap > 32:
                     continue
                 max_jump = min(
-                    520.0 * scale_lin,
-                    max(175.0 * scale_lin, 2.8 * tr["last_diam"]) + 36.0 * scale_lin * (gap - 1),
+                    560.0 * scale_lin,
+                    max(185.0 * scale_lin, 3.0 * tr["last_diam"]) + 38.0 * scale_lin * min(gap - 1, 12),
                 )
                 pred_steps = float(min(gap, 5))
                 pred_cx = tr["last_cx"] + tr["vx"] * pred_steps
@@ -893,14 +893,19 @@ def cinema_polish_tripod_clip(
         p80_sh = float(np.percentile(sub_sharp[valid_idx], 80))
         med_pres = float(np.median(sub_pres[valid_idx]))
         med_ar_pre = float(np.median(sub_area[valid_idx]))
-        # Fast bold swimmers (75-185 um/s Large Ciliate, pkSh>=7.5k, area>=1400px) OR ultra-sharp agile
-        # swimmers (pkSh>=20k, medSh>=8k, area>=380px) cross the 10x FOV quickly; allow 1.20-1.70s sharp transit!
+        # Fast bold swimmers (75-285 um/s Large Ciliate/Rotifer) cross the 10x FOV quickly:
+        # - Giant razor-sharp swimmers (pkSh>=18k, medSh>=6k, area>=2000px) pass at >=0.90s (18f)
+        # - Ultra-sharp bold swimmers (pkSh>=20k, medSh>=8k, area>=900px) pass at >=1.20s (24f)
+        # - Bold fast swimmers (pkSh>=7.5k, area>=1400px) pass at >=1.60s (32f)
+        is_giant_fast_hero = pk_sh >= 18000.0 and med_sh >= 6000.0 and med_ar_pre >= 2000.0 * (scale_lin ** 2)
         is_ultra_fast_hero = pk_sh >= 20000.0 and med_sh >= 8000.0 and med_ar_pre >= 900.0 * (scale_lin ** 2)
         is_bold_fast_hero = (
             (pk_sh >= 7500.0 and med_sh >= 3500.0 and med_ar_pre >= 1400.0 * (scale_lin ** 2))
             or (pk_sh >= 20000.0 and med_sh >= 8000.0 and med_ar_pre >= 380.0 * (scale_lin ** 2))
         )
-        if is_ultra_fast_hero:
+        if is_giant_fast_hero:
+            eff_min_frames_loc = min(min_frames, max(18, int(round(0.90 * fps))))
+        elif is_ultra_fast_hero:
             eff_min_frames_loc = min(min_frames, max(24, int(round(1.20 * fps))))
         elif is_bold_fast_hero:
             eff_min_frames_loc = min(min_frames, max(32, int(round(1.60 * fps))))
@@ -1071,8 +1076,10 @@ def cinema_polish_tripod_clip(
     reject_reasons: list[str] = []
     living_tracks_info: list[dict] = []
 
+    max_track_obs = max((len(t["obs"]) for t in tracks), default=0)
+    pre_min_obs = max(14, int(min_frames * 0.34))
     for t_idx_all, tr in enumerate(tracks):
-        if len(tr["obs"]) < max(10, int(min_frames * 0.50)):
+        if len(tr["obs"]) < pre_min_obs:
             continue
         t_has = np.zeros(n, dtype=bool)
         t_sharp = np.zeros(n, dtype=np.float64)
@@ -1121,7 +1128,7 @@ def cinema_polish_tripod_clip(
         last_good = -1
         for i in range(n):
             if good[i]:
-                if last_good >= 0 and 0 < (i - last_good - 1) <= 18 and (not np.any(pan_mask[last_good : i + 1])):
+                if last_good >= 0 and 0 < (i - last_good - 1) <= 28 and (not np.any(pan_mask[last_good : i + 1])):
                     bridged[last_good + 1 : i] = True
                 last_good = i
 
@@ -1354,7 +1361,7 @@ def cinema_polish_tripod_clip(
 
     if not candidates:
         top_reason = reject_reasons[0] if reject_reasons else (
-            f"trimmed active sharp span too short (raw={n}f, fg={any_fg_frames}f, pkSh={global_pk_sh:.0f}, pkArea={global_pk_ar:.0f})"
+            f"trimmed active sharp span too short (raw={n}f, fg={any_fg_frames}f, maxTr={max_track_obs}f/{len(tracks)}t, pkSh={global_pk_sh:.0f}, pkArea={global_pk_ar:.0f})"
         )
         return {"ok": False, "reason": top_reason}
 
@@ -1443,7 +1450,7 @@ def cinema_polish_tripod_clip(
         cap_p2.release()
         writer.release()
 
-    eff_write_min = min(min_frames, max(20, span_n))
+    eff_write_min = min(min_frames, max(16, span_n))
     if written_n < eff_write_min or not tmp_path.exists() or tmp_path.stat().st_size < 256:
         tmp_path.unlink(missing_ok=True)
         return {"ok": False, "reason": "cinema WebM encoding produced empty file"}
