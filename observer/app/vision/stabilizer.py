@@ -666,9 +666,15 @@ def cinema_polish_tripod_clip(
                             pan_jump_count += 1
                 except Exception:
                     pass
-            if first_pan_g is None and not is_pan_frame:
+            if is_pan_frame:
+                # Reset cumulative-drift baseline during early pre-roll pans (first ~1.5s, which pan_mask
+                # cleanly trims off!) so Step-and-Camp chapter handoffs don't false-reject settled clips.
+                if i <= max(18, int(round(1.5 * fps))):
+                    first_pan_g = None
+                    max_cum_drift_320 = 0.0
+            elif first_pan_g is None:
                 first_pan_g = pan_g.copy()
-            elif first_pan_g is not None and not is_pan_frame and (i % 8) == 0:
+            elif (i % 8) == 0:
                 try:
                     (cdx, cdy), cresp = cv2.phaseCorrelate(first_pan_g, pan_g, pan_hann)
                     cdist = math.hypot(cdx, cdy)
@@ -1028,8 +1034,9 @@ def cinema_polish_tripod_clip(
         fx0 = int(round(np.clip(mid_x - cw_loc * 0.5, 0.0, float(w - cw_loc))))
         fy0 = int(round(np.clip(mid_y - ch_loc * 0.5, 0.0, float(h - ch_loc))))
 
-        # Interior-margin & whole-body completeness weighted best-frame selection (prefers complete whole-body
-        # frames over thin edge crescents and never picks a frame glued to the border!)
+        # Clean isolated-body portrait selection: prefers crisp, unmerged open-water frames with high
+        # foreground contrast above the static background (sub_pres) and natural single-body area
+        # (0.65x-1.38x median), penalizing >1.38x biofilm/filament docking merges & <0.65x edge crescents!
         best_rel_k = int(valid_idx[0])
         best_frame_sc = -1.0
         for vk in valid_idx:
@@ -1038,8 +1045,15 @@ def cinema_polish_tripod_clip(
             in_core = (0.14 <= rel_x <= 0.86) and (0.14 <= rel_y <= 0.86)
             in_ok = (0.07 <= rel_x <= 0.93) and (0.07 <= rel_y <= 0.93)
             w_int = 1.0 if in_core else (0.55 if in_ok else 0.18)
-            area_ratio = min(2.2, float(sub_area[vk]) / max(1.0, med_area))
-            sc_f = float(sub_sharp[vk]) * w_int * (area_ratio ** 0.55)
+            ar_rel = float(sub_area[vk]) / max(1.0, med_area)
+            if ar_rel < 0.65:
+                area_fit = max(0.30, (ar_rel / 0.65) ** 1.1)
+            elif ar_rel <= 1.38:
+                area_fit = 1.0
+            else:
+                area_fit = max(0.26, (1.38 / ar_rel) ** 1.45)
+            pres_w = max(0.35, min(1.85, (float(sub_pres[vk]) / max(24.0, med_pres)) ** 0.75))
+            sc_f = float(sub_sharp[vk]) * w_int * area_fit * pres_w
             if sc_f > best_frame_sc:
                 best_frame_sc = sc_f
                 best_rel_k = int(vk)

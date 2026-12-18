@@ -1471,7 +1471,7 @@ class StepAndCampChapterFollower:
         safe_box_high: float = 0.65,
         lead_s: float = 0.45,
         max_pan_norm: float = 0.35,
-        settle_s: float = 0.75,
+        settle_s: float = 1.20,
         reacquire_timeout_s: float = 12.0,
         poll_interval_s: float = 0.4,
         stop_flag: Optional[Callable[[], bool]] = None,
@@ -1795,8 +1795,8 @@ class ShiftConfig:
     story_chapter_dwell_s: float = 35.0
     story_reacquire_timeout_s: float = 12.0
     story_poll_interval_s: float = 0.5
-    sr_min_quality: float = 78.0
-    sr_min_duration_s: float = 3.5
+    sr_min_quality: float = 70.0
+    sr_min_duration_s: float = 2.4
     sr_max_per_cycle: int = 1
     live_scout_enabled: bool = True
     data_dir: Path = field(default_factory=lambda: DEFAULT_DATA_DIR)
@@ -2493,6 +2493,7 @@ class UnsupervisedObservatoryDirector:
         blurry_streak = 0
         refocused_in_camp = False
         wall_z = float(xyz.get("z_deg") or 0.0)
+        swim_z = wall_z
         # If the glass wall is clipped right against the z_max soft ceiling (<=5 deg margin & soft <800),
         # drop cleanly -20 deg into the sharp open-water swim lane after 4s instead of wasting 24s on blurred glass!
         wall_quiet_wait_s = 24.0
@@ -2556,7 +2557,7 @@ class UnsupervisedObservatoryDirector:
                     logger.info(
                         "Recording active at (%.1f, %.1f, %.1f%s) — extending productive oasis dwell to %.0fs.",
                         xyz.get("x_deg", 0.0), xyz.get("y_deg", 0.0),
-                        (wall_z - 20.0) if in_swim_lane else wall_z,
+                        swim_z if in_swim_lane else wall_z,
                         " swim-lane" if in_swim_lane else " wall",
                         eff_dwell_s,
                     )
@@ -2572,7 +2573,7 @@ class UnsupervisedObservatoryDirector:
                         logger.info(
                             "Living oasis confirmed at (%.1f, %.1f, %.1f%s) — dwelling %.0fs (extends to %.0fs on clip).",
                             xyz.get("x_deg", 0.0), xyz.get("y_deg", 0.0),
-                            (wall_z - 20.0) if in_swim_lane else wall_z,
+                            swim_z if in_swim_lane else wall_z,
                             " swim-lane" if in_swim_lane else " wall",
                             eff_dwell_s,
                             min(150.0, float(dwell_s) * 1.35),
@@ -2630,6 +2631,7 @@ class UnsupervisedObservatoryDirector:
                         if zlo is not None:
                             z_swim = max(float(zlo) + 14.0, z_swim)
                         peek_lbl = "-20 deg"
+                    swim_z = z_swim
                     z_pre = z_swim - 12.0
                     if zlo is not None:
                         z_pre = max(float(zlo) + 2.0, z_pre)
@@ -2769,7 +2771,7 @@ class UnsupervisedObservatoryDirector:
                 # If first station is soft (drift shifted since last map), run one quick local focus to lock Z-offset!
                 vis0 = self.client.get_vision_status()
                 sh0 = float((vis0.get("frame_metrics") or {}).get("frame_sharpness") or 0.0)
-                if (not calibrated_z_once) and sh0 < 90.0:
+                if (not calibrated_z_once) and sh0 < 250.0:
                     calibrated_z_once = True
                     try:
                         qf = self.client.quick_focus(span_deg=110.0)
@@ -2808,21 +2810,23 @@ class UnsupervisedObservatoryDirector:
                     self._sleep(0.50)
 
                 act_score = float(max_bold * 3 + max_mot)
-                scored_stations.append(
-                    {
-                        "x_deg": round(xv, 2),
-                        "y_deg": round(yv, 2),
-                        "z_deg": round(zv - float(self._map_z_offset_deg), 2),
-                        "z_deg_abs": round(zv, 2),
-                        "live_motile": max_mot,
-                        "live_bold": max_bold,
-                        "sharp": round(best_sh, 1),
-                        "activity_score": act_score,
-                        "aoi_score": 85.0 + min(15.0, act_score * 2.0),
-                        "rank_score": 100.0 + act_score * 10.0,
-                        "source": "live_activity_scout",
-                    }
-                )
+                st_rec = {
+                    "x_deg": round(xv, 2),
+                    "y_deg": round(yv, 2),
+                    "z_deg": round(zv - float(self._map_z_offset_deg), 2),
+                    "live_motile": max_mot,
+                    "live_bold": max_bold,
+                    "sharp": round(best_sh, 1),
+                    "activity_score": act_score,
+                    "aoi_score": 85.0 + min(15.0, act_score * 2.0),
+                    "rank_score": 100.0 + act_score * 10.0,
+                    "source": "live_activity_scout",
+                }
+                # Only stamp absolute Z when this exact station was genuinely razor-sharp (>=400);
+                # otherwise let _navigate_to_habitat use the continuously updated _map_z_offset_deg!
+                if best_sh >= 400.0:
+                    st_rec["z_deg_abs"] = round(zv, 2)
+                scored_stations.append(st_rec)
 
         active_hits = [s for s in scored_stations if s["activity_score"] > 0]
         active_hits.sort(key=lambda s: (s["live_bold"], s["live_motile"], s["sharp"]), reverse=True)
@@ -2844,7 +2848,6 @@ class UnsupervisedObservatoryDirector:
                             "x_deg": round(nx, 2),
                             "y_deg": round(ny, 2),
                             "z_deg": round(nz, 2),
-                            "z_deg_abs": round(nz_abs, 2),
                             "aoi_score": 78.0,
                             "rank_score": 90.0 + st_h["activity_score"] * 5.0,
                             "source": "live_swarm_neighbor",
@@ -3108,14 +3111,20 @@ class UnsupervisedObservatoryDirector:
                 logger.warning("Failed to stitch story %s: %s", story.story_id, exc)
 
         # 1b) Oasis Highlight Mini-Documentary: when a high-yield cycle captures >=2 verified new clips
-        # (Q >= 80, dur >= 2.5s) during Crossroads Camps (even without explicit pan-follow chapters),
+        # (Quality v2 calibrated: Q >= 66 or U >= 62 & Q >= 60, dur >= 2.0s) during Crossroads Camps,
         # assemble a polished 2-4 chapter 1920x1080 Oasis Mini-Documentary automatically!
         if not stitched_outputs:
             oasis_clips = [
                 e
                 for e in new_encs
-                if float(e.get("quality_score") or 0.0) >= 80.0
-                and float(e.get("duration_s") or 0.0) >= 2.5
+                if (
+                    float(e.get("quality_score") or 0.0) >= 66.0
+                    or (
+                        float(e.get("uniqueness_score") or 0.0) >= 62.0
+                        and float(e.get("quality_score") or 0.0) >= 60.0
+                    )
+                )
+                and float(e.get("duration_s") or 0.0) >= 2.0
                 and not any(str(tg).startswith("audit_flagged_") for tg in (e.get("behavior_tags") or []))
                 and e.get("video_path")
                 and Path(str(e["video_path"])).exists()
@@ -3189,6 +3198,7 @@ class UnsupervisedObservatoryDirector:
         revisit_added = 0
         for enc in new_encs:
             q_e = float(enc.get("quality_score") or 0.0)
+            u_e = float(enc.get("uniqueness_score") or 0.0)
             tags_e = [str(tg).lower() for tg in (enc.get("behavior_tags") or [])]
             if any(tg.startswith("audit_flagged_") for tg in tags_e):
                 continue
@@ -3196,7 +3206,13 @@ class UnsupervisedObservatoryDirector:
             is_rare = any(k in lbl_e.lower() for k in SpecimenRevisitQueue.RARE_TAXA_KEYWORDS)
             n_org = int(enc.get("max_sharp_microbes") or 1)
             starred_e = bool(enc.get("starred"))
-            if not (q_e >= 82.0 or starred_e or (is_rare and q_e >= 72.0) or (n_org >= 2 and q_e >= 76.0)):
+            if not (
+                q_e >= 70.0
+                or u_e >= 68.0
+                or starred_e
+                or (is_rare and q_e >= 62.0)
+                or (n_org >= 2 and q_e >= 65.0)
+            ):
                 continue
             tpath = enc.get("telemetry_path")
             if not tpath or not Path(str(tpath)).exists():

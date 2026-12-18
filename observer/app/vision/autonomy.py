@@ -4852,7 +4852,7 @@ class AutonomyController:
                                 len(sharp_live_tracks) >= 2
                                 or close_encounter
                                 or (len(motile_live) >= 2 and is_sharp)
-                                or diam_um >= 13.5
+                                or diam_um >= 14.8
                             )
                         if not (
                             not on_cooldown

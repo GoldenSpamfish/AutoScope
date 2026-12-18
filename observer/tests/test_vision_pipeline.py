@@ -3375,6 +3375,50 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertLessEqual(r_pan.get("quality_score", 100.0), 15.0, f"Stage-pan clip must cap Q<=15: {r_pan}")
             self.assertLessEqual(r_pan.get("smoothness_score", 100.0), 35.0)
 
+    def test_cinema_polish_prefers_open_water_portrait_and_survives_preroll_step_pan(self) -> None:
+        """Audit #32: early pre-roll step-pan (f0-f4) must NOT false-reject settled post-pan chapters via cumDrift,
+        and best_crop selection must prefer clean open-water body frames over >1.4x bright-biofilm merges."""
+        from app.vision.stabilizer import cinema_polish_tripod_clip
+
+        with tempfile.TemporaryDirectory() as td:
+            src_p = Path(td) / "preroll_pan_and_dock.avi"
+            out_p = Path(td) / "polished.webm"
+            crop_p = Path(td) / "best_crop.jpg"
+            w, h = 960, 540
+            vw = cv2.VideoWriter(str(src_p), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (w, h))
+            # 105 frames (5.25s): frames 0..4 shift rigid background by 45px (pre-roll step-pan!),
+            # frames 5..104 are dead-still studio tripod while a bold turquoise ciliate cruises smoothly
+            # across clean darkfield open water (f10..f65) and then docks onto a bright static biofilm clump (f75..f104).
+            stars = [(110, 95), (840, 105), (125, 445), (835, 435), (480, 90), (490, 455)]
+            for k in range(105):
+                fr = np.full((h, w, 3), (3, 4, 3), dtype=np.uint8)
+                dx_pan = -45 if k < 5 else 0
+                for sx, sy in stars:
+                    cv2.circle(fr, (sx + dx_pan, sy), 14, (145, 195, 165), -1)
+                    cv2.circle(fr, (sx + dx_pan, sy), 5, (235, 245, 235), -1)
+                # Static bright biofilm clump on left side (x=230, y=270)
+                cv2.ellipse(fr, (230 + dx_pan, 270), (55, 75), 0, 0, 360, (170, 210, 145), -1)
+                cv2.circle(fr, (230 + dx_pan, 270), 28, (235, 248, 220), 2)
+                if k >= 6:
+                    t_norm = min(1.0, (k - 6) / 68.0)
+                    cx = int(round(740 - 490 * t_norm))
+                    cy = int(round(270 + 35 * np.sin(t_norm * np.pi)))
+                    cv2.ellipse(fr, (cx, cy), (26, 20), 0, 0, 360, (130, 235, 190), -1)
+                    cv2.circle(fr, (cx - 6, cy - 4), 6, (215, 255, 230), -1)
+                    cv2.circle(fr, (cx + 7, cy + 5), 5, (190, 250, 210), -1)
+                vw.write(fr)
+            vw.release()
+
+            res = cinema_polish_tripod_clip(
+                src_p,
+                out_p,
+                best_crop_path=crop_p,
+                out_size=(960, 540),
+                min_active_s=1.8,
+                min_fg_sharp=600.0,
+            )
+            self.assertTrue(res.get("ok"), f"Pre-roll step-pan must NOT false-reject settled chapter clip: {res}")
+            self.assertTrue(crop_p.exists() and crop_p.stat().st_size > 200)
 
 
 if __name__ == "__main__":

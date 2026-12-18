@@ -1744,6 +1744,85 @@ class TestStoryStitcher(unittest.TestCase):
             self.assertAlmostEqual(director.chapter_follower._tilt_plane_ab[0], 0.6185, places=4)
             self.assertAlmostEqual(director.chapter_follower._tilt_plane_ab[1], -0.1889, places=4)
 
+    def test_quality_v2_auto_outputs_and_live_scout_dynamic_neighbor_z(self) -> None:
+        """Quality v2 calibrated thresholds trigger Oasis Mini-Doc, SR photo, and Revisit Queue for Q=68-76 clips,
+        and live_activity_scout omits stale z_deg_abs on soft stations & extrapolated neighbors."""
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            clock = FakeClock()
+            client = MockAutoScopeClient()
+            client.axis_pos = {"X": -50.0, "Y": -240.0, "Z": -2500.0}
+            # Fake clip files + telemetry so oasis stitching, SR, and revisit queue all exercise full path
+            c1 = td_p / "c1.webm"
+            c2 = td_p / "c2.webm"
+            c1.write_bytes(b"fake")
+            c2.write_bytes(b"fake")
+            tel = td_p / "t1.jsonl"
+            tel.write_text(json.dumps({"stage": {"X": -29.1, "Y": -241.7, "Z": -2490.8}}) + "\n", encoding="utf-8")
+            client.encounters = [
+                {
+                    "id": "enc_v2_a",
+                    "quality_score": 74.0,
+                    "uniqueness_score": 68.0,
+                    "duration_s": 2.6,
+                    "taxon_label": "Giant Turquoise Ciliate",
+                    "behavior_tags": ["1080p", "cinema_tripod_fixed"],
+                    "video_path": str(c1),
+                    "telemetry_path": str(tel),
+                    "max_sharp_microbes": 1,
+                },
+                {
+                    "id": "enc_v2_b",
+                    "quality_score": 67.5,
+                    "uniqueness_score": 44.0,
+                    "duration_s": 2.2,
+                    "taxon_label": "Emerald Ciliate",
+                    "behavior_tags": ["1080p", "cinema_tripod_fixed"],
+                    "video_path": str(c2),
+                    "telemetry_path": str(tel),
+                    "max_sharp_microbes": 1,
+                },
+            ]
+            stitched_calls = []
+            sr_calls = []
+
+            def fake_stitch(**kw):
+                stitched_calls.append(kw)
+                Path(kw["out_webm_path"]).write_bytes(b"stitched")
+                return {"ok": True}
+
+            def fake_sr(enc, pdir):
+                sr_calls.append(enc["id"])
+                return {"id": f"photo_{enc['id']}"}
+
+            wd = HardwareSafetyWatchdog(client=client, disk_path=td_p, disk_usage_fn=FakeDiskUsage(free_gb=80.0))
+            director = UnsupervisedObservatoryDirector(
+                client=client,
+                config=ShiftConfig(data_dir=td_p),
+                watchdog=wd,
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock.monotonic,
+                stitch_fn=fake_stitch,
+                sr_extract_fn=fake_sr,
+            )
+            post = director._run_post_cycle_curation(cycle_stories=[], pre_cycle_enc_ids=set())
+            self.assertEqual(len(stitched_calls), 1, f"Expected Oasis Mini-Doc on Q=74/67.5 clips: {post}")
+            self.assertEqual(sr_calls, ["enc_v2_a"], f"Expected SR photo on Q=74.0 / 2.6s clip: {post}")
+            self.assertGreaterEqual(post["revisit_added"], 1, f"Expected Revisit Queue add on Q=74.0: {post}")
+
+            # Verify live scout omits stale z_deg_abs on soft stations (sharp < 400) & neighbor spots
+            client.frame_sharpness = 260.0  # Soft (<400) but above 250
+            client.tracks = [
+                {"track_id": 5, "is_static_bg": False, "hits": 10, "speed_um_s": 25.0, "net_disp_um": 30.0, "equiv_diam_um": 28.0}
+            ]
+            res_sc = director.run_live_activity_scout(grid_x=2, grid_y=2)
+            self.assertTrue(res_sc["ran"])
+            neighbors = [sp for sp in director._cached_hotspots if sp.get("source") == "live_swarm_neighbor"]
+            self.assertGreater(len(neighbors), 0)
+            self.assertTrue(all("z_deg_abs" not in sp for sp in neighbors), "Neighbors must track live learned Z offset")
+            soft_direct = [sp for sp in director._cached_hotspots if sp.get("source") == "live_activity_scout"]
+            self.assertTrue(all("z_deg_abs" not in sp for sp in soft_direct), "Soft scout stations must not pin stale z_deg_abs")
+
 
 if __name__ == "__main__":
     unittest.main()
