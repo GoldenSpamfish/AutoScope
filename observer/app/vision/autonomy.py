@@ -7766,13 +7766,18 @@ class AutonomyController:
                         if border_clip_streak >= border_limit_f or soft_tail_cut or idle_tail_cut or self.recorder.active_duration_s >= max_clip_dur_s:
                             relay_peer = None
                             if (border_clip_streak >= 6 or soft_tail_cut or idle_tail_cut) and self.recorder.active_duration_s < max_clip_dur_s:
+                                is_hm_relay = obj_name in ("40x", "100x")
+                                min_r_spd = 7.0 if is_hm_relay else 12.0
+                                min_r_disp = 12.0 if is_hm_relay else 28.0
+                                min_r_hits = 8 if is_hm_relay else 12
+                                relay_pool = sharp_live_tracks if sharp_live_tracks else (motile_live if is_cinema_tripod_rec else [])
                                 relay_peer = next(
                                     (
-                                        t for t in sharp_live_tracks
+                                        t for t in relay_pool
                                         if t.track_id != locked.track_id
-                                        and t.hits >= 12
-                                        and (t.speed_px_s * um_per_px) >= 12.0
-                                        and (t.net_disp_px * um_per_px) >= 28.0
+                                        and t.hits >= min_r_hits
+                                        and (t.speed_px_s * um_per_px) >= min_r_spd
+                                        and (t.net_disp_px * um_per_px) >= min_r_disp
                                     ),
                                     None,
                                 )
@@ -8986,8 +8991,8 @@ class AutonomyController:
                 # If this waypoint came from a verified 10x map specimen with known tilt Z, pre-aim Z right at the tilted wall!
                 hint_z10 = self._patrol_waypoint_z_hints.get((tx, ty)) if (tx is not None and ty is not None) else None
                 if hint_z10 is not None and obj_name == "40x":
-                    # Calibrated 10x -> 40x Upper (+97 deg) / Lower (+235 deg, ~137 deg channel) offset, strictly ceiling-clamped
-                    z_off_m = 97.0 if self._patrol_active_surface == "upper" else 235.0
+                    # Calibrated 10x -> 40x Upper (+106.5 deg +/-1.5 deg after +Z backlash preload) / Lower (+235 deg) offset
+                    z_off_m = 106.5 if self._patrol_active_surface == "upper" else 235.0
                     cand_zm = float(hint_z10) + z_off_m
                     try:
                         lo_m, hi_m, _ = self._resolve_z_sweep_bounds()

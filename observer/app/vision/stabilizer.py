@@ -1268,6 +1268,10 @@ def cinema_polish_tripod_clip(
     # Whenever 2+ genuinely moving living tracks overlap in time and pass within co-framing range,
     # build a 100% dead-still Studio Tripod union crop framing BOTH organisms instead of cropping one out!
     if len(living_tracks_info) >= 2:
+        any_living_all = np.zeros(n, dtype=bool)
+        for _lt in living_tracks_info:
+            any_living_all |= _lt["has"] & (_lt["sharp"] >= eff_min_sharp * 0.85)
+        any_living_all &= ~pan_mask
         for ia in range(len(living_tracks_info)):
             la = living_tracks_info[ia]
             for ib in range(ia + 1, len(living_tracks_info)):
@@ -1298,18 +1302,39 @@ def cinema_polish_tripod_clip(
                             overlap_box_hits += 1
                 if (overlap_box_hits / float(max(1, len(ov_idx)))) > 0.45:
                     continue
-                # Define ensemble window centered on the overlap (expanding slightly to meet min_frames cleanly)
+                # Define ensemble window centered on the overlap AND expand generously through the full
+                # contiguous sharp documentary arc (arrival -> interaction -> follow-on swimmers, up to 16s!)
+                # instead of stopping at min_frames (2.0s) and chopping great 8-16s oasis scenes into 2s stubs!
                 u_s = int(ov_idx[0])
                 u_e = int(ov_idx[-1])
                 any_ab = (la["has"] & (la["sharp"] >= eff_min_sharp * 0.85)) | (lb["has"] & (lb["sharp"] >= eff_min_sharp * 0.85))
-                while (u_e - u_s + 1) < min_frames:
+                any_ens = any_ab | any_living_all
+                target_ens_f = max(min_frames, int(round(16.0 * fps)))
+                max_ens_gap = max(8, int(round(0.75 * fps)))
+                while (u_e - u_s + 1) < target_ens_f:
                     moved = False
-                    if u_s > 0 and any_ab[u_s - 1]:
-                        u_s -= 1
-                        moved = True
-                    if (u_e - u_s + 1) < min_frames and u_e < (n - 1) and any_ab[u_e + 1]:
-                        u_e += 1
-                        moved = True
+                    # Expand backward while living activity continues (bridging <=0.75s brief occlusions/handoffs)
+                    if u_s > 0 and (not pan_mask[u_s - 1]):
+                        if any_ens[u_s - 1]:
+                            u_s -= 1
+                            moved = True
+                        else:
+                            look_lo = max(0, u_s - max_ens_gap)
+                            if not np.any(pan_mask[look_lo:u_s]) and np.any(any_ens[look_lo:u_s]):
+                                prev_hits = np.where(any_ens[look_lo:u_s])[0]
+                                u_s = look_lo + int(prev_hits[-1])
+                                moved = True
+                    # Expand forward while living activity continues (bridging <=0.75s brief occlusions/handoffs)
+                    if (u_e - u_s + 1) < target_ens_f and u_e < (n - 1) and (not pan_mask[u_e + 1]):
+                        if any_ens[u_e + 1]:
+                            u_e += 1
+                            moved = True
+                        else:
+                            look_hi = min(n, u_e + 1 + max_ens_gap)
+                            if not np.any(pan_mask[u_e + 1 : look_hi]) and np.any(any_ens[u_e + 1 : look_hi]):
+                                next_hits = np.where(any_ens[u_e + 1 : look_hi])[0]
+                                u_e = (u_e + 1) + int(next_hits[0])
+                                moved = True
                     if not moved:
                         break
                 span_e = u_e - u_s + 1
@@ -1322,18 +1347,22 @@ def cinema_polish_tripod_clip(
                     u_s = max(u_s, min(u_e - max_ens_f + 1, best_ov_k - max_ens_f // 2))
                     u_e = min(u_e, u_s + max_ens_f - 1)
                     span_e = u_e - u_s + 1
-                sub_any = any_ab[u_s : u_e + 1]
+                sub_any = any_ens[u_s : u_e + 1]
                 sub_both = both_mask[u_s : u_e + 1]
                 act_f = float(np.mean(sub_any))
-                if act_f < 0.78 or int(np.count_nonzero(sub_both)) < max(12, int(round(0.65 * fps))):
+                if act_f < 0.72 or int(np.count_nonzero(sub_both)) < max(12, int(round(0.65 * fps))):
                     continue
-                # Collect union bounding boxes of BOTH organisms across the ensemble span
+                # Collect union bounding boxes of active living organisms across the ensemble span
                 u_boxes = []
                 for kk in range(u_s, u_e + 1):
                     if la["box"][kk] is not None:
                         u_boxes.append(la["box"][kk])
                     if lb["box"][kk] is not None:
                         u_boxes.append(lb["box"][kk])
+                    if la["box"][kk] is None and lb["box"][kk] is None:
+                        for _lt in living_tracks_info:
+                            if _lt["box"][kk] is not None:
+                                u_boxes.append(_lt["box"][kk])
                 if not u_boxes:
                     continue
                 max_bdim = max(max(b[2], b[3]) for b in u_boxes)
@@ -1362,7 +1391,7 @@ def cinema_polish_tripod_clip(
                 fx0 = int(round(np.clip(mid_x - cw_loc * 0.5, 0.0, float(w - cw_loc))))
                 fy0 = int(round(np.clip(mid_y - ch_loc * 0.5, 0.0, float(h - ch_loc))))
 
-                # 6-anchor check (require >=5/6 with any sharp mover & >=3/6 with BOTH co-focal!)
+                # 6-anchor check (require >=5/6 with sharp living motion; >=1 anchor with BOTH since sub_both >= 12f!)
                 any_anch = 0
                 both_anch = 0
                 for frac in (0.05, 0.23, 0.41, 0.59, 0.77, 0.95):
@@ -1372,7 +1401,7 @@ def cinema_polish_tripod_clip(
                         any_anch += 1
                     if any(sub_both[w0_a:w1_a]):
                         both_anch += 1
-                if any_anch < 5 or both_anch < 3:
+                if any_anch < 5 or both_anch < 1:
                     continue
 
                 # Pick best frame where BOTH organisms are sharp & closest together!

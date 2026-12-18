@@ -271,6 +271,48 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertLessEqual(moves[0], -2366.0, f"Expected +Z preload dip <= -2366 deg before Stage 1, got {moves}")
             self.assertAlmostEqual(moves[1], -2360.0, delta=0.5)
 
+    def test_cinema_polish_ensemble_preserves_full_documentary_arc(self):
+        import cv2
+        import numpy as np
+        from app.vision.stabilizer import cinema_polish_tripod_clip
+
+        with tempfile.TemporaryDirectory() as td:
+            raw_p = Path(td) / "raw.mp4"
+            out_p = Path(td) / "out.mp4"
+            w, h, fps, n = 640, 360, 20.0, 180  # 9.0s brightfield clip
+            rng = np.random.default_rng(42)
+            base_bg = np.full((h, w, 3), 175, dtype=np.uint8)
+            # Add static background micro-texture (diatom frustules / biofilm flocs) like real 40x brightfield
+            for _ in range(85):
+                sx, sy = int(rng.integers(20, w - 20)), int(rng.integers(20, h - 20))
+                cv2.circle(base_bg, (sx, sy), int(rng.integers(3, 8)), (95, 105, 110), -1)
+            cv2.line(base_bg, (30, 60), (220, 75), (85, 95, 90), 3)
+            cv2.line(base_bg, (420, 290), (610, 315), (85, 95, 90), 3)
+            vw = cv2.VideoWriter(str(raw_p), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+            for i in range(n):
+                fr = base_bg.copy()
+                # Swimmer A: frames 0..105 (5.25s) crossing left-to-right
+                if i <= 105:
+                    ax = int(80 + i * 3.8)
+                    ay = 145
+                    cv2.ellipse(fr, (ax, ay), (22, 11), 0, 0, 360, (65, 72, 68), -1)
+                    cv2.circle(fr, (ax + 5, ay), 4, (30, 35, 30), -1)
+                # Swimmer B: frames 75..179 (5.25s) crossing right-to-left (1.5s overlap at frames 75..105!)
+                if i >= 75:
+                    bx = int(560 - (i - 75) * 3.8)
+                    by = 215
+                    cv2.ellipse(fr, (bx, by), (22, 11), 0, 0, 360, (65, 72, 68), -1)
+                    cv2.circle(fr, (bx - 5, by), 4, (30, 35, 30), -1)
+                vw.write(fr)
+            vw.release()
+            res = cinema_polish_tripod_clip(raw_p, out_p, out_size=(w, h), min_active_s=2.0, min_fg_sharp=200.0)
+            self.assertTrue(res.get("ok"), f"cinema_polish_tripod_clip failed: {res}")
+            self.assertGreaterEqual(
+                float(res.get("trimmed_duration_s", 0.0)),
+                7.5,
+                f"Ensemble clip must preserve full >=7.5s arc instead of chopping to 2s overlap: {res}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
