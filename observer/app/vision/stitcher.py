@@ -69,6 +69,86 @@ def compute_vollath_f4_bio(bgr: np.ndarray) -> float:
     return max(0.0, 0.5 * (f4_x + f4_y))
 
 
+def measure_xy_matrix_skew(mat_deg_per_px: np.ndarray) -> tuple[float, float]:
+    """Return (skew_deg, iso_ratio) of a 2x2 deg_per_px calibration matrix.
+
+    Inversely inspects px_per_deg columns (vx, vy), i.e., viewport shift per +1 deg of X and Y
+    stage travel. A physically perpendicular X/Y stage + square-pixel sensor has skew_deg == 0.0.
+    """
+    M = np.asarray(mat_deg_per_px, dtype=np.float64)
+    if M.shape != (2, 2) or abs(float(np.linalg.det(M))) < 1e-12:
+        return 90.0, 999.0
+    J = np.linalg.inv(M)
+    vx, vy = J[:, 0], J[:, 1]
+    nx, ny = float(np.linalg.norm(vx)), float(np.linalg.norm(vy))
+    if nx < 1e-9 or ny < 1e-9:
+        return 90.0, 999.0
+    cos_a = float(np.clip(abs(float(np.dot(vx, vy))) / (nx * ny), 0.0, 1.0))
+    skew_deg = 90.0 - math.degrees(math.acos(cos_a))
+    iso_ratio = max(nx, ny) / min(nx, ny)
+    return float(skew_deg), float(iso_ratio)
+
+
+def orthogonalize_xy_calibration(
+    vx: np.ndarray,
+    vy: np.ndarray,
+    max_skew_deg: float = 5.0,
+    max_iso_ratio: float = 1.35,
+) -> Optional[dict]:
+    """Validate and polar-orthogonalize measured stage-to-viewport vectors (vx, vy) [px / +1 deg].
+
+    Physical microscope X and Y stages are perpendicular rails; camera tube rotation rotates both
+    axes rigidly by the same angle and can NEVER introduce parallelogram shear. Rejects noisy
+    single-tile probes with raw orthogonality error > max_skew_deg or aspect ratio > max_iso_ratio,
+    and projects valid probes to exact 0.000 deg skew while preserving each axis's mechanical scale.
+
+    Returns dict(mat_deg_per_px, j_px_per_deg, skew_deg, iso_ratio, yaw_y_deg) or None if rejected.
+    """
+    vx_a = np.asarray(vx, dtype=np.float64).reshape(2)
+    vy_a = np.asarray(vy, dtype=np.float64).reshape(2)
+    nx = float(np.linalg.norm(vx_a))
+    ny = float(np.linalg.norm(vy_a))
+    if nx < 1e-6 or ny < 1e-6:
+        return None
+    iso_ratio = max(nx, ny) / min(nx, ny)
+    if iso_ratio > float(max_iso_ratio):
+        return None
+    ux = vx_a / nx
+    uy = vy_a / ny
+    cos_a = float(np.clip(abs(float(np.dot(ux, uy))), 0.0, 1.0))
+    skew_deg = 90.0 - math.degrees(math.acos(cos_a))
+    if skew_deg > float(max_skew_deg):
+        return None
+
+    # Preserve physical handedness (det sign) and split tiny residual symmetrically (+/- skew/2)
+    cross = float(ux[0] * uy[1] - ux[1] * uy[0])
+    if abs(cross) < 1e-6:
+        return None
+    sgn = 1.0 if cross >= 0.0 else -1.0
+    # Rotate uy by -sgn*90 deg to align with ux, average unit bisector, then reconstruct exact 90 deg uy
+    uy_aligned = np.array([sgn * uy[1], -sgn * uy[0]], dtype=np.float64)
+    u_sum = ux + uy_aligned
+    u_norm = float(np.linalg.norm(u_sum))
+    if u_norm < 1e-6:
+        return None
+    ux_orth = u_sum / u_norm
+    uy_orth = np.array([-sgn * ux_orth[1], sgn * ux_orth[0]], dtype=np.float64)
+
+    j_orth = np.column_stack([ux_orth * nx, uy_orth * ny])
+    det = float(np.linalg.det(j_orth))
+    if abs(det) < 1e-6:
+        return None
+    mat_orth = np.linalg.inv(j_orth)
+    yaw_y_deg = math.degrees(math.atan2(float(j_orth[1, 1]), float(j_orth[0, 1])))
+    return {
+        "mat_deg_per_px": mat_orth,
+        "j_px_per_deg": j_orth,
+        "skew_deg": float(skew_deg),
+        "iso_ratio": float(iso_ratio),
+        "yaw_y_deg": float(yaw_y_deg),
+    }
+
+
 def fit_ransac_focus_surface(
     anchors: list[tuple[float, float, float]],
     inlier_tol_deg: float = 9.0,
@@ -481,12 +561,26 @@ def stitch_grid_tiles(
             h_dx_c, h_dy_c = _solve_step_residual(h_pairs_aff, is_horiz_p=True)
             v_dx_c, v_dy_c = _solve_step_residual(v_pairs_aff, is_horiz_p=False)
             if abs(h_dx_c) + abs(h_dy_c) + abs(v_dx_c) + abs(v_dy_c) >= 2.0:
+                # Reject any step-vector residual that introduces >2.5 deg non-orthogonal parallelogram shear
                 r0_aff = min(rc[0] for rc in ordered_rcs)
                 c0_aff = min(rc[1] for rc in ordered_rcs)
-                for (r, c) in ordered_rcs:
-                    pos_by_rc[(r, c)][0] += (c - c0_aff) * h_dx_c + (r - r0_aff) * v_dx_c
-                    pos_by_rc[(r, c)][1] += (c - c0_aff) * h_dy_c + (r - r0_aff) * v_dy_c
-                    nom_by_rc[(r, c)] = (pos_by_rc[(r, c)][0], pos_by_rc[(r, c)][1])
+                apply_aff = True
+                if (r0_aff, c0_aff) in pos_by_rc and (r0_aff, c0_aff + 1) in pos_by_rc and (r0_aff + 1, c0_aff) in pos_by_rc:
+                    p00 = pos_by_rc[(r0_aff, c0_aff)]
+                    p01 = pos_by_rc[(r0_aff, c0_aff + 1)]
+                    p10 = pos_by_rc[(r0_aff + 1, c0_aff)]
+                    hc_new = np.array([p01[0] - p00[0] + h_dx_c, p01[1] - p00[1] + h_dy_c], dtype=np.float64)
+                    vc_new = np.array([p10[0] - p00[0] + v_dx_c, p10[1] - p00[1] + v_dy_c], dtype=np.float64)
+                    nh_n, nv_n = float(np.linalg.norm(hc_new)), float(np.linalg.norm(vc_new))
+                    if nh_n > 10.0 and nv_n > 10.0:
+                        ca_new = float(np.clip(abs(float(np.dot(hc_new, vc_new))) / (nh_n * nv_n), 0.0, 1.0))
+                        if (90.0 - math.degrees(math.acos(ca_new))) > 2.5:
+                            apply_aff = False
+                if apply_aff:
+                    for (r, c) in ordered_rcs:
+                        pos_by_rc[(r, c)][0] += (c - c0_aff) * h_dx_c + (r - r0_aff) * v_dx_c
+                        pos_by_rc[(r, c)][1] += (c - c0_aff) * h_dy_c + (r - r0_aff) * v_dy_c
+                        nom_by_rc[(r, c)] = (pos_by_rc[(r, c)][0], pos_by_rc[(r, c)][1])
 
         # PASS 2: Tight Anti-Tear Local Seam Refinement!
         # On huge unidirectional grids (>120 tiles), stage encoders are globally coherent:
@@ -1984,115 +2078,142 @@ class SlideMosaicScanner:
             y_lo, y_hi = _safe_bounds(ax_map["Y"], cur_y)
 
             # Pre-Scan Live Optical XY Yaw/Scale Sanity Check (full_slide or >=16 tiles):
-            # If the camera tube rotated or shifted since the last XY calibration (e.g. after gear
-            # servicing), a 2-second 2-axis NCC probe detects yaw/scale drift and updates mat_base
-            # BEFORE grid planning so circular bubbles NEVER shear into rotating pinwheels!
-            if (scope_mode == "full_slide" or (cols * rows) >= 16) and not self._stop_event.is_set():
+            # Strict orthogonalized 2-axis NCC probe (<=5 deg raw skew, NCC >=0.65, polar-projected to
+            # exact 0.00 deg skew) with 2-spot fallback so a single sparse/bubble tile NEVER poisons
+            # stage_memory.json with parallelogram shear or pinwheel bubbles!
+            base_skew_deg, _base_iso = measure_xy_matrix_skew(mat_base)
+            if (scope_mode == "full_slide" or (cols * rows) >= 16 or base_skew_deg > 5.0) and not self._stop_event.is_set():
                 try:
-                    probe_step = {"4x": 2.0, "10x": 0.90, "40x": 0.35, "100x": 0.20}.get(obj_name, 0.90)
-                    # Stay cleanly inside safe XY limits with full 3.0 deg rack backlash preload
+                    probe_step = {"4x": 2.2, "10x": 1.25, "40x": 0.45, "100x": 0.25}.get(obj_name, 1.25)
                     pre_pad = 3.0 if obj_name in ("4x", "10x") else 1.8
-                    px_start = float(np.clip(cur_x, x_lo + pre_pad + 0.5, x_hi - 2.0))
-                    py_start = float(np.clip(cur_y, y_lo + pre_pad + 0.5, y_hi - 2.0))
-                    if (x_hi - x_lo) >= 8.0 and (y_hi - y_lo) >= 8.0:
+                    if (x_hi - x_lo) >= 10.0 and (y_hi - y_lo) >= 10.0:
                         with self._lock:
-                            self._message = "Verifying live optical XY yaw & scale..."
-                        self.stage.move_abs("X", px_start - pre_pad)
-                        self.stage.move_abs("Y", py_start - pre_pad)
-                        self._wait_stage_idle(4.5)
-                        self.stage.move_abs("X", px_start)
-                        self.stage.move_abs("Y", py_start)
-                        self._wait_stage_idle(4.5)
-                        p_ref = self.stage.get_positions_snapshot()
-                        f_ref = self._grab_clean_frame(0.18)
-                        if not self._is_bubble_contaminated(f_ref):
-                            def _hp1280(im: np.ndarray) -> np.ndarray:
-                                im_s = cv2.resize(im, (1280, 720), interpolation=cv2.INTER_AREA) if (im.shape[1] != 1280 or im.shape[0] != 720) else im
-                                g = cv2.medianBlur(cv2.cvtColor(im_s, cv2.COLOR_BGR2GRAY), 5).astype(np.float32)
-                                return np.clip(g - cv2.GaussianBlur(g, (31, 31), 0), -32.0, 32.0)
+                            self._message = "Verifying live optical XY yaw & scale (orthogonalized)..."
 
-                            def _shift1280(h0: np.ndarray, h1: np.ndarray) -> tuple[float, float, float]:
-                                hh, ww = h0.shape
-                                mx, my = int(ww * 0.30), int(hh * 0.30)
-                                tpl = h0[my : hh - my, mx : ww - mx]
-                                if float(np.std(tpl)) < 0.7:
-                                    return 0.0, 0.0, 0.0
-                                res_n = cv2.matchTemplate(h1, tpl, cv2.TM_CCOEFF_NORMED)
-                                _mn, mxv, _mnl, mxl = cv2.minMaxLoc(res_n)
-                                sx_p, sy_p = float(mxl[0]), float(mxl[1])
-                                if 0 < mxl[0] < res_n.shape[1] - 1:
-                                    a, b, c = res_n[mxl[1], mxl[0] - 1], res_n[mxl[1], mxl[0]], res_n[mxl[1], mxl[0] + 1]
-                                    if abs(a - 2.0 * b + c) > 1e-6:
-                                        sx_p += 0.5 * (a - c) / (a - 2.0 * b + c)
-                                if 0 < mxl[1] < res_n.shape[0] - 1:
-                                    a, b, c = res_n[mxl[1] - 1, mxl[0]], res_n[mxl[1], mxl[0]], res_n[mxl[1] + 1, mxl[0]]
-                                    if abs(a - 2.0 * b + c) > 1e-6:
-                                        sy_p += 0.5 * (a - c) / (a - 2.0 * b + c)
-                                return float(sx_p - mx), float(sy_p - my), float(mxv)
+                        def _hp1280(im: np.ndarray) -> np.ndarray:
+                            im_s = cv2.resize(im, (1280, 720), interpolation=cv2.INTER_AREA) if (im.shape[1] != 1280 or im.shape[0] != 720) else im
+                            g = cv2.medianBlur(cv2.cvtColor(im_s, cv2.COLOR_BGR2GRAY), 5).astype(np.float32)
+                            return np.clip(g - cv2.GaussianBlur(g, (31, 31), 0), -32.0, 32.0)
 
+                        def _shift1280(h0: np.ndarray, h1: np.ndarray) -> tuple[float, float, float]:
+                            hh, ww = h0.shape
+                            mx, my = int(ww * 0.28), int(hh * 0.28)
+                            tpl = h0[my : hh - my, mx : ww - mx]
+                            if float(np.std(tpl)) < 0.85:
+                                return 0.0, 0.0, 0.0
+                            res_n = cv2.matchTemplate(h1, tpl, cv2.TM_CCOEFF_NORMED)
+                            _mn, mxv, _mnl, mxl = cv2.minMaxLoc(res_n)
+                            sx_p, sy_p = float(mxl[0]), float(mxl[1])
+                            if 0 < mxl[0] < res_n.shape[1] - 1:
+                                a, b, c = res_n[mxl[1], mxl[0] - 1], res_n[mxl[1], mxl[0]], res_n[mxl[1], mxl[0] + 1]
+                                if abs(a - 2.0 * b + c) > 1e-6:
+                                    sx_p += 0.5 * (a - c) / (a - 2.0 * b + c)
+                            if 0 < mxl[1] < res_n.shape[0] - 1:
+                                a, b, c = res_n[mxl[1] - 1, mxl[0]], res_n[mxl[1], mxl[0]], res_n[mxl[1] + 1, mxl[0]]
+                                if abs(a - 2.0 * b + c) > 1e-6:
+                                    sy_p += 0.5 * (a - c) / (a - 2.0 * b + c)
+                            return float(sx_p - mx), float(sy_p - my), float(mxv)
+
+                        cx_mid = 0.5 * (x_lo + x_hi)
+                        cy_mid = 0.5 * (y_lo + y_hi)
+                        probe_spots = [
+                            (
+                                float(np.clip(cur_x, x_lo + pre_pad + 0.5, x_hi - probe_step - 1.5)),
+                                float(np.clip(cur_y, y_lo + pre_pad + 0.5, y_hi - probe_step - 1.5)),
+                            ),
+                            (
+                                float(np.clip(cx_mid, x_lo + pre_pad + 0.5, x_hi - probe_step - 1.5)),
+                                float(np.clip(cy_mid, y_lo + pre_pad + 0.5, y_hi - probe_step - 1.5)),
+                            ),
+                        ]
+                        probe_accepted = False
+                        for px_start, py_start in probe_spots:
+                            if self._stop_event.is_set():
+                                break
+                            self.stage.move_abs("X", px_start - pre_pad)
+                            self.stage.move_abs("Y", py_start - pre_pad)
+                            self._wait_stage_idle(4.5)
+                            self.stage.move_abs("X", px_start)
+                            self.stage.move_abs("Y", py_start)
+                            self._wait_stage_idle(4.5)
+                            p_ref = self.stage.get_positions_snapshot()
+                            f_ref = self._grab_clean_frame(0.20)
+                            if self._is_bubble_contaminated(f_ref):
+                                continue
                             hp_ref = _hp1280(f_ref)
                             rx0 = float(p_ref.get("X", px_start))
                             ry0 = float(p_ref.get("Y", py_start))
+
                             self.stage.move_abs("Y", ry0 + probe_step)
                             self._wait_stage_idle(3.5)
                             p_y = self.stage.get_positions_snapshot()
-                            f_y = self._grab_clean_frame(0.18)
+                            f_y = self._grab_clean_frame(0.20)
                             dy_m = float(p_y.get("Y", ry0 + probe_step)) - ry0
-                            fx_y, fy_y, ncc_y = _shift1280(hp_ref, _hp1280(f_y))
+                            hp_y = _hp1280(f_y)
+                            fx_y, fy_y, ncc_y = _shift1280(hp_ref, hp_y)
 
                             self.stage.move_abs("X", float(p_y.get("X", rx0)) + probe_step)
                             self._wait_stage_idle(3.5)
                             p_x = self.stage.get_positions_snapshot()
-                            f_x = self._grab_clean_frame(0.18)
+                            f_x = self._grab_clean_frame(0.20)
                             dx_m = float(p_x.get("X", rx0 + probe_step)) - float(p_y.get("X", rx0))
-                            fx_x, fy_x, ncc_x = _shift1280(_hp1280(f_y), _hp1280(f_x))
-
-                            # Return smoothly to starting point
-                            self.stage.move_abs("X", cur_x)
-                            self.stage.move_abs("Y", cur_y)
-                            self._wait_stage_idle(4.0)
+                            fx_x, fy_x, ncc_x = _shift1280(hp_y, _hp1280(f_x))
 
                             if (
-                                ncc_x >= 0.48 and ncc_y >= 0.48
-                                and abs(dx_m) >= 0.10 and abs(dy_m) >= 0.10
-                                and math.hypot(fx_x, fy_x) >= 20.0 and math.hypot(fx_y, fy_y) >= 20.0
+                                ncc_x >= 0.65 and ncc_y >= 0.65
+                                and abs(dx_m) >= 0.15 and abs(dy_m) >= 0.15
+                                and math.hypot(fx_x, fy_x) >= 35.0 and math.hypot(fx_y, fy_y) >= 35.0
                             ):
                                 vx_m = np.array([-fx_x / dx_m, -fy_x / dx_m], dtype=np.float64)
                                 vy_m = np.array([-fx_y / dy_m, -fy_y / dy_m], dtype=np.float64)
-                                # Verify X & Y image vectors are nearly orthogonal (70..110 deg) and isotropic (ratio 0.65..1.55)
-                                nx_v = float(np.linalg.norm(vx_m))
-                                ny_v = float(np.linalg.norm(vy_m))
-                                cos_ang = abs(float(np.dot(vx_m, vy_m)) / max(1e-9, nx_v * ny_v))
-                                iso_ratio = max(nx_v, ny_v) / max(1e-9, min(nx_v, ny_v))
-                                if cos_ang <= 0.34 and iso_ratio <= 1.55:
-                                    j_meas = np.column_stack([vx_m, vy_m])  # px_per_deg at 1280w
-                                    det_m = float(np.linalg.det(j_meas))
-                                    if abs(det_m) > 1e-3:
-                                        mat_meas = np.linalg.inv(j_meas)
-                                        old_n = float(np.linalg.norm(mat_base))
-                                        new_n = float(np.linalg.norm(mat_meas))
-                                        if 0.55 * old_n <= new_n <= 1.85 * old_n:
-                                            # Compare dominant Y-axis angle & norm drift
-                                            old_inv = np.linalg.inv(mat_base)
-                                            ang_old = math.degrees(math.atan2(old_inv[1, 1], old_inv[0, 1]))
-                                            ang_new = math.degrees(math.atan2(j_meas[1, 1], j_meas[0, 1]))
-                                            ang_diff = abs((ang_new - ang_old + 180.0) % 360.0 - 180.0)
-                                            scale_diff = abs(new_n - old_n) / max(1e-9, old_n)
-                                            if ang_diff >= 1.8 or scale_diff >= 0.05:
-                                                mat_base = mat_meas
-                                                mat_tile = mat_base / res_scale_tile
-                                                px_per_deg = np.linalg.inv(mat_tile)
-                                                d_col = mat_tile @ np.array([step_px_x, 0.0], dtype=np.float64)
-                                                d_row = mat_tile @ np.array([0.0, step_px_y], dtype=np.float64)
-                                                mat_save = [
-                                                    [round(float(mat_base[0, 0]), 6), round(float(mat_base[0, 1]), 6)],
-                                                    [round(float(mat_base[1, 0]), 6), round(float(mat_base[1, 1]), 6)],
-                                                ]
-                                                self.stage.update_calibration(deg_per_px_matrix=mat_save, calibrated=True)
-                                                with self._lock:
-                                                    self._message = (
-                                                        f"Auto-corrected XY yaw drift ({ang_diff:.1f} deg, NCC={min(ncc_x, ncc_y):.2f})!"
-                                                    )
+                                orth = orthogonalize_xy_calibration(vx_m, vy_m, max_skew_deg=5.0, max_iso_ratio=1.32)
+                                if orth is not None:
+                                    mat_meas = orth["mat_deg_per_px"]
+                                    j_orth = orth["j_px_per_deg"]
+                                    old_n = float(np.linalg.norm(mat_base))
+                                    new_n = float(np.linalg.norm(mat_meas))
+                                    if 0.62 * old_n <= new_n <= 1.60 * old_n:
+                                        old_inv = np.linalg.inv(mat_base)
+                                        ang_old = math.degrees(math.atan2(old_inv[1, 1], old_inv[0, 1]))
+                                        ang_new = float(orth["yaw_y_deg"])
+                                        ang_diff = abs((ang_new - ang_old + 180.0) % 360.0 - 180.0)
+                                        scale_diff = abs(new_n - old_n) / max(1e-9, old_n)
+                                        # Update if yaw/scale drifted OR if stored matrix had >5 deg skew
+                                        if base_skew_deg > 5.0 or ang_diff >= 1.8 or scale_diff >= 0.05:
+                                            mat_base = mat_meas
+                                            mat_tile = mat_base / res_scale_tile
+                                            px_per_deg = np.linalg.inv(mat_tile)
+                                            d_col = mat_tile @ np.array([step_px_x, 0.0], dtype=np.float64)
+                                            d_row = mat_tile @ np.array([0.0, step_px_y], dtype=np.float64)
+                                            mat_save = [
+                                                [round(float(mat_base[0, 0]), 6), round(float(mat_base[0, 1]), 6)],
+                                                [round(float(mat_base[1, 0]), 6), round(float(mat_base[1, 1]), 6)],
+                                            ]
+                                            self.stage.update_calibration(deg_per_px_matrix=mat_save, calibrated=True)
+                                            with self._lock:
+                                                self._message = (
+                                                    f"Orthogonal XY cal locked (skew={orth['skew_deg']:.1f}->0.0 deg, "
+                                                    f"dYaw={ang_diff:.1f} deg, NCC={min(ncc_x, ncc_y):.2f})!"
+                                                )
+                                        probe_accepted = True
+                                        break
+
+                        # Return smoothly to starting point
+                        self.stage.move_abs("X", cur_x)
+                        self.stage.move_abs("Y", cur_y)
+                        self._wait_stage_idle(4.0)
+
+                        # Fallback guard: if stored mat_base was severely skewed (>5 deg) and live probe
+                        # failed on sparse water, orthogonalize mat_base locally so we never stitch a parallelogram!
+                        if not probe_accepted and base_skew_deg > 5.0:
+                            old_j = np.linalg.inv(mat_base)
+                            orth_fb = orthogonalize_xy_calibration(old_j[:, 0], old_j[:, 1], max_skew_deg=25.0, max_iso_ratio=1.55)
+                            if orth_fb is not None:
+                                mat_base = orth_fb["mat_deg_per_px"]
+                                mat_tile = mat_base / res_scale_tile
+                                px_per_deg = np.linalg.inv(mat_tile)
+                                d_col = mat_tile @ np.array([step_px_x, 0.0], dtype=np.float64)
+                                d_row = mat_tile @ np.array([0.0, step_px_y], dtype=np.float64)
                 except Exception:
                     pass
             z_mn = ax_map["Z"].get("min_deg")

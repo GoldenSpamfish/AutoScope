@@ -3958,31 +3958,30 @@ class AutonomyController:
             dx_x, dy_x, dact_x = _measure_shift("X", eff_step)
             dx_y, dy_y, dact_y = _measure_shift("Y", eff_step)
 
-            # Jacobian J maps [dX_deg, dY_deg]^T -> [d_px_x, d_px_y]^T at canonical 1280px width
-            J = np.array(
-                [
-                    [dx_x / dact_x, dx_y / dact_y],
-                    [dy_x / dact_x, dy_y / dact_y],
-                ],
-                dtype=np.float64,
-            )
-            det = float(np.linalg.det(J))
-            if abs(det) < 1e-6:
-                raise RuntimeError("Calibration matrix singular — X and Y produced collinear shifts.")
+            # Viewport shift per +1 deg stage move (negated feature shift) at canonical 1280px width
+            from .stitcher import orthogonalize_xy_calibration
 
-            # Negative inverse maps desired viewport / target-centering shift [+ex_px, +ey_px] -> [dX_deg, dY_deg]
-            # (moving features by -ex brings a target at +ex to center & moves mosaic viewport +ex right!)
-            inv_J = -np.linalg.inv(J)
+            vx_cal = np.array([-dx_x / dact_x, -dy_x / dact_x], dtype=np.float64)
+            vy_cal = np.array([-dx_y / dact_y, -dy_y / dact_y], dtype=np.float64)
+            orth_res = orthogonalize_xy_calibration(vx_cal, vy_cal, max_skew_deg=8.0, max_iso_ratio=1.40)
+            if orth_res is None:
+                raise RuntimeError(
+                    f"XY optical calibration rejected (non-orthogonal or distorted shifts: "
+                    f"X:{dx_x:+.0f},{dy_x:+.0f}px | Y:{dx_y:+.0f},{dy_y:+.0f}px). "
+                    "Move onto static in-focus debris away from bubbles and retry."
+                )
+            inv_J = orth_res["mat_deg_per_px"]
             matrix = [[round(float(inv_J[0, 0]), 6), round(float(inv_J[0, 1]), 6)],
                       [round(float(inv_J[1, 0]), 6), round(float(inv_J[1, 1]), 6)]]
 
             cal = self.stage.update_calibration(deg_per_px_matrix=matrix, calibrated=True)
             self._log(
                 "ok",
-                f"{obj_name} XY cal OK (X:{dact_x:+.2f}°→{dx_x:+.0f},{dy_x:+.0f}px | Y:{dact_y:+.2f}°→{dx_y:+.0f},{dy_y:+.0f}px)",
+                f"{obj_name} XY cal OK (raw skew={orth_res['skew_deg']:.1f}°->0.0° | X:{dact_x:+.2f}°→{dx_x:+.0f},{dy_x:+.0f}px | Y:{dact_y:+.2f}°→{dx_y:+.0f},{dy_y:+.0f}px)",
             )
             return {
                 "calibration": cal,
+                "raw_skew_deg": round(float(orth_res["skew_deg"]), 2),
                 "measured_shifts_px": {"X": [round(dx_x, 1), round(dy_x, 1)], "Y": [round(dx_y, 1), round(dy_y, 1)]},
                 "actual_steps_deg": {"X": round(dact_x, 3), "Y": round(dact_y, 3)},
             }
