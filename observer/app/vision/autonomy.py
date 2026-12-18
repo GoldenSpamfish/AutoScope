@@ -1617,6 +1617,13 @@ class AutonomyController:
         """If locked onto a common small organism and a sharp rare specimen enters view, return it for immediate lock-on."""
         if self._user_locked_id is not None or self._agent_directive.get("hold_current_target"):
             return None
+        # Never abort an already-rare recording (instantaneous pulsation can momentarily dip while recording),
+        # and enforce an 8 s anti-thrash cooldown between consecutive rare priority switches!
+        if self.recorder.is_recording and getattr(self.recorder, "_is_rare_specimen", False):
+            return None
+        last_preempt = float(getattr(self, "_last_rare_preempt_mono", 0.0) or 0.0)
+        if now_mono > 0.0 and last_preempt > 0.0 and (now_mono - last_preempt) < 8.0:
+            return None
         if locked is not None:
             locked_rare, _ = is_rare_specimen(locked, objective=objective, um_per_px=um_per_px)
             if locked_rare:
@@ -7184,6 +7191,7 @@ class AutonomyController:
                                 recent_recorded_tracks[locked.track_id] = now_mono
                         rare_cand.pin_lock_appearance()
                         self._locked_id = rare_cand.track_id
+                        self._last_rare_preempt_mono = now_mono
                         self._locked_init_spd_um = rare_cand.speed_px_s * um_per_px
                         self._locked_acq_mono = now_mono
                         self._chase_started_mono = now_mono

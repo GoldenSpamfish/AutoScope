@@ -187,8 +187,11 @@ def is_rare_specimen(
     ext_puls = float(ext_puls_raw or 0.0)
 
     # Telescoping / pulsating anchored rotifer / Vorticella signature:
-    # tracker.py reports relative swing `(max - min) / min` (so a 1.24x stretch is 0.24; callers passing >= 1.24 also pass!)
-    is_pulsating = (area_puls >= 0.24) or (ext_puls >= 0.24)
+    # tracker.py reports relative swing `(max - min) / min` (so a 1.24x stretch is 0.24; callers passing >= 1.24 also pass!).
+    # Cap wild brightfield biofilm-merge segmentation flickers (area_puls > 3.0 or ext_puls > 2.6) so noisy
+    # contour splits never masquerade as telescoping rotifers or thrash active recordings.
+    not_flicker = (area_puls <= 3.0) and (ext_puls <= 2.6)
+    is_pulsating = not_flicker and ((area_puls >= 0.24) or (ext_puls >= 0.24))
     if is_pulsating:
         size_ok = (diam_val <= 0.0 and major_val <= 0.0) or (diam_val >= 14.0) or (major_val >= 26.0)
         focus_ok = (focus_val <= 0.0) or (focus_val >= 250.0)
