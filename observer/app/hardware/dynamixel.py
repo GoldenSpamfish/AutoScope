@@ -1443,24 +1443,39 @@ class DynamixelStageController:
         return scaled_deg_s, scaled_pvel, scaled_pacc
 
     def _halt_axis_locked(self, ax: AxisState) -> None:
-        """Brake crisply in the direction of motion so the servo never overshoots and pulls back."""
+        """Brake strictly forward so the servo never overshoots a stale stop target and reverses."""
         if not ax.online:
             return
         try:
-            # Read live position & velocity in one block to compute exact forward stopping point
             self._read_axis_telemetry_locked(ax)
-            cur_raw = ax.raw_position
-            v_ticks_s = ax.present_velocity * XL430_VEL_TICKS_PER_S
-            brake_a = BRAKE_PROFILE_ACCEL * XL430_ACCEL_TICKS_PER_S2
-
             if ax.torque_enabled:
-                # Project forward by ~12 ms comm/loop latency + kinematic stopping distance v^2/(2a)
-                v_sign = 1 if v_ticks_s > 0 else (-1 if v_ticks_s < 0 else 0)
-                stop_dist = v_sign * ((v_ticks_s * v_ticks_s) / (2.0 * brake_a)) + v_ticks_s * 0.012
-                stop_ticks = int(round(max(-120.0, min(120.0, stop_dist))))
+                was_moving = bool(ax.moving or abs(ax.present_velocity) > 2)
+                motion_dir = 0
+                if ax.present_velocity != 0:
+                    motion_dir = 1 if (ax.present_velocity * ax.dir_sign) > 0 else -1
+                elif ax.goal_logical_ticks is not None and ax.goal_logical_ticks != ax.logical_ticks:
+                    motion_dir = 1 if ax.goal_logical_ticks > ax.logical_ticks else -1
+
+                if was_moving:
+                    # Stage 1: Decelerate strictly FORWARD before sampling the stopping position.
+                    # Writing PROFILE_VEL=1 (minimum non-zero speed, ~0.9 deg/s on Z; 0 = unlimited!)
+                    # with high BRAKE_PROFILE_ACCEL makes the XL430 ramp down cleanly toward its
+                    # existing forward Goal Position even if an RS-485 retry adds 70-190 ms latency.
+                    self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, BRAKE_PROFILE_ACCEL)
+                    self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, 1)
+                    for _ in range(5):
+                        time.sleep(0.025)
+                        self._read_axis_telemetry_locked(ax)
+                        if abs(ax.present_velocity) <= 5 or not ax.moving:
+                            break
+
+                # Stage 2: Latch Goal Position to FRESH Present Position (+ tiny forward margin),
+                # clamped inside active safety limits.
+                cur_raw = ax.raw_position
+                v_ticks_s = ax.present_velocity * XL430_VEL_TICKS_PER_S
+                stop_ticks = int(round(max(-16.0, min(16.0, v_ticks_s * 0.015)))) if was_moving else 0
                 stop_raw = max(EXTENDED_POS_MIN, min(EXTENDED_POS_MAX, cur_raw + stop_ticks))
 
-                # Clamp forward braking point inside active safety limits
                 stop_logical = ax.dir_sign * ((stop_raw + ax.session_raw_offset) - ax.zero_raw)
                 eff_min, eff_max, _rmin, _rmax = self._effective_limits_locked(ax, enforce_z_channel=False)
                 if eff_min is not None:
@@ -1469,11 +1484,32 @@ class DynamixelStageController:
                     stop_logical = min(eff_max, stop_logical)
                 stop_raw = max(EXTENDED_POS_MIN, min(EXTENDED_POS_MAX, ax.logical_to_raw_goal(stop_logical)))
 
-                # Temporarily raise braking acceleration so servo stops smoothly in <30 ms with zero reversal
-                self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, BRAKE_PROFILE_ACCEL)
                 self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, stop_raw)
-                time.sleep(0.04)
                 ax.goal_logical_ticks = stop_logical
+
+                # Stage 3: Anti-pullback settle latch — if inertia or serial latency carried the
+                # shaft past stop_raw in motion_dir (while still within safety limits), lock Goal
+                # to the actual landed encoder position so the PID never drives back in reverse!
+                if was_moving:
+                    time.sleep(0.035)
+                    self._read_axis_telemetry_locked(ax)
+                    landed_logical = ax.logical_ticks
+                    overshot_fwd = (motion_dir > 0 and landed_logical > stop_logical) or (
+                        motion_dir < 0 and landed_logical < stop_logical
+                    )
+                    if overshot_fwd:
+                        clamped_landed = landed_logical
+                        if eff_min is not None:
+                            clamped_landed = max(eff_min, clamped_landed)
+                        if eff_max is not None:
+                            clamped_landed = min(eff_max, clamped_landed)
+                        if clamped_landed != stop_logical:
+                            landed_raw = max(
+                                EXTENDED_POS_MIN,
+                                min(EXTENDED_POS_MAX, ax.logical_to_raw_goal(clamped_landed)),
+                            )
+                            self._write4_locked(ax.servo_id, ADDR_GOAL_POSITION, landed_raw)
+                            ax.goal_logical_ticks = clamped_landed
 
             self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, ax.profile_acceleration))
             self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, ax.profile_velocity))
@@ -1497,11 +1533,22 @@ class DynamixelStageController:
             if not ax.online or ax.hw_error != 0 or now_mono >= spec["expires_mono"]:
                 expired.append(name)
                 continue
+            if ax.comm_failures > 0:
+                # Hold steady on existing forward goal until a clean telemetry packet arrives;
+                # never compute a fresh lookahead from stale ax.logical_ticks!
+                active_any = True
+                continue
             rate_deg_s, _pvel, _pacc = self._hold_jog_params(name, spec["speed"])
-            # Keep goal far enough ahead (>=3 deg on XY) to immediately break rack stiction, while
-            # ADDR_PROFILE_VEL governs exact smooth glide speed and release brakes crisply in <30 ms!
-            lead_deg = spec["dir"] * max(rate_deg_s * 0.45, 3.0 if name != "Z" else 6.0)
+            # Keep goal far enough ahead (>=3 deg on XY, >=6 deg on Z) to break stiction smoothly,
+            # while ADDR_PROFILE_VEL governs glide speed and monotonicity prevents stale-read reversal.
+            lead_scale = 0.32 if name == "Z" else 0.45
+            lead_deg = spec["dir"] * max(rate_deg_s * lead_scale, 3.0 if name != "Z" else 6.0)
             target_logical = ax.logical_ticks + ax.deg_to_logical_ticks(lead_deg)
+            if ax.goal_logical_ticks is not None:
+                if spec["dir"] > 0:
+                    target_logical = max(target_logical, ax.goal_logical_ticks)
+                else:
+                    target_logical = min(target_logical, ax.goal_logical_ticks)
             try:
                 self._command_logical_ticks_locked(ax, target_logical, clamp_limits=True)
                 active_any = True
@@ -1530,6 +1577,7 @@ class DynamixelStageController:
             ax = self._require_axis_online_locked(axis_name)
             rate_deg_s, pvel, pacc = self._hold_jog_params(ax.name, speed)
             prev = self._hold_jogs.get(ax.name)
+            same_dir = prev is not None and int(prev["dir"]) == int(direction)
             if prev is None or prev["speed"] != speed:
                 self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, pacc)
                 self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, pvel)
@@ -1538,9 +1586,16 @@ class DynamixelStageController:
                 "speed": speed,
                 "expires_mono": time.monotonic() + max(0.2, min(1.5, float(ttl_s))),
             }
-            # Immediately issue breakaway lookahead step (speed strictly capped by ADDR_PROFILE_VEL)
-            lead_deg = int(direction) * max(rate_deg_s * 0.45, 3.0 if ax.name != "Z" else 6.0)
+            # Immediately issue breakaway lookahead step (monotonic in active hold direction so
+            # a delayed telemetry poll can never pull Goal Position backward mid-hold!).
+            lead_scale = 0.32 if ax.name == "Z" else 0.45
+            lead_deg = int(direction) * max(rate_deg_s * lead_scale, 3.0 if ax.name != "Z" else 6.0)
             target_logical = ax.logical_ticks + ax.deg_to_logical_ticks(lead_deg)
+            if same_dir and ax.goal_logical_ticks is not None:
+                if direction > 0:
+                    target_logical = max(target_logical, ax.goal_logical_ticks)
+                else:
+                    target_logical = min(target_logical, ax.goal_logical_ticks)
             self._command_logical_ticks_locked(ax, target_logical, clamp_limits=True)
         return self.get_status()
 

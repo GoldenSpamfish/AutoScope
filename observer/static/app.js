@@ -639,26 +639,43 @@
     showStageError(null);
     if (btnEl) btnEl.classList.add("is-jogging");
 
+    const entry = { timer: null, btn: btnEl, dir: direction, inFlight: false, stopped: false };
+    activeHoldJogs[axisName] = entry;
+
     const sendHeartbeat = () => {
+      if (entry.stopped || entry.inFlight) return;
+      entry.inFlight = true;
       apiPost("/api/stage/jog-hold", {
         axis: axisName,
         direction,
         speed,
         ttl_s: 0.45,
-      }).catch((err) => {
-        showStageError(err.message);
-        stopHoldJog(axisName, false);
-      });
+      })
+        .catch((err) => {
+          if (!entry.stopped) {
+            showStageError(err.message);
+            stopHoldJog(axisName, false);
+          }
+        })
+        .finally(() => {
+          entry.inFlight = false;
+          // If the user released while this heartbeat was in-flight, guarantee a final stop wins!
+          if (entry.stopped && latestStage?.connected) {
+            apiPost("/api/stage/jog-stop", { axis: axisName })
+              .then(renderStageState)
+              .catch(() => {});
+          }
+        });
     };
 
     sendHeartbeat();
-    const timer = setInterval(sendHeartbeat, 140);
-    activeHoldJogs[axisName] = { timer, btn: btnEl, dir: direction };
+    entry.timer = setInterval(sendHeartbeat, 140);
   }
 
   function stopHoldJog(axisName, sendStop = true) {
     const entry = activeHoldJogs[axisName];
     if (entry) {
+      entry.stopped = true;
       clearInterval(entry.timer);
       if (entry.btn) entry.btn.classList.remove("is-jogging");
       delete activeHoldJogs[axisName];

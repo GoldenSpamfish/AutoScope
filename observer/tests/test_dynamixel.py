@@ -24,6 +24,7 @@ from app.hardware.dynamixel import (
     ADDR_PRESENT_LOAD,
     ADDR_PRESENT_POSITION,
     ADDR_PRESENT_TEMP,
+    ADDR_PRESENT_VELOCITY,
     ADDR_PRESENT_VOLTAGE,
     ADDR_PROFILE_ACCEL,
     ADDR_PROFILE_VEL,
@@ -61,6 +62,7 @@ class FakeXL430:
             ADDR_GOAL_POSITION: to_unsigned32(raw_pos),
             ADDR_MOVING: 0,
             ADDR_PRESENT_LOAD: 0,
+            ADDR_PRESENT_VELOCITY: 0,
             ADDR_PRESENT_POSITION: to_unsigned32(raw_pos),
             ADDR_PRESENT_VOLTAGE: 121,
             ADDR_PRESENT_TEMP: 31,
@@ -149,6 +151,8 @@ class FakePacketHandler:
         mem[ADDR_MOVING] = s.regs.get(ADDR_MOVING, 0) & 0xFF
         load = s.regs.get(ADDR_PRESENT_LOAD, 0) & 0xFFFF
         mem[ADDR_PRESENT_LOAD : ADDR_PRESENT_LOAD + 2] = load.to_bytes(2, "little")
+        vel = s.regs.get(ADDR_PRESENT_VELOCITY, 0) & 0xFFFFFFFF
+        mem[ADDR_PRESENT_VELOCITY : ADDR_PRESENT_VELOCITY + 4] = vel.to_bytes(4, "little")
         pos = s.regs.get(ADDR_PRESENT_POSITION, 0) & 0xFFFFFFFF
         mem[ADDR_PRESENT_POSITION : ADDR_PRESENT_POSITION + 4] = pos.to_bytes(4, "little")
         volt = s.regs.get(ADDR_PRESENT_VOLTAGE, 0) & 0xFFFF
@@ -607,6 +611,76 @@ class TestDynamixelStageController(unittest.TestCase):
                 ax_z3 = next(a for a in st_no_min["axes"] if a["name"] == "Z")
                 self.assertIsNone(ax_z3["min_deg"])
                 self.assertAlmostEqual(ax_z3["max_deg"], -50.0, delta=1.0)
+            finally:
+                ctrl.shutdown()
+
+    def test_hold_jog_monotonic_and_halt_never_pulls_back_on_overshoot(self) -> None:
+        """Hold-jog must never pull Goal backward on stale reads, and braking must never reverse on coast overshoot."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory.json"
+            s1 = FakeXL430(1, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s2 = FakeXL430(2, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s3 = FakeXL430(3, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            ctrl = self._make_controller({1: s1, 2: s2, 3: s3}, mem_path)
+            try:
+                ctrl.connect(port="COM9")
+                ctrl.set_zero("Z")
+
+                # 1. Start +Z hold-jog, then simulate stale ax.raw_position lagging behind the prior goal
+                ctrl.hold_jog("Z", +1, speed="normal")
+                with ctrl._lock:
+                    ax_z = ctrl._axes["Z"]
+                    goal_after_first = ax_z.goal_logical_ticks
+                    assert goal_after_first is not None
+                    ax_z.raw_position = 2000 - 300  # Stale telemetry behind true shaft position
+                ctrl.hold_jog("Z", +1, speed="normal")
+                with ctrl._lock:
+                    self.assertGreaterEqual(ctrl._axes["Z"].goal_logical_ticks, goal_after_first)
+
+                # 2. Simulate +Z moving fast upward & coasting +140 ticks forward while halting
+                with ctrl._lock:
+                    ax_z = ctrl._axes["Z"]
+                    s3.regs[ADDR_PRESENT_POSITION] = to_unsigned32(2500)
+                    s3.regs[ADDR_PRESENT_VELOCITY] = to_unsigned32(70)
+                    s3.regs[ADDR_MOVING] = 1
+                    ax_z.raw_position = 2500
+                    ax_z.present_velocity = 70
+                    ax_z.moving = True
+                    ax_z.goal_logical_ticks = 4000
+
+                pkt = ctrl._packet_handler
+                assert pkt is not None
+                orig_write4 = pkt.write4ByteTxRx
+                vel_writes: list[int] = []
+                goal_writes: list[int] = []
+
+                def coasting_write4(ph, sid, addr, val):
+                    if sid == 3 and addr == ADDR_PROFILE_VEL:
+                        vel_writes.append(val)
+                        if val == 1:
+                            # Servo decelerates forward +80 ticks before stopping at 2580
+                            s3.regs[ADDR_PRESENT_POSITION] = to_unsigned32(2580)
+                            s3.regs[ADDR_PRESENT_VELOCITY] = 0
+                            s3.regs[ADDR_MOVING] = 0
+                    elif sid == 3 and addr == ADDR_GOAL_POSITION:
+                        goal_writes.append(to_signed32(val))
+                        # Simulate inertia/latency carrying shaft +60 ticks PAST first stop_raw (2580 -> 2640)!
+                        if len(goal_writes) == 1:
+                            s3.regs[ADDR_GOAL_POSITION] = val & 0xFFFFFFFF
+                            s3.regs[ADDR_PRESENT_POSITION] = to_unsigned32(2640)
+                            s3.regs[ADDR_MOVING] = 0
+                            return COMM_SUCCESS, 0
+                    return orig_write4(ph, sid, addr, val)
+
+                pkt.write4ByteTxRx = coasting_write4  # type: ignore[method-assign]
+                ctrl.stop_hold_jog("Z")
+
+                # Must have braked via PROFILE_VEL=1, then restored user profile_velocity
+                self.assertIn(1, vel_writes)
+                self.assertEqual(vel_writes[-1], ctrl._axes["Z"].profile_velocity)
+                # Final Goal Position must lock at landed 2640 (ZERO pullback to 2580!)
+                self.assertEqual(to_signed32(s3.regs[ADDR_GOAL_POSITION]), 2640)
+                self.assertEqual(ctrl._axes["Z"].goal_logical_ticks, 2640 - ctrl._axes["Z"].zero_raw)
             finally:
                 ctrl.shutdown()
 
