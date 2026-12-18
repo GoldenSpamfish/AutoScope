@@ -188,15 +188,21 @@ def is_rare_specimen(
 
     # Telescoping / pulsating anchored rotifer / Vorticella signature:
     # tracker.py reports relative swing `(max - min) / min` (so a 1.24x stretch is 0.24; callers passing >= 1.24 also pass!).
-    # Cap wild brightfield biofilm-merge segmentation flickers (area_puls > 3.0 or ext_puls > 2.6) so noisy
-    # contour splits never masquerade as telescoping rotifers or thrash active recordings.
-    not_flicker = (area_puls <= 3.0) and (ext_puls <= 2.6)
-    is_pulsating = not_flicker and ((area_puls >= 0.24) or (ext_puls >= 0.24))
-    if is_pulsating:
+    # Cap wild brightfield biofilm-merge segmentation flickers (area_puls > 3.0 or ext_puls > 2.6) AND reject
+    # static background specks on 40x/100x brightfield (require real macroscopic body + clean shape extension!).
+    is_static_flag = bool(_get("is_static_bg", False))
+    not_flicker = (not is_static_flag) and (area_puls <= 3.0) and (ext_puls <= 2.6)
+    is_hm_puls = obj_str in ("40x", "100x")
+    if is_hm_puls:
+        is_pulsating = not_flicker and (ext_puls >= 0.35)
+        size_ok = (diam_val <= 0.0 and major_val <= 0.0) or (diam_val >= 24.0) or (major_val >= 42.0)
+        focus_ok = (focus_val <= 0.0) or (focus_val >= 500.0)
+    else:
+        is_pulsating = not_flicker and ((area_puls >= 0.24) or (ext_puls >= 0.24))
         size_ok = (diam_val <= 0.0 and major_val <= 0.0) or (diam_val >= 14.0) or (major_val >= 26.0)
         focus_ok = (focus_val <= 0.0) or (focus_val >= 250.0)
-        if size_ok and focus_ok:
-            return True, "pulsating_telescoping"
+    if is_pulsating and size_ok and focus_ok:
+        return True, "pulsating_telescoping"
 
     # 5. Unusually large genuinely motile macro-swimmer
     speed_raw = speed_um_s

@@ -1730,6 +1730,16 @@ class AutonomyController:
         is_rare, reason = is_rare_specimen(track, objective=obj, um_per_px=um_per_px)
         if not is_rare:
             return False, ""
+        # Anchored telescoping specimens (snapping Vorticella / anchored feeding rotifer) must stay on
+        # rock-steady tripod framing — NEVER chase an anchored/stationary target with XY stage moves!
+        if reason == "pulsating_telescoping":
+            return False, ""
+        # On high-mag (40x/100x), verify the rare organism is genuinely swimming before overriding tripod lock!
+        if obj in ("40x", "100x"):
+            tr_spd = float(getattr(track, "speed_px_s", 0.0)) * float(um_per_px)
+            tr_disp = float(getattr(track, "net_disp_px", 0.0)) * float(um_per_px)
+            if tr_spd < 10.0 or tr_disp < 18.0:
+                return False, ""
         eff_camp = bool(self._mission.get("camp_xy", False)) if camp_xy is None else bool(camp_xy)
         if eff_camp and eff_mode == "track_live" and (not is_user_pin) and (not self._rare_follow_override):
             return False, ""
@@ -7948,7 +7958,12 @@ class AutonomyController:
                                 # 1.4s on direct chase clips.
                                 rare_will_xy_follow = bool(
                                     locked_is_rare
+                                    and locked_rare_reason != "pulsating_telescoping"
                                     and (mode == "autonomous" or (not camp_xy_mode) or self._rare_follow_override)
+                                    and (
+                                        obj_name not in ("40x", "100x")
+                                        or (spd_um >= 10.0 and float(t_dict.get("net_disp_um", 0.0)) >= 18.0)
+                                    )
                                 )
                                 use_cinema_tripod = bool(
                                     camp_xy_mode
