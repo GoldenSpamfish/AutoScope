@@ -364,14 +364,28 @@ class EncounterCatalog:
             return None
         new_q = float(res["quality_score"])
         new_s = float(res["smoothness_score"])
+        # Audit-flagged artifact clips (e.g. stage-pan) ALWAYS stay capped <= 15.0 so they sink cleanly to the bottom!
+        if any(str(t).startswith("audit_flagged_") for t in tags):
+            new_q = min(new_q, 15.0)
+            new_s = min(new_s, 35.0)
+        # Sync max_sharp_microbes & Nx_in_focus tags strictly to verified moving-only living_count
+        # (never let shimmering static biofilm clumps fake 7x LIVE when only 1-2 organisms moved!)
+        living_cnt = res.get("living_count")
+        new_max_sharp = int(enc.get("max_sharp_microbes") or 0)
+        new_tags = list(tags)
+        if living_cnt is not None:
+            new_max_sharp = max(0, int(living_cnt))
+            new_tags = [t for t in new_tags if not str(t).endswith("x_in_focus")]
+            if new_max_sharp >= 2:
+                new_tags.append(f"{new_max_sharp}x_in_focus")
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
                 UPDATE encounters
-                SET quality_score = ?, smoothness_score = ?
+                SET quality_score = ?, smoothness_score = ?, max_sharp_microbes = ?, behavior_tags = ?
                 WHERE id = ?
                 """,
-                (round(new_q, 1), round(new_s, 1), enc_id),
+                (round(new_q, 1), round(new_s, 1), new_max_sharp, json.dumps(new_tags), enc_id),
             )
             conn.commit()
         return {
@@ -1446,6 +1460,11 @@ class EncounterRecorder:
                             final_quality = float(gq["quality_score"])
                             if cinema_done:
                                 final_smooth = max(final_smooth, float(gq["smoothness_score"]))
+                            if gq.get("living_count") is not None:
+                                final_max_sharp = max(0, int(gq["living_count"]))
+                                final_tags = [t for t in final_tags if not str(t).endswith("x_in_focus")]
+                                if final_max_sharp >= 2:
+                                    final_tags.append(f"{final_max_sharp}x_in_focus")
                     except Exception:
                         pass
                 if did_stab and "stabilized" not in final_tags:

@@ -2813,7 +2813,8 @@ class TestVisionPipeline(unittest.TestCase):
             # Must trim off the ~3.0s of empty head + tail (6.5s raw -> ~3.5s trimmed!)
             self.assertGreaterEqual(res["trimmed_duration_s"], 3.0)
             self.assertLessEqual(res["trimmed_duration_s"], 4.0)
-            self.assertGreaterEqual(res["cinema_zoom"], 1.40)
+            self.assertGreaterEqual(res["cinema_zoom"], 1.25)
+            self.assertLessEqual(res["cinema_zoom"], 1.46)
             self.assertGreaterEqual(res["smoothness_after"], 95.0)
             self.assertGreaterEqual(res["active_frac"], 0.90)
 
@@ -2877,7 +2878,8 @@ class TestVisionPipeline(unittest.TestCase):
             self.assertEqual(res4.get("cinema_mode"), "tripod_fixed")
             self.assertEqual(res4.get("smoothness_after"), 100.0)
             self.assertEqual(res4.get("max_step_px"), 0.0)
-            self.assertGreaterEqual(res4.get("cinema_zoom", 0.0), 1.50)
+            self.assertGreaterEqual(res4.get("cinema_zoom", 0.0), 1.25)
+            self.assertLessEqual(res4.get("cinema_zoom", 0.0), 1.46)
             self.assertGreaterEqual(res4.get("anchor_hits", 0), 5)
 
             # Case 5: Wave 12 regression — (a) wobbling stationary floc MUST be rejected (t1469),
@@ -3147,7 +3149,8 @@ class TestVisionPipeline(unittest.TestCase):
 
             res_m = cinema_polish_tripod_clip(raw_macro, out_macro, min_active_s=2.4)
             self.assertTrue(res_m.get("ok"), f"Localized macro clip must pass: {res_m}")
-            self.assertGreaterEqual(res_m["cinema_zoom"], 1.55, f"Localized swimmer should macro-zoom, got {res_m}")
+            self.assertGreaterEqual(res_m["cinema_zoom"], 1.25, f"Localized swimmer should gently zoom (<=1.45x), got {res_m}")
+            self.assertLessEqual(res_m["cinema_zoom"], 1.46, f"Must cap digital zoom <=1.45x to preserve crisp HD optics, got {res_m}")
             self.assertTrue(res_m.get("upscaled"), f"Zoomed clip must upscale to uniform 1080p: {res_m}")
             cap_m = cv2.VideoCapture(str(out_macro))
             try:
@@ -3324,6 +3327,54 @@ class TestVisionPipeline(unittest.TestCase):
         p_right = by_rc[(5, 11)]
         per_col_dy = abs(float(p_right["cy_px"]) - float(p_left["cy_px"])) / 11.0
         self.assertLess(per_col_dy, 2.0, f"Global affine yaw drift was NOT corrected: {per_col_dy:.2f} px/col")
+
+    def test_grade_clip_suppresses_shimmering_static_floc_and_caps_stage_pan(self) -> None:
+        """True p50+IQR background must suppress shimmering static biofilm flocs (not fake 7x LIVE) and stage-pan clips must cap Q<=15."""
+        from app.vision.stabilizer import grade_clip_video_quality
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Shimmering static bright biofilm floc (+-12 luma noise) + ONLY 1 real moving swimmer -> living_count MUST be 1!
+            floc_p = Path(td) / "floc_plus_one.avi"
+            vw = cv2.VideoWriter(str(floc_p), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (960, 540))
+            rng = np.random.default_rng(7)
+            for k in range(50):
+                fr = np.full((540, 960, 3), (3, 4, 3), dtype=np.uint8)
+                # Giant shimmering static biofilm floc in center (previously broke into 4-5 fake foreground blobs under p15!)
+                shim = int(rng.integers(-11, 12))
+                c_floc = int(np.clip(185 + shim, 0, 255))
+                cv2.ellipse(fr, (480, 270), (110, 85), 25, 0, 360, (c_floc - 30, c_floc, c_floc - 15), -1)
+                cv2.circle(fr, (450, 250), 22, (220, 230, 210), 2)
+                # Single real moving organism cruising across the left side
+                cx = int(120 + k * 4.2)
+                cy = int(150 + int(35 * np.sin(k * 0.12)))
+                cv2.ellipse(fr, (cx, cy), (18, 11), 10, 0, 360, (90, 225, 130), -1)
+                vw.write(fr)
+            vw.release()
+
+            r_floc = grade_clip_video_quality(floc_p, is_tripod_hint=True)
+            self.assertTrue(r_floc.get("ok"))
+            self.assertEqual(r_floc.get("living_count"), 1, f"Static shimmering floc must NOT inflate living_count: {r_floc}")
+            self.assertFalse(r_floc.get("stage_pan_detected"))
+
+            # 2) Rigid stage pan on darkfield scene (90% black water + 40px jump at frame 15) -> MUST cap Q <= 15.0!
+            pan_p = Path(td) / "stage_pan.avi"
+            vw2 = cv2.VideoWriter(str(pan_p), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (960, 540))
+            pts = [(160, 120), (760, 110), (200, 420), (790, 430), (480, 270)]
+            for k in range(45):
+                fr = np.full((540, 960, 3), (3, 4, 3), dtype=np.uint8)
+                dx = 0 if k < 15 else 42
+                for px, py in pts:
+                    cv2.circle(fr, (px + dx, py), 18, (140, 220, 160), -1)
+                    cv2.circle(fr, (px + dx, py), 8, (235, 250, 235), -1)
+                vw2.write(fr)
+            vw2.release()
+
+            r_pan = grade_clip_video_quality(pan_p, is_tripod_hint=True)
+            self.assertTrue(r_pan.get("ok"))
+            self.assertTrue(r_pan.get("stage_pan_detected"), f"42px rigid darkfield pan must be detected: {r_pan}")
+            self.assertLessEqual(r_pan.get("quality_score", 100.0), 15.0, f"Stage-pan clip must cap Q<=15: {r_pan}")
+            self.assertLessEqual(r_pan.get("smoothness_score", 100.0), 35.0)
+
 
 
 if __name__ == "__main__":

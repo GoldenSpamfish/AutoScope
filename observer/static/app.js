@@ -1578,7 +1578,7 @@
             ${isTripod ? `<span class="clip-pill good" title="Cinema Auto-Director Studio Tripod">TRIPOD</span>` : ""}
             ${isStab ? `<span class="clip-pill multi" title="Post-stabilized">STAB</span>` : ""}
             <span class="clip-pill ${focusPillClass(peakF)}">F:${peakF}</span>
-            ${maxM >= 2 ? `<span class="clip-pill multi">${maxM}&times; LIVE</span>` : ""}
+            ${maxM >= 2 ? `<span class="clip-pill multi" title="${maxM} living organisms simultaneously in view">${maxM} ORG</span>` : ""}
             ${nInt >= 1 ? `<span class="clip-pill interact">INT:${nInt}</span>` : ""}
             <span>${dur}s</span>
             <span>${spd} &mu;m/s</span>
