@@ -1157,18 +1157,47 @@ def cinema_polish_tripod_clip(
         else:
             reject_reasons.append(why)
 
-        # Sub-window optimizer (v6.0): preserve complete longer full-field scenes instead of chopping them into 3s stubs!
-        # Only fall back to shorter windows if the full span was REJECTED (cand is None); otherwise only check
-        # generous 8s / 12s / 16s windows on very long takes where a cleaner continuous segment exists.
+        # Sub-window optimizer (v6.1): preserve complete longer full-field scenes instead of chopping them into 3s stubs!
+        # When the full bridged span is REJECTED (e.g. 23s take with 46% occupancy where the organism swam cleanly for 6s
+        # and then paused/exited), FIRST extract tight contiguous active clusters (gap<=6f) directly from `good`,
+        # AND scan dense sliding windows (stride = win_f // 3, including 2.4s) so sharp bursts are NEVER straddled!
         span_len_f = be - bs + 1
+        tried_spans: set[tuple[int, int]] = set()
+        if cand is None:
+            tight_b = good.copy()
+            lg_t = -1
+            for ii in range(bs, be + 1):
+                if good[ii]:
+                    if lg_t >= 0 and 0 < (ii - lg_t - 1) <= 6 and (not np.any(pan_mask[lg_t : ii + 1])):
+                        tight_b[lg_t + 1 : ii] = True
+                    lg_t = ii
+            c_s = -1
+            for ii in range(bs, be + 2):
+                in_c = (ii <= be) and bool(tight_b[ii])
+                if in_c and c_s < 0:
+                    c_s = ii
+                elif (not in_c) and c_s >= 0:
+                    c_e = ii - 1
+                    while c_s <= c_e and (not good[c_s]):
+                        c_s += 1
+                    while c_e >= c_s and (not good[c_e]):
+                        c_e -= 1
+                    if (c_e - c_s + 1) >= pre_min_obs and (c_s, c_e) not in tried_spans:
+                        tried_spans.add((c_s, c_e))
+                        cand_cl, why_cl = _eval_span(t_has, t_sharp, t_pres, t_area, t_cx, t_cy, t_box, c_s, c_e)
+                        if cand_cl is not None:
+                            candidates.append(cand_cl)
+                        else:
+                            reject_reasons.append(why_cl)
+                    c_s = -1
+
         if span_len_f >= min_frames + 4 and (cand is None or (cand["cinema_zoom"] < 1.25 and (span_len_f / fps) >= 10.5)):
-            tried_spans: set[tuple[int, int]] = set()
-            win_choices = (3.6, 5.2, 7.5) if cand is None else (8.0, 12.0, 16.0)
+            win_choices = (2.4, 3.6, 5.2, 7.5) if cand is None else (8.0, 12.0, 16.0)
             for win_s in win_choices:
                 win_f = max(min_frames, int(round(win_s * fps)))
                 if span_len_f <= win_f + 2:
                     continue
-                stride = max(6, (span_len_f - win_f) // 4)
+                stride = max(6, win_f // 3) if cand is None else max(6, (span_len_f - win_f) // 4)
                 starts = list(range(bs, be - win_f + 2, stride))
                 if (be - win_f + 1) not in starts:
                     starts.append(be - win_f + 1)

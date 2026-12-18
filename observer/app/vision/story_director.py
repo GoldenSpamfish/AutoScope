@@ -2000,7 +2000,13 @@ class UnsupervisedObservatoryDirector:
             raw = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(raw, list):
                 now_t = time.time()
-                return [float(x) for x in raw if (now_t - float(x)) < 3600.0]
+                ts_sorted = sorted(float(x) for x in raw if (now_t - float(x)) < 3600.0)
+                # Deduplicate timestamps within 30s (relay.py & director both log to pump_clear_history.json!)
+                deduped: list[float] = []
+                for t in ts_sorted:
+                    if not deduped or (t - deduped[-1]) >= 30.0:
+                        deduped.append(t)
+                return deduped
         except Exception:
             pass
         return []
@@ -2009,7 +2015,8 @@ class UnsupervisedObservatoryDirector:
         p = self.data_dir / "pump_clear_history.json"
         try:
             hist = [t for t in self._load_pump_history() if (now_t - t) < 3600.0]
-            hist.append(float(now_t))
+            if not hist or abs(float(now_t) - hist[-1]) >= 30.0:
+                hist.append(float(now_t))
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(hist, indent=2), encoding="utf-8")
         except Exception:
@@ -2469,8 +2476,8 @@ class UnsupervisedObservatoryDirector:
             auto_record=True,
         )
         t0 = self._monotonic()
-        eff_dwell_s = float(dwell_s)
         enable_fast_scout = float(dwell_s) >= 45.0
+        eff_dwell_s = min(float(dwell_s), 75.0) if enable_fast_scout else float(dwell_s)
         peak_tracks = 0
         living_seen = False
         living_poll_streak = 0
@@ -2527,8 +2534,9 @@ class UnsupervisedObservatoryDirector:
             active = [t for t in tracks if not t.get("is_static_bg")]
             genuinely_motile = [
                 t for t in active
-                if (float(t.get("speed_um_s") or 0.0) >= 8.0 or float(t.get("net_disp_um") or 0.0) >= 12.0)
-                and int(t.get("hits") or 0) >= 5
+                if (float(t.get("speed_um_s") or 0.0) >= 10.0 or float(t.get("net_disp_um") or 0.0) >= 18.0)
+                and int(t.get("hits") or 0) >= 6
+                and (float(t.get("equiv_diam_um") or 0.0) >= 14.0 or float(t.get("equiv_diam_um") or 0.0) == 0.0)
             ]
             peak_tracks = max(peak_tracks, len(active))
             is_rec_now = bool(vis.get("recording"))
@@ -2538,8 +2546,17 @@ class UnsupervisedObservatoryDirector:
             has_live_lock = vis.get("locked_track") is not None
             elapsed_c = self._monotonic() - t0
             plane_age_s = (self._monotonic() - swim_lane_entered_mono) if in_swim_lane else elapsed_c
-            if is_rec_now or has_live_lock:
+            if is_rec_now:
                 living_poll_streak = 2
+                if enable_fast_scout and eff_dwell_s < min(150.0, float(dwell_s) * 1.35):
+                    eff_dwell_s = min(150.0, float(dwell_s) * 1.35)
+                    logger.info(
+                        "Recording active at (%.1f, %.1f, %.1f%s) — extending productive oasis dwell to %.0fs.",
+                        xyz.get("x_deg", 0.0), xyz.get("y_deg", 0.0),
+                        (wall_z - 20.0) if in_swim_lane else wall_z,
+                        " swim-lane" if in_swim_lane else " wall",
+                        eff_dwell_s,
+                    )
             elif plane_age_s >= 4.0 and len(genuinely_motile) > 0:
                 living_poll_streak += 1
             else:
@@ -2548,13 +2565,14 @@ class UnsupervisedObservatoryDirector:
                 if not living_seen:
                     living_seen = True
                     if enable_fast_scout:
-                        eff_dwell_s = min(150.0, float(dwell_s) * 1.30)
+                        eff_dwell_s = max(eff_dwell_s, min(80.0, float(dwell_s) * 0.85))
                         logger.info(
-                            "Living oasis confirmed at (%.1f, %.1f, %.1f%s) — extending camp dwell to %.0fs.",
+                            "Living oasis confirmed at (%.1f, %.1f, %.1f%s) — dwelling %.0fs (extends to %.0fs on clip).",
                             xyz.get("x_deg", 0.0), xyz.get("y_deg", 0.0),
                             (wall_z - 20.0) if in_swim_lane else wall_z,
                             " swim-lane" if in_swim_lane else " wall",
                             eff_dwell_s,
+                            min(150.0, float(dwell_s) * 1.35),
                         )
 
             fm = vis.get("frame_metrics") or {}

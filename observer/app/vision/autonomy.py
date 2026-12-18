@@ -4823,13 +4823,16 @@ class AutonomyController:
                             and (diam_um >= min_clip_diam)
                         )
                         min_body_start_um = max(20.0, min(58.0, diam_um * 1.15))
+                        # Slow-gliding giants (>=30um rotifers, Gonium, Frontonia, grazing ciliates) move
+                        # 6-18 um/s — requiring 40-58um in a 2.0s window previously blocked EVERY slow giant!
+                        min_w_disp_um = 12.0 if diam_um >= 30.0 else max(14.0, min_body_start_um * 0.70)
                         is_motile = (
                             bool(getattr(locked, "rel_disp_valid", False))
                             and (not getattr(locked, "is_static_bg", False))
-                            and w_disp_clip_um >= min_body_start_um
+                            and w_disp_clip_um >= min_w_disp_um
                             and (
                                 (disp_um >= min_body_start_um and spd_um >= 8.0 and (spd_um >= 10.0 or trav_um >= 28.0))
-                                or (diam_um >= 34.0 and disp_um >= max(28.0, min(62.0, diam_um * 1.15)) and spd_um >= 5.0 and trav_um >= 30.0)
+                                or (diam_um >= 30.0 and disp_um >= max(24.0, min(54.0, diam_um * 0.95)) and spd_um >= 5.0 and trav_um >= 26.0)
                                 or (len(sharp_live_tracks) >= 2 and disp_um >= max(20.0, min(58.0, diam_um * 1.15)) and spd_um >= 8.0)
                             )
                         )
