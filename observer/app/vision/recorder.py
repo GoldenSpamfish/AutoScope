@@ -1207,8 +1207,12 @@ class EncounterRecorder:
                     )
                 else:
                     too_short = duration_s < min_duration_s or self._valid_frames < 14
-                    # Require organism visibly tracked across >= 48% of live frames (prevents 5/6 empty-water clips!)
-                    min_valid_ratio = 0.44 if (self._habitat_camp_frames >= 14 and self._valid_frames >= 22) else 0.50
+                    # Require organism visibly tracked across >=48% of live frames (or >=48 valid frames = 2.4s+
+                    # with >=30% ratio so real 5s+ clips with a quiet outro aren't trashed before trimming!)
+                    min_valid_ratio = (
+                        0.30 if self._valid_frames >= 48
+                        else (0.44 if (self._habitat_camp_frames >= 14 and self._valid_frames >= 22) else 0.50)
+                    )
                     too_empty = valid_ratio < min_valid_ratio
                     too_blurry = (
                         peak_focus_val < min_peak_focus

@@ -537,14 +537,19 @@
   // =========================================================================
   // Fluidics / Relay Controls
   // =========================================================================
+  function getMaxPumpSeconds() {
+    const srvMax = Number(latestPump?.max_duration_s);
+    return Number.isFinite(srvMax) && srvMax > 0 ? srvMax : 10;
+  }
+
   function getConfiguredSeconds() {
     const val = parseFloat(el.secondsInput.value);
     if (Number.isNaN(val)) return 5;
-    return Math.min(600, Math.max(0.1, Math.round(val * 10) / 10));
+    return Math.min(getMaxPumpSeconds(), Math.max(0.1, Math.round(val * 10) / 10));
   }
 
   function setConfiguredSeconds(val) {
-    const clamped = Math.min(600, Math.max(0.1, Math.round(val * 10) / 10));
+    const clamped = Math.min(getMaxPumpSeconds(), Math.max(0.1, Math.round(val * 10) / 10));
     el.secondsInput.value = Number.isInteger(clamped) ? String(clamped) : clamped.toFixed(1);
     localStorage.setItem(STORAGE_KEY_SECONDS, el.secondsInput.value);
     syncDurationControls();
@@ -602,13 +607,23 @@
       el.clearBtnText.textContent = `${state.remaining_s.toFixed(1)} s`;
       el.stopBtn.classList.add("urgent");
     } else {
-      el.progressStatus.textContent = state.connected ? "Idle" : "Offline";
+      const hrUsed = Number(state.clears_last_hour);
+      const hrMax = Number(state.max_clears_per_hour);
+      const hasHrCap = Number.isFinite(hrUsed) && Number.isFinite(hrMax) && hrMax > 0;
+      const rateLimited = hasHrCap && hrUsed >= hrMax;
+      if (state.connected) {
+        el.progressStatus.textContent = hasHrCap
+          ? (rateLimited ? `Seal guard (${hrUsed}/${hrMax}/hr)` : `Idle · ${hrUsed}/${hrMax}/hr`)
+          : "Idle";
+      } else {
+        el.progressStatus.textContent = "Offline";
+      }
       el.countdownReadout.textContent = `0.0 / ${secs.toFixed(1)} s`;
       el.progressFill.style.width = "0%";
 
-      el.clearBtn.disabled = !state.connected;
+      el.clearBtn.disabled = !state.connected || rateLimited;
       el.clearBtn.classList.remove("running");
-      el.clearBtnText.textContent = "Clear Slide";
+      el.clearBtnText.textContent = rateLimited ? "Hourly Cap" : "Clear Slide";
       el.stopBtn.classList.remove("urgent");
     }
 

@@ -128,6 +128,27 @@ class TestOrthogonalXYCalibration(unittest.TestCase):
             self.assertEqual(rows[1]["id"], "enc_1")
             self.assertTrue(rows[1]["discarded"])
 
+    def test_pump_slide_seal_10s_and_hourly_rate_limit(self):
+        import tempfile
+        from pathlib import Path
+        from app.hardware.relay import MAX_DURATION_S, RelayRateLimitError, SHUR01AController
+
+        self.assertLessEqual(MAX_DURATION_S, 10.0)
+        with tempfile.TemporaryDirectory() as td:
+            now = [10000.0]
+            hist_p = Path(td) / "pump_hist.json"
+            ctrl = SHUR01AController(history_path=hist_p, max_clears_per_hour=3, wall_time_fn=lambda: now[0])
+            # Reject >10.0 s immediately
+            with self.assertRaises(ValueError):
+                ctrl.start_slide_clear(12.0)
+            # Pre-seed 3 clears within last 40 minutes -> 4th clear MUST raise RelayRateLimitError!
+            ctrl._clear_timestamps = [now[0] - 2400.0, now[0] - 1200.0, now[0] - 300.0]
+            with self.assertRaises(RelayRateLimitError):
+                ctrl.start_slide_clear(8.0)
+            # Once oldest ages past 60 min, status clears_last_hour drops to 2!
+            now[0] += 1300.0
+            self.assertEqual(ctrl.get_status()["clears_last_hour"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

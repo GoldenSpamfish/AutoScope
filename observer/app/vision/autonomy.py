@@ -5580,8 +5580,9 @@ class AutonomyController:
             self._auto_state = "REPLENISH"
             self._last_target_seen_mono = now_mono
             try:
-                self.relay.start_slide_clear(self._flush_duration_s)
-                self._log("ok", f"Autonomous replenish: pumped {self._flush_duration_s:.1f}s fresh terrarium water")
+                safe_flush_s = max(0.5, min(8.0, float(self._flush_duration_s)))
+                self.relay.start_slide_clear(safe_flush_s)
+                self._log("ok", f"Autonomous replenish: pumped {safe_flush_s:.1f}s fresh terrarium water")
             except Exception as exc:
                 self._log("warn", f"Autonomous replenish skipped: {exc}")
             return None

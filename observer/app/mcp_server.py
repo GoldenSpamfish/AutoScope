@@ -353,11 +353,11 @@ def set_hold_focus(enabled: bool) -> str:
 # ---------------------------------------------------------------------------
 @mcp.tool()
 def clear_slide(seconds: float = 5.0) -> str:
-    """Run the peristaltic pump relay for `seconds` (0.1..60.0 s via MCP safety cap) to draw fresh
-    terrarium water into the microfluidic flow cell.
+    """Run the peristaltic pump relay for `seconds` (0.1..10.0 s slide-seal safety cap, max 3x/hr)
+    to gently draw fresh pond water into the microfluidic flow cell without leaking.
     """
-    if seconds < 0.1 or seconds > 60.0:
-        raise ValueError("MCP safety limit: clear_slide duration must be between 0.1 and 60.0 seconds.")
+    if seconds < 0.1 or seconds > 10.0:
+        raise ValueError("MCP slide-seal safety limit: clear_slide duration must be between 0.1 and 10.0 seconds.")
     res = _request_json("POST", "/api/pump/clear", {"seconds": seconds})
     return json.dumps(res, indent=2)
 

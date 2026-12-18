@@ -9,11 +9,13 @@ Protocol verified live on hardware (Silicon Labs CP2102N, 9600 8N1):
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Callable, Optional
 
 import serial
@@ -24,7 +26,11 @@ CP210X_PID = 0xEA60
 FTDI_VID = 0x0403
 DEFAULT_BAUD = 9600
 MIN_DURATION_S = 0.1
-MAX_DURATION_S = 600.0
+# Hard big-slide seal protection: never clear >10.0s per run or >3x per rolling 60-min window!
+MAX_DURATION_S = 10.0
+MAX_CLEARS_PER_HOUR = 3
+CLEAR_RATE_WINDOW_S = 3600.0
+DEFAULT_PUMP_HISTORY_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "pump_clear_history.json"
 
 
 def list_serial_ports() -> list[dict]:
@@ -72,10 +78,20 @@ class RelayConnectionError(RuntimeError):
     """Raised when the USB relay cannot be reached or fails verification."""
 
 
+class RelayRateLimitError(RuntimeError):
+    """Raised when slide clearing would exceed the hourly leak-safety limit."""
+
+
 class SHUR01AController:
     """Thread-safe controller for the DSD TECH SH-UR01A peristaltic pump relay."""
 
-    def __init__(self, baudrate: int = DEFAULT_BAUD) -> None:
+    def __init__(
+        self,
+        baudrate: int = DEFAULT_BAUD,
+        history_path: Optional[Path] = DEFAULT_PUMP_HISTORY_PATH,
+        max_clears_per_hour: int = MAX_CLEARS_PER_HOUR,
+        wall_time_fn: Callable[[], float] = time.time,
+    ) -> None:
         self.baudrate = baudrate
         self._lock = threading.RLock()
         self._ser: Optional[serial.Serial] = None
@@ -83,12 +99,16 @@ class SHUR01AController:
         self._relay_on: bool = False
         self._last_error: Optional[str] = None
 
-        # Timed clear state
+        # Timed clear state & rolling hourly slide-seal leak guard
         self._running: bool = False
         self._duration_s: float = 0.0
         self._started_mono: float = 0.0
         self._cancel_event = threading.Event()
         self._worker: Optional[threading.Thread] = None
+        self._history_path = history_path
+        self._max_clears_per_hour = max(1, int(max_clears_per_hour))
+        self._wall_time = wall_time_fn
+        self._clear_timestamps: list[float] = self._load_clear_history()
 
         # Event history & change subscribers
         self._events: deque[RelayEvent] = deque(maxlen=40)
@@ -270,15 +290,52 @@ class SHUR01AController:
         self._last_error = None
         return resp
 
+    def _load_clear_history(self) -> list[float]:
+        if self._history_path is None:
+            return []
+        try:
+            if self._history_path.exists():
+                raw = json.loads(self._history_path.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    now_t = float(self._wall_time())
+                    return [float(x) for x in raw if (now_t - float(x)) <= CLEAR_RATE_WINDOW_S]
+        except Exception:
+            pass
+        return []
+
+    def _save_clear_history_locked(self) -> None:
+        if self._history_path is None:
+            return
+        try:
+            self._history_path.parent.mkdir(parents=True, exist_ok=True)
+            self._history_path.write_text(json.dumps(self._clear_timestamps, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _prune_clear_history_locked(self, now_t: float) -> list[float]:
+        self._clear_timestamps = [t for t in self._clear_timestamps if (now_t - t) < CLEAR_RATE_WINDOW_S]
+        return self._clear_timestamps
+
     def start_slide_clear(self, duration_s: float) -> dict:
         if duration_s < MIN_DURATION_S or duration_s > MAX_DURATION_S:
             raise ValueError(
-                f"Duration must be between {MIN_DURATION_S} and {MAX_DURATION_S} seconds."
+                f"Slide-seal safety limit: duration must be between {MIN_DURATION_S} and {MAX_DURATION_S} seconds."
             )
 
         with self._lock:
             if self._running:
                 raise RelayBusyError("A slide clear cycle is already running.")
+
+            now_t = float(self._wall_time())
+            recent = self._prune_clear_history_locked(now_t)
+            if len(recent) >= self._max_clears_per_hour:
+                wait_s = max(1.0, CLEAR_RATE_WINDOW_S - (now_t - recent[0]))
+                msg = (
+                    f"Slide-seal leak guard: {len(recent)}/{self._max_clears_per_hour} clears already ran "
+                    f"in the last 60 min — next clear allowed in {wait_s / 60.0:.1f} min."
+                )
+                self._log("warn", msg)
+                raise RelayRateLimitError(msg)
 
             if self._ser is None or not self._ser.is_open:
                 self.connect(self._port)
@@ -288,9 +345,11 @@ class SHUR01AController:
             self._duration_s = float(duration_s)
             self._started_mono = time.monotonic()
             self._cancel_event.clear()
+            self._clear_timestamps.append(now_t)
+            self._save_clear_history_locked()
             self._log(
                 "ok",
-                f"Slide clear started ({duration_s:.1f}s) → {resp}",
+                f"Slide clear started ({duration_s:.1f}s, {len(self._clear_timestamps)}/{self._max_clears_per_hour} this hr) → {resp}",
             )
 
             worker = threading.Thread(
@@ -396,6 +455,7 @@ class SHUR01AController:
                 remaining_s = 0.0
                 progress = 0.0
 
+            recent_clears = self._prune_clear_history_locked(float(self._wall_time()))
             return {
                 "device_model": "DSD TECH SH-UR01A",
                 "connected": connected,
@@ -407,6 +467,9 @@ class SHUR01AController:
                 "elapsed_s": round(elapsed_s, 2),
                 "remaining_s": round(remaining_s, 2),
                 "progress": round(progress, 4),
+                "max_duration_s": MAX_DURATION_S,
+                "clears_last_hour": len(recent_clears),
+                "max_clears_per_hour": self._max_clears_per_hour,
                 "last_error": self._last_error,
                 "events": [e.to_dict() for e in self._events],
             }

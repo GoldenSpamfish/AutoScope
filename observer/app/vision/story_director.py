@@ -1687,12 +1687,20 @@ class StepAndCampChapterFollower:
                         f"pan_delta=({last_pan_delta[0]:+.3f}, {last_pan_delta[1]:+.3f}) | "
                         f"exit={exit_reason} | {json.dumps(notes_payload)}"
                     )
-                    self.client.annotate_encounter(
-                        enc_id=enc_id,
-                        taxon_label=taxon_label,
-                        behavior_tags=new_tags,
-                        agent_notes=notes_str,
-                    )
+                    try:
+                        self.client.annotate_encounter(
+                            enc_id=enc_id,
+                            taxon_label=taxon_label,
+                            behavior_tags=new_tags,
+                            agent_notes=notes_str,
+                        )
+                    except Exception as ann_exc:
+                        logger.warning(
+                            "Skipped annotating %s (likely asynchronously discarded during polish): %s",
+                            enc_id,
+                            ann_exc,
+                        )
+                        continue
                     chapters.append(
                         ChapterRecord(
                             chapter_num=ch_num,
@@ -1764,9 +1772,12 @@ class StepAndCampChapterFollower:
 class ShiftConfig:
     hours: float = 48.0
     max_cycles: Optional[int] = None
-    pump_every_n_cycles: int = 3
+    pump_every_n_cycles: int = 4
     pump_on_first_cycle: bool = True
-    pump_seconds: float = 12.0
+    # Hard big-slide seal leak guard: <= 10.0 s per run (8.0 s gentle default) and <= 2 clears/hr (30 min gap)!
+    pump_seconds: float = 8.0
+    max_pumps_per_hour: int = 2
+    min_pump_interval_s: float = 1800.0
     pump_settle_s: float = 18.0
     map_every_n_cycles: int = 2
     map_on_first_cycle: bool = True
@@ -1981,6 +1992,29 @@ class UnsupervisedObservatoryDirector:
             return self.watchdog.wait_for_thermal_cooldown(stop_flag=lambda: self._stop_requested)
         return rep
 
+    def _load_pump_history(self) -> list[float]:
+        p = self.data_dir / "pump_clear_history.json"
+        if not p.exists():
+            return []
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                now_t = time.time()
+                return [float(x) for x in raw if (now_t - float(x)) < 3600.0]
+        except Exception:
+            pass
+        return []
+
+    def _record_pump_history(self, now_t: float) -> None:
+        p = self.data_dir / "pump_clear_history.json"
+        try:
+            hist = [t for t in self._load_pump_history() if (now_t - t) < 3600.0]
+            hist.append(float(now_t))
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(hist, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
     def _run_pump_freshness(self, cycle_idx: int) -> dict:
         cfg = self.config
         need_pump = (
@@ -1990,6 +2024,34 @@ class UnsupervisedObservatoryDirector:
         )
         if not need_pump:
             return {"pumped": False, "reason": "interval_not_due"}
+
+        # Hard slide-seal leak protection: strictly <=10.0s/run, <=max_pumps_per_hour (default 2/hr),
+        # and >=min_pump_interval_s (default 30 min) spacing even if two empty scouts request a clear!
+        safe_pump_s = max(0.5, min(10.0, float(cfg.pump_seconds)))
+        now_t = time.time()
+        recent_pumps = [t for t in self._load_pump_history() if (now_t - t) < 3600.0]
+        max_hr = max(1, min(3, int(cfg.max_pumps_per_hour)))
+        min_gap_s = max(600.0, float(cfg.min_pump_interval_s))
+        if len(recent_pumps) >= max_hr:
+            wait_min = max(0.1, (3600.0 - (now_t - recent_pumps[0])) / 60.0)
+            logger.info(
+                "Slide-seal leak guard: skipping pump (%d/%d clears already ran this hr; next allowed in %.1f min).",
+                len(recent_pumps),
+                max_hr,
+                wait_min,
+            )
+            self._consecutive_empty_scouts = 0
+            return {"pumped": False, "reason": f"rate_limited_hourly ({len(recent_pumps)}/{max_hr})"}
+        if recent_pumps and (now_t - recent_pumps[-1]) < min_gap_s:
+            wait_min = max(0.1, (min_gap_s - (now_t - recent_pumps[-1])) / 60.0)
+            logger.info(
+                "Slide-seal leak guard: skipping pump (last clear %.1f min ago < %.0f min min gap; next in %.1f min).",
+                (now_t - recent_pumps[-1]) / 60.0,
+                min_gap_s / 60.0,
+                wait_min,
+            )
+            self._consecutive_empty_scouts = 0
+            return {"pumped": False, "reason": f"rate_limited_gap (wait {wait_min:.1f}m)"}
 
         reason = (
             "two_empty_scouts"
@@ -2003,13 +2065,22 @@ class UnsupervisedObservatoryDirector:
 
         if not pst.get("connected"):
             return {"pumped": False, "reason": "pump_disconnected"}
+        if int(pst.get("clears_last_hour") or 0) >= max_hr:
+            self._consecutive_empty_scouts = 0
+            return {"pumped": False, "reason": f"server_rate_limited ({pst.get('clears_last_hour')}/{max_hr})"}
 
-        self.client.set_agent_control(True, f"Fresh Pond Flush ({cfg.pump_seconds:.0f}s)")
+        self.client.set_agent_control(True, f"Gentle Pond Flush ({safe_pump_s:.0f}s)")
         self.client.set_vision_mode("observe", auto_record=False)
-        self.client.clear_pump(cfg.pump_seconds)
+        try:
+            self.client.clear_pump(safe_pump_s)
+        except Exception as exc:
+            logger.warning("Pump clear skipped by hardware safety guard: %s", exc)
+            self._consecutive_empty_scouts = 0
+            return {"pumped": False, "reason": f"pump_guard_blocked: {exc}"}
+        self._record_pump_history(now_t)
 
         # Wait for pump run to finish cleanly, then fluid settle
-        deadline = self._monotonic() + cfg.pump_seconds + 15.0
+        deadline = self._monotonic() + safe_pump_s + 15.0
         while self._monotonic() < deadline and not self._stop_requested:
             st_p = self.client.get_pump_status()
             if not st_p.get("running"):
@@ -2021,7 +2092,7 @@ class UnsupervisedObservatoryDirector:
 
         self._consecutive_empty_scouts = 0
         self.revisit_queue.clear_on_pump()
-        return {"pumped": True, "seconds": cfg.pump_seconds, "settle_s": cfg.pump_settle_s, "reason": reason}
+        return {"pumped": True, "seconds": safe_pump_s, "settle_s": cfg.pump_settle_s, "reason": reason}
 
     def _lock_safe_bio_plane(self, cycle_idx: int = 1) -> dict:
         """Verify Z is strictly inside current soft limits, then lock onto the biological focal plane.
@@ -3114,8 +3185,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--hours", type=float, default=48.0, help="Total unattended shift duration in hours (default: 48).")
     p.add_argument("--max-cycles", type=int, default=None, help="Optional hard cap on number of cycles.")
     p.add_argument("--map-every", type=int, default=2, help="Run a full-slide 10x RAW map every N cycles (default: 2).")
-    p.add_argument("--pump-every", type=int, default=3, help="Run fresh pond pump cycle every N cycles (default: 3).")
-    p.add_argument("--pump-seconds", type=float, default=12.0, help="Fresh pond water flush duration in seconds (default: 12).")
+    p.add_argument("--pump-every", type=int, default=4, help="Run fresh pond pump cycle every N cycles (default: 4, rate-limited <=2/hr).")
+    p.add_argument("--pump-seconds", type=float, default=8.0, help="Fresh pond water flush duration in seconds (default: 8, hard cap 10s for slide seal safety).")
     p.add_argument("--hunters-per-cycle", type=int, default=4, help="Habitat story/crossroads visits per cycle (default: 4).")
     p.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR, help="AutoScope data directory for logs, stories, and SR photos.")
     p.add_argument("--no-initial-map", action="store_true", help="Skip mapping on cycle 1 (jump straight into clip hunting + story following; map on next interval).")
@@ -3147,7 +3218,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         map_on_first_cycle=not bool(args.no_initial_map),
         pump_every_n_cycles=args.pump_every,
         pump_on_first_cycle=not bool(args.no_initial_pump),
-        pump_seconds=args.pump_seconds,
+        pump_seconds=max(0.5, min(10.0, float(args.pump_seconds))),
         hunters_per_cycle=args.hunters_per_cycle,
         crossroads_dwell_s=args.crossroads_dwell,
         data_dir=args.data_dir,

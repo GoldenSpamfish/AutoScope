@@ -35,6 +35,7 @@ from app.hardware.relay import (
     MIN_DURATION_S,
     RelayBusyError,
     RelayConnectionError,
+    RelayRateLimitError,
     SHUR01AController,
     list_serial_ports,
 )
@@ -632,6 +633,8 @@ async def start_slide_clear(body: ClearRequest) -> dict:
         return await asyncio.to_thread(relay.start_slide_clear, body.seconds)
     except RelayBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RelayRateLimitError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RelayConnectionError as exc:
