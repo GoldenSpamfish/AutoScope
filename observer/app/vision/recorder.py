@@ -279,8 +279,8 @@ def apply_short_clip_penalty(
     is_rare, rare_reason = is_rare_specimen(encounter, uniqueness_score=uniqueness_score)
     if is_rare:
         if dur >= RARE_LONG_FOLLOW_THRESHOLD_S and rc > 35.0:
-            long_rare_bonus = 2.0 + 3.0 * float(
-                np.clip((dur - RARE_LONG_FOLLOW_THRESHOLD_S) / 10.0, 0.0, 1.0)
+            long_rare_bonus = 2.1 + 0.9 * float(
+                np.clip((dur - RARE_LONG_FOLLOW_THRESHOLD_S) / 14.0, 0.0, 1.0)
             )
             adj = float(np.clip(q + long_rare_bonus, 22.0, 99.5))
             return round(adj, 1), True, f"rare_long_bonus:{rare_reason}"
@@ -291,13 +291,13 @@ def apply_short_clip_penalty(
         sf_pow = short_frac ** 0.75
         # Monotonic in both duration and base quality: demotes routine <7.5s clips firmly
         # so short routine snippets cannot crowd >=7.5s watchable arcs at the top of rankings.
-        base_pen = 6.8 * sf_pow
+        base_pen = 9.0 * sf_pow
         crowd_pen = max(0.0, (q - 62.5) * 0.55) * sf_pow
         adj = max(16.0, q - (base_pen + crowd_pen))
         return round(adj, 1), False, f"short_common_penalty:{dur:.1f}s"
 
     if rc > 35.0:
-        watchable_bonus = 3.0 + 3.5 * float(
+        watchable_bonus = 2.0 + 1.5 * float(
             np.clip((dur - float(short_threshold_s)) / 8.5, 0.0, 1.0)
         )
         adj = float(np.clip(q + watchable_bonus, 22.0, 99.5))

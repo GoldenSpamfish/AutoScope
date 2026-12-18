@@ -215,7 +215,7 @@ class TestQualityRankerV2(unittest.TestCase):
         )
         self.assertEqual(
             normalize_taxon_key("40x Colpoda-Type Ciliate Community & Figure-8 Pairing"),
-            "colpoda_ciliate",
+            "ovoid_ciliate",
         )
         self.assertEqual(
             normalize_taxon_key("Predatory Giant Rotifer - Feeding Strike!"),
@@ -340,6 +340,79 @@ class TestQualityRankerV2(unittest.TestCase):
             res["bf_routine_00"]["quality_score"] + 15.0,
         )
         self.assertLess(res["blurry_40x_macro"]["quality_score"], res["bf_routine_00"]["quality_score"])
+
+    def test_duplicate_take_attenuation_and_tier_s_predation_lead(self):
+        corpus = []
+        for i in range(18):
+            c = _make_clip(
+                f"bg_{i:02d}",
+                taxon="Agile Flagellate",
+                raw_craft=82.0 + (i % 4),
+                dur=5.0 + (i % 3),
+                diam=15.0 + (i % 3),
+                speed=35.0 + i,
+                started_at=f"2026-12-18T01:{i:02d}:00",
+            )
+            c["objective"] = "10x"
+            corpus.append(c)
+        # Predatory feeding strike (Tier-S) vs long non-predation grazer
+        pred = _make_clip(
+            "pred_strike",
+            taxon="Predatory Giant Rotifer - Feeding Strike!",
+            raw_craft=99.0,
+            dur=8.7,
+            org=2,
+            diam=22.0,
+            speed=36.0,
+            tags=["1080p", "cinema_tripod_fixed", "predation", "feeding", "interaction"],
+            started_at="2026-12-17T13:16:27",
+            sig={"v": 2, "hue_green": 0.30, "hue_gold": 0.68, "hue_red": 0.01, "sat_p80": 0.68, "luma_p85": 0.35, "aspect": 1.45, "fg_frac": 0.05, "edge": 0.52},
+        )
+        pred["objective"] = "10x"
+        grazer = _make_clip(
+            "long_grazer",
+            taxon="Stentor Grazing Algal Filament",
+            raw_craft=90.6,
+            dur=26.9,
+            org=2,
+            diam=18.0,
+            speed=20.0,
+            tags=["1080p", "cinema_tripod_fixed", "cilia_halo", "filamentous_algae", "biofilm_grazing", "long_documentary"],
+            started_at="2026-12-18T08:19:23",
+            sig={"v": 2, "hue_green": 0.12, "hue_gold": 0.85, "hue_red": 0.01, "sat_p80": 0.64, "luma_p85": 0.48, "aspect": 1.05, "fg_frac": 0.25, "edge": 0.52},
+        )
+        grazer["objective"] = "10x"
+        # Two Z-glides of the EXACT same Cosmarium desmid: superior focal-dwell vs weaker linear take
+        zg_best = _make_clip(
+            "zglide_best",
+            taxon="40x Focal-Dwell 3D Z-Glide — Giant Cosmarium Desmid",
+            raw_craft=86.0,
+            dur=10.1,
+            diam=0.0,
+            speed=0.0,
+            tags=["macro_reveal", "z_glide", "1080p", "cinema_smooth", "desmid", "cosmarium", "40x_raw_wb"],
+            started_at="2026-12-18T13:38:38",
+            sig={"v": 2, "hue_green": 0.10, "hue_gold": 0.08, "hue_red": 0.01, "sat_p80": 0.10, "luma_p85": 0.55, "aspect": 1.78, "fg_frac": 0.16, "edge": 0.48},
+        )
+        zg_best["objective"] = "40x"
+        zg_dup = _make_clip(
+            "zglide_dup",
+            taxon="40x 3D Z-Glide — Giant Cosmarium Desmid",
+            raw_craft=83.0,
+            dur=10.2,
+            diam=0.0,
+            speed=0.0,
+            tags=["macro_reveal", "z_glide", "1080p", "cinema_smooth", "desmid", "40x_raw_wb"],
+            started_at="2026-12-18T13:18:01",
+            sig={"v": 2, "hue_green": 0.0, "hue_gold": 0.0, "hue_red": 0.0, "sat_p80": 0.12, "luma_p85": 0.58, "aspect": 1.78, "fg_frac": 0.03, "edge": 0.46},
+        )
+        zg_dup["objective"] = "40x"
+        corpus.extend([pred, grazer, zg_best, zg_dup])
+
+        res = recalibrate_encounters_corpus(corpus, extract_missing_sigs=False)
+        self.assertGreater(res["pred_strike"]["quality_score"], res["long_grazer"]["quality_score"])
+        self.assertGreater(res["zglide_best"]["quality_score"], res["zglide_dup"]["quality_score"] + 6.0)
+        self.assertGreater(res["zglide_best"]["uniqueness_score"], res["zglide_dup"]["uniqueness_score"] + 15.0)
 
 
 if __name__ == "__main__":

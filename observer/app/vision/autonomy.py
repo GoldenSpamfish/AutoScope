@@ -102,19 +102,19 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
     "40x": {
         "min_area_px": 110.0,
         "max_area_px": 420000.0,
-        "tiny_step_deg": 1.2,
-        "med_step_deg": 4.5,
-        "polish_step_deg": 1.4,
-        "probe_fine_deg": 1.1,
-        "probe_soft_deg": 2.0,
-        "max_ramp_deg": 35.0,
-        "hold_excursion_deg": 20.0,
-        "ramp_vel": 15,
-        "micro_span_deg": 30.0,
-        "local_span_deg": 90.0,
-        "micro_vel": 18,
-        "band_vel": 24,
-        "full_vel": 40,
+        "tiny_step_deg": 1.0,
+        "med_step_deg": 4.0,
+        "polish_step_deg": 1.0,
+        "probe_fine_deg": 0.9,
+        "probe_soft_deg": 1.6,
+        "max_ramp_deg": 32.0,
+        "hold_excursion_deg": 18.0,
+        "ramp_vel": 10,
+        "micro_span_deg": 28.0,
+        "local_span_deg": 85.0,
+        "micro_vel": 14,
+        "band_vel": 20,
+        "full_vel": 36,
         "min_peak_sep_deg": 12.0,
         "band_margin_deg": 16.0,
         "kp_xy": 0.48,
@@ -764,12 +764,12 @@ class ZFocusChaser:
     def __init__(
         self,
         probe_deg_10x: float = 2.0,
-        probe_deg_40x: float = 1.0,
+        probe_deg_40x: float = 0.85,
         probe_deg_4x: float = 7.5,
         drop_ratio: float = 0.82,
-        min_probe_interval_s: float = 0.38,
+        min_probe_interval_s: float = 0.42,
         z_backlash_deg: float = 5.0,
-        settle_hold_s: float = 1.2,
+        settle_hold_s: float = 1.6,
     ) -> None:
         self.probe_deg_10x = probe_deg_10x
         self.probe_deg_40x = probe_deg_40x
@@ -781,6 +781,7 @@ class ZFocusChaser:
 
         self._direction: int = 1
         self._last_cmd_dir: int = 0
+        self.last_was_reversal: bool = False
         self._last_focus: float = 0.0
         self._peak_focus: float = 0.0
         self._vz_deg_s: float = 0.0
@@ -791,11 +792,13 @@ class ZFocusChaser:
         self._probe_best_focus: float = 0.0
         self._drop_streak: int = 0
         self._soft_steps_same_dir: int = 0
+        self._non_improve_streak: int = 0
         self.trend_symbol: str = "●"
 
     def reset(self) -> None:
         self._direction = 1
         self._last_cmd_dir = 0
+        self.last_was_reversal = False
         self._last_focus = 0.0
         self._peak_focus = 0.0
         self._vz_deg_s = 0.0
@@ -806,6 +809,7 @@ class ZFocusChaser:
         self._probe_best_focus = 0.0
         self._drop_streak = 0
         self._soft_steps_same_dir = 0
+        self._non_improve_streak = 0
         self.trend_symbol = "●"
 
     def _probe_step_for_objective(self, objective: str) -> float:
@@ -818,10 +822,17 @@ class ZFocusChaser:
         return self.probe_deg_10x
 
     def _with_backlash(self, direction: int, step_deg: float, objective: str) -> float:
-        """Add calibrated mechanical backlash take-up ONLY when reversing Z direction."""
+        """Add calibrated mechanical backlash take-up ONLY when reversing Z direction.
+
+        Physical Z-gear deadzone (`z_backlash_deg` ~5.0 deg) is mechanical and identical across
+        objectives, so high-mag reversals MUST take up the full ~0.9x deadzone (never 0.45x,
+        which spins inside the deadzone and causes one-way backlash ratcheting off focus!).
+        """
         eff = abs(step_deg)
-        if self._last_cmd_dir != 0 and direction != self._last_cmd_dir:
-            bl_scale = 0.45 if objective in ("40x", "100x") else 0.85
+        is_rev = self._last_cmd_dir != 0 and direction != self._last_cmd_dir
+        self.last_was_reversal = bool(is_rev)
+        if is_rev:
+            bl_scale = 0.90 if objective in ("40x", "100x") else 0.85
             eff += self.z_backlash_deg * bl_scale
         self._last_cmd_dir = direction
         return float(direction * eff)
@@ -837,6 +848,7 @@ class ZFocusChaser:
     ) -> float:
         """Compute backlash-compensated incremental Z command (deg) with soft-acquisition seek & settle hold."""
         now = time.monotonic()
+        self.last_was_reversal = False
         probe_deg = self._probe_step_for_objective(objective) * max(0.5, min(3.5, float(dive_boost)))
         self._peak_focus = max(self._peak_focus * 0.9985, focus_score)
 
@@ -859,6 +871,7 @@ class ZFocusChaser:
                 self.trend_symbol = "▲" if self._direction > 0 else "▼"
                 self._drop_streak = 0
                 self._soft_steps_same_dir = 0
+                self._non_improve_streak = 0
             elif rel_gain <= -0.05:
                 # Focus worsened — reverse cleanly across backlash back onto the peak, then HOLD settled!
                 self._direction *= -1
@@ -866,19 +879,22 @@ class ZFocusChaser:
                 self._last_probe_mono = now
                 self._drop_streak = 0
                 self._soft_steps_same_dir = 0
-                if self._peak_focus >= target_sharp * 0.80:
-                    # We already found a sharp peak -> return to peak and hold settled with zero oscillation!
+                self._non_improve_streak += 1
+                if self._peak_focus >= target_sharp * 0.80 or (objective in ("40x", "100x") and self._non_improve_streak >= 2):
+                    # We already found a sharp peak (or hit 2 consecutive bad steps on high-mag) -> return across backlash & HOLD settled!
                     self.trend_symbol = "●"
-                    self._settle_until_mono = now + self.settle_hold_s
-                    return self._with_backlash(self._direction, probe_deg * 1.15, objective)
+                    self._settle_until_mono = now + (self.settle_hold_s * (1.8 if objective in ("40x", "100x") else 1.0))
+                    self._non_improve_streak = 0
+                    return self._with_backlash(self._direction, probe_deg * 1.10, objective)
                 # Still soft -> reverse across backlash and continue seeking the true sharp plane!
                 self.trend_symbol = "▲" if self._direction > 0 else "▼"
                 self._probing = True
                 self._pre_probe_focus = focus_score
                 self._probe_best_focus = 0.0
-                return self._with_backlash(self._direction, probe_deg * 1.5, objective)
+                return self._with_backlash(self._direction, probe_deg * 1.35, objective)
             else:
-                if focus_score < target_sharp * 0.80:
+                self._non_improve_streak += 1
+                if focus_score < target_sharp * 0.80 and not (objective in ("40x", "100x") and self._non_improve_streak >= 3):
                     # Still soft with flat gradient: try up to 2 steps one way, then flip across backlash!
                     self._soft_steps_same_dir += 1
                     if self._soft_steps_same_dir >= 2:
@@ -889,12 +905,13 @@ class ZFocusChaser:
                     self._probe_best_focus = 0.0
                     self._last_probe_mono = now
                     self.trend_symbol = "▲" if self._direction > 0 else "▼"
-                    return self._with_backlash(self._direction, probe_deg * 1.5, objective)
-                # Sharp & flat/converged peak -> lock settled with zero oscillation!
+                    return self._with_backlash(self._direction, probe_deg * 1.35, objective)
+                # Sharp & flat/converged peak (or 40x exhausted flat walk) -> lock settled with zero oscillation!
                 self._vz_deg_s = 0.0
                 self.trend_symbol = "●"
-                self._settle_until_mono = now + self.settle_hold_s
+                self._settle_until_mono = now + (self.settle_hold_s * (1.8 if objective in ("40x", "100x") else 1.0))
                 self._drop_streak = 0
+                self._non_improve_streak = 0
                 return 0.0
 
         # Respect converged settle hold unless focus crashes catastrophically (<55% of peak)
@@ -1167,6 +1184,10 @@ class AutonomyController:
         self._defocus_cue_zero: float = 0.0
         self._signed_z_pred: str = "?"     # "+Z" | "-Z" | "0" | "?"
         self._last_band_learn_mono: float = 0.0
+        self._high_mag_soft_since_mono: float = 0.0
+        self._high_mag_last_auto_qf_mono: float = 0.0
+        self._high_mag_peak_scene_sharp: float = 0.0
+        self._high_mag_peak_xy: Optional[tuple[float, float]] = None
         self._ai_control_active: bool = False
         self._ai_control_task: str = ""
         self._user_roi: Optional[dict] = None  # {"bbox": [x,y,w,h], "label": str, "template": np.ndarray, "sharpness": float}
@@ -6801,6 +6822,65 @@ class AutonomyController:
             # blocks uniform frosted condenser glass grain while NEVER suppressing teeming biological planes!
             _fm = analyze_focus_frame(bgr, objective=obj_name)
             on_frosted_diffuser = bool(_fm["is_diffuser"])
+            scene_sharp_now = float(_fm["specimen_score"])
+            if not self._hold_focus_enabled and not self._focus_busy:
+                self._hold_focus_sharpness = scene_sharp_now
+
+            # 40x/100x Soft-Scene Self-Heal Watchdog:
+            # If high-mag live view drifts into blur (e.g. specimen_score < max(450, 0.32 * peak_at_xy)
+            # with zero sharp tracks) for >= 14 s while idle & not recording, trigger a bounded local
+            # direction-first quick_focus (±20° bubble) in a background thread so view never stays blurry!
+            pos_now_w = self.stage.get_positions_snapshot()
+            if obj_name in ("40x", "100x") and mode in ("track_live", "autonomous"):
+                cur_xy_w = (float(pos_now_w.get("X") or 0.0), float(pos_now_w.get("Y") or 0.0))
+                if self._high_mag_peak_xy is None or math.hypot(
+                    cur_xy_w[0] - self._high_mag_peak_xy[0], cur_xy_w[1] - self._high_mag_peak_xy[1]
+                ) > 0.6:
+                    self._high_mag_peak_xy = cur_xy_w
+                    self._high_mag_peak_scene_sharp = scene_sharp_now
+                    self._high_mag_soft_since_mono = 0.0
+                else:
+                    self._high_mag_peak_scene_sharp = max(self._high_mag_peak_scene_sharp * 0.9995, scene_sharp_now)
+                soft_thresh_hm = max(450.0, self._high_mag_peak_scene_sharp * 0.32)
+                is_soft_hm = (
+                    (not on_frosted_diffuser)
+                    and (not self._focus_busy)
+                    and (not self.recorder.is_recording)
+                    and (not motion.get("X"))
+                    and (not motion.get("Y"))
+                    and (not motion.get("Z"))
+                    and (scene_sharp_now < soft_thresh_hm)
+                )
+                if is_soft_hm:
+                    if self._high_mag_soft_since_mono <= 0.0:
+                        self._high_mag_soft_since_mono = now_mono
+                    elif (
+                        (now_mono - self._high_mag_soft_since_mono) >= 14.0
+                        and (now_mono - self._high_mag_last_auto_qf_mono) >= 45.0
+                    ):
+                        self._high_mag_last_auto_qf_mono = now_mono
+                        self._high_mag_soft_since_mono = 0.0
+                        self._log(
+                            "info",
+                            f"{obj_name} Soft-Scene Watchdog: sharp={scene_sharp_now:.0f} < {soft_thresh_hm:.0f} for 14s — running bounded local quick_focus (±20°)",
+                        )
+
+                        def _run_hm_heal() -> None:
+                            try:
+                                r_qf = self.quick_focus(span_deg=40.0, full_range=False)
+                                new_z = r_qf.get("z_deg")
+                                new_s = float(r_qf.get("sharpness") or 0.0)
+                                if new_z is not None and new_s >= 450.0:
+                                    self._patrol_anchor_z = float(new_z)
+                                    self._high_mag_peak_scene_sharp = max(self._high_mag_peak_scene_sharp, new_s)
+                            except Exception as exc:
+                                self._log("warn", f"{obj_name} Soft-Scene Watchdog quick_focus skipped: {exc}")
+
+                        threading.Thread(target=_run_hm_heal, name="autoscope-40x-heal", daemon=True).start()
+                else:
+                    self._high_mag_soft_since_mono = 0.0
+            else:
+                self._high_mag_soft_since_mono = 0.0
 
             # Update backlash-aware physical slide observer & per-axis settle clocks (independent X and Y!)
             pos_now = self.stage.get_positions_snapshot()
@@ -8105,7 +8185,10 @@ class AutonomyController:
                         (z_init_ref >= 30.0 and spd_um_locked < 14.0)
                         or (z_init_ref >= 30.0 and z_acq_age >= 1.6 and len(locked.world_hist) >= 6 and z_wdisp_um < 14.0)
                     )
-                    if z_chase and (not target_stalled_for_z) and locked.misses == 0:
+                    # On high-mag (40x/100x) in Habitat Camp (`camp_xy_mode`), keep Z locked to the habitat
+                    # focal plane instead of letting single passing flagellates pull Z off the oasis!
+                    high_mag_camp_lock = bool(camp_xy_mode and obj_name in ("40x", "100x") and (not is_user_pin))
+                    if z_chase and (not high_mag_camp_lock) and (not target_stalled_for_z) and locked.misses == 0:
                         xy_settled_for_z = (not xy_moving) and ((now_mono - self._last_xy_moving_mono) >= 0.28)
                         sh_mag_now = float(metrics.get("shift_mag_px") or 0.0)
                         z_rel_drop = (
@@ -8171,8 +8254,15 @@ class AutonomyController:
                             # Monotonic upward tilt feed-forward (zero Z backlash reversal!) when chasing upslope
                             if abs(raw_dz) < 0.45 and dz_tilt_need >= 2.4 and (not self.recorder.is_recording or locked.focus_score < z_chase_base_min):
                                 raw_dz = float(min(1.25, dz_tilt_need * 0.65))
-                            # Hard-cap ANY single chase Z micro-dither to +-1.25 deg (<=1/3 DOF -> NEVER blinds a sharp track!)
-                            raw_dz = float(np.clip(raw_dz, -1.25, 1.25))
+                            # Keep same-direction chase micro-dithers tightly capped (<=1/3 DOF: 0.90 deg on 40x, 1.25 deg on 10x),
+                            # while allowing genuine backlash-compensated direction reversals to clear the physical Z deadzone
+                            # (prevents one-way backlash ratcheting off focus on 40x!).
+                            same_dir_cap = 0.90 if obj_name in ("40x", "100x") else 1.25
+                            if getattr(self.z_chaser, "last_was_reversal", False):
+                                rev_cap = same_dir_cap + max(0.0, float(self._z_backlash_deg))
+                                raw_dz = float(np.clip(raw_dz, -rev_cap, rev_cap))
+                            else:
+                                raw_dz = float(np.clip(raw_dz, -same_dir_cap, same_dir_cap))
                             if abs(raw_dz) >= 0.45 and pos_now.get("X") is not None and pos_now.get("Y") is not None:
                                 self._z_tilt_anchor_xy = (float(pos_now["X"]), float(pos_now["Y"]))
                         # Enforce >=0.45 deg minimum Z motor step deadband so sub-encoder 0.059 deg ticks
@@ -8528,7 +8618,13 @@ class AutonomyController:
                             if anchor_z is not None:
                                 self._patrol_anchor_z = float(anchor_z)
                         if anchor_z is not None:
-                            offsets = (0.0, -8.0, 8.0, 14.0)
+                            camp_obj = str(self.stage.get_calibration().get("active_objective", "10x")).strip().lower()
+                            offsets = {
+                                "4x": (0.0, -18.0, 18.0, 32.0),
+                                "10x": (0.0, -8.0, 8.0, 14.0),
+                                "40x": (0.0, -2.5, 2.5, 4.5),
+                                "100x": (0.0, -1.5, 1.5, 2.5),
+                            }.get(camp_obj, (0.0, -8.0, 8.0, 14.0))
                             self._camp_plane_idx += 1
                             off_z = offsets[self._camp_plane_idx % len(offsets)]
                             tz_camp = round(float(anchor_z) + off_z, 1)
