@@ -62,8 +62,11 @@ TIER_S_TAGS: dict[str, float] = {
     "predation": 1.00,
     "feeding": 0.95,
     "cell_division": 1.00,
+    "dividing": 0.92,
+    "budding": 0.90,
     "conjugation": 1.00,
     "cilia_or_flagella_visible": 0.85,
+    "cilia_halo": 0.78,
     "rotifer_present": 0.80,
 }
 
@@ -72,12 +75,16 @@ TIER_A_TAGS: dict[str, float] = {
     "quartet_tumbling": 0.74,
     "tandem_pair": 0.74,
     "colonial_algae": 0.72,
+    "macro_reveal": 0.68,
     "eyespot_visible": 0.68,
     "chloroplasts_visible": 0.62,
     "emerald_chloroplasts": 0.62,
-    "diatom_present": 0.65,
+    "diatom_present": 0.55,
+    "pairing": 0.62,
+    "swarm": 0.58,
     "close_interaction": 0.60,
     "interaction": 0.68,
+    "multi_organism": 0.48,
     "multi_microbe_pass": 0.60,
     "multi_species_oasis": 0.68,
     "dramatic_arrival": 0.62,
@@ -87,7 +94,19 @@ TIER_B_TAGS: dict[str, float] = {
     "smooth_follow": 0.48,
     "story_follow": 0.38,
     "high_speed_chase": 0.35,
+    "cosmarium": 0.42,
+    "desmid": 0.38,
+    "vorticella": 0.42,
+    "z_glide": 0.32,
+    "slow_pan": 0.32,
+    "diatom": 0.32,
+    "oscillatoria": 0.35,
+    "colpoda": 0.35,
+    "filament": 0.30,
+    "filamentous_algae": 0.45,
+    "long_documentary": 0.42,
     "biofilm_grazing": 0.32,
+    "40x_raw_wb": 0.15,
     "clockwise_loop": 0.25,
     "bold_macro": 0.25,
     "active_maneuvers": 0.12,
@@ -99,6 +118,8 @@ ALL_BIO_TAG_WEIGHTS: dict[str, float] = {
     **TIER_A_TAGS,
     **TIER_B_TAGS,
 }
+
+VISUAL_SIG_VERSION = 2
 
 DEFAULT_VISUAL_SIG: dict[str, float] = {
     "hue_green": 0.15,
@@ -120,21 +141,35 @@ def normalize_taxon_key(taxon_label: Any) -> str:
     s = " ".join(str(taxon_label or "Unclassified").strip().lower().split())
     if not s or s in ("unclassified", "unknown"):
         return "unclassified"
-    # Specific rare biological taxa stay distinct clades
-    if "predat" in s or "rotifer" in s:
-        if "spirostomum" in s:
-            return "spirostomum_glider"
+    # Specific rare biological taxa stay distinct clades (checked BEFORE generic ciliate/flagellate buckets!)
+    if "spirostomum" in s:
+        return "spirostomum_glider"
+    if "predat" in s:
         return "predatory_rotifer"
+    if "rotifer" in s:
+        return "rotifer"
+    if "cosmarium" in s or "desmid" in s:
+        return "cosmarium_desmid"
+    if "synura" in s or "gomphonema" in s:
+        return "synura_rosette"
     if "gonium pectorale" in s or "16-cell" in s:
         return "gonium_pectorale"
     if "gonium sociale" in s or "4-cell" in s:
         return "gonium_sociale"
     if "pandorina" in s or "tandem" in s:
         return "pandorina_tandem"
+    if "haematococcus" in s or "ruby-amber" in s:
+        return "haematococcus_colony"
     if "stentor" in s:
         return "stentor"
     if "vorticella" in s:
         return "vorticella"
+    if "colpoda" in s:
+        return "colpoda_ciliate"
+    if "budding" in s or "dividing" in s:
+        return "dividing_ciliate"
+    if "oscillatoria" in s or ("cyanobacterial" in s and "filament" in s and "ciliate" not in s):
+        return "oscillatoria_filament"
     if "halteria" in s:
         return "halteria"
     if "spirostomum" in s:
@@ -189,20 +224,29 @@ def _parse_tags(raw: Any) -> list[str]:
     return []
 
 
-def _parse_visual_sig(raw: Any) -> dict[str, float] | None:
+def _parse_visual_sig(raw: Any, *, require_version: int = 1) -> dict[str, Any] | None:
+    parsed: Mapping[str, Any] | None = None
     if isinstance(raw, Mapping) and "hue_green" in raw and "edge" in raw:
+        parsed = raw
+    elif isinstance(raw, str) and raw.strip():
         try:
-            return {k: float(raw.get(k, v)) for k, v in DEFAULT_VISUAL_SIG.items()}
+            obj = json.loads(raw)
+            if isinstance(obj, Mapping) and "hue_green" in obj and "edge" in obj:
+                parsed = obj
         except Exception:
             return None
-    if isinstance(raw, str) and raw.strip():
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, Mapping) and "hue_green" in parsed and "edge" in parsed:
-                return {k: float(parsed.get(k, v)) for k, v in DEFAULT_VISUAL_SIG.items()}
-        except Exception:
+    if parsed is None:
+        return None
+    try:
+        ver = int(parsed.get("v", 1))
+        if ver < require_version:
             return None
-    return None
+        out: dict[str, Any] = {k: float(parsed.get(k, v)) for k, v in DEFAULT_VISUAL_SIG.items()}
+        if "v" in parsed:
+            out["v"] = ver
+        return out
+    except Exception:
+        return None
 
 
 def extract_visual_signature(crop_path: str | Path | None, frame_path: str | Path | None) -> dict[str, float]:
@@ -233,8 +277,22 @@ def extract_visual_signature(crop_path: str | Path | None, frame_path: str | Pat
 
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    thresh = max(28.0, float(np.percentile(gray, 72)))
-    fg = gray > thresh
+    # Detect brightfield vs darkfield from the image rim + lower quartile (not interior median),
+    # so a bright glowing giant darkfield organism filling >50% of a tight crop is never inverted!
+    border = np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])
+    border_med = float(np.median(border))
+    bg_med = float(np.median(gray))
+    is_bf = border_med >= 90.0 and float(np.percentile(gray, 25)) >= 65.0
+    if is_bf:
+        # Brightfield / 40x oblique Natural Raw (WB): organisms absorb light (darker than pearl-gray water!)
+        # Never treat empty bright water (gray > p72) as foreground!
+        ref_bg = max(bg_med, border_med)
+        fg = (ref_bg - gray.astype(np.float32)) > max(14.0, 0.10 * ref_bg)
+        if int(np.count_nonzero(fg)) < 12:
+            fg = np.abs(gray.astype(np.float32) - ref_bg) > max(10.0, 0.07 * ref_bg)
+    else:
+        thresh = max(28.0, float(np.percentile(gray, 72)))
+        fg = gray > thresh
     fg_n = int(np.count_nonzero(fg))
     fg_frac = fg_n / float(max(1, gray.size))
 
@@ -242,9 +300,11 @@ def extract_visual_signature(crop_path: str | Path | None, frame_path: str | Pat
         h_fg = hsv[:, :, 0][fg]
         s_fg = hsv[:, :, 1][fg]
         v_fg = hsv[:, :, 2][fg]
-        hue_green = float(np.mean((h_fg >= 34) & (h_fg <= 88) & (s_fg >= 35)))
-        hue_gold = float(np.mean((h_fg >= 12) & (h_fg < 34) & (s_fg >= 35)))
-        hue_red = float(np.mean(((h_fg < 12) | (h_fg >= 165)) & (s_fg >= 45)))
+        sat_min = 16 if is_bf else 35
+        sat_min_red = 22 if is_bf else 45
+        hue_green = float(np.mean((h_fg >= 34) & (h_fg <= 88) & (s_fg >= sat_min)))
+        hue_gold = float(np.mean((h_fg >= 12) & (h_fg < 34) & (s_fg >= sat_min)))
+        hue_red = float(np.mean(((h_fg < 12) | (h_fg >= 165)) & (s_fg >= sat_min_red)))
         sat_p80 = float(np.percentile(s_fg, 80)) / 255.0
         luma_p85 = float(np.percentile(v_fg, 85)) / 255.0
         ys, xs = np.nonzero(fg)
@@ -258,6 +318,7 @@ def extract_visual_signature(crop_path: str | Path | None, frame_path: str | Pat
     lap = cv2.Laplacian(gray, cv2.CV_32F)
     edge = float(np.log1p(max(0.0, float(np.var(lap))))) / 10.0
     return {
+        "v": VISUAL_SIG_VERSION,
         "hue_green": round(hue_green, 3),
         "hue_gold": round(hue_gold, 3),
         "hue_red": round(hue_red, 3),
@@ -326,7 +387,9 @@ def recalibrate_encounters_corpus(
         if not is_art:
             valid_ids.add(eid)
 
-        cached_sig = _parse_visual_sig(r.get("visual_sig"))
+        has_img = bool(r.get("best_crop_path") or r.get("best_frame_path"))
+        req_v = VISUAL_SIG_VERSION if (extract_missing_sigs and has_img) else 1
+        cached_sig = _parse_visual_sig(r.get("visual_sig"), require_version=req_v)
         if cached_sig is not None:
             sigs[eid] = cached_sig
         elif extract_missing_sigs:
@@ -361,18 +424,35 @@ def recalibrate_encounters_corpus(
         for t in tags_map[str(r["id"])]:
             tag_counts[t] += 1
 
-    # Build 12-D standardized feature matrix for visual + kinematic k-NN novelty
+    # Build 12-D standardized feature matrix for visual + kinematic k-NN novelty.
+    # Impute missing tracker kinematics (equiv_diam_um == 0 on macro reveals) with cohort median
+    # so macro reveals are compared on visual morphology + duration instead of clumping at (0, 0).
+    pos_diams = [float(r.get("equiv_diam_um") or 0.0) for r in valid_rows if float(r.get("equiv_diam_um") or 0.0) > 0.0]
+    pos_spds = [float(r.get("avg_speed_um_s") or 0.0) for r in valid_rows if float(r.get("avg_speed_um_s") or 0.0) > 0.0]
+    med_diam = float(np.median(pos_diams)) if pos_diams else 18.0
+    med_spd = float(np.median(pos_spds)) if pos_spds else 25.0
+
     feats: list[np.ndarray] = []
     valid_id_order: list[str] = []
+    modalities: list[str] = []
     for r in valid_rows:
         eid = str(r["id"])
         valid_id_order.append(eid)
         s = sigs[eid]
+        obj_k = str(r.get("objective") or "10x").strip().lower()
+        mod_k = "high_mag" if obj_k in ("40x", "100x") else "low_mag"
+        modalities.append(mod_k)
+        diam_v = float(r.get("equiv_diam_um") or 0.0)
+        spd_v = float(r.get("avg_speed_um_s") or 0.0)
+        if diam_v <= 0.0:
+            diam_v = med_diam
+        if spd_v <= 0.0 and "macro_reveal" in tags_map[eid]:
+            spd_v = med_spd
         feats.append(
             np.array(
                 [
-                    math.log1p(max(0.0, float(r.get("equiv_diam_um") or 0.0))),
-                    math.log1p(max(0.0, float(r.get("avg_speed_um_s") or 0.0))),
+                    math.log1p(max(0.0, diam_v)),
+                    math.log1p(max(0.0, spd_v)),
                     math.log1p(max(0.0, float(r.get("duration_s") or 0.0))),
                     min(5.0, float(r.get("max_sharp_microbes") or 1)),
                     s["hue_green"] * 2.0,
@@ -389,25 +469,43 @@ def recalibrate_encounters_corpus(
         )
 
     mat = np.vstack(feats)
-    med = np.median(mat, axis=0)
-    iqr = np.percentile(mat, 75, axis=0) - np.percentile(mat, 25, axis=0)
-    scale = np.where(iqr > 1e-4, iqr, np.maximum(np.std(mat, axis=0), 0.25))
-    z_mat = np.clip((mat - med) / scale, -4.0, 4.0)
+    # Compute k-NN visual/kinematic novelty within each imaging modality cohort (darkfield 10x vs brightfield 40x)
+    # whenever a cohort has >= 8 clips, so one illumination mode never distorts the other's IQR or d_p95!
+    mod_indices: dict[str, list[int]] = defaultdict(list)
+    for idx, mk in enumerate(modalities):
+        mod_indices[mk].append(idx)
 
-    k_nn = min(5, max(1, n_valid - 1))
-    knn_dists: dict[str, float] = {}
-    for idx, eid in enumerate(valid_id_order):
-        if n_valid <= 1:
-            knn_dists[eid] = 1.5
-            continue
-        diffs = z_mat - z_mat[idx]
-        d = np.sqrt(np.sum(diffs * diffs, axis=1))
-        d[idx] = 1e9
-        knn_dists[eid] = float(np.mean(np.sort(d)[:k_nn]))
+    knn_norms: dict[str, float] = {}
+    if all(len(idxs) >= 8 for idxs in mod_indices.values()) and len(mod_indices) > 1:
+        cohorts = list(mod_indices.values())
+    else:
+        cohorts = [list(range(n_valid))]
 
-    d_vals = list(knn_dists.values())
-    d_p10 = float(np.percentile(d_vals, 10))
-    d_p95 = max(d_p10 + 0.5, float(np.percentile(d_vals, 95)))
+    for idxs in cohorts:
+        sub = mat[idxs]
+        nc = len(idxs)
+        med = np.median(sub, axis=0)
+        iqr = np.percentile(sub, 75, axis=0) - np.percentile(sub, 25, axis=0)
+        scale = np.where(iqr > 1e-4, iqr, np.maximum(np.std(sub, axis=0), 0.25))
+        z_sub = np.clip((sub - med) / scale, -4.0, 4.0)
+        k_nn = min(5, max(1, nc - 1))
+        sub_dists: list[float] = []
+        for local_i in range(nc):
+            if nc <= 1:
+                sub_dists.append(1.5)
+                continue
+            diffs = z_sub - z_sub[local_i]
+            d = np.sqrt(np.sum(diffs * diffs, axis=1))
+            d[local_i] = 1e9
+            sub_dists.append(float(np.mean(np.sort(d)[:k_nn])))
+        d_p10 = float(np.percentile(sub_dists, 10))
+        d_p95 = max(d_p10 + 0.5, float(np.percentile(sub_dists, 95)))
+        for local_i, global_i in enumerate(idxs):
+            eid = valid_id_order[global_i]
+            if nc <= 2:
+                knn_norms[eid] = 0.5
+            else:
+                knn_norms[eid] = float(np.clip((sub_dists[local_i] - d_p10) / (d_p95 - d_p10), 0.0, 1.0))
 
     merits: dict[str, float] = {}
     uniq_scores: dict[str, float] = {}
@@ -439,8 +537,10 @@ def recalibrate_encounters_corpus(
 
         is_native_hd = ("1080p" in tags or "full360_darkfield" in tags) and ("cinema_macro" not in tags)
         res_adj = 2.5 if is_native_hd else (-5.0 if "cinema_macro" in tags else -1.0)
+        is_macro_rev = "macro_reveal" in tags
+        macro_craft_adj = 2.5 if (is_macro_rev and is_native_hd and smooth >= 90.0 and rc >= 68.0) else 0.0
         multi_adj = min(3.0, 1.0 * max(0, org - 1))
-        craft_adj = float(np.clip(rc * 0.95 + dur_adj + res_adj + multi_adj, 15.0, 99.5))
+        craft_adj = float(np.clip(rc * 0.95 + dur_adj + res_adj + macro_craft_adj + multi_adj, 15.0, 99.5))
 
         # A. Distinct-sighting Taxon Rarity (0-32 pts)
         nt = normalize_taxon_key(r.get("taxon_label"))
@@ -455,10 +555,7 @@ def recalibrate_encounters_corpus(
             taxon_pts = 32.0 * float(np.clip(idf, 0.0, 1.0))
 
         # B. Visual + Kinematic k-NN Novelty (0-28 pts)
-        if n_valid <= 2:
-            knn_norm = 0.5
-        else:
-            knn_norm = float(np.clip((knn_dists[eid] - d_p10) / (d_p95 - d_p10), 0.0, 1.0))
+        knn_norm = knn_norms.get(eid, 0.5)
         knn_pts = 28.0 * (knn_norm ** 0.85)
 
         # C. Corpus-Rarity-Weighted Biological & Behavioral Events (0-30 pts)
@@ -475,9 +572,11 @@ def recalibrate_encounters_corpus(
             bio_sum += min(0.45, 0.15 * (org - 2))
         bio_pts = 30.0 * (1.0 - math.exp(-1.15 * bio_sum))
 
-        # D. Documentary Arc & Smooth Follow Coverage (0-10 pts)
+        # D. Documentary Arc, Smooth Follow & Macro Reveal Coverage (0-10 pts)
         arc_pts = 6.0 * float(np.clip((dur - 2.5) / 8.5, 0.0, 1.0))
         if ("story_follow" in tags or "high_speed_chase" in tags) and smooth >= 82.0:
+            follow_pts = 4.0
+        elif "macro_reveal" in tags and smooth >= 90.0 and dur >= 7.0:
             follow_pts = 4.0
         elif org >= 2 and dur >= 4.2:
             follow_pts = 2.0
@@ -508,9 +607,11 @@ def recalibrate_encounters_corpus(
     p98 = (1.0 - prior_w) * emp_p98 + prior_w * prior_knots[4]
     m_max = max(emp_max, (1.0 - prior_w) * emp_max + prior_w * prior_knots[5])
 
-    spread = max(3.5, p90 - p50)
-    lead_z = (m_max - p90) / spread
-    top_cap = float(np.clip(93.5 + 3.0 * min(1.85, max(0.0, lead_z)), 93.5, 99.0))
+    # Anchor top_cap to how far the top masterpieces rise above the routine median (p50 -> p75),
+    # NOT above p90, so adding multiple genuine masterpieces never drags the #1 score downward!
+    base_spread = max(4.0, p75 - p50)
+    lead_z = (m_max - p50) / base_spread
+    top_cap = float(np.clip(93.5 + 1.65 * min(3.6, max(0.0, lead_z - 1.5)), 93.5, 99.2))
 
     k0 = min(p15 - 15.0, float(np.min(m_vals)) - 1.0)
     k1 = max(k0 + 0.5, p15)
