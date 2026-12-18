@@ -22,6 +22,7 @@
   const LOOK_LABELS = {
     darkfield: "Darkfield",
     raw: "Raw",
+    raw_wb: "Natural Raw",
     dic: "DIC 3D",
     rheinberg: "Rheinberg",
     brightfield: "Brightfield",
@@ -99,6 +100,491 @@
   function prettifyTag(tag) {
     if (tag === "cinema_tripod_fixed") return "Tripod Lock";
     return tag.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
+  // ========================================================================
+  // Public Showcase Curation, Rarity & Organism Type Filter Engine
+  // ========================================================================
+  const SHORT_CLIP_THRESHOLD_S = 7.5;
+  const RARE_SHORT_MIN_QUALITY = 70;
+  const CLIPS_FILTER_STORAGE_KEY = "autoscope_public_filters_v1";
+
+  const DEFAULT_CLIPS_FILTER_STATE = Object.freeze({
+    minQuality: 65,
+    minDuration: 7.5,
+    keepRareShort: true,
+    typeFilter: "all",
+    objectiveFilter: "all",
+    sort: "curated",
+  });
+
+  const PRESET_FILTER_STATES = Object.freeze({
+    curated: Object.freeze({
+      minQuality: 65,
+      minDuration: 7.5,
+      keepRareShort: true,
+      typeFilter: "all",
+      objectiveFilter: "all",
+      sort: "curated",
+    }),
+    featured: Object.freeze({
+      minQuality: 60,
+      minDuration: 0,
+      keepRareShort: true,
+      typeFilter: "rare",
+      objectiveFilter: "all",
+      sort: "curated",
+    }),
+    all: Object.freeze({
+      minQuality: 0,
+      minDuration: 0,
+      keepRareShort: true,
+      typeFilter: "all",
+      objectiveFilter: "all",
+      sort: "curated",
+    }),
+  });
+
+  const VALID_TYPE_FILTERS = new Set([
+    "all",
+    "rotifer",
+    "ciliate",
+    "flagellate",
+    "algae",
+    "macro",
+    "rare",
+  ]);
+  const VALID_OBJECTIVE_FILTERS = new Set(["all", "40x", "10x"]);
+  const VALID_SORT_MODES = new Set(["curated", "quality", "unique", "longest", "newest"]);
+  const VALID_MIN_DURATIONS = new Set([0, 5, 7.5, 10, 15]);
+
+  const ARTIFACT_LABEL_PATTERNS = [
+    "artifact",
+    "false lock",
+    "empty brightfield",
+    "severely blurred",
+    "severe blur",
+    "bokeh artifact",
+    "stage-pan",
+    "out-of-focus green bokeh",
+    "missing video",
+    "corrupt encounter",
+  ];
+
+  const RARE_BEHAVIOR_TAGS = new Set([
+    "macro_reveal",
+    "rotifer",
+    "rotifer_present",
+    "predation",
+    "feeding_strike",
+    "colonial",
+    "colonial_algae",
+  ]);
+
+  const RARE_KEYWORDS = [
+    "rotifer",
+    "predat",
+    "feeding",
+    "strike",
+    "stentor",
+    "paramecium",
+    "frontonia",
+    "spirostomum",
+    "vorticella",
+    "pandorina",
+    "gonium",
+    "desmid",
+    "cosmarium",
+    "diatom",
+    "synedra",
+    "amoeba",
+    "euglen",
+    "tardigrade",
+    "nematode",
+    "bilobed",
+    "macro reveal",
+    "colonial",
+    "budding",
+    "dividing",
+    "conjugat",
+    "swarm",
+  ];
+
+  const ORGANISM_TYPE_KEYWORDS = {
+    rotifer: ["rotifer", "predat", "feeding", "strike", "telescoping"],
+    ciliate: [
+      "ciliate",
+      "stentor",
+      "paramecium",
+      "frontonia",
+      "spirostomum",
+      "vorticella",
+      "colpoda",
+      "holotrich",
+      "protist",
+      "graz",
+    ],
+    flagellate: ["flagellate", "euglen", "micro-flagellate", "agile flagellate"],
+    algae: [
+      "gonium",
+      "pandorina",
+      "alga",
+      "diatom",
+      "synedra",
+      "desmid",
+      "cosmarium",
+      "filament",
+      "oscillatoria",
+      "spirogyra",
+      "chlorella",
+      "bilobed",
+      "colonial",
+    ],
+  };
+
+  function normalizeObjective(obj) {
+    const clean = String(obj || "")
+      .trim()
+      .toLowerCase()
+      .replace(/\u00d7/g, "x");
+    if (!clean) return "";
+    return clean.endsWith("x") ? clean : `${clean}x`;
+  }
+
+  function hasMacroRevealTag(enc) {
+    if (!enc || typeof enc !== "object") return false;
+    const tags = parseBehaviorTags(enc.behavior_tags);
+    for (let i = 0; i < tags.length; i++) {
+      if (tags[i].toLowerCase() === "macro_reveal") return true;
+    }
+    const label = String(enc.taxon_label || "").toLowerCase();
+    return label.indexOf("macro reveal") !== -1;
+  }
+
+  function isArtifactEncounter(enc) {
+    if (!enc || typeof enc !== "object") return true;
+    const label = String(enc.taxon_label || "").toLowerCase();
+    for (let i = 0; i < ARTIFACT_LABEL_PATTERNS.length; i++) {
+      if (label.indexOf(ARTIFACT_LABEL_PATTERNS[i]) !== -1) return true;
+    }
+    const tags = parseBehaviorTags(enc.behavior_tags);
+    for (let i = 0; i < tags.length; i++) {
+      if (tags[i].toLowerCase().indexOf("audit_flagged_") === 0) return true;
+    }
+    return false;
+  }
+
+  function isRareEncounter(enc) {
+    if (!enc || isArtifactEncounter(enc)) return false;
+    if (Boolean(enc.starred)) return true;
+    if (Number(enc.uniqueness_score || 0) >= 65) return true;
+    const tags = parseBehaviorTags(enc.behavior_tags);
+    for (let i = 0; i < tags.length; i++) {
+      if (RARE_BEHAVIOR_TAGS.has(tags[i].toLowerCase())) return true;
+    }
+    const text = `${enc.taxon_label || ""} ${enc.agent_notes || ""}`.toLowerCase();
+    for (let i = 0; i < RARE_KEYWORDS.length; i++) {
+      if (text.indexOf(RARE_KEYWORDS[i]) !== -1) return true;
+    }
+    return false;
+  }
+
+  function classifyOrganismTypes(enc) {
+    const types = new Set();
+    if (!enc || isArtifactEncounter(enc)) return types;
+
+    const tags = parseBehaviorTags(enc.behavior_tags).map((t) => t.toLowerCase());
+    const label = String(enc.taxon_label || "").toLowerCase();
+    const notes = String(enc.agent_notes || "").toLowerCase();
+    const primaryText = `${label} ${tags.join(" ")}`;
+    const primaryKeys = ["rotifer", "ciliate", "flagellate", "algae"];
+
+    let matchedPrimary = false;
+    for (let i = 0; i < primaryKeys.length; i++) {
+      const cat = primaryKeys[i];
+      const kws = ORGANISM_TYPE_KEYWORDS[cat];
+      for (let j = 0; j < kws.length; j++) {
+        if (primaryText.indexOf(kws[j]) !== -1) {
+          types.add(cat);
+          matchedPrimary = true;
+          break;
+        }
+      }
+    }
+
+    // Fall back to agent notes only when label/tags didn't identify a primary organism group
+    if (!matchedPrimary && notes) {
+      for (let i = 0; i < primaryKeys.length; i++) {
+        const cat = primaryKeys[i];
+        const kws = ORGANISM_TYPE_KEYWORDS[cat];
+        for (let j = 0; j < kws.length; j++) {
+          if (notes.indexOf(kws[j]) !== -1) {
+            types.add(cat);
+            break;
+          }
+        }
+      }
+    }
+
+    if (hasMacroRevealTag(enc)) {
+      types.add("macro");
+    }
+    if (isRareEncounter(enc)) {
+      types.add("rare");
+    }
+    return types;
+  }
+
+  function computeCuratedScore(enc) {
+    const q = Number(enc?.quality_score || 0);
+    const u = enc?.uniqueness_score != null ? Number(enc.uniqueness_score) : 50;
+    const dur = Number(enc?.duration_s || 0);
+    const rare = isRareEncounter(enc);
+    const macro = hasMacroRevealTag(enc);
+
+    let score = q;
+    if (enc?.starred) score += 4;
+    if (macro) score += 3;
+    if (rare && u >= 65) score += Math.min(4, (u - 65) * 0.15);
+    if (dur >= 12) score += 2.5;
+    else if (dur >= SHORT_CLIP_THRESHOLD_S) score += 1.0;
+
+    // Short routine clips (< 7.5s and not rare) sink naturally below sustained arcs & rare highlights
+    if (dur < SHORT_CLIP_THRESHOLD_S && !rare) {
+      score -= 18;
+    }
+    return score;
+  }
+
+  function compareCuratedDesc(a, b) {
+    const dc = computeCuratedScore(b) - computeCuratedScore(a);
+    if (Math.abs(dc) > 1e-6) return dc;
+    const dq = Number(b.quality_score || 0) - Number(a.quality_score || 0);
+    if (dq !== 0) return dq;
+    const ds = (b.starred ? 1 : 0) - (a.starred ? 1 : 0);
+    if (ds !== 0) return ds;
+    const dd = Number(b.duration_s || 0) - Number(a.duration_s || 0);
+    if (dd !== 0) return dd;
+    return String(b.started_at || "").localeCompare(String(a.started_at || ""));
+  }
+
+  function sanitizeClipsFilterState(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const qRaw = Number(src.minQuality);
+    const minQuality = Number.isFinite(qRaw)
+      ? Math.max(0, Math.min(90, Math.round(qRaw / 5) * 5))
+      : DEFAULT_CLIPS_FILTER_STATE.minQuality;
+
+    const dRaw = Number(src.minDuration);
+    const minDuration = VALID_MIN_DURATIONS.has(dRaw)
+      ? dRaw
+      : DEFAULT_CLIPS_FILTER_STATE.minDuration;
+
+    const keepRareShort =
+      typeof src.keepRareShort === "boolean"
+        ? src.keepRareShort
+        : DEFAULT_CLIPS_FILTER_STATE.keepRareShort;
+
+    const tRaw = String(src.typeFilter || "").toLowerCase();
+    const typeFilter = VALID_TYPE_FILTERS.has(tRaw)
+      ? tRaw
+      : DEFAULT_CLIPS_FILTER_STATE.typeFilter;
+
+    const oRaw = src.objectiveFilter === "all" ? "all" : normalizeObjective(src.objectiveFilter);
+    const objectiveFilter = VALID_OBJECTIVE_FILTERS.has(oRaw)
+      ? oRaw
+      : DEFAULT_CLIPS_FILTER_STATE.objectiveFilter;
+
+    const sRaw = String(src.sort || "").toLowerCase();
+    const sort = VALID_SORT_MODES.has(sRaw) ? sRaw : DEFAULT_CLIPS_FILTER_STATE.sort;
+
+    return {
+      minQuality,
+      minDuration,
+      keepRareShort,
+      typeFilter,
+      objectiveFilter,
+      sort,
+    };
+  }
+
+  function matchesClipFilters(enc, state, options = {}) {
+    if (isArtifactEncounter(enc)) return false;
+
+    const cfg = state || DEFAULT_CLIPS_FILTER_STATE;
+    const minQ = Number(cfg.minQuality ?? DEFAULT_CLIPS_FILTER_STATE.minQuality);
+    const minDur = Number(cfg.minDuration ?? DEFAULT_CLIPS_FILTER_STATE.minDuration);
+    const keepRare = cfg.keepRareShort !== false;
+    const typeFilter = String(cfg.typeFilter || "all").toLowerCase();
+    const objFilter = cfg.objectiveFilter === "all" ? "" : normalizeObjective(cfg.objectiveFilter);
+
+    const q = Number(enc?.quality_score || 0);
+    const dur = Number(enc?.duration_s || 0);
+
+    if (minQ > 0 && q < minQ) return false;
+
+    if (minDur > 0 && dur < minDur) {
+      const rarePass = keepRare && isRareEncounter(enc) && q >= Math.max(minQ, RARE_SHORT_MIN_QUALITY);
+      if (!rarePass) return false;
+    }
+
+    if (!options.ignoreObjective && objFilter) {
+      if (normalizeObjective(enc?.objective) !== objFilter) return false;
+    }
+
+    if (!options.ignoreType && typeFilter && typeFilter !== "all") {
+      if (!classifyOrganismTypes(enc).has(typeFilter)) return false;
+    }
+
+    return true;
+  }
+
+  function filterAndSortEncounters(encounters, state) {
+    const src = Array.isArray(encounters) ? encounters : [];
+    const cfg = state || DEFAULT_CLIPS_FILTER_STATE;
+    const filtered = src.filter((e) => matchesClipFilters(e, cfg));
+    const sorted = [...filtered];
+    const sortMode = String(cfg.sort || "curated").toLowerCase();
+
+    if (sortMode === "newest") {
+      sorted.sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")));
+    } else if (sortMode === "unique") {
+      sorted.sort((a, b) => {
+        const du = Number(b.uniqueness_score ?? 50) - Number(a.uniqueness_score ?? 50);
+        if (du !== 0) return du;
+        return Number(b.quality_score || 0) - Number(a.quality_score || 0);
+      });
+    } else if (sortMode === "longest") {
+      sorted.sort((a, b) => {
+        const dd = Number(b.duration_s || 0) - Number(a.duration_s || 0);
+        if (dd !== 0) return dd;
+        return Number(b.quality_score || 0) - Number(a.quality_score || 0);
+      });
+    } else if (sortMode === "quality") {
+      sorted.sort((a, b) => {
+        const dq = Number(b.quality_score || 0) - Number(a.quality_score || 0);
+        if (dq !== 0) return dq;
+        return String(b.started_at || "").localeCompare(String(a.started_at || ""));
+      });
+    } else {
+      sorted.sort(compareCuratedDesc);
+    }
+
+    return sorted;
+  }
+
+  function computeTypeCounts(encounters, state) {
+    const counts = {
+      all: 0,
+      rotifer: 0,
+      ciliate: 0,
+      flagellate: 0,
+      algae: 0,
+      macro: 0,
+      rare: 0,
+    };
+    const src = Array.isArray(encounters) ? encounters : [];
+    const cfg = state || DEFAULT_CLIPS_FILTER_STATE;
+
+    for (let i = 0; i < src.length; i++) {
+      const enc = src[i];
+      if (!matchesClipFilters(enc, cfg, { ignoreType: true })) continue;
+      counts.all += 1;
+      const types = classifyOrganismTypes(enc);
+      types.forEach((t) => {
+        if (t in counts) counts[t] += 1;
+      });
+    }
+    return counts;
+  }
+
+  function selectTopHighlights(encounters, limit = 6) {
+    const clean = (Array.isArray(encounters) ? encounters : []).filter((e) => !isArtifactEncounter(e));
+    if (!clean.length) return [];
+    const preferred = clean
+      .filter((e) => Number(e.duration_s || 0) >= SHORT_CLIP_THRESHOLD_S || isRareEncounter(e))
+      .sort(compareCuratedDesc);
+    if (preferred.length >= limit) return preferred.slice(0, limit);
+    const seen = new Set(preferred.map((e) => e.id));
+    const rest = clean.filter((e) => !seen.has(e.id)).sort(compareCuratedDesc);
+    return preferred.concat(rest).slice(0, limit);
+  }
+
+  function getActivePresetKey(state) {
+    const cfg = state || DEFAULT_CLIPS_FILTER_STATE;
+    const keys = Object.keys(PRESET_FILTER_STATES);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const p = PRESET_FILTER_STATES[key];
+      if (
+        cfg.minQuality === p.minQuality &&
+        cfg.minDuration === p.minDuration &&
+        cfg.keepRareShort === p.keepRareShort &&
+        cfg.typeFilter === p.typeFilter &&
+        cfg.objectiveFilter === p.objectiveFilter
+      ) {
+        return key;
+      }
+    }
+    return "";
+  }
+
+  function countActiveFilters(state) {
+    const cfg = state || DEFAULT_CLIPS_FILTER_STATE;
+    let count = 0;
+    if (cfg.minQuality > 0) count += 1;
+    if (cfg.minDuration > 0) count += 1;
+    if (cfg.typeFilter !== "all") count += 1;
+    if (cfg.objectiveFilter !== "all") count += 1;
+    return count;
+  }
+
+  function isDefaultFilterState(state) {
+    const cfg = state || DEFAULT_CLIPS_FILTER_STATE;
+    return (
+      cfg.minQuality === DEFAULT_CLIPS_FILTER_STATE.minQuality &&
+      cfg.minDuration === DEFAULT_CLIPS_FILTER_STATE.minDuration &&
+      cfg.keepRareShort === DEFAULT_CLIPS_FILTER_STATE.keepRareShort &&
+      cfg.typeFilter === DEFAULT_CLIPS_FILTER_STATE.typeFilter &&
+      cfg.objectiveFilter === DEFAULT_CLIPS_FILTER_STATE.objectiveFilter &&
+      cfg.sort === DEFAULT_CLIPS_FILTER_STATE.sort
+    );
+  }
+
+  const PUBLIC_SHOWCASE_FILTERS_API = Object.freeze({
+    LOOK_LABELS: Object.freeze({ ...LOOK_LABELS }),
+    DEFAULT_CLIPS_FILTER_STATE,
+    PRESET_FILTER_STATES,
+    SHORT_CLIP_THRESHOLD_S,
+    RARE_SHORT_MIN_QUALITY,
+    CLIPS_FILTER_STORAGE_KEY,
+    formatLookName,
+    normalizeObjective,
+    parseBehaviorTags,
+    hasMacroRevealTag,
+    isArtifactEncounter,
+    isRareEncounter,
+    classifyOrganismTypes,
+    computeCuratedScore,
+    compareCuratedDesc,
+    sanitizeClipsFilterState,
+    matchesClipFilters,
+    filterAndSortEncounters,
+    computeTypeCounts,
+    selectTopHighlights,
+    getActivePresetKey,
+    countActiveFilters,
+    isDefaultFilterState,
+  });
+
+  if (typeof window !== "undefined") {
+    window.AutoScopeShowcaseFilters = PUBLIC_SHOWCASE_FILTERS_API;
+  }
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = PUBLIC_SHOWCASE_FILTERS_API;
+  }
+  if (typeof document === "undefined") {
+    return;
   }
 
   function safeFilename(str) {
@@ -198,7 +684,20 @@
     clipMetricsRow: $("clip-metrics-row"),
     clipNotes: $("clip-notes"),
     clipTags: $("clip-tags"),
-    filterPills: Array.from(document.querySelectorAll("[data-filter]")),
+    clipsToolbar: $("clips-toolbar"),
+    presetPills: Array.from(document.querySelectorAll("#clips-preset-pills [data-preset]")),
+    filtersToggleBtn: $("clips-filters-toggle-btn"),
+    activeFilterCount: $("clips-active-filter-count"),
+    filtersDrawer: $("clips-filters-drawer"),
+    typePills: Array.from(document.querySelectorAll("#clips-type-pills [data-type]")),
+    qualitySlider: $("clips-quality-slider"),
+    qualityValue: $("clips-quality-value"),
+    durationPills: Array.from(document.querySelectorAll("#clips-duration-pills [data-min-dur]")),
+    keepRareBtn: $("clips-keep-rare-btn"),
+    keepRareLabel: $("clips-keep-rare-label"),
+    objectivePills: Array.from(document.querySelectorAll("#clips-objective-pills [data-objective]")),
+    clipsResetBtn: $("clips-reset-btn"),
+    clipsShowAllBtn: $("clips-show-all-btn"),
     clipsSummary: $("clips-summary"),
     clipsSortSelect: $("clips-sort-select"),
     clipsList: $("clips-list"),
@@ -283,8 +782,8 @@
   const CLIP_LOOP_STORAGE_KEY = "autoscope_public_loop";
   let allEncounters = [];
   let encountersLoaded = false;
-  let clipsFilter = "all";
-  let clipsSort = "quality";
+  let clipsFilters = readClipsFilterState();
+  let filtersDrawerOpen = false;
   let selectedClipId = null;
   let playbackSpeed = 1;
   let clipLoopEnabled = readClipLoopPref();
@@ -845,14 +1344,131 @@
   // ========================================================================
   // Top Highlights & Clips Gallery
   // ========================================================================
+  function readClipsFilterState() {
+    try {
+      const raw = window.localStorage.getItem(CLIPS_FILTER_STORAGE_KEY);
+      if (raw) {
+        return sanitizeClipsFilterState(JSON.parse(raw));
+      }
+    } catch (_) {}
+    return sanitizeClipsFilterState(DEFAULT_CLIPS_FILTER_STATE);
+  }
+
+  function saveClipsFilterState(state) {
+    try {
+      window.localStorage.setItem(CLIPS_FILTER_STORAGE_KEY, JSON.stringify(sanitizeClipsFilterState(state)));
+    } catch (_) {}
+  }
+
+  function syncClipsFilterUi() {
+    const activePreset = getActivePresetKey(clipsFilters);
+    el.presetPills.forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.preset === activePreset);
+    });
+
+    el.typePills.forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.type === clipsFilters.typeFilter);
+    });
+
+    if (el.qualitySlider) {
+      el.qualitySlider.value = String(clipsFilters.minQuality);
+      const pct = Math.round((clipsFilters.minQuality / 90) * 100);
+      el.qualitySlider.style.setProperty("--slider-pct", `${pct}%`);
+    }
+    if (el.qualityValue) {
+      const isAny = clipsFilters.minQuality <= 0;
+      el.qualityValue.textContent = isAny ? "Any" : `Q \u2265 ${clipsFilters.minQuality}`;
+      el.qualityValue.classList.toggle("is-any", isAny);
+    }
+
+    el.durationPills.forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.minDur) === clipsFilters.minDuration);
+    });
+
+    if (el.keepRareBtn) {
+      const hasMinDur = clipsFilters.minDuration > 0;
+      el.keepRareBtn.classList.toggle("active", clipsFilters.keepRareShort);
+      el.keepRareBtn.classList.toggle("is-inactive-length", !hasMinDur);
+      el.keepRareBtn.setAttribute("aria-pressed", String(clipsFilters.keepRareShort));
+    }
+    if (el.keepRareLabel) {
+      el.keepRareLabel.textContent =
+        clipsFilters.minDuration > 0
+          ? `Keep Rare <${clipsFilters.minDuration}s`
+          : "Keep Rare Short";
+    }
+
+    el.objectivePills.forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.objective === clipsFilters.objectiveFilter);
+    });
+
+    if (el.clipsSortSelect && el.clipsSortSelect.value !== clipsFilters.sort) {
+      el.clipsSortSelect.value = clipsFilters.sort;
+    }
+
+    const activeCount = countActiveFilters(clipsFilters);
+    if (el.activeFilterCount) {
+      el.activeFilterCount.textContent = String(activeCount);
+      el.activeFilterCount.classList.toggle("is-zero", activeCount === 0);
+    }
+
+    if (el.clipsResetBtn) {
+      el.clipsResetBtn.classList.toggle("hidden", isDefaultFilterState(clipsFilters));
+    }
+    if (el.clipsShowAllBtn) {
+      const isShowingAll =
+        clipsFilters.minQuality === 0 &&
+        clipsFilters.minDuration === 0 &&
+        clipsFilters.typeFilter === "all" &&
+        clipsFilters.objectiveFilter === "all";
+      el.clipsShowAllBtn.classList.toggle("hidden", isShowingAll);
+    }
+  }
+
+  function updateTypePillCounts() {
+    const counts = computeTypeCounts(allEncounters, clipsFilters);
+    el.typePills.forEach((btn) => {
+      const key = btn.dataset.type || "all";
+      const n = counts[key] || 0;
+      const countEl = btn.querySelector("[data-type-count]");
+      if (countEl) {
+        countEl.textContent = encountersLoaded ? String(n) : "";
+      }
+      btn.classList.toggle("is-empty", encountersLoaded && key !== "all" && n === 0);
+    });
+  }
+
+  function applyClipsFilterChange(options = {}) {
+    if (!options.skipSave) {
+      saveClipsFilterState(clipsFilters);
+    }
+    syncClipsFilterUi();
+    renderClipsList();
+    if (!options.keepSelection) {
+      const visible = getFilteredSortedClips();
+      if (visible.length && !visible.some((c) => c.id === selectedClipId)) {
+        selectClip(visible[0].id, false);
+      }
+    }
+  }
+
   async function loadEncounters() {
     try {
-      const res = await fetch("/api/encounters?limit=150", { cache: "no-store" });
+      const res = await fetch("/api/encounters?limit=200", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       allEncounters = Array.isArray(data?.encounters) ? data.encounters : [];
       encountersLoaded = true;
-      setBadgeCount(el.desktopBadgeClips, el.mobileBadgeClips, allEncounters.length);
+
+      const cleanCount = allEncounters.filter((e) => !isArtifactEncounter(e)).length;
+      const curatedCount = filterAndSortEncounters(allEncounters, DEFAULT_CLIPS_FILTER_STATE).length;
+      setBadgeCount(
+        el.desktopBadgeClips,
+        el.mobileBadgeClips,
+        curatedCount > 0 ? curatedCount : cleanCount
+      );
+
+      syncClipsFilterUi();
       renderHighlights();
       renderClipsList();
 
@@ -872,24 +1488,14 @@
     }
   }
 
-  function sortByQualityDesc(list) {
-    return [...list].sort((a, b) => {
-      const dq = Number(b.quality_score || 0) - Number(a.quality_score || 0);
-      if (dq !== 0) return dq;
-      const ds = (b.starred ? 1 : 0) - (a.starred ? 1 : 0);
-      if (ds !== 0) return ds;
-      return Number(b.duration_s || 0) - Number(a.duration_s || 0);
-    });
-  }
-
   function renderHighlights() {
     if (!el.highlightsStrip) return;
-    if (!allEncounters.length) {
+    const topSix = selectTopHighlights(allEncounters, 6);
+    if (!topSix.length) {
       el.highlightsStrip.innerHTML = `<div class="inline-empty" style="width:100%;">Curated encounters will appear here automatically as AutoScope discovers living microbes.</div>`;
       return;
     }
 
-    const topSix = sortByQualityDesc(allEncounters).slice(0, 6);
     el.highlightsStrip.innerHTML = "";
 
     for (const enc of topSix) {
@@ -900,11 +1506,12 @@
 
       const title = formatSpecimenTitle(enc);
       const qual = Math.round(Number(enc.quality_score || 0));
-      const uniq = enc.uniqueness_score != null ? Math.round(Number(enc.uniqueness_score)) : null;
       const dur = formatDuration(enc.duration_s);
       const obj = formatObjective(enc.objective);
       const ts = formatTimestamp(enc.started_at, true);
       const tripod = hasTripodTag(enc);
+      const rare = isRareEncounter(enc);
+      const macro = hasMacroRevealTag(enc);
       const thumbUrl = `/api/encounters/${encodeURIComponent(enc.id)}/thumbnail?kind=crop`;
 
       btn.innerHTML = `
@@ -913,7 +1520,9 @@
           <div class="thumb-overlay-tl">
             <span class="badge-pill badge-quality mono">Q:${qual}</span>
             ${enc.starred ? `<span class="badge-pill badge-star" aria-label="Featured">&#9733;</span>` : ""}
-            ${tripod ? `<span class="badge-pill badge-tripod">TRIPOD</span>` : ""}
+            ${macro ? `<span class="badge-pill badge-macro">MACRO</span>` : ""}
+            ${rare && !macro ? `<span class="badge-pill badge-rare">RARE</span>` : ""}
+            ${tripod && !rare && !macro ? `<span class="badge-pill badge-tripod">TRIPOD</span>` : ""}
           </div>
           <div class="thumb-overlay-br">
             <span class="badge-pill badge-duration mono">${escapeHtml(dur)}</span>
@@ -935,11 +1544,34 @@
   }
 
   function openClipFromHighlight(encId) {
-    // Ensure the chosen highlight isn't hidden by an active filter
+    // Safely relax only the filters needed so the chosen highlight is always visible and playable
+    const enc = allEncounters.find((c) => c.id === encId);
     const currentVisible = getFilteredSortedClips();
-    if (!currentVisible.some((c) => c.id === encId)) {
-      clipsFilter = "all";
-      el.filterPills.forEach((p) => p.classList.toggle("active", p.dataset.filter === "all"));
+    if (enc && !currentVisible.some((c) => c.id === encId)) {
+      const q = Number(enc.quality_score || 0);
+      const dur = Number(enc.duration_s || 0);
+      const obj = normalizeObjective(enc.objective);
+
+      if (clipsFilters.minQuality > q) {
+        clipsFilters.minQuality = Math.floor(Math.max(0, q) / 5) * 5;
+      }
+      if (clipsFilters.minDuration > dur) {
+        const rarePass =
+          clipsFilters.keepRareShort &&
+          isRareEncounter(enc) &&
+          q >= Math.max(clipsFilters.minQuality, RARE_SHORT_MIN_QUALITY);
+        if (!rarePass) {
+          clipsFilters.minDuration = 0;
+        }
+      }
+      if (clipsFilters.typeFilter !== "all" && !classifyOrganismTypes(enc).has(clipsFilters.typeFilter)) {
+        clipsFilters.typeFilter = "all";
+      }
+      if (clipsFilters.objectiveFilter !== "all" && obj !== clipsFilters.objectiveFilter) {
+        clipsFilters.objectiveFilter = "all";
+      }
+      saveClipsFilterState(clipsFilters);
+      syncClipsFilterUi();
     }
     switchTab("clips");
     renderClipsList();
@@ -947,47 +1579,56 @@
   }
 
   function getFilteredSortedClips() {
-    let list = allEncounters;
-    if (clipsFilter === "best") {
-      list = list.filter((e) => Number(e.quality_score || 0) >= 75);
-    } else if (clipsFilter === "starred") {
-      list = list.filter((e) => Boolean(e.starred));
-    }
-
-    const sorted = [...list];
-    if (clipsSort === "newest") {
-      sorted.sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")));
-    } else if (clipsSort === "unique") {
-      sorted.sort((a, b) => {
-        const du = Number(b.uniqueness_score ?? 50) - Number(a.uniqueness_score ?? 50);
-        if (du !== 0) return du;
-        return Number(b.quality_score || 0) - Number(a.quality_score || 0);
-      });
-    } else if (clipsSort === "longest") {
-      sorted.sort((a, b) => Number(b.duration_s || 0) - Number(a.duration_s || 0));
-    } else {
-      sorted.sort((a, b) => {
-        const dq = Number(b.quality_score || 0) - Number(a.quality_score || 0);
-        if (dq !== 0) return dq;
-        return String(b.started_at || "").localeCompare(String(a.started_at || ""));
-      });
-    }
-    return sorted;
+    return filterAndSortEncounters(allEncounters, clipsFilters);
   }
 
   function renderClipsList() {
     if (!el.clipsList) return;
     const list = getFilteredSortedClips();
+    const cleanTotal = allEncounters.filter((e) => !isArtifactEncounter(e)).length;
+
+    updateTypePillCounts();
 
     if (el.clipsSummary) {
-      el.clipsSummary.textContent =
-        list.length === allEncounters.length
-          ? `${allEncounters.length} clip${allEncounters.length === 1 ? "" : "s"}`
-          : `${list.length} of ${allEncounters.length}`;
+      if (!encountersLoaded) {
+        el.clipsSummary.textContent = "Loading\u2026";
+      } else if (cleanTotal === 0) {
+        el.clipsSummary.textContent = "0 clips";
+      } else if (list.length === cleanTotal) {
+        el.clipsSummary.textContent = `Showing all ${cleanTotal} clip${cleanTotal === 1 ? "" : "s"}`;
+      } else {
+        const hidden = cleanTotal - list.length;
+        const onlyQualityOrLen =
+          clipsFilters.typeFilter === "all" && clipsFilters.objectiveFilter === "all";
+        const suffix = onlyQualityOrLen ? "short/lower-Q hidden" : "hidden";
+        el.clipsSummary.textContent = `Showing ${list.length} of ${cleanTotal} \u00b7 ${hidden} ${suffix}`;
+      }
     }
 
     if (!list.length) {
-      el.clipsList.innerHTML = `<div class="inline-empty">No specimen clips match this filter.</div>`;
+      el.clipsList.innerHTML = `
+        <div class="inline-empty">
+          <div>No specimen clips match these filters.</div>
+          <div class="inline-empty-actions">
+            <button type="button" class="filter-pill" data-empty-action="curated">Reset to Curated</button>
+            <button type="button" class="filter-pill" data-empty-action="all">Show All Clips</button>
+          </div>
+        </div>
+      `;
+      const curatedBtn = el.clipsList.querySelector('[data-empty-action="curated"]');
+      const allBtn = el.clipsList.querySelector('[data-empty-action="all"]');
+      if (curatedBtn) {
+        curatedBtn.addEventListener("click", () => {
+          clipsFilters = sanitizeClipsFilterState(PRESET_FILTER_STATES.curated);
+          applyClipsFilterChange();
+        });
+      }
+      if (allBtn) {
+        allBtn.addEventListener("click", () => {
+          clipsFilters = sanitizeClipsFilterState(PRESET_FILTER_STATES.all);
+          applyClipsFilterChange();
+        });
+      }
       updateClipNavButtons(list);
       return;
     }
@@ -1007,6 +1648,8 @@
       const obj = formatObjective(enc.objective);
       const ts = formatTimestamp(enc.started_at, true);
       const tripod = hasTripodTag(enc);
+      const rare = isRareEncounter(enc);
+      const macro = hasMacroRevealTag(enc);
       const note = String(enc.agent_notes || "").trim();
       const thumbUrl = `/api/encounters/${encodeURIComponent(enc.id)}/thumbnail?kind=crop`;
 
@@ -1024,7 +1667,9 @@
             <span class="badge-pill badge-quality mono" title="Self-calibrating Quality v2 (craft + rarity)">Q:${qual}</span>
             ${uniq != null ? `<span class="badge-pill badge-neutral mono" title="Corpus Uniqueness & Rarity (0-100)">U:${uniq}</span>` : ""}
             <span class="badge-pill badge-neutral mono">${escapeHtml(obj)}</span>
-            ${enc.starred ? `<span class="badge-pill badge-star">&#9733;</span>` : ""}
+            ${enc.starred ? `<span class="badge-pill badge-star" title="Featured showcase clip">&#9733;</span>` : ""}
+            ${rare ? `<span class="badge-pill badge-rare" title="Rare organism or notable behavior">RARE</span>` : ""}
+            ${macro ? `<span class="badge-pill badge-macro" title="40x Macro Reveal sequence">MACRO</span>` : ""}
             ${tripod ? `<span class="badge-pill badge-tripod">TRIPOD</span>` : ""}
           </div>
           ${note ? `<div class="clip-card-note">${escapeHtml(note)}</div>` : ""}
@@ -1175,6 +1820,8 @@
     const obj = formatObjective(enc.objective);
     const ts = formatTimestamp(enc.started_at, false);
     const tripod = hasTripodTag(enc);
+    const rare = isRareEncounter(enc);
+    const macro = hasMacroRevealTag(enc);
     const diam = Number(enc.equiv_diam_um);
     const speed = Number(enc.avg_speed_um_s);
     const maxSharp = Number(enc.max_sharp_microbes);
@@ -1188,6 +1835,8 @@
       el.clipBadges.innerHTML = [
         `<span class="badge-pill badge-quality mono">Q:${qual}</span>`,
         enc.starred ? `<span class="badge-pill badge-star">&#9733; Featured</span>` : "",
+        rare ? `<span class="badge-pill badge-rare">RARE</span>` : "",
+        macro ? `<span class="badge-pill badge-macro">MACRO</span>` : "",
         tripod ? `<span class="badge-pill badge-tripod">TRIPOD</span>` : "",
         `<span class="badge-pill badge-neutral mono">${escapeHtml(obj)}</span>`,
       ]
@@ -2252,23 +2901,97 @@
       }
     });
 
-    // Clips controls
-    el.filterPills.forEach((pill) => {
+    // Clips filter & sort controls
+    el.presetPills.forEach((pill) => {
       pill.addEventListener("click", () => {
-        clipsFilter = pill.dataset.filter || "all";
-        el.filterPills.forEach((p) => p.classList.toggle("active", p === pill));
-        renderClipsList();
-        const visible = getFilteredSortedClips();
-        if (visible.length && !visible.some((c) => c.id === selectedClipId)) {
-          selectClip(visible[0].id, false);
+        const key = pill.dataset.preset || "curated";
+        const preset = PRESET_FILTER_STATES[key];
+        if (!preset) return;
+        clipsFilters = sanitizeClipsFilterState({
+          ...preset,
+          sort: key === "curated" ? "curated" : clipsFilters.sort,
+        });
+        applyClipsFilterChange();
+      });
+    });
+
+    if (el.filtersToggleBtn && el.filtersDrawer) {
+      el.filtersToggleBtn.addEventListener("click", () => {
+        filtersDrawerOpen = !filtersDrawerOpen;
+        el.filtersDrawer.classList.toggle("is-open", filtersDrawerOpen);
+        el.filtersToggleBtn.classList.toggle("is-open", filtersDrawerOpen);
+        el.filtersToggleBtn.setAttribute("aria-expanded", String(filtersDrawerOpen));
+      });
+    }
+
+    el.typePills.forEach((pill) => {
+      pill.addEventListener("click", () => {
+        const nextType = pill.dataset.type || "all";
+        clipsFilters.typeFilter = VALID_TYPE_FILTERS.has(nextType) ? nextType : "all";
+        applyClipsFilterChange();
+      });
+    });
+
+    if (el.qualitySlider) {
+      el.qualitySlider.addEventListener("input", () => {
+        const val = Number(el.qualitySlider.value);
+        clipsFilters.minQuality = Number.isFinite(val) ? Math.max(0, Math.min(90, Math.round(val / 5) * 5)) : 65;
+        applyClipsFilterChange({ skipSave: true });
+      });
+      el.qualitySlider.addEventListener("change", () => {
+        saveClipsFilterState(clipsFilters);
+      });
+    }
+
+    el.durationPills.forEach((pill) => {
+      pill.addEventListener("click", () => {
+        const val = Number(pill.dataset.minDur);
+        if (VALID_MIN_DURATIONS.has(val)) {
+          clipsFilters.minDuration = val;
+          applyClipsFilterChange();
         }
       });
     });
 
+    if (el.keepRareBtn) {
+      el.keepRareBtn.addEventListener("click", () => {
+        clipsFilters.keepRareShort = !clipsFilters.keepRareShort;
+        applyClipsFilterChange();
+      });
+    }
+
+    el.objectivePills.forEach((pill) => {
+      pill.addEventListener("click", () => {
+        const val = pill.dataset.objective || "all";
+        if (VALID_OBJECTIVE_FILTERS.has(val)) {
+          clipsFilters.objectiveFilter = val;
+          applyClipsFilterChange();
+        }
+      });
+    });
+
+    if (el.clipsResetBtn) {
+      el.clipsResetBtn.addEventListener("click", () => {
+        clipsFilters = sanitizeClipsFilterState(DEFAULT_CLIPS_FILTER_STATE);
+        applyClipsFilterChange();
+      });
+    }
+
+    if (el.clipsShowAllBtn) {
+      el.clipsShowAllBtn.addEventListener("click", () => {
+        clipsFilters = sanitizeClipsFilterState({
+          ...PRESET_FILTER_STATES.all,
+          sort: clipsFilters.sort,
+        });
+        applyClipsFilterChange();
+      });
+    }
+
     if (el.clipsSortSelect) {
       el.clipsSortSelect.addEventListener("change", () => {
-        clipsSort = el.clipsSortSelect.value || "quality";
-        renderClipsList();
+        const nextSort = el.clipsSortSelect.value || "curated";
+        clipsFilters.sort = VALID_SORT_MODES.has(nextSort) ? nextSort : "curated";
+        applyClipsFilterChange({ keepSelection: true });
       });
     }
 
@@ -2382,6 +3105,7 @@
   function init() {
     updateHudToggleUi();
     applyClipLoopState();
+    syncClipsFilterUi();
     bindEvents();
 
     const startTab = parseInitialTab();

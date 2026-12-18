@@ -10,7 +10,7 @@
   <meta name="description" content="AutoScope — Live autonomous darkfield pond microscope showcase. Watch living microorganisms, curated clips, high-resolution slide mosaics, and Z-stack stills." />
   <title>AutoScope · Live Darkfield Pond Microscope</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23050807'/%3E%3Ccircle cx='16' cy='16' r='10' fill='none' stroke='%23a7f3c8' stroke-opacity='0.35' stroke-width='1.5'/%3E%3Ccircle cx='16' cy='16' r='5' fill='none' stroke='%23a7f3c8' stroke-width='1.75'/%3E%3Ccircle cx='16' cy='16' r='2' fill='%23a7f3c8'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/public.css?v=6" />
+  <link rel="stylesheet" href="/static/public.css?v=7" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
@@ -333,22 +333,136 @@
 
         <!-- Filterable Specimen Catalog Column -->
         <div class="clip-catalog-col">
-          <div class="catalog-toolbar">
-            <div class="filter-pills" role="group" aria-label="Filter clips">
-              <button type="button" class="filter-pill active" data-filter="all">All</button>
-              <button type="button" class="filter-pill" data-filter="best">Best (Q&ge;75)</button>
-              <button type="button" class="filter-pill" data-filter="starred">&#9733; Featured</button>
+          <div class="catalog-toolbar" id="clips-toolbar">
+            <!-- Primary Presets & Mobile Drawer Toggle -->
+            <div class="catalog-top-row">
+              <div class="preset-pills" id="clips-preset-pills" role="group" aria-label="Clip showcase presets">
+                <button type="button" class="filter-pill active" data-preset="curated">Curated</button>
+                <button type="button" class="filter-pill" data-preset="featured">&#9733; Featured</button>
+                <button type="button" class="filter-pill" data-preset="all">All</button>
+              </div>
+
+              <button
+                type="button"
+                class="filters-toggle-btn"
+                id="clips-filters-toggle-btn"
+                aria-expanded="false"
+                aria-controls="clips-filters-drawer"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="4" y1="6" x2="20" y2="6" />
+                  <line x1="7" y1="12" x2="17" y2="12" />
+                  <line x1="10" y1="18" x2="14" y2="18" />
+                </svg>
+                <span>Filters</span>
+                <span class="filters-toggle-badge mono" id="clips-active-filter-count">2</span>
+              </button>
             </div>
 
+            <!-- Collapsible Filter Controls (expanded on desktop, collapsible on mobile) -->
+            <div class="catalog-filters-drawer" id="clips-filters-drawer">
+              <!-- Organism Type Chips (single scrollable row) -->
+              <div class="type-filter-pills" id="clips-type-pills" role="group" aria-label="Filter by organism type">
+                <button type="button" class="type-pill active" data-type="all">
+                  <span>All</span>
+                  <span class="pill-count mono" data-type-count="all"></span>
+                </button>
+                <button type="button" class="type-pill" data-type="rotifer">
+                  <span>Rotifers</span>
+                  <span class="pill-count mono" data-type-count="rotifer"></span>
+                </button>
+                <button type="button" class="type-pill" data-type="ciliate">
+                  <span>Ciliates</span>
+                  <span class="pill-count mono" data-type-count="ciliate"></span>
+                </button>
+                <button type="button" class="type-pill" data-type="flagellate">
+                  <span>Flagellates</span>
+                  <span class="pill-count mono" data-type-count="flagellate"></span>
+                </button>
+                <button type="button" class="type-pill" data-type="algae">
+                  <span>Algae &amp; Diatoms</span>
+                  <span class="pill-count mono" data-type-count="algae"></span>
+                </button>
+                <button type="button" class="type-pill" data-type="macro">
+                  <span>Macro Reveals</span>
+                  <span class="pill-count mono" data-type-count="macro"></span>
+                </button>
+                <button type="button" class="type-pill" data-type="rare">
+                  <span>&#9733; Rare</span>
+                  <span class="pill-count mono" data-type-count="rare"></span>
+                </button>
+              </div>
+
+              <!-- Quality Threshold Slider -->
+              <div class="filter-control-row filter-slider-row">
+                <label class="filter-field-label" for="clips-quality-slider">Quality</label>
+                <input
+                  type="range"
+                  id="clips-quality-slider"
+                  class="quality-slider"
+                  min="0"
+                  max="90"
+                  step="5"
+                  value="65"
+                  aria-label="Minimum clip quality score"
+                />
+                <span class="quality-readout mono" id="clips-quality-value">Q &ge; 65</span>
+              </div>
+
+              <!-- Minimum Length & Keep Rare Short Exception -->
+              <div class="filter-control-row filter-length-row">
+                <div class="filter-inline-group">
+                  <span class="filter-field-label">Length</span>
+                  <div class="segmented-pills" id="clips-duration-pills" role="group" aria-label="Minimum clip length">
+                    <button type="button" class="seg-pill" data-min-dur="0">Any</button>
+                    <button type="button" class="seg-pill" data-min-dur="5">5s+</button>
+                    <button type="button" class="seg-pill active" data-min-dur="7.5">7.5s+</button>
+                    <button type="button" class="seg-pill" data-min-dur="10">10s+</button>
+                    <button type="button" class="seg-pill" data-min-dur="15">15s+</button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  class="rare-toggle-chip active"
+                  id="clips-keep-rare-btn"
+                  aria-pressed="true"
+                  title="Still include clips shorter than the minimum length if they capture a genuinely rare specimen (Q &ge; 70)"
+                >
+                  <span class="rare-toggle-dot" aria-hidden="true"></span>
+                  <span id="clips-keep-rare-label">Keep Rare &lt;7.5s</span>
+                </button>
+              </div>
+
+              <!-- Objective Toggle & Quick Reset -->
+              <div class="filter-control-row filter-sub-row">
+                <div class="filter-inline-group">
+                  <span class="filter-field-label">Lens</span>
+                  <div class="segmented-pills" id="clips-objective-pills" role="group" aria-label="Filter by microscope objective">
+                    <button type="button" class="seg-pill active" data-objective="all">All</button>
+                    <button type="button" class="seg-pill" data-objective="40x">40&times;</button>
+                    <button type="button" class="seg-pill" data-objective="10x">10&times;</button>
+                  </div>
+                </div>
+
+                <div class="filter-quick-actions">
+                  <button type="button" class="filter-text-btn hidden" id="clips-reset-btn">Reset</button>
+                  <button type="button" class="filter-text-btn" id="clips-show-all-btn">Show All</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Count Readout & Sort Selector -->
             <div class="catalog-sort-row">
               <span class="catalog-count mono" id="clips-summary">Loading&hellip;</span>
               <label class="sort-wrap">
                 <span class="sr-only">Sort clips</span>
                 <select id="clips-sort-select" class="minimal-select" aria-label="Sort clips">
-                  <option value="quality" selected>Best Quality</option>
+                  <option value="curated" selected>Curated Best</option>
+                  <option value="quality">Best Quality</option>
                   <option value="unique">Most Unique</option>
-                  <option value="newest">Newest</option>
                   <option value="longest">Longest</option>
+                  <option value="newest">Newest</option>
                 </select>
               </label>
             </div>
@@ -631,6 +745,6 @@
     </button>
   </nav>
 
-  <script src="/static/public.js?v=5" defer></script>
+  <script src="/static/public.js?v=6" defer></script>
 </body>
 </html>
