@@ -409,6 +409,19 @@ class CaptureTripodRequest(BaseModel):
     look_mode: Optional[str] = Field(default="darkfield")
 
 
+class VisionMacroRevealRequest(BaseModel):
+    pan_dx_deg: float = Field(default=0.0, ge=-120.0, le=120.0)
+    pan_dy_deg: float = Field(default=0.0, ge=-120.0, le=120.0)
+    z_sweep_deg: float = Field(default=0.0, ge=-240.0, le=240.0)
+    centered: bool = Field(default=True)
+    duration_s: float = Field(default=8.0, ge=3.0, le=25.0)
+    settle_s: float = Field(default=0.8, ge=0.0, le=5.0)
+    pan_vel: int = Field(default=8, ge=4, le=24)
+    look_mode: Optional[Literal["raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"]] = None
+    label: Optional[str] = Field(default=None, max_length=80)
+    return_to_start: bool = Field(default=True)
+
+
 class EncounterAnnotateRequest(BaseModel):
     taxon_label: Optional[str] = None
     taxon_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -1174,6 +1187,30 @@ async def pan_stage_by_screen_delta(body: VisionPanRequest) -> dict:
             body.stream,
         )
     except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/vision/macro-reveal")
+async def record_macro_reveal(
+    body: VisionMacroRevealRequest = VisionMacroRevealRequest(),
+) -> dict:
+    try:
+        return await asyncio.to_thread(
+            autonomy.record_macro_reveal,
+            body.pan_dx_deg,
+            body.pan_dy_deg,
+            body.z_sweep_deg,
+            body.centered,
+            body.duration_s,
+            body.settle_s,
+            body.pan_vel,
+            body.look_mode,
+            body.label,
+            body.return_to_start,
+        )
+    except (StageLimitError, StageConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (RuntimeError, StageConnectionError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 

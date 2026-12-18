@@ -1446,20 +1446,34 @@ class DynamixelStageController:
         targets_deg: dict[str, float],
         velocities: dict[str, int],
         accel: int = 12,
-    ) -> None:
+        z_goal_pwm: Optional[int] = None,
+    ) -> dict[str, float]:
         """Start a smooth, straight-line multi-axis continuous glide with custom per-axis profile velocities."""
+        applied_deg: dict[str, float] = {}
         with self._lock:
             for name, target_deg in targets_deg.items():
                 ax = self._require_axis_online_locked(name)
+                if getattr(ax, "_fast_slew_active", False):
+                    orig_pwm = self._z_pwm_cap if ax.name == "Z" else self._normal_pwm_cap
+                    self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, orig_pwm)
+                    self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, int(ax.profile_acceleration)))
+                    self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, int(ax.profile_velocity)))
+                    ax._fast_slew_active = False
                 vel = max(1, min(300, int(velocities.get(name, ax.profile_velocity))))
                 acc = max(1, min(80, int(accel)))
+                if ax.name == "Z":
+                    cap_hi = self._z_pwm_cap
+                    pwm_val = cap_hi if z_goal_pwm is None else min(cap_hi, int(z_goal_pwm))
+                    self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, max(120, pwm_val))
                 self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, acc)
                 self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, vel)
                 target_logical = ax.deg_to_logical_ticks(float(target_deg))
-                self._command_logical_ticks_locked(ax, target_logical, clamp_limits=True)
+                applied = self._command_logical_ticks_locked(ax, target_logical, clamp_limits=True)
+                applied_deg[ax.name] = round(applied / ax.ticks_per_deg, 3)
+        return applied_deg
 
     def restore_axis_profiles(self, axes: tuple[str, ...] = ("X", "Y")) -> None:
-        """Restore saved profile_velocity and profile_acceleration after a temporary continuous glide."""
+        """Restore saved profile_velocity, profile_acceleration, and Z Goal PWM cap after a temporary continuous glide."""
         with self._lock:
             if not self._connected:
                 return
@@ -1470,6 +1484,8 @@ class DynamixelStageController:
                 try:
                     self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, max(1, int(ax.profile_velocity)))
                     self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, max(1, int(ax.profile_acceleration)))
+                    if ax.name == "Z":
+                        self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, self._z_pwm_cap)
                 except Exception:
                     pass
 

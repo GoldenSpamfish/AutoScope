@@ -2348,6 +2348,580 @@ class AutonomyController:
         self._log("ok", f"Direct Cinema Tripod saved {enc_id} ({res.get('duration_s', 0):.1f}s · S:100 · F:{res.get('peak_focus', 0):.0f})")
         return {"ok": True, **res}
 
+    def _resolve_macro_reveal_bounds(
+        self,
+        st: dict,
+    ) -> dict[str, tuple[Optional[float], Optional[float]]]:
+        """Compute strict safe [lo, hi] degree limits for X, Y, and Z honoring axis soft limits,
+        active objective XY funnel bounds, per-objective [z_min_deg, z_max_deg], coverslip z_ceiling_deg,
+        crash guard ceiling, AND z_up_sign (+1 or -1)."""
+        ax_map = {a["name"]: a for a in st.get("axes", [])}
+        cal = st.get("calibration") or {}
+        obj_name = str(cal.get("active_objective") or "10x")
+        obj_cfg = (cal.get("objectives") or {}).get(obj_name) or {}
+        xyb = obj_cfg.get("xy_bounds_deg") or {}
+        z_up_sign = int(cal.get("z_up_sign", 1))
+
+        bounds: dict[str, tuple[Optional[float], Optional[float]]] = {}
+        for axis_name in ("X", "Y"):
+            ax_d = ax_map.get(axis_name, {})
+            k_min = "x_min" if axis_name == "X" else "y_min"
+            k_max = "x_max" if axis_name == "X" else "y_max"
+            lows = [
+                float(v)
+                for v in (ax_d.get("min_deg"), ax_d.get("effective_min_deg"), xyb.get(k_min))
+                if v is not None
+            ]
+            highs = [
+                float(v)
+                for v in (ax_d.get("max_deg"), ax_d.get("effective_max_deg"), xyb.get(k_max))
+                if v is not None
+            ]
+            lo = max(lows) if lows else None
+            hi = min(highs) if highs else None
+            if lo is not None and hi is not None and lo > hi:
+                mid = 0.5 * (lo + hi)
+                lo = hi = mid
+            bounds[axis_name] = (lo, hi)
+
+        ax_z = ax_map.get("Z", {})
+        z_lows = [
+            float(v)
+            for v in (ax_z.get("min_deg"), ax_z.get("effective_min_deg"), obj_cfg.get("z_min_deg"))
+            if v is not None
+        ]
+        z_highs = [
+            float(v)
+            for v in (ax_z.get("max_deg"), ax_z.get("effective_max_deg"), obj_cfg.get("z_max_deg"))
+            if v is not None
+        ]
+        for ceil_val in (obj_cfg.get("z_ceiling_deg"), getattr(self.stage, "z_crash_ceiling_deg", None)):
+            if ceil_val is not None:
+                if z_up_sign >= 0:
+                    z_highs.append(float(ceil_val))
+                else:
+                    z_lows.append(float(ceil_val))
+        z_lo = max(z_lows) if z_lows else None
+        z_hi = min(z_highs) if z_highs else None
+        if z_lo is not None and z_hi is not None and z_lo > z_hi:
+            # Always resolve any conflicting bounds strictly onto the coverslip-safe side!
+            if z_up_sign >= 0:
+                z_lo = z_hi
+            else:
+                z_hi = z_lo
+        bounds["Z"] = (z_lo, z_hi)
+        return bounds
+
+    def record_macro_reveal(
+        self,
+        pan_dx_deg: float = 0.0,
+        pan_dy_deg: float = 0.0,
+        z_sweep_deg: float = 0.0,
+        centered: bool = True,
+        duration_s: float = 8.0,
+        settle_s: float = 0.8,
+        pan_vel: int = 8,
+        look_mode: Optional[str] = None,
+        label: Optional[str] = None,
+        return_to_start: bool = True,
+    ) -> dict:
+        """Film a smooth, intentional cinema macro reveal pan (XY) and/or Z-focus optical sectioning glide.
+
+        Encodes directly at native sensor resolution (1920x1080 @ 20 FPS VP80 WebM) using
+        `capture_mode="macro_reveal"` so the tripod drift-rejection and static-scene discard gates never
+        discard slow cinema reveals of giant desmids, algal filaments, colonial algae, or flexing rotifers.
+        """
+        st = self.stage.get_status()
+        if not st.get("connected"):
+            raise RuntimeError("Stage is not connected.")
+        if not self.camera.get_status().get("streaming"):
+            raise RuntimeError("Camera is not streaming.")
+        if self._manual_direct_rec:
+            raise RuntimeError("Another direct recording or macro reveal is already active.")
+
+        dur = float(np.clip(float(duration_s), 3.0, 25.0))
+        settle = float(np.clip(float(settle_s), 0.0, 5.0))
+        vel_cap = int(np.clip(int(pan_vel), 4, 24))
+        accel_glide = 8
+        hold_s = 0.8
+
+        cal = st.get("calibration") or {}
+        obj_name = str(cal.get("active_objective") or "10x")
+        ax_map = {a["name"]: a for a in st.get("axes", [])}
+        bounds = self._resolve_macro_reveal_bounds(st)
+
+        valid_looks = ("raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg")
+        if look_mode is not None and str(look_mode).strip().lower() in valid_looks:
+            clip_look = str(look_mode).strip().lower()
+        else:
+            active_look = (self._look_mode if self._contrast_enhance else "raw") or ("raw_wb" if obj_name == "40x" else "darkfield")
+            clip_look = str(active_look).strip().lower()
+            if clip_look not in valid_looks:
+                clip_look = "raw_wb" if obj_name == "40x" else "darkfield"
+        clip_still_fn = lambda img, _lk=clip_look: self._enhance_clip_still_bgr(img, fixed_look=_lk)
+
+        def _clamp(val: float, lim: tuple[Optional[float], Optional[float]]) -> float:
+            lo, hi = lim
+            out = float(val)
+            if lo is not None:
+                out = max(float(lo), out)
+            if hi is not None:
+                out = min(float(hi), out)
+            return out
+
+        start_stop_gen = int(getattr(self.stage, "stop_generation", 0))
+
+        def _is_cancelled() -> bool:
+            return (int(getattr(self.stage, "stop_generation", 0)) != start_stop_gen) or self._stop_event.is_set()
+
+        def _sleep_cancelable(wait_s: float) -> bool:
+            end_m = time.monotonic() + max(0.0, float(wait_s))
+            while time.monotonic() < end_m:
+                if _is_cancelled():
+                    return True
+                time.sleep(min(0.04, max(0.005, end_m - time.monotonic())))
+            return _is_cancelled()
+
+        with self._lock:
+            prev_hold = bool(self._hold_focus_enabled)
+            prev_auto_record = bool(self._auto_record)
+            prev_ai_active = bool(self._ai_control_active)
+            prev_ai_task = str(self._ai_control_task or "")
+            self._auto_record = False
+            self._manual_direct_rec = True
+            self._focus_busy = True
+
+        cancelled = False
+        enc_id: Optional[str] = None
+        z_pwm = max(120, min(int(getattr(self.stage, "_z_pwm_cap", 420)), 260))
+
+        try:
+            if prev_hold:
+                self.set_hold_focus(False)
+            if self.recorder.is_recording:
+                self.recorder.stop(discard_if_poor=True, async_finalize=False, auto_stabilize=False)
+            self.set_ai_control(True, f"Macro Reveal ({obj_name})")
+
+            if _is_cancelled():
+                cancelled = True
+                return {
+                    "ok": False,
+                    "cancelled": True,
+                    "reason": "cancelled_by_stop",
+                    "id": None,
+                    "encounter_id": None,
+                    "duration_s": 0.0,
+                    "sharpness": 0.0,
+                    "travel_deg": {"dx": 0.0, "dy": 0.0, "dz": 0.0},
+                    "video_width": 0,
+                    "video_height": 0,
+                }
+
+            # Read live starting positions for all online axes
+            online_axes = {n: bool(ax_map.get(n, {}).get("online", False)) for n in ("X", "Y", "Z")}
+            cur_pos: dict[str, float] = {}
+            for name in ("X", "Y", "Z"):
+                if online_axes[name]:
+                    p_deg, _mv, _cg = self.stage.read_axis_live(name)
+                    cur_pos[name] = float(p_deg)
+                else:
+                    cur_pos[name] = float(ax_map.get(name, {}).get("position_deg") or 0.0)
+
+            req_deltas = {"X": float(pan_dx_deg), "Y": float(pan_dy_deg), "Z": float(z_sweep_deg)}
+            start_pt: dict[str, float] = {}
+            end_pt: dict[str, float] = {}
+            ret_pt: dict[str, float] = {}
+            for name in ("X", "Y", "Z"):
+                c0 = cur_pos[name]
+                d = req_deltas[name] if online_axes[name] else 0.0
+                if centered:
+                    p0_raw = c0 - 0.5 * d
+                    p1_raw = c0 + 0.5 * d
+                else:
+                    p0_raw = c0
+                    p1_raw = c0 + d
+                start_pt[name] = _clamp(p0_raw, bounds[name])
+                end_pt[name] = _clamp(p1_raw, bounds[name])
+                ret_pt[name] = _clamp(c0, bounds[name])
+
+            eff_d = {n: end_pt[n] - start_pt[n] for n in ("X", "Y", "Z")}
+            active_axes = [
+                n
+                for n in ("X", "Y", "Z")
+                if online_axes[n] and abs(eff_d[n]) >= (0.10 if n == "Z" else 0.05)
+            ]
+
+            # 1) Pre-position to (x0, y0, z0) with strictly clamped directional backlash preload FIRST
+            bl_map = {
+                "X": float(self._xy_backlash_deg.get("X", 1.18)),
+                "Y": float(self._xy_backlash_deg.get("Y", 0.88)),
+                "Z": float(self._z_backlash_deg or 5.0),
+            }
+            for name in active_axes:
+                if _is_cancelled():
+                    cancelled = True
+                    break
+                direction = 1.0 if eff_d[name] > 0.0 else -1.0
+                pre_tgt = _clamp(start_pt[name] - direction * bl_map[name], bounds[name])
+                cur_now, _mv, _cg = self.stage.read_axis_live(name)
+                pre_vel = max(vel_cap, 16) if name in ("X", "Y") else max(vel_cap, 24)
+                pre_pwm = z_pwm if name == "Z" else None
+                if abs(pre_tgt - start_pt[name]) >= 0.05 and abs(pre_tgt - cur_now) >= 0.05:
+                    self.stage.move_axis_and_wait(
+                        name,
+                        round(pre_tgt, 3),
+                        profile_velocity=pre_vel,
+                        profile_acceleration=14,
+                        goal_pwm=pre_pwm,
+                        timeout_s=10.0,
+                        tol_deg=0.45 if name != "Z" else 1.2,
+                    )
+                if _is_cancelled():
+                    cancelled = True
+                    break
+                cur_after_pre, _mv, _cg = self.stage.read_axis_live(name)
+                if abs(start_pt[name] - cur_after_pre) >= 0.05:
+                    self.stage.move_axis_and_wait(
+                        name,
+                        round(start_pt[name], 3),
+                        profile_velocity=pre_vel,
+                        profile_acceleration=12,
+                        goal_pwm=pre_pwm,
+                        timeout_s=10.0,
+                        tol_deg=0.35 if name != "Z" else 0.8,
+                    )
+                if _is_cancelled():
+                    cancelled = True
+                    break
+
+            if not cancelled and settle > 0.0:
+                if _sleep_cancelable(settle):
+                    cancelled = True
+
+            if cancelled:
+                return {
+                    "ok": False,
+                    "cancelled": True,
+                    "reason": "cancelled_by_stop",
+                    "id": None,
+                    "encounter_id": None,
+                    "duration_s": 0.0,
+                    "sharpness": 0.0,
+                    "travel_deg": {"dx": 0.0, "dy": 0.0, "dz": 0.0},
+                    "video_width": 0,
+                    "video_height": 0,
+                }
+
+            seq0, _ts0, fr0 = self.camera.get_latest_bgr()
+            if fr0 is None or fr0.size == 0:
+                raise RuntimeError("Camera frame unavailable for macro reveal.")
+            h, w = fr0.shape[:2]
+
+            reveal_tags: list[str] = []
+            if "X" in active_axes or "Y" in active_axes:
+                reveal_tags.append("slow_pan")
+            if "Z" in active_axes:
+                reveal_tags.append("z_glide")
+
+            sharp_thr = float(get_objective_vision_profile(obj_name).get("sharp_track_min", 520.0))
+            enc_id = self.recorder.start(
+                frame_shape=(h, w),
+                fps=20.0,
+                objective=obj_name,
+                track_id=0,
+                sharp_frame_thresh=sharp_thr,
+                enhance_fn=clip_still_fn,
+                enhance_still_fn=clip_still_fn,
+                max_encode_fps=20.0,
+                cinema_tripod_1080p=False,
+                capture_mode="macro_reveal",
+                allow_intentional_pan=True,
+                reveal_tags=reveal_tags,
+            )
+            self._log(
+                "ok",
+                f"Macro Reveal {enc_id} started ({obj_name}, {w}x{h} {clip_look}, "
+                f"dXY=({eff_d['X']:+.2f}°, {eff_d['Y']:+.2f}°), dZ={eff_d['Z']:+.2f}°, {dur:.1f}s)",
+            )
+
+            # Record actual starting positions right as filming begins
+            actual_start: dict[str, float] = {}
+            for name in ("X", "Y", "Z"):
+                if online_axes[name]:
+                    p_deg, _mv, _cg = self.stage.read_axis_live(name)
+                    actual_start[name] = float(p_deg)
+                else:
+                    actual_start[name] = cur_pos[name]
+
+            t_rec_start = time.monotonic()
+            last_seq = -1
+            frame_step_s = 1.0 / 20.0
+            next_frame_mono = t_rec_start
+
+            def _capture_live_tick() -> None:
+                nonlocal last_seq, next_frame_mono
+                now_t = time.monotonic()
+                if now_t < next_frame_mono:
+                    time.sleep(min(0.025, next_frame_mono - now_t))
+                    return
+                seq, _ts, bgr = self.camera.wait_for_bgr_frame(last_seq, timeout_s=0.05)
+                if bgr is None or bgr.size == 0:
+                    seq, _ts, bgr = self.camera.get_latest_bgr()
+                if bgr is not None and bgr.size > 0:
+                    last_seq = seq
+                    pos_snap = self.stage.get_positions_snapshot()
+                    self.recorder.write_frame(bgr, None, pos_snap)
+                next_frame_mono = max(time.monotonic(), next_frame_mono + frame_step_s)
+
+            # 2) Establishing hold (0.8s)
+            t_hold_end = t_rec_start + hold_s
+            while time.monotonic() < t_hold_end:
+                if _is_cancelled():
+                    cancelled = True
+                    break
+                _capture_live_tick()
+
+            # 3) Synchronized cinema dolly glide across (x0->x1, y0->y1, z0->z1) at low velocity (pan_vel, accel=8)
+            glide_targets: dict[str, float] = {}
+            glide_vels: dict[str, int] = {}
+            if (not cancelled) and active_axes:
+                glide_budget_s = max(1.0, dur - 2.0 * hold_s)
+                req_vels: dict[str, float] = {}
+                gr_map: dict[str, float] = {}
+                for name in active_axes:
+                    gr = float(ax_map.get(name, {}).get("gear_ratio") or (1.5 if name == "Z" else 1.0))
+                    gr_map[name] = max(0.05, gr)
+                    deg_per_s_unit = 1.374 / gr_map[name]
+                    req_vels[name] = abs(eff_d[name]) / max(0.25, glide_budget_s * deg_per_s_unit)
+
+                max_req = max(req_vels.values()) if req_vels else 1.0
+                for name in active_axes:
+                    glide_targets[name] = round(end_pt[name], 3)
+                    if max_req > float(vel_cap):
+                        scaled = float(vel_cap) * (req_vels[name] / max_req)
+                        glide_vels[name] = max(1, min(vel_cap, int(round(scaled))))
+                    elif max_req >= 1.0:
+                        glide_vels[name] = max(1, min(vel_cap, int(round(req_vels[name]))))
+                    else:
+                        has_xy = any(a in ("X", "Y") for a in active_axes)
+                        prim_vel = min(vel_cap, 2 if has_xy else 1)
+                        scaled = float(prim_vel) * (req_vels[name] / max(max_req, 1e-6))
+                        glide_vels[name] = max(1, min(vel_cap, int(round(scaled))))
+
+                self.stage.start_synchronized_glide(
+                    glide_targets,
+                    glide_vels,
+                    accel=accel_glide,
+                    z_goal_pwm=z_pwm if "Z" in glide_targets else None,
+                )
+
+                est_glide_s = max(
+                    abs(eff_d[n]) / max(0.4, glide_vels[n] * (1.374 / gr_map[n]))
+                    for n in active_axes
+                )
+                glide_deadline = time.monotonic() + max(glide_budget_s + 3.0, est_glide_s + 4.0)
+                t_glide_start = time.monotonic()
+                settled_ticks = 0
+                while time.monotonic() < glide_deadline:
+                    if _is_cancelled():
+                        cancelled = True
+                        break
+                    _capture_live_tick()
+                    all_arrived = True
+                    crash_hit = False
+                    for name in active_axes:
+                        p_now, is_mv, cg_trip = self.stage.read_axis_live(name)
+                        if cg_trip:
+                            crash_hit = True
+                            break
+                        tol = 0.8 if name == "Z" else 0.35
+                        if is_mv or abs(p_now - glide_targets[name]) > tol:
+                            all_arrived = False
+                    if crash_hit:
+                        self._log("warn", f"Macro Reveal {enc_id}: Crash Guard tripped during glide — halting cleanly")
+                        break
+                    if all_arrived and (time.monotonic() - t_glide_start) >= 0.08:
+                        settled_ticks += 1
+                        if settled_ticks >= 2:
+                            break
+                    else:
+                        settled_ticks = 0
+
+                try:
+                    self.stage.restore_axis_profiles(tuple(active_axes))
+                except Exception:
+                    pass
+
+            # Record actual end positions right after glide completes
+            actual_end: dict[str, float] = {}
+            for name in ("X", "Y", "Z"):
+                if online_axes[name]:
+                    p_deg, _mv, _cg = self.stage.read_axis_live(name)
+                    actual_end[name] = float(p_deg)
+                else:
+                    actual_end[name] = cur_pos[name]
+
+            # 4) End frame hold (>= 0.8s, and honors target duration_s cleanly)
+            if not cancelled:
+                t_end_hold = max(time.monotonic() + hold_s, t_rec_start + dur)
+                while time.monotonic() < t_end_hold:
+                    if _is_cancelled():
+                        cancelled = True
+                        break
+                    _capture_live_tick()
+
+            if cancelled:
+                if self.recorder.is_recording:
+                    self.recorder.stop(discard_if_poor=True, async_finalize=False, auto_stabilize=False)
+                if enc_id:
+                    self.catalog.delete_encounter(enc_id)
+                self._log("warn", f"Macro Reveal cancelled by stop_all ({enc_id})")
+                return {
+                    "ok": False,
+                    "cancelled": True,
+                    "reason": "cancelled_by_stop",
+                    "id": None,
+                    "encounter_id": None,
+                    "duration_s": 0.0,
+                    "sharpness": 0.0,
+                    "travel_deg": {"dx": 0.0, "dy": 0.0, "dz": 0.0},
+                    "video_width": 0,
+                    "video_height": 0,
+                }
+
+            # 5) Stop & finalize cleanly (native 1080p WebM + sharpest best_frame.jpg + 16:9 best_crop.jpg)
+            res = self.recorder.stop(
+                discard_if_poor=False,
+                async_finalize=False,
+                auto_stabilize=False,
+            )
+            if not res or res.get("discarded"):
+                reason = str((res or {}).get("reason") or "finalize_failed")
+                return {"ok": False, "cancelled": False, "id": enc_id, "encounter_id": enc_id, "reason": reason}
+
+            actual_dx = round(actual_end["X"] - actual_start["X"], 3)
+            actual_dy = round(actual_end["Y"] - actual_start["Y"], 3)
+            actual_dz = round(actual_end["Z"] - actual_start["Z"], 3)
+
+            if label is not None and str(label).strip():
+                final_label = str(label).strip()[:80]
+            elif ("slow_pan" in reveal_tags) and ("z_glide" in reveal_tags):
+                final_label = f"{obj_name} Macro Reveal Pan & Z-Glide"
+            elif "z_glide" in reveal_tags:
+                final_label = f"{obj_name} Macro Z-Glide"
+            elif "slow_pan" in reveal_tags:
+                final_label = f"{obj_name} Macro Reveal Pan"
+            else:
+                final_label = f"{obj_name} Macro Reveal"
+
+            notes = (
+                f"Macro Reveal ({obj_name}, {clip_look}): "
+                f"dX={actual_dx:+.2f}°, dY={actual_dy:+.2f}°, dZ={actual_dz:+.2f}° "
+                f"at vel<={vel_cap}, accel={accel_glide}."
+            )
+            annotated = self.catalog.annotate_encounter(
+                enc_id=enc_id,
+                taxon_label=final_label,
+                agent_notes=notes,
+            )
+            saved_enc = annotated or self.catalog.get_encounter(enc_id) or res
+
+            saved_w, saved_h = (w & ~1), (h & ~1)
+            vp_str = saved_enc.get("video_path")
+            if vp_str and Path(vp_str).exists():
+                cap_v = cv2.VideoCapture(str(vp_str))
+                if cap_v.isOpened():
+                    vw = int(cap_v.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+                    vh = int(cap_v.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+                    if vw > 0 and vh > 0:
+                        saved_w, saved_h = vw, vh
+                    cap_v.release()
+
+            # 6) Return cleanly to starting coordinates if requested and not cancelled
+            if return_to_start and (not _is_cancelled()):
+                for name in active_axes:
+                    if _is_cancelled():
+                        break
+                    ret_vel = max(vel_cap, 16) if name in ("X", "Y") else max(vel_cap, 24)
+                    ret_pwm = z_pwm if name == "Z" else None
+                    self.stage.move_axis_and_wait(
+                        name,
+                        round(ret_pt[name], 3),
+                        profile_velocity=ret_vel,
+                        profile_acceleration=14,
+                        goal_pwm=ret_pwm,
+                        timeout_s=10.0,
+                        tol_deg=0.45 if name != "Z" else 1.2,
+                    )
+
+            self._log(
+                "ok",
+                f"Macro Reveal saved {enc_id} ({saved_w}x{saved_h} · {saved_enc.get('duration_s', 0):.1f}s · "
+                f"S:{saved_enc.get('smoothness_score', 0):.0f} · F:{saved_enc.get('peak_focus', 0):.0f})",
+            )
+            return {
+                "ok": True,
+                "cancelled": False,
+                "id": enc_id,
+                "encounter_id": enc_id,
+                "objective": obj_name,
+                "look_mode": clip_look,
+                "label": final_label,
+                "duration_s": round(float(saved_enc.get("duration_s", 0.0)), 2),
+                "frame_count": int(saved_enc.get("frame_count", 0)),
+                "peak_focus": round(float(saved_enc.get("peak_focus", 0.0)), 1),
+                "sharpness": round(float(saved_enc.get("peak_focus", 0.0)), 1),
+                "smoothness_score": round(float(saved_enc.get("smoothness_score", 100.0)), 1),
+                "quality_score": round(float(saved_enc.get("quality_score", 0.0)), 1),
+                "behavior_tags": list(saved_enc.get("behavior_tags") or []),
+                "travel_deg": {"dx": actual_dx, "dy": actual_dy, "dz": actual_dz},
+                "planned_span_deg": {
+                    "dx": round(eff_d["X"], 3),
+                    "dy": round(eff_d["Y"], 3),
+                    "dz": round(eff_d["Z"], 3),
+                },
+                "endpoints_deg": {
+                    "start": {"X": round(start_pt["X"], 3), "Y": round(start_pt["Y"], 3), "Z": round(start_pt["Z"], 3)},
+                    "end": {"X": round(end_pt["X"], 3), "Y": round(end_pt["Y"], 3), "Z": round(end_pt["Z"], 3)},
+                },
+                "video_width": saved_w,
+                "video_height": saved_h,
+                "video_size": [saved_w, saved_h],
+                "video_path": saved_enc.get("video_path"),
+                "best_frame_path": saved_enc.get("best_frame_path"),
+                "best_crop_path": saved_enc.get("best_crop_path"),
+                "encounter": saved_enc,
+            }
+        finally:
+            try:
+                self.stage.restore_axis_profiles(("X", "Y", "Z"))
+            except Exception:
+                pass
+            if self.recorder.is_recording:
+                try:
+                    self.recorder.stop(discard_if_poor=True, async_finalize=False, auto_stabilize=False)
+                except Exception:
+                    pass
+                if cancelled and enc_id:
+                    try:
+                        self.catalog.delete_encounter(enc_id)
+                    except Exception:
+                        pass
+            with self._lock:
+                self._manual_direct_rec = False
+                self._focus_busy = False
+                self._auto_record = prev_auto_record
+            try:
+                self.set_ai_control(prev_ai_active, prev_ai_task)
+            except Exception:
+                pass
+            if prev_hold:
+                try:
+                    self.set_hold_focus(True)
+                except Exception:
+                    pass
+            self._notify()
+
     def fine_focus_polish(
         self,
         span_deg: Optional[float] = None,

@@ -394,6 +394,55 @@ def set_hold_focus(enabled: bool) -> str:
     return json.dumps(res, indent=2)
 
 
+@mcp.tool()
+def record_macro_reveal(
+    pan_dx_deg: float = 0.0,
+    pan_dy_deg: float = 0.0,
+    z_sweep_deg: float = 0.0,
+    centered: bool = True,
+    duration_s: float = 8.0,
+    settle_s: float = 0.8,
+    pan_vel: int = 8,
+    look_mode: Optional[Literal["raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"]] = None,
+    label: Optional[str] = None,
+    return_to_start: bool = True,
+) -> str:
+    """Film a smooth, intentional cinema macro reveal pan (XY) and/or Z-focus optical sectioning glide
+    at native 1920x1080 @ 20 FPS without tripod drift rejection or static-scene discard.
+
+    Ideal for organisms/structures larger than the 40x field of view (307 x 173 um) such as giant
+    desmids, algal filaments, colonial algae, or flexing rotifers. Strictly clamps all X, Y, Z endpoints
+    inside active soft limits & objective coverslip Z ceiling, pauses Hold Focus & auto-record during
+    capture, and saves crisp best_frame.jpg + 16:9 best_crop.jpg thumbnails into catalog.db.
+    """
+    if duration_s < 3.0 or duration_s > 25.0:
+        raise ValueError("MCP macro reveal safety cap: duration_s must be between 3.0 and 25.0 seconds.")
+    if pan_vel < 4 or pan_vel > 24:
+        raise ValueError("MCP macro reveal safety cap: pan_vel must be between 4 and 24.")
+    if abs(pan_dx_deg) > 120.0 or abs(pan_dy_deg) > 120.0:
+        raise ValueError("MCP macro reveal safety cap: |pan_dx_deg| and |pan_dy_deg| must be <= 120.0 deg.")
+    if abs(z_sweep_deg) > 240.0:
+        raise ValueError("MCP macro reveal safety cap: |z_sweep_deg| must be <= 240.0 deg.")
+    res = _request_json(
+        "POST",
+        "/api/vision/macro-reveal",
+        {
+            "pan_dx_deg": pan_dx_deg,
+            "pan_dy_deg": pan_dy_deg,
+            "z_sweep_deg": z_sweep_deg,
+            "centered": centered,
+            "duration_s": duration_s,
+            "settle_s": settle_s,
+            "pan_vel": pan_vel,
+            "look_mode": look_mode,
+            "label": label,
+            "return_to_start": return_to_start,
+        },
+        timeout_s=max(45.0, float(duration_s) + float(settle_s) + 35.0),
+    )
+    return json.dumps(res, indent=2)
+
+
 # ---------------------------------------------------------------------------
 # Microfluidic Peristaltic Pump (DSD TECH SH-UR01A)
 # ---------------------------------------------------------------------------

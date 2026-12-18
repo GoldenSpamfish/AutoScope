@@ -114,6 +114,134 @@ def verify_clip_living_motion(video_path: Path) -> tuple[bool, float, int]:
     return (not is_static_rigid), round(min_ncc, 3), int(max_blob)
 
 
+def compute_macro_reveal_focus(bgr: np.ndarray) -> float:
+    """Fast (<1.5 ms) full-FOV optical sharpness metric tailored for macro reveal pans & Z-glides.
+
+    Works consistently across darkfield, brightfield, and raw_wb even when a giant organism
+    (desmid, filamentous alga, rotifer, or colony) fills 80-100% of the 40x field of view.
+    """
+    if bgr is None or bgr.size == 0:
+        return 0.0
+    h, w = bgr.shape[:2]
+    x0, x1 = int(w * 0.08), max(int(w * 0.08) + 16, int(w * 0.92))
+    y0, y1 = int(h * 0.08), max(int(h * 0.08) + 16, int(h * 0.92))
+    roi = bgr[y0:min(h, y1), x0:min(w, x1)]
+    if roi.size == 0:
+        roi = bgr
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray, (480, 270), interpolation=cv2.INTER_AREA).astype(np.float32)
+    # Light denoise suppresses single-pixel ISO snow while preserving genuine optical edges
+    smooth = cv2.GaussianBlur(small, (3, 3), 0.8)
+    gx = cv2.Sobel(smooth, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(smooth, cv2.CV_32F, 0, 1, ksize=3)
+    g2 = gx * gx + gy * gy
+    flat = np.sort(g2.ravel())
+    n = len(flat)
+    if n < 32:
+        return 0.0
+    lo_i = int(n * 0.84)
+    hi_i = max(lo_i + 4, int(n * 0.995))
+    top_mean = float(np.mean(flat[lo_i:hi_i]))
+    overall_mean = float(np.mean(flat[:hi_i]))
+    return round(max(0.0, 0.65 * top_mean + 0.35 * overall_mean), 1)
+
+
+def save_macro_reveal_stills(
+    bgr: np.ndarray,
+    best_frame_path: Optional[Path],
+    best_crop_path: Optional[Path],
+    still_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+) -> None:
+    """Write full-resolution best_frame.jpg and a crisp 16:9 center-focused best_crop.jpg."""
+    if bgr is None or bgr.size == 0:
+        return
+    save_img = bgr
+    if still_fn is not None:
+        try:
+            enh = still_fn(save_img)
+            if enh is not None and enh.shape[:2] == save_img.shape[:2]:
+                save_img = enh
+        except Exception:
+            pass
+    if best_frame_path is not None:
+        cv2.imwrite(str(best_frame_path), save_img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+    if best_crop_path is not None:
+        h, w = save_img.shape[:2]
+        # Clean 16:9 center-focused thumbnail (1280x720 on native 1920x1080 sensor frames)
+        cw = max(160, int(round(w * (2.0 / 3.0))) & ~1)
+        ch = max(90, int(round(cw * 9.0 / 16.0)) & ~1)
+        if ch > h:
+            ch = max(2, h & ~1)
+            cw = max(2, min(w & ~1, int(round(ch * 16.0 / 9.0)) & ~1))
+        if cw > w:
+            cw = max(2, w & ~1)
+            ch = max(2, min(h & ~1, int(round(cw * 9.0 / 16.0)) & ~1))
+        x0 = max(0, (w - cw) // 2)
+        y0 = max(0, (h - ch) // 2)
+        crop = save_img[y0 : y0 + ch, x0 : x0 + cw]
+        if crop.size > 0:
+            cv2.imwrite(str(best_crop_path), crop, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+
+
+def grade_macro_reveal_clip(
+    video_path: Path,
+    peak_focus: float,
+    med_focus: float,
+    duration_s: float,
+    enc_w: int,
+    fallback_smoothness: float = 95.0,
+) -> dict:
+    """Compute honest cinema smoothness and craft quality score (0..100) for an intentional macro reveal clip."""
+    from app.vision.stabilizer import analyze_video_smoothness
+
+    sm_score = float(fallback_smoothness)
+    max_step_px = 0.0
+    vid_w = int(enc_w or 0)
+    try:
+        sm_res = analyze_video_smoothness(video_path)
+        if sm_res.get("ok"):
+            sm_score = float(sm_res.get("smoothness_score", sm_score))
+            max_step_px = float(sm_res.get("max_step_px", 0.0) or 0.0)
+    except Exception:
+        pass
+    if vid_w <= 0 and video_path.exists():
+        cap = cv2.VideoCapture(str(video_path))
+        if cap.isOpened():
+            vid_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            cap.release()
+
+    sm = float(np.clip(sm_score, 0.0, 100.0))
+    eff_focus = max(float(peak_focus or 0.0), float(med_focus or 0.0) * 1.15)
+    stab_pts = 32.0 * ((sm / 100.0) ** 1.15)
+    sharp_pts = 34.0 * float(
+        np.clip(
+            (math.log1p(max(0.0, eff_focus)) - math.log1p(120.0))
+            / (math.log1p(14000.0) - math.log1p(120.0)),
+            0.0,
+            1.0,
+        )
+    )
+    dur_pts = 18.0 * float(np.clip((float(duration_s) - 1.5) / 6.5, 0.25, 1.0))
+    res_pts = 16.0 if vid_w >= 1900 else (12.5 if vid_w >= 1200 else 9.0)
+    if eff_focus < 10.0:
+        quality = float(np.clip(0.5 * (stab_pts + dur_pts + res_pts), 18.0, 45.0))
+    else:
+        quality = float(np.clip(stab_pts + sharp_pts + dur_pts + res_pts, 28.0, 96.0))
+    return {
+        "ok": True,
+        "quality_score": round(quality, 1),
+        "smoothness_score": round(sm, 1),
+        "max_step_px": round(max_step_px, 2),
+        "mode": "macro_reveal",
+        "subscores": {
+            "stab": round(stab_pts, 1),
+            "sharp": round(sharp_pts, 1),
+            "dur": round(dur_pts, 1),
+            "res": round(res_pts, 1),
+        },
+    }
+
+
 class EncounterCatalog:
     """Thread-safe SQLite catalog storing microbe encounters, thumbnails, metrics, and agent tags."""
 
@@ -376,28 +504,42 @@ class EncounterCatalog:
                 return None
 
         tags = list(enc.get("behavior_tags") or [])
-        hint_tripod = ("cinema_tripod_fixed" in tags) or ("tripod_locked" in tags)
         old_q = float(enc.get("quality_score") or 0.0)
         old_s = float(enc.get("smoothness_score") if enc.get("smoothness_score") is not None else 100.0)
-        res = grade_clip_video_quality(vp, is_tripod_hint=hint_tripod)
-        if not res.get("ok"):
-            return None
-        new_q = float(res["quality_score"])
-        new_s = float(res["smoothness_score"])
-        # Audit-flagged artifact clips (e.g. stage-pan) ALWAYS stay capped <= 15.0 so they sink cleanly to the bottom!
-        if any(str(t).startswith("audit_flagged_") for t in tags):
-            new_q = min(new_q, 15.0)
-            new_s = min(new_s, 35.0)
-        # Sync max_sharp_microbes & Nx_in_focus tags strictly to verified moving-only living_count
-        # (never let shimmering static biofilm clumps fake 7x LIVE when only 1-2 organisms moved!)
-        living_cnt = res.get("living_count")
-        new_max_sharp = int(enc.get("max_sharp_microbes") or 0)
-        new_tags = list(tags)
-        if living_cnt is not None:
-            new_max_sharp = max(0, int(living_cnt))
-            new_tags = [t for t in new_tags if not str(t).endswith("x_in_focus")]
-            if new_max_sharp >= 2:
-                new_tags.append(f"{new_max_sharp}x_in_focus")
+        if "macro_reveal" in tags:
+            res = grade_macro_reveal_clip(
+                vp,
+                peak_focus=float(enc.get("peak_focus") or 0.0),
+                med_focus=float(enc.get("peak_focus") or 0.0) * 0.8,
+                duration_s=float(enc.get("duration_s") or 0.0),
+                enc_w=0,
+                fallback_smoothness=old_s,
+            )
+            new_q = float(res["quality_score"])
+            new_s = float(res["smoothness_score"])
+            new_max_sharp = max(1, int(enc.get("max_sharp_microbes") or 1))
+            new_tags = list(tags)
+        else:
+            hint_tripod = ("cinema_tripod_fixed" in tags) or ("tripod_locked" in tags)
+            res = grade_clip_video_quality(vp, is_tripod_hint=hint_tripod)
+            if not res.get("ok"):
+                return None
+            new_q = float(res["quality_score"])
+            new_s = float(res["smoothness_score"])
+            # Audit-flagged artifact clips (e.g. stage-pan) ALWAYS stay capped <= 15.0 so they sink cleanly to the bottom!
+            if any(str(t).startswith("audit_flagged_") for t in tags):
+                new_q = min(new_q, 15.0)
+                new_s = min(new_s, 35.0)
+            # Sync max_sharp_microbes & Nx_in_focus tags strictly to verified moving-only living_count
+            # (never let shimmering static biofilm clumps fake 7x LIVE when only 1-2 organisms moved!)
+            living_cnt = res.get("living_count")
+            new_max_sharp = int(enc.get("max_sharp_microbes") or 0)
+            new_tags = list(tags)
+            if living_cnt is not None:
+                new_max_sharp = max(0, int(living_cnt))
+                new_tags = [t for t in new_tags if not str(t).endswith("x_in_focus")]
+                if new_max_sharp >= 2:
+                    new_tags.append(f"{new_max_sharp}x_in_focus")
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
@@ -594,7 +736,11 @@ class EncounterCatalog:
                 """
                 SELECT id FROM encounters
                 WHERE COALESCE(starred, 0) = 0
-                  AND (duration_s < ? OR peak_focus < ? OR (avg_speed_um_s < 2.0 AND duration_s < 6.0))
+                  AND (
+                      duration_s < ?
+                      OR peak_focus < ?
+                      OR (avg_speed_um_s < 2.0 AND duration_s < 6.0 AND COALESCE(behavior_tags, '') NOT LIKE '%"macro_reveal"%')
+                  )
                 """,
                 (float(min_duration_s), float(min_peak_focus)),
             ).fetchall()
@@ -742,6 +888,12 @@ class EncounterRecorder:
         self._video_path: Optional[Path] = None
         self._raw_capture_path: Optional[Path] = None
         self._cinema_tripod_1080p: bool = False
+        self._capture_mode: str = "standard"
+        self._allow_intentional_pan: bool = False
+        self._reveal_tags: list[str] = []
+        self._best_reveal_bgr: Optional[np.ndarray] = None
+        self._best_reveal_focus: float = -1.0
+        self._enc_size: tuple[int, int] = (0, 0)
         self._objective: str = "10x"
         self._best_frame_path: Optional[Path] = None
         self._best_crop_path: Optional[Path] = None
@@ -789,15 +941,28 @@ class EncounterRecorder:
         enhance_still_fn: Optional[Callable[[np.ndarray], np.ndarray]] = None,
         max_encode_fps: Optional[float] = None,
         cinema_tripod_1080p: bool = False,
+        capture_mode: str = "standard",
+        allow_intentional_pan: bool = False,
+        reveal_tags: Optional[list[str]] = None,
     ) -> str:
         with self._lock:
             if self._active_id is not None:
                 self.stop(discard_if_poor=True)
 
+            norm_mode = str(capture_mode or "standard").strip().lower()
+            if norm_mode not in ("standard", "macro_reveal"):
+                norm_mode = "standard"
+            is_macro_reveal = (norm_mode == "macro_reveal") or bool(allow_intentional_pan)
+            if is_macro_reveal:
+                norm_mode = "macro_reveal"
+
             h, w = frame_shape
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             enc_id = f"enc_{stamp}_t{track_id}"
             enc_dir = self.catalog.encounters_dir / enc_id
+            if enc_dir.exists():
+                enc_id = f"enc_{stamp}_{int((time.time() % 1.0) * 1000):03d}_t{track_id}"
+                enc_dir = self.catalog.encounters_dir / enc_id
             enc_dir.mkdir(parents=True, exist_ok=True)
 
             best_frame_path = enc_dir / "best_frame.jpg"
@@ -809,7 +974,7 @@ class EncounterRecorder:
                 target_fps = min(target_fps, float(max_encode_fps))
             video_path = enc_dir / "clip.webm"
             raw_capture_path: Optional[Path] = None
-            use_cinema_raw = bool(cinema_tripod_1080p and w >= 1600)
+            use_cinema_raw = bool((not is_macro_reveal) and cinema_tripod_1080p and w >= 1600)
             if use_cinema_raw:
                 # Full native 1920x1080 MJPG intermediate (~82 FPS = 4x real-time, 0 dropped frames) ->
                 # post-capture Cinema Auto-Director trims dead air & reframes into crisp 1280x720 VP80 WebM!
@@ -820,10 +985,14 @@ class EncounterRecorder:
                     use_cinema_raw = False
                     raw_capture_path = None
             if not use_cinema_raw:
-                # Encode browser-native WebM at crisp HD 1280x720 (benchmarked ~57 FPS CPU VP80 on darkfield =
-                # 2.8x faster than real-time 20 FPS CFR, exact 1:1 native 1080p sensor crop at 1.5x zoom!)
-                # while keeping best_frame.jpg & best_crop.jpg at full native 1920x1080 sensor resolution!
-                enc_w, enc_h = (1280, int(round(h * 1280 / w)) & ~1) if w > 1280 else (w, h)
+                if is_macro_reveal:
+                    # Direct native-resolution (e.g. 1920x1080 @ 20 FPS) VP80 WebM for intentional pan / Z-glide!
+                    enc_w, enc_h = (w & ~1), (h & ~1)
+                else:
+                    # Encode browser-native WebM at crisp HD 1280x720 (benchmarked ~57 FPS CPU VP80 on darkfield =
+                    # 2.8x faster than real-time 20 FPS CFR, exact 1:1 native 1080p sensor crop at 1.5x zoom!)
+                    # while keeping best_frame.jpg & best_crop.jpg at full native 1920x1080 sensor resolution!
+                    enc_w, enc_h = (1280, int(round(h * 1280 / w)) & ~1) if w > 1280 else (w, h)
                 writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"VP80"), target_fps, (enc_w, enc_h))
                 if not writer.isOpened():
                     video_path = enc_dir / "clip.mp4"
@@ -833,7 +1002,7 @@ class EncounterRecorder:
 
             # Asynchronous background writer thread: encodes VP8 WebM off the real-time vision thread so
             # recording start NEVER stalls tracking on fast 100+ um/s swimmers!
-            write_q: queue.Queue = queue.Queue(maxsize=400)
+            write_q: queue.Queue = queue.Queue(maxsize=600 if is_macro_reveal else 400)
             written = 0
             min_pre_dt = (0.90 / target_fps) if (max_encode_fps is not None and max_encode_fps > 1.0) else 0.0
             last_pre_ts = -1e9
@@ -951,6 +1120,12 @@ class EncounterRecorder:
             self._video_path = video_path
             self._raw_capture_path = raw_capture_path
             self._cinema_tripod_1080p = use_cinema_raw
+            self._capture_mode = norm_mode
+            self._allow_intentional_pan = bool(is_macro_reveal)
+            self._reveal_tags = [str(t).strip() for t in (reveal_tags or []) if str(t).strip()]
+            self._best_reveal_bgr = None
+            self._best_reveal_focus = -1.0
+            self._enc_size = (enc_w, enc_h)
             self._objective = str(objective or "10x").strip().lower()
             self._best_frame_path = best_frame_path
             self._best_crop_path = best_crop_path
@@ -1006,6 +1181,48 @@ class EncounterRecorder:
                         except queue.Full:
                             break
             self._live_frames += 1
+
+            if self._capture_mode == "macro_reveal":
+                focus = float(track_dict.get("focus_score", 0.0)) if track_dict else 0.0
+                if focus <= 0.0:
+                    focus = compute_macro_reveal_focus(bgr)
+                self._valid_frames += 1
+                self._focus_samples.append(focus)
+                if focus >= self._sharp_frame_thresh:
+                    self._sharp_frames += 1
+                if focus > self._peak_focus:
+                    self._peak_focus = focus
+                sx_p = stage_pos.get("X") if isinstance(stage_pos, dict) else None
+                sy_p = stage_pos.get("Y") if isinstance(stage_pos, dict) else None
+                if sx_p is not None and sy_p is not None:
+                    cur_sxy = (float(sx_p), float(sy_p))
+                    if self._prev_stage_xy is not None:
+                        step_d = ((cur_sxy[0] - self._prev_stage_xy[0]) ** 2 + (cur_sxy[1] - self._prev_stage_xy[1]) ** 2) ** 0.5
+                        if 0.01 <= step_d <= 25.0:
+                            self._stage_travel_deg += step_d
+                    self._prev_stage_xy = cur_sxy
+                if self._best_reveal_bgr is None or focus > self._best_reveal_focus:
+                    self._best_reveal_focus = focus
+                    self._best_reveal_bgr = bgr if (bgr.shape[1] == w and bgr.shape[0] == h) else cv2.resize(bgr, (w, h))
+                    self._best_reveal_bgr = self._best_reveal_bgr.copy()
+                # Write an immediate placeholder thumbnail on the first frame so live UI previews never 404
+                if self._best_frame_path and not self._best_frame_path.exists():
+                    save_macro_reveal_stills(
+                        self._best_reveal_bgr,
+                        self._best_frame_path,
+                        self._best_crop_path,
+                        still_fn=self._enhance_still_fn,
+                    )
+                if self._telemetry_fp is not None:
+                    rec = {
+                        "t_s": round(time.monotonic() - self._started_mono, 3),
+                        "stage": stage_pos,
+                        "focus_score": round(focus, 1),
+                        "capture_mode": "macro_reveal",
+                        "target": track_dict,
+                    }
+                    self._telemetry_fp.write(json.dumps(rec) + "\n")
+                return
 
             focus = float(track_dict.get("focus_score", 0.0)) if track_dict else 0.0
             speed = float(track_dict.get("speed_um_s", 0.0)) if track_dict else 0.0
@@ -1196,6 +1413,11 @@ class EncounterRecorder:
             video_path_local = self._video_path
             raw_capture_local = self._raw_capture_path
             cinema_tripod_local = bool(self._cinema_tripod_1080p)
+            macro_reveal_local = bool(self._capture_mode == "macro_reveal" or self._allow_intentional_pan)
+            reveal_tags_local = list(self._reveal_tags)
+            best_reveal_bgr_local = self._best_reveal_bgr
+            still_fn_local = self._enhance_still_fn
+            enc_size_local = self._enc_size
             obj_local = str(getattr(self, "_objective", "10x") or "10x").strip().lower()
             best_frame_local = self._best_frame_path
             best_crop_local = self._best_crop_path
@@ -1285,120 +1507,133 @@ class EncounterRecorder:
 
             discard_reason: Optional[str] = None
             if discard_if_poor:
-                if cinema_tripod_local:
-                    # Studio Tripod 1080p Cinema Auto-Director evaluates ALL pre-roll + live native 1080p pixels
-                    # directly via p15 foreground segmentation & auto-trimming — do NOT pre-discard razor-sharp
-                    # high-displacement swimmers (e.g. F=13,980, disp=240um) just because half their transit
-                    # occurred inside the 2.2s pre-roll before trigger!
-                    too_short = duration_s < min_duration_s or self._valid_frames < 4
-                    too_empty = False
-                    too_blurry = peak_focus_val < min_peak_focus and self._dramatic_frames < 4
-                    if obj_local in ("40x", "100x"):
-                        tiny_phantom = avg_diam < 5.0 and self._peak_diam_um < 6.5
-                    elif peak_focus_val >= 12000.0:
-                        tiny_phantom = avg_diam < 11.8 and self._peak_diam_um < 14.5
-                    else:
-                        tiny_phantom = avg_diam < 14.5 and self._peak_diam_um < 17.5
-                    too_static = (
-                        self._max_net_disp_um < max(24.0, min(65.0, avg_diam * 1.10))
-                        and self._stage_travel_deg < 1.2
-                        and self._dramatic_frames < 2
-                    )
+                if macro_reveal_local:
+                    # Intentional Macro Reveal pan / Z-glide: bypass tripod drift, too_static, and tiny_phantom gates!
+                    if frames < 2:
+                        discard_reason = f"empty macro reveal ({frames}f)"
                 else:
-                    too_short = duration_s < min_duration_s or self._valid_frames < 14
-                    # Require organism visibly tracked across >=48% of live frames (or >=48 valid frames = 2.4s+
-                    # with >=30% ratio so real 5s+ clips with a quiet outro aren't trashed before trimming!)
-                    min_valid_ratio = (
-                        0.30 if self._valid_frames >= 48
-                        else (0.44 if (self._habitat_camp_frames >= 14 and self._valid_frames >= 22) else 0.50)
-                    )
-                    too_empty = valid_ratio < min_valid_ratio
-                    too_blurry = (
-                        peak_focus_val < min_peak_focus
-                        or med_focus < eff_med_min
-                        or self._sharp_frames < 14
-                        or sharp_ratio_valid < 0.45
-                    )
-                    # Kill sub-resolution pinpoint specks scaled to active objective magnification!
-                    if obj_local in ("40x", "100x"):
-                        tiny_phantom = avg_diam < 5.0 and self._peak_diam_um < 6.5
-                    else:
-                        tiny_phantom = (
-                            (avg_diam < 15.0 and self._peak_diam_um < 18.0)
-                            or (avg_diam < 17.5 and self._peak_diam_um < 20.5 and self._max_sharp_microbes < 2)
+                    if cinema_tripod_local:
+                        # Studio Tripod 1080p Cinema Auto-Director evaluates ALL pre-roll + live native 1080p pixels
+                        # directly via p15 foreground segmentation & auto-trimming — do NOT pre-discard razor-sharp
+                        # high-displacement swimmers (e.g. F=13,980, disp=240um) just because half their transit
+                        # occurred inside the 2.2s pre-roll before trigger!
+                        too_short = duration_s < min_duration_s or self._valid_frames < 4
+                        too_empty = False
+                        too_blurry = peak_focus_val < min_peak_focus and self._dramatic_frames < 4
+                        if obj_local in ("40x", "100x"):
+                            tiny_phantom = avg_diam < 5.0 and self._peak_diam_um < 6.5
+                        elif peak_focus_val >= 12000.0:
+                            tiny_phantom = avg_diam < 11.8 and self._peak_diam_um < 14.5
+                        else:
+                            tiny_phantom = avg_diam < 14.5 and self._peak_diam_um < 17.5
+                        too_static = (
+                            self._max_net_disp_um < max(24.0, min(65.0, avg_diam * 1.10))
+                            and self._stage_travel_deg < 1.2
+                            and self._dramatic_frames < 2
                         )
-                    # Body-diameter-scaled net-displacement gate: kills shimmering large debris flocs (where a 45um
-                    # clump wobbles 20-35um on its own rim = <0.8x diameter) while capping at 68um so 70-150um giant
-                    # organisms moving 70+ um cleanly across the FOV are never falsely rejected as static!
-                    min_body_disp_um = max(24.0, min(68.0, avg_diam * 1.15))
-                    has_swim_motion = (
-                        self._active_frames >= 12
-                        and avg_speed >= 7.5
-                        and (self._max_net_disp_um >= min_body_disp_um or self._stage_travel_deg >= 1.2)
-                    )
-                    has_grazing_motion = (
-                        self._active_frames >= 24
-                        and avg_speed >= 3.8
-                        and med_focus >= eff_med_min
-                        and self._sharp_frames >= 22
-                        and self._max_net_disp_um >= max(45.0, min(85.0, avg_diam * 1.35))
-                    )
-                    has_amoeba_motion = (
-                        avg_diam >= 36.0
-                        and med_focus >= (eff_med_min * 1.15)
-                        and self._sharp_frames >= 25
-                        and self._active_frames >= 10
-                        and self._max_net_disp_um >= max(28.0, min(68.0, avg_diam * 1.15))
-                    )
-                    has_multi_scene = (
-                        self._max_sharp_microbes >= 2
-                        and self._multi_frames >= 14
-                        and avg_speed >= 4.5
-                        and (self._max_net_disp_um >= max(20.0, avg_diam * 1.20) or self._interaction_events >= 1)
-                    )
-                    has_dramatic_arrival = (
-                        self._dramatic_frames >= 6
-                        and self._peak_scene_change_pct >= 1.5
-                        and self._valid_frames >= 12
-                    )
-                    if has_dramatic_arrival and peak_focus_val >= (min_peak_focus * 0.50):
-                        too_blurry = False
-                    too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35 and (not has_dramatic_arrival)
-                    too_idle = (
-                        active_ratio_valid < 0.35
-                        and self._max_net_disp_um < 80.0
-                        and (not has_amoeba_motion)
-                        and (not has_dramatic_arrival)
-                        and self._multi_frames < 14
-                    )
-                    too_static = too_static_hijack or too_idle or (not (has_swim_motion or has_grazing_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival))
-                if too_short or too_empty or too_blurry or tiny_phantom or too_static:
-                    if too_short:
-                        discard_reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
-                    elif too_empty:
-                        discard_reason = f"empty/clipped tail (valid={self._valid_frames}/{live_n})"
-                    elif tiny_phantom:
-                        discard_reason = f"tiny speck/phantom (D={avg_diam:.1f}um, avgV={avg_speed:.1f})"
-                    elif too_blurry:
-                        discard_reason = f"soft/blurry (medF={med_focus:.0f}, peakF={peak_focus_val:.0f}, sharpF={self._sharp_frames}/{live_n})"
-                    elif (not cinema_tripod_local) and too_static_hijack:
-                        discard_reason = f"static debris hijack ({self._static_bg_frames}/{live_n}f rigid bg)"
                     else:
-                        discard_reason = f"static (activeF={self._active_frames}, avgV={avg_speed:.1f}, disp={self._max_net_disp_um:.1f}um)"
+                        too_short = duration_s < min_duration_s or self._valid_frames < 14
+                        # Require organism visibly tracked across >=48% of live frames (or >=48 valid frames = 2.4s+
+                        # with >=30% ratio so real 5s+ clips with a quiet outro aren't trashed before trimming!)
+                        min_valid_ratio = (
+                            0.30 if self._valid_frames >= 48
+                            else (0.44 if (self._habitat_camp_frames >= 14 and self._valid_frames >= 22) else 0.50)
+                        )
+                        too_empty = valid_ratio < min_valid_ratio
+                        too_blurry = (
+                            peak_focus_val < min_peak_focus
+                            or med_focus < eff_med_min
+                            or self._sharp_frames < 14
+                            or sharp_ratio_valid < 0.45
+                        )
+                        # Kill sub-resolution pinpoint specks scaled to active objective magnification!
+                        if obj_local in ("40x", "100x"):
+                            tiny_phantom = avg_diam < 5.0 and self._peak_diam_um < 6.5
+                        else:
+                            tiny_phantom = (
+                                (avg_diam < 15.0 and self._peak_diam_um < 18.0)
+                                or (avg_diam < 17.5 and self._peak_diam_um < 20.5 and self._max_sharp_microbes < 2)
+                            )
+                        # Body-diameter-scaled net-displacement gate: kills shimmering large debris flocs (where a 45um
+                        # clump wobbles 20-35um on its own rim = <0.8x diameter) while capping at 68um so 70-150um giant
+                        # organisms moving 70+ um cleanly across the FOV are never falsely rejected as static!
+                        min_body_disp_um = max(24.0, min(68.0, avg_diam * 1.15))
+                        has_swim_motion = (
+                            self._active_frames >= 12
+                            and avg_speed >= 7.5
+                            and (self._max_net_disp_um >= min_body_disp_um or self._stage_travel_deg >= 1.2)
+                        )
+                        has_grazing_motion = (
+                            self._active_frames >= 24
+                            and avg_speed >= 3.8
+                            and med_focus >= eff_med_min
+                            and self._sharp_frames >= 22
+                            and self._max_net_disp_um >= max(45.0, min(85.0, avg_diam * 1.35))
+                        )
+                        has_amoeba_motion = (
+                            avg_diam >= 36.0
+                            and med_focus >= (eff_med_min * 1.15)
+                            and self._sharp_frames >= 25
+                            and self._active_frames >= 10
+                            and self._max_net_disp_um >= max(28.0, min(68.0, avg_diam * 1.15))
+                        )
+                        has_multi_scene = (
+                            self._max_sharp_microbes >= 2
+                            and self._multi_frames >= 14
+                            and avg_speed >= 4.5
+                            and (self._max_net_disp_um >= max(20.0, avg_diam * 1.20) or self._interaction_events >= 1)
+                        )
+                        has_dramatic_arrival = (
+                            self._dramatic_frames >= 6
+                            and self._peak_scene_change_pct >= 1.5
+                            and self._valid_frames >= 12
+                        )
+                        if has_dramatic_arrival and peak_focus_val >= (min_peak_focus * 0.50):
+                            too_blurry = False
+                        too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35 and (not has_dramatic_arrival)
+                        too_idle = (
+                            active_ratio_valid < 0.35
+                            and self._max_net_disp_um < 80.0
+                            and (not has_amoeba_motion)
+                            and (not has_dramatic_arrival)
+                            and self._multi_frames < 14
+                        )
+                        too_static = too_static_hijack or too_idle or (not (has_swim_motion or has_grazing_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival))
+                    if too_short or too_empty or too_blurry or tiny_phantom or too_static:
+                        if too_short:
+                            discard_reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
+                        elif too_empty:
+                            discard_reason = f"empty/clipped tail (valid={self._valid_frames}/{live_n})"
+                        elif tiny_phantom:
+                            discard_reason = f"tiny speck/phantom (D={avg_diam:.1f}um, avgV={avg_speed:.1f})"
+                        elif too_blurry:
+                            discard_reason = f"soft/blurry (medF={med_focus:.0f}, peakF={peak_focus_val:.0f}, sharpF={self._sharp_frames}/{live_n})"
+                        elif (not cinema_tripod_local) and too_static_hijack:
+                            discard_reason = f"static debris hijack ({self._static_bg_frames}/{live_n}f rigid bg)"
+                        else:
+                            discard_reason = f"static (activeF={self._active_frames}, avgV={avg_speed:.1f}, disp={self._max_net_disp_um:.1f}um)"
 
             auto_tags: list[str] = []
-            if self._stage_travel_deg >= 1.5 and avg_speed >= 28.0:
-                auto_tags.append("high_speed_chase")
-            if self._max_sharp_microbes >= 2 and self._multi_frames >= 6:
-                auto_tags.append(f"{self._max_sharp_microbes}x_in_focus")
-            if self._close_encounter_frames >= 5:
-                auto_tags.append("close_interaction")
-            if self._turn_events >= 2:
-                auto_tags.append("active_maneuvers")
-            if self._dramatic_frames >= 6:
-                auto_tags.append("dramatic_arrival")
-            if self._habitat_camp_frames >= 14 and self._stage_travel_deg < 0.35:
-                auto_tags.append("habitat_camp")
+            if macro_reveal_local:
+                auto_tags.append("macro_reveal")
+                for rt in reveal_tags_local:
+                    if rt and rt not in auto_tags:
+                        auto_tags.append(rt)
+                if enc_size_local[0] >= 1900 and "1080p" not in auto_tags:
+                    auto_tags.append("1080p")
+            else:
+                if self._stage_travel_deg >= 1.5 and avg_speed >= 28.0:
+                    auto_tags.append("high_speed_chase")
+                if self._max_sharp_microbes >= 2 and self._multi_frames >= 6:
+                    auto_tags.append(f"{self._max_sharp_microbes}x_in_focus")
+                if self._close_encounter_frames >= 5:
+                    auto_tags.append("close_interaction")
+                if self._turn_events >= 2:
+                    auto_tags.append("active_maneuvers")
+                if self._dramatic_frames >= 6:
+                    auto_tags.append("dramatic_arrival")
+                if self._habitat_camp_frames >= 14 and self._stage_travel_deg < 0.35:
+                    auto_tags.append("habitat_camp")
 
             wq = self._write_q
             wt = self._write_thread
@@ -1407,6 +1642,11 @@ class EncounterRecorder:
             self._writer = None
             self._enhance_fn = None
             self._enhance_still_fn = None
+            self._best_reveal_bgr = None
+            self._best_reveal_focus = -1.0
+            self._capture_mode = "standard"
+            self._allow_intentional_pan = False
+            self._reveal_tags = []
             if self._telemetry_fp is not None:
                 try:
                     self._telemetry_fp.flush()
@@ -1460,10 +1700,23 @@ class EncounterRecorder:
                 final_interact = int(interact_val)
                 cinema_done = False
 
+                # Flush final sharpest native frame + 16:9 center-focused thumbnail for Macro Reveal clips
+                if macro_reveal_local and best_reveal_bgr_local is not None:
+                    try:
+                        save_macro_reveal_stills(
+                            best_reveal_bgr_local,
+                            best_frame_local,
+                            best_crop_local,
+                            still_fn=still_fn_local,
+                        )
+                    except Exception:
+                        pass
+
                 # Studio Tripod 1080p Cinema Auto-Director (v6.0): streaming low-RAM foreground-only auto-trim +
                 # adaptive wide (1.00x) vs macro (1.40x-2.50x) framing rendered uniformly at 1920x1080 Full HD!
                 if (
-                    cinema_tripod_local
+                    (not macro_reveal_local)
+                    and cinema_tripod_local
                     and raw_capture_local is not None
                     and raw_capture_local.exists()
                     and video_path_local is not None
@@ -1533,7 +1786,8 @@ class EncounterRecorder:
                 # Pixel-level pre-save rigid-alignment check on ALL stationary/habitat clips (>=1.5s, including cinema_done!):
                 # rejects static darkfield debris / faint filament clips (e.g. ncc=0.95, blob=8px) before saving!
                 if (
-                    discard_if_poor
+                    (not macro_reveal_local)
+                    and discard_if_poor
                     and final_duration_s >= 1.5
                     and stage_travel_local < 1.5
                     and video_path_local is not None
@@ -1560,7 +1814,7 @@ class EncounterRecorder:
                             return disc_r
                     except Exception:
                         pass
-                if (not cinema_done) and auto_stabilize and video_path_local is not None and video_path_local.exists():
+                if (not macro_reveal_local) and (not cinema_done) and auto_stabilize and video_path_local is not None and video_path_local.exists():
                     try:
                         # Smooth motorized follow shots get extra-silky Gaussian steadycam smoothing (sigma=9.5)
                         is_follow_pan = stage_travel_local >= 0.45
@@ -1581,7 +1835,7 @@ class EncounterRecorder:
                         pass
                 # Hard post-stabilize cinema smoothness gate: auto-discard violently shaking / jumping chase clips!
                 # (Never triggers on cinema_done motionless-tripod clips where physical stage moved 0.00 deg!)
-                if (not cinema_done) and discard_if_poor and auto_stabilize and (final_smooth < 52.0 or after_max_step > 26.0):
+                if (not macro_reveal_local) and (not cinema_done) and discard_if_poor and auto_stabilize and (final_smooth < 52.0 or after_max_step > 26.0):
                     self.catalog.delete_encounter(enc_id)
                     disc_s = {
                         "id": enc_id,
@@ -1598,24 +1852,38 @@ class EncounterRecorder:
                         except Exception:
                             pass
                     return disc_s
-                final_quality = _apply_smoothness_grade(final_smooth)
-                if video_path_local is not None and video_path_local.exists():
-                    try:
-                        gq = grade_clip_video_quality(video_path_local, is_tripod_hint=cinema_done)
-                        if gq.get("ok") and (
-                            cinema_done
-                            or (gq.get("living_ok") and int((gq.get("hero") or {}).get("anch", 0)) >= 4)
-                        ):
-                            final_quality = float(gq["quality_score"])
-                            if cinema_done:
-                                final_smooth = max(final_smooth, float(gq["smoothness_score"]))
-                            if gq.get("living_count") is not None:
-                                final_max_sharp = max(0, int(gq["living_count"]))
-                                final_tags = [t for t in final_tags if not str(t).endswith("x_in_focus")]
-                                if final_max_sharp >= 2:
-                                    final_tags.append(f"{final_max_sharp}x_in_focus")
-                    except Exception:
-                        pass
+                if macro_reveal_local and video_path_local is not None and video_path_local.exists():
+                    mr_grade = grade_macro_reveal_clip(
+                        video_path_local,
+                        peak_focus=final_peak_focus,
+                        med_focus=med_focus,
+                        duration_s=final_duration_s,
+                        enc_w=enc_size_local[0],
+                        fallback_smoothness=final_smooth,
+                    )
+                    final_quality = float(mr_grade["quality_score"])
+                    final_smooth = float(mr_grade["smoothness_score"])
+                    after_max_step = float(mr_grade.get("max_step_px", after_max_step))
+                    final_max_sharp = max(1, final_max_sharp)
+                else:
+                    final_quality = _apply_smoothness_grade(final_smooth)
+                    if video_path_local is not None and video_path_local.exists():
+                        try:
+                            gq = grade_clip_video_quality(video_path_local, is_tripod_hint=cinema_done)
+                            if gq.get("ok") and (
+                                cinema_done
+                                or (gq.get("living_ok") and int((gq.get("hero") or {}).get("anch", 0)) >= 4)
+                            ):
+                                final_quality = float(gq["quality_score"])
+                                if cinema_done:
+                                    final_smooth = max(final_smooth, float(gq["smoothness_score"]))
+                                if gq.get("living_count") is not None:
+                                    final_max_sharp = max(0, int(gq["living_count"]))
+                                    final_tags = [t for t in final_tags if not str(t).endswith("x_in_focus")]
+                                    if final_max_sharp >= 2:
+                                        final_tags.append(f"{final_max_sharp}x_in_focus")
+                        except Exception:
+                            pass
                 if did_stab and "stabilized" not in final_tags:
                     final_tags.append("stabilized")
                 if final_smooth >= 86.0 and "cinema_smooth" not in final_tags:
