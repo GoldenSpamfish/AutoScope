@@ -1365,8 +1365,8 @@ class EncounterRecorder:
                     use_cinema_raw = False
                     raw_capture_path = None
             if not use_cinema_raw:
-                if is_macro_reveal:
-                    # Direct native-resolution (e.g. 1920x1080 @ 20 FPS) VP80 WebM for intentional pan / Z-glide!
+                if is_macro_reveal or is_rare:
+                    # Direct native-resolution (e.g. 1920x1080 @ 20 FPS) VP80 WebM for Macro Reveals & Rare Specimen Follows!
                     enc_w, enc_h = (w & ~1), (h & ~1)
                 else:
                     # Encode browser-native WebM at crisp HD 1280x720 (benchmarked ~57 FPS CPU VP80 on darkfield =
@@ -1382,7 +1382,7 @@ class EncounterRecorder:
 
             # Asynchronous background writer thread: encodes VP8 WebM off the real-time vision thread so
             # recording start NEVER stalls tracking on fast 100+ um/s swimmers!
-            write_q: queue.Queue = queue.Queue(maxsize=600 if is_macro_reveal else 400)
+            write_q: queue.Queue = queue.Queue(maxsize=640 if (is_macro_reveal or is_rare) else 400)
             written = 0
             min_pre_dt = (0.90 / target_fps) if (max_encode_fps is not None and max_encode_fps > 1.0) else 0.0
             last_pre_ts = -1e9
@@ -2038,8 +2038,6 @@ class EncounterRecorder:
                 for rt in reveal_tags_local:
                     if rt and rt not in auto_tags:
                         auto_tags.append(rt)
-                if enc_size_local[0] >= 1900 and "1080p" not in auto_tags:
-                    auto_tags.append("1080p")
             else:
                 if self._stage_travel_deg >= 1.5 and avg_speed >= 28.0:
                     auto_tags.append("high_speed_chase")
@@ -2060,6 +2058,8 @@ class EncounterRecorder:
                         auto_tags.append("rare_follow")
                     if duration_s >= RARE_LONG_FOLLOW_THRESHOLD_S and "rare_long_follow" not in auto_tags:
                         auto_tags.append("rare_long_follow")
+            if enc_size_local[0] >= 1900 and "1080p" not in auto_tags:
+                auto_tags.append("1080p")
 
             wq = self._write_q
             wt = self._write_thread
