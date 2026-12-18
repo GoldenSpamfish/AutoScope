@@ -1879,6 +1879,40 @@ class TestStoryStitcher(unittest.TestCase):
             lock_calls = [kw for name, kw in client.calls if name == "lock_vision_target"]
             self.assertTrue(any(c.get("track_id") == 99 for c in lock_calls))
 
+    def test_live_scout_canonical_map_z_never_double_adds_offset(self) -> None:
+        """Audit #34: live_activity_scout must follow the 3D tilt plane and store canonical map-plane z_deg
+        so learning +173 deg Z-offset later NEVER double-adds +173 deg into the glass ceiling."""
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock()
+            client = MockAutoScopeClient()
+            client.axis_pos = {"X": -40.0, "Y": -240.0, "Z": -2460.0}
+            client.frame_sharpness = 260.0
+            client.tracks = [
+                {"track_id": 5, "is_static_bg": False, "hits": 10, "speed_um_s": 22.0, "net_disp_um": 28.0, "equiv_diam_um": 24.0}
+            ]
+            wd = HardwareSafetyWatchdog(client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0))
+            director = UnsupervisedObservatoryDirector(
+                client=client, config=ShiftConfig(data_dir=Path(td)), watchdog=wd, sleep_fn=clock.sleep, monotonic_fn=clock.monotonic
+            )
+            # Tilt plane from an hours-old map (offset ~ +173 deg below current Z=-2460)
+            director._map_tilt_plane_abc = (0.55, -0.20, -2660.0)
+            director._map_z_offset_deg = 0.0
+            director._map_z_offset_samples = 0
+
+            res = director.run_live_activity_scout(grid_x=2, grid_y=2)
+            self.assertTrue(res["ran"])
+            neighbors = [sp for sp in director._cached_hotspots if sp.get("source") == "live_swarm_neighbor"]
+            self.assertGreater(len(neighbors), 0)
+            nb = neighbors[0]
+            expected_map_z = 0.55 * nb["x_deg"] - 0.20 * nb["y_deg"] - 2660.0
+            self.assertAlmostEqual(nb["z_deg"], expected_map_z, delta=0.2)
+            # Now simulate Visit #1 learning +173 deg offset: target_z = nb["z_deg"] + 173 MUST stay near -2460, NOT -2287!
+            director._map_z_offset_deg = 173.0
+            director._map_z_offset_samples = 1
+            pred_target_z = nb["z_deg"] + director._map_z_offset_deg
+            self.assertLess(abs(pred_target_z - (expected_map_z + 173.0)), 0.5)
+            self.assertLess(pred_target_z, -2380.0, f"Must NEVER double-add offset into ceiling: {pred_target_z}")
+
 
 if __name__ == "__main__":
     unittest.main()

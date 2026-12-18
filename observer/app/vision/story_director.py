@@ -2010,6 +2010,7 @@ class UnsupervisedObservatoryDirector:
         self._latest_scan_id: Optional[str] = None
         self._map_z_offset_deg: float = 0.0
         self._map_z_offset_samples: int = 0
+        self._map_tilt_plane_abc: Optional[tuple[float, float, float]] = None
         self._last_landed_sharpness: Optional[float] = None
         self._best_habitat: Optional[dict] = None
         self._photographed_enc_ids: set[str] = self._load_existing_sr_source_ids()
@@ -2204,18 +2205,25 @@ class UnsupervisedObservatoryDirector:
                 local_sh = max(float(qf_res.get("sharpness") or 0.0), float(ff_res.get("sharpness") or 0.0))
                 st_loc = self.client.get_stage_status()
                 z_now = _extract_stage_xyz(st_loc).get("z_deg")
-                # Seed running map Z-offset immediately on Cycle 1 whenever local bio-plane locks sharply
-                # so even Habitat #1 lands on the crisp upper wall (never diving 100 deg into stale bottom glass!)
-                if local_sh >= 1400.0 and z_now is not None and self._map_z_offset_samples == 0 and self._cached_hotspots:
-                    map_zs = sorted(float(h["z_deg"]) for h in self._cached_hotspots if "z_deg" in h)
-                    if map_zs:
-                        med_map_z = map_zs[len(map_zs) // 2]
-                        seed_off = max(-180.0, min(220.0, float(z_now) - med_map_z))
+                # Seed running map Z-offset immediately on Cycle 1 whenever local bio-plane locks (>=400 sharp)
+                # using exact 3D tilt-plane Z at current (X,Y) so live scout & Habitat #1 NEVER overshoot or dive!
+                if local_sh >= 400.0 and z_now is not None and self._map_z_offset_samples == 0 and (self._map_tilt_plane_abc or self._cached_hotspots):
+                    xyz_loc = _extract_stage_xyz(st_loc)
+                    ref_map_z: Optional[float] = None
+                    if self._map_tilt_plane_abc is not None and xyz_loc.get("x_deg") is not None and xyz_loc.get("y_deg") is not None:
+                        pa, pb, pc = self._map_tilt_plane_abc
+                        ref_map_z = pa * float(xyz_loc["x_deg"]) + pb * float(xyz_loc["y_deg"]) + pc
+                    elif self._cached_hotspots:
+                        map_zs = sorted(float(h["z_deg"]) for h in self._cached_hotspots if "z_deg" in h)
+                        if map_zs:
+                            ref_map_z = map_zs[len(map_zs) // 2]
+                    if ref_map_z is not None:
+                        seed_off = max(-180.0, min(260.0, float(z_now) - ref_map_z))
                         self._map_z_offset_deg = seed_off
                         self._map_z_offset_samples = 1
                         logger.info(
-                            "Seeded learned map Z-offset from bio-plane lock -> %+.1f deg (Z=%.1f vs map_med=%.1f, sharp=%.0f).",
-                            seed_off, float(z_now), med_map_z, local_sh,
+                            "Seeded learned map Z-offset from bio-plane lock -> %+.1f deg (Z=%.1f vs map_ref=%.1f, sharp=%.0f).",
+                            seed_off, float(z_now), ref_map_z, local_sh,
                         )
                 # On Cycle >= 2 when we ALREADY have a verified map Z-offset, NEVER trigger a 1,000-deg
                 # full-range find_bio_plane() sweep just because the prior camp ended in the -20 deg swim lane!
@@ -2362,12 +2370,23 @@ class UnsupervisedObservatoryDirector:
                     fs = sc.get("focus_surface") or {}
                     pl = fs.get("plane")
                     if isinstance(pl, list) and len(pl) >= 2:
-                        self.chapter_follower.set_tilt_plane(float(pl[0]), float(pl[1]))
+                        pa, pb = float(pl[0]), float(pl[1])
+                        self.chapter_follower.set_tilt_plane(pa, pb)
+                        if len(pl) >= 3:
+                            self._map_tilt_plane_abc = (pa, pb, float(pl[2]))
+                        elif hotspots:
+                            cs = sorted(
+                                float(h["z_deg"]) - pa * float(h["x_deg"]) - pb * float(h["y_deg"])
+                                for h in hotspots
+                                if "x_deg" in h and "y_deg" in h and "z_deg" in h
+                            )
+                            if cs:
+                                self._map_tilt_plane_abc = (pa, pb, cs[len(cs) // 2])
                         logger.info(
                             "Synced 3D slide tilt plane from %s -> dZ = %+.4f*dX %+.4f*dY (%d confirmed map IDs queued).",
                             scan_id,
-                            float(pl[0]),
-                            float(pl[1]),
+                            pa,
+                            pb,
                             ingested,
                         )
                     break
@@ -2885,14 +2904,25 @@ class UnsupervisedObservatoryDirector:
         xs = [x_lo_f + mx + (x_hi_f - x_lo_f - 2.0 * mx) * (i / max(1, grid_x - 1)) for i in range(grid_x)]
         ys = [y_lo_f + my + (y_hi_f - y_lo_f - 2.0 * my) * (j / max(1, grid_y - 1)) for j in range(grid_y)]
 
+        x_cur = float(x_ax.get("position_deg") or 0.0)
+        y_cur = float(y_ax.get("position_deg") or 0.0)
         z_cur = float(z_ax.get("position_deg") or -2600.0)
         z_lo = z_ax.get("effective_min_deg") if z_ax.get("effective_min_deg") is not None else z_ax.get("min_deg")
         z_hi = z_ax.get("effective_max_deg") if z_ax.get("effective_max_deg") is not None else z_ax.get("max_deg")
 
+        def _map_plane_z(xv: float, yv: float) -> Optional[float]:
+            if self._map_tilt_plane_abc is not None:
+                pa, pb, pc = self._map_tilt_plane_abc
+                return pa * xv + pb * yv + pc
+            return None
+
         def _pred_z(xv: float, yv: float) -> float:
-            plane = getattr(self.chapter_follower, "tilt_plane", None)
-            if plane is not None:
-                zp = float(plane[0]) * xv + float(plane[1]) * yv + float(plane[2]) + float(self._map_z_offset_deg)
+            pz = _map_plane_z(xv, yv)
+            if pz is not None and self._map_z_offset_samples > 0:
+                zp = pz + float(self._map_z_offset_deg)
+            elif self._map_tilt_plane_abc is not None:
+                pa, pb, _pc = self._map_tilt_plane_abc
+                zp = z_cur + pa * (xv - x_cur) + pb * (yv - y_cur)
             else:
                 zp = z_cur
             if z_lo is not None:
@@ -2932,12 +2962,11 @@ class UnsupervisedObservatoryDirector:
                     calibrated_z_once = True
                     try:
                         qf = self.client.quick_focus(span_deg=110.0)
-                        best_z = qf.get("best_z_deg")
-                        best_sh = float(qf.get("best_sharpness") or 0.0)
-                        plane = getattr(self.chapter_follower, "tilt_plane", None)
-                        if best_z is not None and best_sh >= 180.0 and plane is not None:
-                            plane_z = float(plane[0]) * xv + float(plane[1]) * yv + float(plane[2])
-                            self._map_z_offset_deg = float(best_z) - plane_z
+                        best_z = qf.get("best_z_deg") or qf.get("z_deg")
+                        best_sh = float(qf.get("best_sharpness") or qf.get("sharpness") or 0.0)
+                        plane_z = _map_plane_z(xv, yv)
+                        if best_z is not None and best_sh >= 180.0 and plane_z is not None:
+                            self._map_z_offset_deg = max(-180.0, min(260.0, float(best_z) - plane_z))
                             self._map_z_offset_samples = max(1, self._map_z_offset_samples + 1)
                             zv = float(best_z)
                             logger.info(
@@ -2967,10 +2996,10 @@ class UnsupervisedObservatoryDirector:
                     self._sleep(0.50)
 
                 act_score = float(max_bold * 3 + max_mot)
+                canon_z = _map_plane_z(xv, yv)
                 st_rec = {
                     "x_deg": round(xv, 2),
                     "y_deg": round(yv, 2),
-                    "z_deg": round(zv - float(self._map_z_offset_deg), 2),
                     "live_motile": max_mot,
                     "live_bold": max_bold,
                     "sharp": round(best_sh, 1),
@@ -2979,8 +3008,11 @@ class UnsupervisedObservatoryDirector:
                     "rank_score": 100.0 + act_score * 10.0,
                     "source": "live_activity_scout",
                 }
-                # Only stamp absolute Z when this exact station was genuinely razor-sharp (>=400);
-                # otherwise let _navigate_to_habitat use the continuously updated _map_z_offset_deg!
+                # Store canonical map-plane Z so _navigate_to_habitat's `_map_z_offset_deg` can NEVER double-add!
+                if canon_z is not None:
+                    st_rec["z_deg"] = round(canon_z, 2)
+                elif best_sh >= 400.0:
+                    st_rec["z_deg_abs"] = round(zv, 2)
                 if best_sh >= 400.0:
                     st_rec["z_deg_abs"] = round(zv, 2)
                 scored_stations.append(st_rec)
@@ -2998,18 +3030,17 @@ class UnsupervisedObservatoryDirector:
                     ny = max(y_lo_f + 6.0, min(y_hi_f - 6.0, st_h["y_deg"] + dy))
                     if math.hypot(nx - st_h["x_deg"], ny - st_h["y_deg"]) < 6.0:
                         continue
-                    nz_abs = _pred_z(nx, ny)
-                    nz = nz_abs - float(self._map_z_offset_deg)
-                    injected.append(
-                        {
-                            "x_deg": round(nx, 2),
-                            "y_deg": round(ny, 2),
-                            "z_deg": round(nz, 2),
-                            "aoi_score": 78.0,
-                            "rank_score": 90.0 + st_h["activity_score"] * 5.0,
-                            "source": "live_swarm_neighbor",
-                        }
-                    )
+                    canon_nz = _map_plane_z(nx, ny)
+                    nb_rec: dict[str, Any] = {
+                        "x_deg": round(nx, 2),
+                        "y_deg": round(ny, 2),
+                        "aoi_score": 78.0,
+                        "rank_score": 90.0 + st_h["activity_score"] * 5.0,
+                        "source": "live_swarm_neighbor",
+                    }
+                    if canon_nz is not None:
+                        nb_rec["z_deg"] = round(canon_nz, 2)
+                    injected.append(nb_rec)
 
         if injected:
             # Clear stale cooldowns on newly confirmed live swarms and prepend them ahead of old map clumps!
