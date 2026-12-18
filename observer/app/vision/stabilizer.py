@@ -629,7 +629,9 @@ def cinema_polish_tripod_clip(
     pan_w, pan_h = 320, max(90, int(round(h * (320.0 / max(1, w)))))
     pan_hann = cv2.createHanningWindow((pan_w, pan_h), cv2.CV_32F)
     prev_pan_g: Optional[np.ndarray] = None
+    first_pan_g: Optional[np.ndarray] = None
     pan_jump_count = 0
+    max_cum_drift_320 = 0.0
 
     cap_p1 = cv2.VideoCapture(str(rp))
     if not cap_p1.isOpened():
@@ -662,6 +664,23 @@ def cinema_polish_tripod_clip(
                         if q_hits >= 3:
                             is_pan_frame = True
                             pan_jump_count += 1
+                except Exception:
+                    pass
+            if first_pan_g is None and not is_pan_frame:
+                first_pan_g = pan_g.copy()
+            elif first_pan_g is not None and not is_pan_frame and (i % 8) == 0:
+                try:
+                    (cdx, cdy), cresp = cv2.phaseCorrelate(first_pan_g, pan_g, pan_hann)
+                    cdist = math.hypot(cdx, cdy)
+                    if cresp >= 0.25 and cdist >= 7.5:
+                        d_cum = np.abs(pan_g - first_pan_g) >= 12.0
+                        mh, mw = pan_h // 2, pan_w // 2
+                        cq_hits = sum(
+                            1 for q in (d_cum[:mh, :mw], d_cum[:mh, mw:], d_cum[mh:, :mw], d_cum[mh:, mw:])
+                            if int(np.count_nonzero(q)) >= 20
+                        )
+                        if cq_hits >= 3:
+                            max_cum_drift_320 = max(max_cum_drift_320, cdist)
                 except Exception:
                     pass
             prev_pan_g = pan_g
@@ -823,6 +842,11 @@ def cinema_polish_tripod_clip(
                 "ok": False,
                 "reason": f"stage pan / rigid background shift detected ({pan_jump_count} jumps, last@f{pan_indices[-1]}/{n})",
             }
+    if max_cum_drift_320 >= 7.5:
+        return {
+            "ok": False,
+            "reason": f"slow stage drift detected (cumDrift={max_cum_drift_320 * (w / float(pan_w)):.1f}px)",
+        }
 
     if not tracks:
         return {
@@ -869,13 +893,19 @@ def cinema_polish_tripod_clip(
         p80_sh = float(np.percentile(sub_sharp[valid_idx], 80))
         med_pres = float(np.median(sub_pres[valid_idx]))
         med_ar_pre = float(np.median(sub_area[valid_idx]))
-        # Fast bold swimmers (140-185 um/s Large Ciliate, pkSh>=7.5k, area>=1400px) OR ultra-sharp agile
-        # swimmers (e.g. pkSh>=20k, medSh>=8k, area>=380px) cross the 10x FOV quickly; allow 1.7s sharp transit!
+        # Fast bold swimmers (75-185 um/s Large Ciliate, pkSh>=7.5k, area>=1400px) OR ultra-sharp agile
+        # swimmers (pkSh>=20k, medSh>=8k, area>=380px) cross the 10x FOV quickly; allow 1.20-1.70s sharp transit!
+        is_ultra_fast_hero = pk_sh >= 20000.0 and med_sh >= 8000.0 and med_ar_pre >= 900.0 * (scale_lin ** 2)
         is_bold_fast_hero = (
             (pk_sh >= 7500.0 and med_sh >= 3500.0 and med_ar_pre >= 1400.0 * (scale_lin ** 2))
             or (pk_sh >= 20000.0 and med_sh >= 8000.0 and med_ar_pre >= 380.0 * (scale_lin ** 2))
         )
-        eff_min_frames_loc = min(min_frames, max(34, int(round(1.70 * fps)))) if is_bold_fast_hero else min_frames
+        if is_ultra_fast_hero:
+            eff_min_frames_loc = min(min_frames, max(24, int(round(1.20 * fps))))
+        elif is_bold_fast_hero:
+            eff_min_frames_loc = min(min_frames, max(32, int(round(1.60 * fps))))
+        else:
+            eff_min_frames_loc = min_frames
         if span_n_loc < eff_min_frames_loc:
             return None, f"span too short ({span_dur_loc:.1f}s < {eff_min_frames_loc / fps:.1f}s)"
         active_frac = float(np.mean(sub_has))
@@ -1413,7 +1443,8 @@ def cinema_polish_tripod_clip(
         cap_p2.release()
         writer.release()
 
-    if written_n < min_frames or not tmp_path.exists() or tmp_path.stat().st_size < 256:
+    eff_write_min = min(min_frames, max(20, span_n))
+    if written_n < eff_write_min or not tmp_path.exists() or tmp_path.stat().st_size < 256:
         tmp_path.unlink(missing_ok=True)
         return {"ok": False, "reason": "cinema WebM encoding produced empty file"}
 
