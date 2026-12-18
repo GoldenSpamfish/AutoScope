@@ -1172,6 +1172,7 @@ class AutonomyController:
         self._last_cmd_deg: dict[str, float] = {"X": 0.0, "Y": 0.0, "Z": 0.0}
         self._last_servo_mono: float = 0.0
         self._vision_fps: float = 0.0
+        self._last_vision_tick_mono: float = 0.0
         self._calibrating: bool = False
         self._focus_busy: bool = False
         self._dive_track_id: Optional[int] = None
@@ -4540,8 +4541,11 @@ class AutonomyController:
                 if best_s < max(s0 * 1.35, 320.0) and abs(best_z - z0) < 12.0:
                     chosen_dir = 0
                     used_stage = ""
-            elif probed_pos and probed_neg and s0 >= max(30.0, max(sa, sb) * 1.06):
-                # Already right on top of a real focal peak -> polish right in place!
+            elif probed_pos and probed_neg and (
+                s0 >= max(30.0, max(sa, sb) * 1.06)
+                or (s0 >= (200.0 if is_high_mag else 45.0) and s0 >= max(sa, sb) * 0.92)
+            ):
+                # Already right on top of a real focal peak/plateau -> polish right in place!
                 used_stage = "peak-lock"
                 best_z, best_s = self._fine_polish_z(z0, obj_name, bubble_lo, bubble_hi)
                 peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
@@ -4591,12 +4595,26 @@ class AutonomyController:
                     if all_samples:
                         self._z_profile = self._downsample_z_profile(all_samples)
                 peaks = extract_focus_peaks(all_samples, min_sep_deg=min_sep, max_peaks=6)
-                peak_threshold = max(25.0, s0 * 1.40, s0 + 12.0)
+                peak_threshold = max(25.0, s0 * 1.08, s0 + 10.0)
+                has_real_peak = bool(
+                    peaks
+                    and (
+                        peaks[0]["sharpness"] >= peak_threshold
+                        or (peaks[0]["sharpness"] >= (200.0 if is_high_mag else 50.0) and peaks[0]["sharpness"] >= s0 * 0.92)
+                    )
+                )
 
-                if not peaks or peaks[0]["sharpness"] < peak_threshold:
-                    # Nothing genuinely sharp inside the local bubble -> return quietly to start Z!
+                if not has_real_peak:
+                    # Nothing genuinely sharp inside the local bubble -> return quietly to start Z
+                    # with unidirectional +Z backlash pre-load so return never lands 5 deg off focus!
+                    cur_ret, _mr, _tr = self.stage.read_axis_live("Z")
+                    if z_bl > 0.0 and cur_ret > (z0 + 0.5):
+                        self.stage.move_axis_and_wait(
+                            "Z", max(bubble_lo, z0 - (z_bl + 2.0)),
+                            profile_velocity=38, profile_acceleration=14, goal_pwm=safe_z_pwm, timeout_s=4.0, tol_deg=1.2,
+                        )
                     self.stage.move_axis_and_wait(
-                        "Z", z0, profile_velocity=36, profile_acceleration=14, goal_pwm=safe_z_pwm, timeout_s=6.0, tol_deg=1.5
+                        "Z", z0, profile_velocity=32, profile_acceleration=12, goal_pwm=safe_z_pwm, timeout_s=6.0, tol_deg=1.0
                     )
                     elapsed = round(time.monotonic() - t0, 2)
                     self._log(
@@ -6777,6 +6795,20 @@ class AutonomyController:
     # Main Real-Time Vision & Visual Servoing Thread
     # ------------------------------------------------------------------
     def _vision_loop(self) -> None:
+        """Resilient outer supervisor around `_vision_loop_inner` so a transient CV/frame
+        exception can NEVER permanently kill the `autoscope-vision` worker thread!"""
+        while not self._stop_event.is_set():
+            try:
+                self._vision_loop_inner()
+            except Exception as exc:
+                self._log("error", f"Vision loop recovered from exception: {exc}")
+                try:
+                    self.tracker.reset()
+                except Exception:
+                    pass
+                self._stop_event.wait(0.25)
+
+    def _vision_loop_inner(self) -> None:
         last_seq = -1
         loop_times: deque[float] = deque(maxlen=20)
         last_frame_mono = time.monotonic()
@@ -6799,6 +6831,7 @@ class AutonomyController:
             last_seq = seq
 
             now_mono = time.monotonic()
+            self._last_vision_tick_mono = now_mono
             dt = max(0.01, min(0.5, now_mono - last_frame_mono))
             last_frame_mono = now_mono
             loop_times.append(now_mono)
@@ -9662,7 +9695,12 @@ class AutonomyController:
                 "locked_track": locked_track,
                 "track_count": len(tracks_out),
                 "tracks": tracks_out,
-                "vision_fps": round(self._vision_fps, 1),
+                "worker_alive": bool(self._worker is not None and self._worker.is_alive()),
+                "vision_fps": (
+                    round(self._vision_fps, 1)
+                    if (self._last_vision_tick_mono > 0.0 and (time.monotonic() - self._last_vision_tick_mono) < 2.5)
+                    else 0.0
+                ),
                 "z_trend": self.z_chaser.trend_symbol,
                 "focus": {
                     "busy": self._focus_busy,

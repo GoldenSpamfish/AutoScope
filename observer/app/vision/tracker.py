@@ -12,6 +12,7 @@ Designed for 10x / 40x brightfield & oblique-illumination microscopy:
 from __future__ import annotations
 
 import math
+import threading
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Optional
@@ -511,18 +512,20 @@ class MicrobeTracker:
         self._settled_frames_streak: int = 10
         self._prev_hp_half: Optional[np.ndarray] = None
         self._hp_ring: deque[tuple[float, np.ndarray]] = deque(maxlen=16)
+        self._lock = threading.RLock()
 
     def reset(self) -> None:
-        self._prev_small = None
-        self._bg_small = None
-        self._prev_hp_half = None
-        self._hp_ring.clear()
-        self._tracks.clear()
-        self._last_ts = None
-        self._last_shift_px = (0.0, 0.0)
-        self._z_suppress_until = 0.0
-        self._xy_settle_until = 0.0
-        self._settled_frames_streak = 10
+        with self._lock:
+            self._prev_small = None
+            self._bg_small = None
+            self._prev_hp_half = None
+            self._hp_ring.clear()
+            self._tracks.clear()
+            self._last_ts = None
+            self._last_shift_px = (0.0, 0.0)
+            self._z_suppress_until = 0.0
+            self._xy_settle_until = 0.0
+            self._settled_frames_streak = 10
 
     def _estimate_ego_shift(self, prev_gray: np.ndarray, cur_gray: np.ndarray) -> tuple[float, float, float]:
         """Ultra-fast (~2.5 ms) dust- & darkfield-vignette-immune global translation estimator.
@@ -717,6 +720,29 @@ class MicrobeTracker:
             tr.is_static_bg = bool((rel_1s < static_thr) and not pulsating_alive)
 
     def process(
+        self,
+        bgr: np.ndarray,
+        timestamp: float,
+        xy_moving: bool = False,
+        z_moving: bool = False,
+        diffuser_blocked: bool = False,
+        locked_id: Optional[int] = None,
+        expected_shift_px: Optional[tuple[float, float]] = None,
+    ) -> tuple[list[TrackedMicrobe], dict]:
+        """Thread-safe wrapper around `_process_unlocked` so concurrent `reset()` calls can never
+        race with `cv2.accumulateWeighted` and kill the vision worker thread."""
+        with self._lock:
+            return self._process_unlocked(
+                bgr,
+                timestamp,
+                xy_moving=xy_moving,
+                z_moving=z_moving,
+                diffuser_blocked=diffuser_blocked,
+                locked_id=locked_id,
+                expected_shift_px=expected_shift_px,
+            )
+
+    def _process_unlocked(
         self,
         bgr: np.ndarray,
         timestamp: float,

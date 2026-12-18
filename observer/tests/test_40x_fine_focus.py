@@ -172,6 +172,36 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertEqual(act_back_up, (None, None, -2376.0))
             self.assertEqual(ac._patrol_active_surface, "upper")
 
+    def test_tracker_concurrent_reset_and_process_thread_safety(self):
+        import threading
+        import numpy as np
+        from app.vision.tracker import MicrobeTracker
+
+        tr = MicrobeTracker()
+        img = np.full((360, 640, 3), 160, dtype=np.uint8)
+        errors = []
+
+        def _proc_worker():
+            try:
+                for i in range(60):
+                    tr.process(img, timestamp=100.0 + i * 0.04, z_moving=(i % 2 == 0))
+            except Exception as exc:
+                errors.append(exc)
+
+        def _reset_worker():
+            try:
+                for _ in range(60):
+                    tr.reset()
+                    time.sleep(0.001)
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_proc_worker)
+        t2 = threading.Thread(target=_reset_worker)
+        t1.start(); t2.start()
+        t1.join(); t2.join()
+        self.assertEqual(errors, [], f"Concurrent tracker.reset()/process() crashed: {errors}")
+
 
 if __name__ == "__main__":
     unittest.main()
