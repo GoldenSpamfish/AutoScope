@@ -1394,6 +1394,24 @@ class TestStoryStitcher(unittest.TestCase):
             self.assertIn(-2962.0, z_moves, "Swim-lane step must preload -12 deg below target Z!")
             self.assertIn(-2950.0, z_moves, "Swim-lane peek must land at wall_z - 20 deg!")
 
+    def test_curation_stitches_oasis_highlight_mini_doc_from_two_high_q_camp_clips(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            c1 = _make_synthetic_clip(root / "camp1.webm", n_frames=16, fps=20.0, size=(640, 360))
+            c2 = _make_synthetic_clip(root / "camp2.webm", n_frames=16, fps=20.0, size=(640, 360))
+            client = MockAutoScopeClient()
+            client.encounters = [
+                {"id": "enc_new_a", "taxon_label": "Large Ciliate", "quality_score": 96.8, "duration_s": 11.2, "video_path": str(c1), "behavior_tags": ["habitat_camp"]},
+                {"id": "enc_new_b", "taxon_label": "Paramecium-like", "quality_score": 89.4, "duration_s": 9.2, "video_path": str(c2), "behavior_tags": ["habitat_camp"]},
+                {"id": "enc_flagged", "taxon_label": "Stage-Pan", "quality_score": 96.0, "duration_s": 4.0, "video_path": str(c1), "behavior_tags": ["audit_flagged_stage_pan"]},
+            ]
+            wd = HardwareSafetyWatchdog(client=client, disk_path=root, disk_usage_fn=FakeDiskUsage(free_gb=80.0))
+            cfg = ShiftConfig(hours=0.1, max_cycles=1, map_on_first_cycle=False, pump_on_first_cycle=False, data_dir=root)
+            director = UnsupervisedObservatoryDirector(client=client, config=cfg, watchdog=wd, sleep_fn=lambda _s: None)
+            cur = director._run_post_cycle_curation(cycle_stories=[], pre_cycle_enc_ids=set())
+            self.assertEqual(len(cur["stitched_stories"]), 1, "2+ high-Q camp clips must auto-stitch an Oasis Highlight Mini-Doc!")
+            self.assertEqual(cur["stitched_stories"][0]["chapters"], 2, "Audit-flagged clip must be excluded from Oasis Highlight Reel!")
+
 
 if __name__ == "__main__":
     unittest.main()

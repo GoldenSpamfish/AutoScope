@@ -737,8 +737,8 @@ def cinema_polish_tripod_clip(
                 if gap <= 0 or gap > 20:
                     continue
                 max_jump = min(
-                    400.0 * scale_lin,
-                    max(155.0 * scale_lin, 2.6 * tr["last_diam"]) + 26.0 * scale_lin * (gap - 1),
+                    520.0 * scale_lin,
+                    max(175.0 * scale_lin, 2.8 * tr["last_diam"]) + 36.0 * scale_lin * (gap - 1),
                 )
                 pred_steps = float(min(gap, 5))
                 pred_cx = tr["last_cx"] + tr["vx"] * pred_steps
@@ -761,8 +761,8 @@ def cinema_polish_tripod_clip(
                 det = dets[d_idx]
                 tr = tracks[t_idx]
                 dt_f = float(max(1, i - tr["last_frame"]))
-                inst_vx = float(np.clip((det["cx"] - tr["last_cx"]) / dt_f, -45.0 * scale_lin, 45.0 * scale_lin))
-                inst_vy = float(np.clip((det["cy"] - tr["last_cy"]) / dt_f, -45.0 * scale_lin, 45.0 * scale_lin))
+                inst_vx = float(np.clip((det["cx"] - tr["last_cx"]) / dt_f, -65.0 * scale_lin, 65.0 * scale_lin))
+                inst_vy = float(np.clip((det["cy"] - tr["last_cy"]) / dt_f, -65.0 * scale_lin, 65.0 * scale_lin))
                 tr["vx"] = 0.55 * tr["vx"] + 0.45 * inst_vx
                 tr["vy"] = 0.55 * tr["vy"] + 0.45 * inst_vy
                 tr["obs"].append(det)
@@ -864,10 +864,10 @@ def cinema_polish_tripod_clip(
         if span_n_loc < eff_min_frames_loc:
             return None, f"span too short ({span_dur_loc:.1f}s < {eff_min_frames_loc / fps:.1f}s)"
         active_frac = float(np.mean(sub_has))
-        min_occ_req = 0.62 if (pk_sh >= 12000.0 and len(valid_idx) >= max(24, int(eff_min_frames_loc * 0.62))) else 0.75
+        min_occ_req = 0.56 if (pk_sh >= 8000.0 and len(valid_idx) >= max(24, int(eff_min_frames_loc * 0.56))) else 0.75
         if active_frac < min_occ_req:
             return None, f"low foreground occupancy ({active_frac * 100:.0f}% < {int(min_occ_req * 100)}%)"
-        if len(valid_idx) < max(10, int(eff_min_frames_loc * 0.62)):
+        if len(valid_idx) < max(10, int(eff_min_frames_loc * 0.56)):
             return None, "too few valid track frames"
         if med_sh < (eff_min_sharp * 1.20) or pk_sh < (eff_min_sharp * 1.80) or med_pres < 26.0:
             return None, f"soft/dim foreground (medFG={med_sh:.0f}, peakFG={pk_sh:.0f}, medRes={med_pres:.0f})"

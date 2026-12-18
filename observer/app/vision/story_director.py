@@ -1554,9 +1554,15 @@ def extract_sr_photo_from_encounter(
 
     objective = str(encounter.get("objective") or "10x")
     guide_p = Path(encounter["best_crop_path"]) if encounter.get("best_crop_path") else None
+    tags_low = {str(t).lower() for t in (encounter.get("behavior_tags") or [])}
+    # If the source clip is ALREADY digitally zoomed (`cinema_macro`), cap additional SR upscale tightly
+    # so we never magnify 16x16 VP80 macroblocks on small agile flagellates!
+    is_macro_src = "cinema_macro" in tags_low
     edf_1080p, best_1080p, sr_metrics = extract_super_resolved_encounter_still(
         video_path=vp,
         out_size=(1920, 1080),
+        max_total_upscale_edf=(1.85 if is_macro_src else 2.55),
+        max_total_upscale_best=(2.25 if is_macro_src else 3.10),
         objective=objective,
         guide_crop_path=guide_p if (guide_p and guide_p.exists()) else None,
     )
@@ -2324,6 +2330,63 @@ class UnsupervisedObservatoryDirector:
             except Exception as exc:
                 logger.warning("Failed to stitch story %s: %s", story.story_id, exc)
 
+        # 1b) Oasis Highlight Mini-Documentary: when a high-yield cycle captures >=2 verified new clips
+        # (Q >= 84, dur >= 3.0s) during Crossroads Camps (even without explicit pan-follow chapters),
+        # assemble a polished 2-4 chapter 1920x1080 Oasis Mini-Documentary automatically!
+        if not stitched_outputs:
+            oasis_clips = [
+                e
+                for e in new_encs
+                if float(e.get("quality_score") or 0.0) >= 84.0
+                and float(e.get("duration_s") or 0.0) >= 3.0
+                and not any(str(tg).startswith("audit_flagged_") for tg in (e.get("behavior_tags") or []))
+                and e.get("video_path")
+                and Path(str(e["video_path"])).exists()
+            ]
+            # Sort chronologically (oldest -> newest) after picking top 4 by quality
+            oasis_clips.sort(key=lambda e: float(e.get("quality_score") or 0.0), reverse=True)
+            oasis_pick = sorted(oasis_clips[:4], key=lambda e: str(e.get("id") or ""))
+            if len(oasis_pick) >= 2:
+                stamp_o = datetime.now().strftime("%Y%m%d_%H%M%S")
+                oasis_id = f"story_{stamp_o}_oasis"
+                clip_paths_o = [Path(str(e["video_path"])) for e in oasis_pick]
+                labels_o = [
+                    f"Chapter {k + 1} · {str(e.get('taxon_label') or 'Micro-Organism')} (Q={float(e.get('quality_score') or 0.0):.0f})"
+                    for k, e in enumerate(oasis_pick)
+                ]
+                lead_taxon = str(oasis_pick[0].get("taxon_label") or "Pond Oasis")
+                self.stories_dir.mkdir(parents=True, exist_ok=True)
+                out_webm_o = self.stories_dir / f"{oasis_id}.webm"
+                try:
+                    res_o = self._stitch_fn(
+                        clip_paths=clip_paths_o,
+                        out_webm_path=out_webm_o,
+                        title=f"{lead_taxon} Oasis Highlights",
+                        chapter_labels=labels_o,
+                        fade_s=0.45,
+                        out_size=(1920, 1080),
+                    )
+                    meta_o = {
+                        "story": {
+                            "story_id": oasis_id,
+                            "title": f"{lead_taxon} Oasis Highlights",
+                            "kind": "oasis_highlight_reel",
+                            "encounter_ids": [str(e.get("id")) for e in oasis_pick],
+                            "chapter_labels": labels_o,
+                            "stitched_path": str(out_webm_o),
+                        },
+                        "render": res_o,
+                    }
+                    (self.stories_dir / f"{oasis_id}_meta.json").write_text(
+                        json.dumps(meta_o, indent=2), encoding="utf-8"
+                    )
+                    stitched_outputs.append(
+                        {"story_id": oasis_id, "out_path": str(out_webm_o), "chapters": len(clip_paths_o)}
+                    )
+                    self._shift_state["total_stitched_stories"] += 1
+                except Exception as exc:
+                    logger.warning("Failed to stitch oasis highlight story %s: %s", oasis_id, exc)
+
         # 2) Extract up to `sr_max_per_cycle` multi-frame SR 1920x1080 photo from new top clips (Q >= 88, dur >= 3.5s)
         sr_candidates = [
             e
@@ -2331,6 +2394,7 @@ class UnsupervisedObservatoryDirector:
             if str(e.get("id")) not in self._photographed_enc_ids
             and float(e.get("quality_score") or 0.0) >= float(cfg.sr_min_quality)
             and float(e.get("duration_s") or 0.0) >= float(cfg.sr_min_duration_s)
+            and not any(str(tg).startswith("audit_flagged_") for tg in (e.get("behavior_tags") or []))
             and e.get("video_path")
         ]
         sr_candidates.sort(key=lambda e: float(e.get("quality_score") or 0.0), reverse=True)
