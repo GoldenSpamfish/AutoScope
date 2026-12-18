@@ -225,6 +225,8 @@ class TrackedMicrobe:
     trail: deque = field(default_factory=lambda: deque(maxlen=22))
     world_hist: deque = field(default_factory=lambda: deque(maxlen=60))  # (ts, wx, wy) shifted by ego-motion!
     screen_hist: deque = field(default_factory=lambda: deque(maxlen=55))  # (ts, raw_cx, raw_cy) unshifted screen coords!
+    area_hist: deque = field(default_factory=lambda: deque(maxlen=20))  # recent area_px samples for pulsation/telescoping
+    extent_hist: deque = field(default_factory=lambda: deque(maxlen=20))  # recent max(w, h) px samples for pulsation/telescoping
     rel_disp_1s_px: float = -1.0
     rel_disp_valid: bool = False
     is_static_bg: bool = False
@@ -253,6 +255,12 @@ class TrackedMicrobe:
         kf.statePost = np.array([[self.cx], [self.cy], [0.0], [0.0]], dtype=np.float32)
         self._kf = kf
         self.trail.append((self.cx, self.cy))
+        if self.area_px > 0.0:
+            self.area_hist.append(float(self.area_px))
+        _ix, _iy, _iw, _ih = self.bbox
+        init_ext = float(max(_iw, _ih))
+        if init_ext > 0.0:
+            self.extent_hist.append(init_ext)
 
     def predict(
         self,
@@ -371,6 +379,11 @@ class TrackedMicrobe:
         sm_h = max(12, int(round(0.55 * old_h + 0.45 * new_h)))
         self.bbox = (int(round(self.cx - sm_w * 0.5)), int(round(self.cy - sm_h * 0.5)), sm_w, sm_h)
         self.area_px = 0.7 * self.area_px + 0.3 * det.area_px if self.area_px > 0 else det.area_px
+        if self.area_px > 0.0:
+            self.area_hist.append(float(self.area_px))
+        ext_now = float(max(sm_w, sm_h))
+        if ext_now > 0.0:
+            self.extent_hist.append(ext_now)
         self.focus_score = 0.6 * self.focus_score + 0.4 * det.focus_score if self.focus_score > 0 else det.focus_score
         self.peak_focus_score = max(self.peak_focus_score * 0.996, self.focus_score)
         self.motion_cue = 0.7 * self.motion_cue + 0.3 * det.motion_cue
@@ -414,6 +427,24 @@ class TrackedMicrobe:
     def net_disp_px(self) -> float:
         return math.hypot(self.cx - self.start_cx, self.cy - self.start_cy)
 
+    @property
+    def area_pulsation_ratio(self) -> float:
+        """Relative area swing `(max - min) / max(1, min)` over recent frames (captures anchored rotifers/Vorticella)."""
+        if len(self.area_hist) < 2:
+            return 0.0
+        lo = float(min(self.area_hist))
+        hi = float(max(self.area_hist))
+        return max(0.0, (hi - lo) / max(1.0, lo))
+
+    @property
+    def extent_pulsation_ratio(self) -> float:
+        """Relative major-extent swing `(max - min) / max(1, min)` over recent frames."""
+        if len(self.extent_hist) < 2:
+            return 0.0
+        lo = float(min(self.extent_hist))
+        hi = float(max(self.extent_hist))
+        return max(0.0, (hi - lo) / max(1.0, lo))
+
     def to_dict(self, um_per_px: float = 0.65) -> dict:
         x, y, w, h = self.bbox
         return {
@@ -429,6 +460,9 @@ class TrackedMicrobe:
             "total_travel_um": round(self.total_travel_px * um_per_px, 1),
             "area_px": round(self.area_px, 1),
             "equiv_diam_um": round(2.0 * math.sqrt(max(1.0, self.area_px) / math.pi) * um_per_px, 1),
+            "major_um": round(max(w, h) * um_per_px, 1),
+            "area_pulsation_ratio": round(self.area_pulsation_ratio, 3),
+            "extent_pulsation_ratio": round(self.extent_pulsation_ratio, 3),
             "focus_score": round(self.focus_score, 1),
             "peak_focus_score": round(self.peak_focus_score, 1),
             "hits": self.hits,
@@ -670,9 +704,17 @@ class MicrobeTracker:
                 # (~16 um/s at 10x 1080p) so 45-150 um grazing rotifers, amoebae & slow ciliates are NEVER
                 # misclassified as static background while rigid debris (0-8 px/s) is still 100% rejected!
                 static_thr = max(15.0 * res_scale, min(42.0 * res_scale, 0.35 * diam_px))
+                # Anchored telescoping organisms (bdelloid rotifers / Vorticella stalks) pulse significantly in area/extent
+                # even when their foot stays anchored on a stationary slide — never mark sharp pulsators static!
+                pulsating_alive = (
+                    tr.hits >= 5
+                    and tr.focus_score >= 900.0
+                    and (tr.area_pulsation_ratio >= 0.22 or tr.extent_pulsation_ratio >= 0.18)
+                )
             else:
                 static_thr = max(20.0 * res_scale, min(72.0 * res_scale, 0.52 * diam_px))
-            tr.is_static_bg = bool(rel_1s < static_thr)
+                pulsating_alive = False
+            tr.is_static_bg = bool((rel_1s < static_thr) and not pulsating_alive)
 
     def process(
         self,
@@ -1136,7 +1178,11 @@ class MicrobeTracker:
             # background so stationary darkfield bokeh/bubbles/dust NEVER lock a permanent ghost box!
             bg_mask = np.full((sh, sw), 255, dtype=np.uint8)
             for tr in self._tracks.values():
-                if tr.hits >= 3 and (tr.net_disp_px >= 8.0 or tr.total_travel_px >= 14.0):
+                if tr.hits >= 3 and (
+                    tr.net_disp_px >= 8.0
+                    or tr.total_travel_px >= 14.0
+                    or (tr.hits >= 5 and (tr.area_pulsation_ratio >= 0.22 or tr.extent_pulsation_ratio >= 0.18))
+                ):
                     tx, ty, tw, th = tr.bbox
                     x0 = max(0, int(tx * scale) - 6)
                     y0 = max(0, int(ty * scale) - 6)

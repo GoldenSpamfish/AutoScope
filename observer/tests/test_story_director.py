@@ -111,6 +111,8 @@ class MockAutoScopeClient:
         self.axis_hw_errors: dict[str, list[str]] = {"X": [], "Y": [], "Z": []}
         self.camera_streaming = True
         self.camera_size = (1920, 1080)
+        self.active_objective = "10x"
+        self.deg_per_px_matrix: Optional[list[list[float]]] = None
 
         # Pump state
         self.pump_connected = True
@@ -179,6 +181,9 @@ class MockAutoScopeClient:
                     "hw_errors": list(self.axis_hw_errors[name]),
                 }
             )
+        obj_entry: dict[str, Any] = {"um_per_px": 0.16 if self.active_objective == "40x" else 0.65}
+        if self.deg_per_px_matrix is not None:
+            obj_entry["deg_per_px_matrix"] = self.deg_per_px_matrix
         return {
             "connected": self.connected,
             "online_count": self.online_count,
@@ -187,7 +192,7 @@ class MockAutoScopeClient:
             "bus_voltage_v": self.bus_voltage_v,
             "max_temp_c": self.max_temp_c,
             "axes": axes,
-            "calibration": {"active_objective": "10x", "objectives": {"10x": {"um_per_px": 0.65}}},
+            "calibration": {"active_objective": self.active_objective, "objectives": {self.active_objective: obj_entry}},
         }
 
     def stop_stage(self, release_torque: bool = False) -> dict:
@@ -239,6 +244,7 @@ class MockAutoScopeClient:
     def _vision_snapshot(self) -> dict:
         return {
             "mode": self.vision_mode,
+            "active_objective": self.active_objective,
             "auto_record": self.auto_record,
             "look_mode": self.look_mode,
             "digital_zoom": self.digital_zoom,
@@ -1912,6 +1918,320 @@ class TestStoryStitcher(unittest.TestCase):
             pred_target_z = nb["z_deg"] + director._map_z_offset_deg
             self.assertLess(abs(pred_target_z - (expected_map_z + 173.0)), 0.5)
             self.assertLess(pred_target_z, -2380.0, f"Must NEVER double-add offset into ceiling: {pred_target_z}")
+
+    def test_objective_aware_filming_look_40x_raw_wb_vs_10x_darkfield(self) -> None:
+        """40x / 100x oblique illumination must select look_mode='raw_wb' across all filming/scout/follow/camp
+        paths (preserving digital_zoom='auto' on tripod camps and '1.0' on cinema_follow), while 10x stays
+        'darkfield' and explicit ShiftConfig.filming_look_mode overrides work cleanly."""
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock()
+            client = MockAutoScopeClient()
+            client.active_objective = "40x"
+            wd = HardwareSafetyWatchdog(
+                client=client,
+                disk_path=Path(td),
+                disk_usage_fn=FakeDiskUsage(free_gb=80.0),
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock.monotonic,
+            )
+            director = UnsupervisedObservatoryDirector(
+                client=client,
+                config=ShiftConfig(data_dir=Path(td)),
+                watchdog=wd,
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock.monotonic,
+            )
+            self.assertEqual(director._preferred_filming_look(), "raw_wb")
+            self.assertEqual(director.chapter_follower._preferred_filming_look(), "raw_wb")
+
+            client.active_objective = "100x"
+            self.assertEqual(director._preferred_filming_look(), "raw_wb")
+
+            client.active_objective = "10x"
+            self.assertEqual(director._preferred_filming_look(), "darkfield")
+            self.assertEqual(director.chapter_follower._preferred_filming_look(), "darkfield")
+
+            client.active_objective = "4x"
+            self.assertEqual(director._preferred_filming_look(), "darkfield")
+
+            # Explicit override in ShiftConfig wins even on 40x
+            client.active_objective = "40x"
+            dir_ov = UnsupervisedObservatoryDirector(
+                client=client,
+                config=ShiftConfig(data_dir=Path(td), filming_look_mode="darkfield"),
+                watchdog=wd,
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock.monotonic,
+            )
+            self.assertEqual(dir_ov._preferred_filming_look(), "darkfield")
+            self.assertEqual(dir_ov.chapter_follower._preferred_filming_look(), "darkfield")
+
+            # Verify live 40x Crossroads Camp -> raw_wb + auto zoom
+            client.calls.clear()
+            client.tracks = []
+            director._run_crossroads_camp({"x_deg": -50.0, "y_deg": -180.0, "z_deg": -3300.0}, dwell_s=2.0)
+            optics_camp = [kw for n, kw in client.calls if n == "set_vision_optics"]
+            self.assertTrue(
+                any(o.get("look_mode") == "raw_wb" and o.get("digital_zoom") == "auto" for o in optics_camp),
+                f"Expected raw_wb + auto on 40x crossroads camp, got {optics_camp}",
+            )
+
+            # Verify live 40x Smooth Cinema Follow -> raw_wb + zoom 1.0 during follow, raw_wb + auto on exit
+            client.calls.clear()
+            interior_rot = {
+                "track_id": 55, "cx": 960.0, "cy": 540.0, "bbox": [900, 515, 120, 50],
+                "equiv_diam_um": 44.0, "focus_score": 2100.0, "hits": 9, "speed_um_s": 18.0,
+                "net_disp_um": 24.0, "total_travel_um": 35.0, "taxon_label": "Bdelloid Rotifer",
+                "taxon_group": "rotifer", "is_static_bg": False,
+            }
+            client.tracks = [interior_rot]
+            director._run_smooth_creature_follow(interior_rot, dwell_s=1.0)
+            optics_fol = [kw for n, kw in client.calls if n == "set_vision_optics"]
+            self.assertGreaterEqual(len(optics_fol), 2)
+            self.assertEqual(optics_fol[0], {"look_mode": "raw_wb", "digital_zoom": "1.0"})
+            self.assertEqual(optics_fol[-1], {"look_mode": "raw_wb", "digital_zoom": "auto"})
+
+            # Verify live 40x Live Activity Scout -> raw_wb + auto
+            client.calls.clear()
+            director.run_live_activity_scout(grid_x=2, grid_y=2)
+            optics_scout = [kw for n, kw in client.calls if n == "set_vision_optics"]
+            self.assertTrue(
+                any(o.get("look_mode") == "raw_wb" and o.get("digital_zoom") == "auto" for o in optics_scout),
+                f"Expected raw_wb + auto on 40x live scout, got {optics_scout}",
+            )
+
+            # Verify live 40x StepAndCampChapterFollower -> raw_wb + auto
+            client.calls.clear()
+            director.chapter_follower.follow_organism_story(
+                initial_hero=interior_rot, max_chapters=1, chapter_dwell_s=1.0, poll_interval_s=0.2, ignore_cooldown=True
+            )
+            optics_story = [kw for n, kw in client.calls if n == "set_vision_optics"]
+            self.assertTrue(
+                any(o.get("look_mode") == "raw_wb" and o.get("digital_zoom") == "auto" for o in optics_story),
+                f"Expected raw_wb + auto on 40x chapter story, got {optics_story}",
+            )
+
+            # Switch back to 10x -> crossroads camp immediately returns to darkfield + auto
+            client.active_objective = "10x"
+            client.calls.clear()
+            director._run_crossroads_camp({"x_deg": -50.0, "y_deg": -180.0, "z_deg": -3300.0}, dwell_s=2.0)
+            optics_10x = [kw for n, kw in client.calls if n == "set_vision_optics"]
+            self.assertTrue(
+                any(o.get("look_mode") == "darkfield" and o.get("digital_zoom") == "auto" for o in optics_10x),
+                f"Expected darkfield + auto on 10x crossroads camp, got {optics_10x}",
+            )
+
+    def test_track_pulsation_ratios_distinguish_telescoping_rotifer_from_static_debris(self) -> None:
+        """TrackedMicrobe area_pulsation_ratio & extent_pulsation_ratio must cleanly separate an anchored
+        telescoping rotifer (low centroid net_disp) from a rigid static debris speck at zero extra image cost."""
+        from app.vision.tracker import Detection, TrackedMicrobe
+
+        rot = TrackedMicrobe(
+            track_id=1060,
+            bbox=(930, 990, 60, 75),
+            cx=960.0,
+            cy=1027.0,
+            area_px=2600.0,
+            focus_score=2400.0,
+            peak_focus_score=2400.0,
+            motion_cue=16.0,
+        )
+        debris = TrackedMicrobe(
+            track_id=2001,
+            bbox=(930, 995, 62, 68),
+            cx=961.0,
+            cy=1029.0,
+            area_px=2800.0,
+            focus_score=2800.0,
+            peak_focus_score=2800.0,
+            motion_cue=8.0,
+        )
+
+        # Simulate 14 frames (~1.4s): rotifer rhythmically stretches & retracts while anchored near bottom border
+        rot_cycle = [
+            (60, 75, 2600.0), (64, 96, 3400.0), (68, 122, 4500.0), (72, 148, 5400.0),
+            (72, 160, 5800.0), (70, 152, 5500.0), (66, 126, 4400.0), (62, 98, 3300.0),
+            (60, 78, 2700.0), (62, 88, 3100.0), (68, 130, 4700.0), (72, 156, 5700.0),
+            (68, 120, 4200.0), (60, 80, 2750.0),
+        ]
+        for idx, (rw, rh, r_area) in enumerate(rot_cycle, start=1):
+            ts = 100.0 + idx * 0.1
+            rot.predict(0.1, (0.0, 0.0), frame_shape=(1080, 1920))
+            rot.update(
+                Detection(
+                    bbox=(960 - rw // 2, 1070 - rh, rw, rh),
+                    cx=960.0,
+                    cy=1027.0 - (idx % 3),  # tiny anchored centroid wobble (< 3 px!)
+                    area_px=r_area,
+                    focus_score=2400.0,
+                    motion_cue=16.0,
+                ),
+                dt=0.1,
+                timestamp=ts,
+            )
+            dw = 62 + (idx % 2)
+            dh = 68 + ((idx + 1) % 2)
+            debris.predict(0.1, (0.0, 0.0), frame_shape=(1080, 1920))
+            debris.update(
+                Detection(
+                    bbox=(961 - dw // 2, 1068 - dh, dw, dh),
+                    cx=961.0,
+                    cy=1029.0,
+                    area_px=2800.0 + (idx % 2) * 35.0,
+                    focus_score=2800.0,
+                    motion_cue=8.0,
+                ),
+                dt=0.1,
+                timestamp=ts,
+            )
+
+        rot_d = rot.to_dict(um_per_px=0.65)
+        deb_d = debris.to_dict(um_per_px=0.65)
+
+        self.assertGreaterEqual(rot_d["area_pulsation_ratio"], 0.22, f"Expected rotifer area pulsation >=0.22: {rot_d}")
+        self.assertGreaterEqual(rot_d["extent_pulsation_ratio"], 0.18, f"Expected rotifer extent pulsation >=0.18: {rot_d}")
+        self.assertGreaterEqual(rot_d["major_um"], 60.0)
+        self.assertLess(deb_d["area_pulsation_ratio"], 0.08, f"Static debris must have low area pulsation: {deb_d}")
+        self.assertLess(deb_d["extent_pulsation_ratio"], 0.08, f"Static debris must have low extent pulsation: {deb_d}")
+
+        # Verify select_odd_follow_subject rejects border debris and picks the border telescoping rotifer
+        deb_d["border_clipped"] = True
+        rot_d["border_clipped"] = True
+        self.assertIsNone(
+            StepAndCampChapterFollower.select_odd_follow_subject([deb_d]),
+            "Static border debris with tiny pulsation & low net_disp must be rejected!",
+        )
+        picked = StepAndCampChapterFollower.select_odd_follow_subject([deb_d, rot_d])
+        self.assertIsNotNone(picked)
+        assert picked is not None
+        self.assertEqual(picked["track_id"], 1060)
+        self.assertTrue(picked["edge_telescoping"])
+        self.assertEqual(picked.get("odd_follow_reason"), "edge_telescoping")
+
+    def test_border_edge_telescoping_rotifer_centering_nudge_and_bounds_clamp(self) -> None:
+        """Border-edge telescoping macro-organism must be flagged edge_telescoping and receive ONE gentle
+        stage-bounds-clamped centering pan_px + 1.2s settle BEFORE locking & filming in cinema_follow."""
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock(start=3000.0)
+            client = MockAutoScopeClient()
+            client.active_objective = "40x"
+
+            # Giant ~150 um anchored bdelloid rotifer at bottom-center border (low net_disp, unclassified taxon!)
+            edge_rotifer = {
+                "track_id": 1060,
+                "bbox": [910, 955, 100, 120],
+                "cx": 960.0,
+                "cy": 1025.0,
+                "vx_px_s": 0.0,
+                "vy_px_s": -8.0,
+                "equiv_diam_um": 52.0,
+                "major_um": 150.0,
+                "focus_score": 2400.0,
+                "hits": 12,
+                "misses": 0,
+                "speed_um_s": 4.0,
+                "net_disp_um": 3.5,
+                "total_travel_um": 9.0,
+                "area_pulsation_ratio": 0.42,
+                "extent_pulsation_ratio": 0.36,
+                "border_clipped": True,
+                "taxon_label": "Micro-Organism",
+                "taxon_group": "microbe",
+                "is_static_bg": False,
+            }
+            centered_rotifer = dict(
+                edge_rotifer,
+                track_id=1065,
+                bbox=[910, 500, 100, 120],
+                cx=960.0,
+                cy=560.0,
+                border_clipped=False,
+            )
+
+            pick = StepAndCampChapterFollower.select_odd_follow_subject([edge_rotifer], frame_size=(1920, 1080))
+            self.assertIsNotNone(pick)
+            assert pick is not None
+            self.assertEqual(pick["track_id"], 1060)
+            self.assertTrue(pick["edge_telescoping"])
+            self.assertEqual(pick["odd_follow_reason"], "edge_telescoping")
+
+            client.tracks = [edge_rotifer]
+            client.pan_post_tracks_queue = [[centered_rotifer]]
+            pan_ts: dict[str, float] = {}
+            orig_pan = client.pan_px
+            orig_lock = client.lock_vision_target
+
+            def _timed_pan(dx_norm: float, dy_norm: float, backlash_comp: bool = True, stream: bool = False) -> dict:
+                pan_ts["pan"] = clock.monotonic()
+                return orig_pan(dx_norm, dy_norm, backlash_comp=backlash_comp, stream=stream)
+
+            def _timed_lock(track_id: Optional[int]) -> dict:
+                pan_ts["lock"] = clock.monotonic()
+                return orig_lock(track_id)
+
+            client.pan_px = _timed_pan  # type: ignore[method-assign]
+            client.lock_vision_target = _timed_lock  # type: ignore[method-assign]
+
+            wd = HardwareSafetyWatchdog(
+                client=client,
+                disk_path=Path(td),
+                disk_usage_fn=FakeDiskUsage(free_gb=80.0),
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock.monotonic,
+            )
+            director = UnsupervisedObservatoryDirector(
+                client=client,
+                config=ShiftConfig(data_dir=Path(td)),
+                watchdog=wd,
+                sleep_fn=clock.sleep,
+                monotonic_fn=clock.monotonic,
+            )
+
+            res = director._run_smooth_creature_follow(pick, dwell_s=2.0)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["centered_from_edge"])
+
+            # Verify ONE gentle pan_px pulled bottom-edge rotifer UP (dy_norm < 0) BEFORE cinema_follow & lock
+            call_names = [n for n, _ in client.calls]
+            pan_indices = [i for i, n in enumerate(call_names) if n == "pan_px"]
+            mission_indices = [i for i, (n, kw) in enumerate(client.calls) if n == "set_vision_mission" and kw.get("preset") == "cinema_follow"]
+            lock_indices = [i for i, n in enumerate(call_names) if n == "lock_vision_target"]
+            self.assertEqual(len(pan_indices), 1, f"Expected exactly 1 centering pan_px call, got {pan_indices}")
+            self.assertLess(pan_indices[0], mission_indices[0], "Centering nudge must happen BEFORE cinema_follow mission")
+            self.assertLess(pan_indices[0], lock_indices[0], "Centering nudge must happen BEFORE lock_vision_target")
+
+            pan_kw = client.calls[pan_indices[0]][1]
+            self.assertTrue(pan_kw["backlash_comp"])
+            self.assertLess(pan_kw["dy_norm"], -0.20, f"Bottom-edge rotifer must pan UP (dy_norm < -0.20): {pan_kw}")
+            self.assertLess(abs(pan_kw["dx_norm"]), 0.05)
+            self.assertLessEqual((pan_kw["dx_norm"] ** 2 + pan_kw["dy_norm"] ** 2) ** 0.5, 0.3801)
+            # Verify >= 1.2s settle occurred between pan_px and lock_vision_target
+            self.assertGreaterEqual(pan_ts["lock"] - pan_ts["pan"], 1.2)
+            # Verify post-pan re-acquired centered track ID (1065) was locked
+            lock_kw = client.calls[lock_indices[0]][1]
+            self.assertEqual(lock_kw["track_id"], 1065)
+            # Verify 40x look_mode='raw_wb' + zoom='1.0' used on cinema_follow
+            optics_calls = [kw for n, kw in client.calls if n == "set_vision_optics"]
+            self.assertEqual(optics_calls[0], {"look_mode": "raw_wb", "digital_zoom": "1.0"})
+
+            # Verify stage-bounds clamping scales nudge safely near Y soft limit
+            client.deg_per_px_matrix = [[0.005, 0.0], [0.0, 0.005]]
+            client.axis_pos["Y"] = -40.8  # Only 0.8 deg below Y_max=-40.0 (0.6 deg with 0.2 deg safety margin!)
+            st_tight = client.get_stage_status()
+            dx_c, dy_c = StepAndCampChapterFollower.compute_edge_centering_pan(
+                edge_rotifer, frame_size=(1920, 1080), stage_status=st_tight, max_pan_norm=0.38
+            )
+            self.assertAlmostEqual(dx_c, 0.0, places=3)
+            self.assertLess(dy_c, 0.0)
+            # Expected un-clamped dy_norm=-0.38 -> d_sy=+1.368 deg; clamped to 0.6 deg -> |dy_c| <= 0.17
+            self.assertGreaterEqual(dy_c, -0.175, f"Stage-bounds clamp failed near Y_max: dy_c={dy_c}")
+
+            # Verify interior candidate does NOT issue a redundant centering pan_px
+            client.calls.clear()
+            client.tracks = [centered_rotifer]
+            res_int = director._run_smooth_creature_follow(centered_rotifer, dwell_s=1.0)
+            self.assertFalse(res_int["centered_from_edge"])
+            self.assertEqual([n for n, _ in client.calls if n == "pan_px"], [])
 
 
 if __name__ == "__main__":

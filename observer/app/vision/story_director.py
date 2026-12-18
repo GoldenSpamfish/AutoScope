@@ -863,6 +863,48 @@ def _extract_stage_xyz(stage_status: dict) -> dict[str, float]:
     }
 
 
+def _extract_active_objective(
+    stage_status: Optional[dict] = None,
+    vision_status: Optional[dict] = None,
+) -> Optional[str]:
+    """Extract normalized active objective name (e.g. '10x', '40x', '100x') from stage or vision status."""
+    if isinstance(stage_status, dict):
+        raw = stage_status.get("active_objective")
+        if not raw:
+            cal = stage_status.get("calibration")
+            if isinstance(cal, dict):
+                raw = cal.get("active_objective")
+        if raw:
+            norm = str(raw).strip().lower()
+            if norm:
+                return norm
+    if isinstance(vision_status, dict):
+        raw = vision_status.get("active_objective")
+        if raw:
+            norm = str(raw).strip().lower()
+            if norm:
+                return norm
+    return None
+
+
+def _track_center_px(track: dict, frame_size: tuple[int, int] = (1920, 1080)) -> tuple[float, float]:
+    """Return `(cx, cy)` in full-frame pixels, falling back to `bbox` midpoint if `cx`/`cy` are omitted."""
+    fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
+    cx = track.get("cx")
+    cy = track.get("cy")
+    bbox = track.get("bbox")
+    if (cx is None or cy is None) and isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+        bx, by, bw, bh = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+        if cx is None:
+            cx = bx + bw * 0.5
+        if cy is None:
+            cy = by + bh * 0.5
+    return (
+        float(fw * 0.5 if cx is None else cx),
+        float(fh * 0.5 if cy is None else cy),
+    )
+
+
 def _stage_is_moving(stage_status: dict) -> bool:
     if bool(stage_status.get("any_moving")):
         return True
@@ -1079,6 +1121,7 @@ class StepAndCampChapterFollower:
         sleep_fn: Callable[[float], None] = time.sleep,
         monotonic_fn: Callable[[], float] = time.monotonic,
         story_id_fn: Optional[Callable[[], str]] = None,
+        filming_look_mode: Optional[str] = None,
     ) -> None:
         self.client = client
         self.watchdog = watchdog
@@ -1088,6 +1131,47 @@ class StepAndCampChapterFollower:
         self._story_counter = 0
         self._story_id_fn = story_id_fn
         self._tilt_plane_ab: Optional[tuple[float, float]] = None
+        self._filming_look_mode: Optional[str] = filming_look_mode
+        self._active_objective: Optional[str] = None
+
+    def _resolve_active_objective(
+        self,
+        stage_status: Optional[dict] = None,
+        vision_status: Optional[dict] = None,
+    ) -> str:
+        """Resolve active objective from provided status, live stage/vision status, or cached `_active_objective`."""
+        obj = _extract_active_objective(stage_status=stage_status, vision_status=vision_status)
+        if not obj:
+            try:
+                st = self.client.get_stage_status()
+                obj = _extract_active_objective(stage_status=st)
+            except Exception:
+                obj = None
+        if not obj:
+            try:
+                vis = self.client.get_vision_status()
+                obj = _extract_active_objective(vision_status=vis)
+            except Exception:
+                obj = None
+        if obj:
+            self._active_objective = obj
+            return obj
+        return str(self._active_objective or "10x").strip().lower()
+
+    def _preferred_filming_look(
+        self,
+        stage_status: Optional[dict] = None,
+        vision_status: Optional[dict] = None,
+    ) -> str:
+        """Select objective-appropriate optical look mode ('raw_wb' on 40x/100x oblique, 'darkfield' on 10x/4x)."""
+        if self._filming_look_mode:
+            ov = str(self._filming_look_mode).strip().lower()
+            if ov and ov != "auto":
+                return ov
+        obj = self._resolve_active_objective(stage_status=stage_status, vision_status=vision_status)
+        if obj in ("40x", "100x"):
+            return "raw_wb"
+        return "darkfield"
 
     def set_tilt_plane(self, slope_x: float, slope_y: float) -> None:
         """Store physical slide Z(X,Y) tilt slopes (a, b) for zero-delay post-pan Z feed-forward."""
@@ -1216,13 +1300,34 @@ class StepAndCampChapterFollower:
         return best_track
 
     @staticmethod
+    def is_border_edge_track(
+        track: dict,
+        frame_size: tuple[int, int] = (1920, 1080),
+        edge_margin: float = 0.12,
+    ) -> bool:
+        """Return True when a track is border-clipped, touches the outer frame rim, or centers within `edge_margin`."""
+        if bool(track.get("border_clipped")) or bool(track.get("is_border_clipped")):
+            return True
+        fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
+        bbox = track.get("bbox")
+        if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+            bx, by, bw, bh = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+            if bx <= 24.0 or by <= 20.0 or (bx + bw) >= (fw - 24.0) or (by + bh) >= (fh - 20.0):
+                return True
+        cx, cy = _track_center_px(track, frame_size=frame_size)
+        nx = cx / float(fw)
+        ny = cy / float(fh)
+        m = float(edge_margin)
+        return (nx <= m) or (nx >= 1.0 - m) or (ny <= m) or (ny >= 1.0 - m)
+
+    @staticmethod
     def select_odd_follow_subject(
         tracks: list[dict],
         frame_size: tuple[int, int] = (1920, 1080),
         min_focus_score: float = 750.0,
     ) -> Optional[dict]:
-        """Identify rotifers, unusual morphotypes, or bold macro creatures worth a continuous
-        smooth XY-following shot (`cinema_follow`, 7-24s stabilized pan) — including edge sightings!"""
+        """Identify rotifers, unusual morphotypes, border-edge telescoping macro-organisms, or bold macro
+        creatures worth a continuous smooth XY-following shot (`cinema_follow`, 7-24s stabilized pan)."""
         fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
         ODD_KEYWORDS = (
             "rotifer", "stentor", "vorticella", "gonium", "volvox", "colonial",
@@ -1248,39 +1353,69 @@ class StepAndCampChapterFollower:
             net_disp = float(tr.get("net_disp_um") or 0.0)
             travel = float(tr.get("total_travel_um") or 0.0)
             rel_disp = float(tr.get("rel_disp_1s_px") or 0.0)
-            # Compute aspect ratio from bbox if present
+            area_puls = float(tr.get("area_pulsation_ratio") or 0.0)
+            extent_puls = float(tr.get("extent_pulsation_ratio") or 0.0)
+            # Compute aspect ratio & major axis extent from bbox if present
             aspect = 1.0
+            major_um = float(tr.get("major_um") or 0.0)
             bbox = tr.get("bbox")
             if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
                 bw = max(1.0, float(bbox[2]))
                 bh = max(1.0, float(bbox[3]))
                 aspect = max(bw / bh, bh / bw)
+                if major_um <= 0.0:
+                    area_px_v = float(tr.get("area_px") or 0.0)
+                    if diam > 0.0 and area_px_v > 1.0:
+                        eq_diam_px = 2.0 * math.sqrt(area_px_v / math.pi)
+                        major_um = max(bw, bh) * (diam / max(1.0, eq_diam_px))
+                    elif diam > 0.0:
+                        major_um = diam * math.sqrt(max(1.0, aspect))
             taxon_raw = f"{tr.get('taxon_label') or ''} {tr.get('taxon_group') or ''}".lower()
+            is_edge = StepAndCampChapterFollower.is_border_edge_track(tr, frame_size=frame_size, edge_margin=0.12)
+            is_pulsating = (area_puls >= 0.22) or (extent_puls >= 0.18)
+            is_edge_telescoping = bool(
+                is_edge
+                and (diam >= 30.0 or major_um >= 60.0)
+                and focus >= 900.0
+                and hits >= 5
+                and (is_pulsating or net_disp >= 12.0 or ("rotifer" in taxon_raw))
+            )
             is_rotifer = ("rotifer" in taxon_raw) or (diam >= 34.0 and aspect >= 1.75 and 5.0 <= speed <= 55.0)
             is_odd_taxon = any(k in taxon_raw for k in ODD_KEYWORDS)
             is_bold_macro = diam >= 26.0
             is_odd_shape = (aspect >= 2.15 and diam >= 18.0)
-            if not (is_rotifer or is_odd_taxon or is_bold_macro or is_odd_shape):
+            if not (is_edge_telescoping or is_rotifer or is_odd_taxon or is_bold_macro or is_odd_shape):
                 continue
-            # Must be genuinely alive/moving (not hyper-twitchy 250+ um/s dart that outruns smooth pan)
+            # Must be genuinely alive/moving or actively telescoping/pulsating (never hyper-twitchy >125 um/s darts)
             is_moving = (
-                net_disp >= 10.0
+                is_edge_telescoping
+                or net_disp >= 10.0
                 or (speed >= 6.0 and travel >= 14.0)
-                or (is_rotifer and (rel_disp >= 3.0 or travel >= 8.0 or net_disp >= 5.0))
+                or (is_rotifer and (rel_disp >= 3.0 or travel >= 8.0 or net_disp >= 5.0 or is_pulsating))
+                or (is_odd_taxon and is_pulsating and hits >= 5 and focus >= 900.0)
             )
             if (not is_moving) or speed > 125.0:
                 continue
-            odd_pts = 55.0 if is_rotifer else (40.0 if is_odd_taxon else (28.0 if is_bold_macro else 24.0))
-            size_pts = min(30.0, (min(diam, 140.0) / 40.0) * 20.0)
+            odd_pts = (
+                62.0 if is_edge_telescoping
+                else (55.0 if is_rotifer else (40.0 if is_odd_taxon else (28.0 if is_bold_macro else 24.0)))
+            )
+            eff_size_um = max(diam, major_um * 0.55)
+            size_pts = min(30.0, (min(eff_size_um, 140.0) / 40.0) * 20.0)
             focus_pts = min(20.0, math.log1p(max(0.0, focus)) * 2.0)
-            # Smooth trackable cruise speeds (8-65 um/s) are ideal for silky 7-24s following shots
+            # Smooth trackable cruise speeds (6-65 um/s) or rhythmic telescoping pulsation
             cruise_pts = 15.0 if (6.0 <= speed <= 65.0) else 6.0
-            score = odd_pts + size_pts + focus_pts + cruise_pts
+            puls_pts = min(14.0, max(area_puls, extent_puls) * 20.0) if is_pulsating else 0.0
+            score = odd_pts + size_pts + focus_pts + cruise_pts + puls_pts
             if score > best_score:
                 best_score = score
                 cand = dict(tr)
                 cand["odd_follow_score"] = round(score, 1)
-                cand["is_rotifer_priority"] = bool(is_rotifer)
+                cand["is_rotifer_priority"] = bool(is_rotifer or is_edge_telescoping)
+                cand["edge_telescoping"] = bool(is_edge_telescoping)
+                cand["border_edge_candidate"] = bool(is_edge)
+                if is_edge_telescoping:
+                    cand["odd_follow_reason"] = "edge_telescoping"
                 best_tr = cand
         return best_tr if (best_tr is not None and best_score >= 45.0) else None
 
@@ -1292,8 +1427,9 @@ class StepAndCampChapterFollower:
         high: float = 0.65,
     ) -> bool:
         fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
-        nx = float(track.get("cx", fw * 0.5)) / float(fw)
-        ny = float(track.get("cy", fh * 0.5)) / float(fh)
+        cx, cy = _track_center_px(track, frame_size=frame_size)
+        nx = cx / float(fw)
+        ny = cy / float(fh)
         return (low <= nx <= high) and (low <= ny <= high)
 
     @staticmethod
@@ -1303,8 +1439,9 @@ class StepAndCampChapterFollower:
         margin: float = 0.18,
     ) -> bool:
         fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
-        nx = float(track.get("cx", fw * 0.5)) / float(fw)
-        ny = float(track.get("cy", fh * 0.5)) / float(fh)
+        cx, cy = _track_center_px(track, frame_size=frame_size)
+        nx = cx / float(fw)
+        ny = cy / float(fh)
         return (nx <= margin) or (nx >= 1.0 - margin) or (ny <= margin) or (ny >= 1.0 - margin)
 
     @staticmethod
@@ -1322,8 +1459,9 @@ class StepAndCampChapterFollower:
         Clamped strictly to `<= max_pan_norm` (0.35 frame) so we never overshoot off-screen!
         """
         fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
-        nx = float(track.get("cx", fw * 0.5)) / float(fw)
-        ny = float(track.get("cy", fh * 0.5)) / float(fh)
+        cx, cy = _track_center_px(track, frame_size=frame_size)
+        nx = cx / float(fw)
+        ny = cy / float(fh)
         vx_norm = float(track.get("vx_px_s", 0.0)) / float(fw)
         vy_norm = float(track.get("vy_px_s", 0.0)) / float(fh)
 
@@ -1340,6 +1478,61 @@ class StepAndCampChapterFollower:
             dx *= scale
             dy *= scale
         return round(dx, 4), round(dy, 4)
+
+    @staticmethod
+    def compute_edge_centering_pan(
+        track: dict,
+        frame_size: tuple[int, int] = (1920, 1080),
+        stage_status: Optional[dict] = None,
+        max_pan_norm: float = 0.38,
+    ) -> tuple[float, float]:
+        """Compute one gentle, stage-bounds-clamped `pan_px` nudge to pull a border-edge organism dead-center."""
+        if isinstance(stage_status, dict) and stage_status.get("connected") is False:
+            return 0.0, 0.0
+        dx, dy = StepAndCampChapterFollower.compute_pan_to_center(
+            track, frame_size=frame_size, lead_s=0.0, max_pan_norm=max_pan_norm
+        )
+        if not isinstance(stage_status, dict):
+            return dx, dy
+        cal = stage_status.get("calibration") or {}
+        obj_name = _extract_active_objective(stage_status=stage_status) or "10x"
+        obj_cfg = (cal.get("objectives") or {}).get(obj_name) or {}
+        mat = obj_cfg.get("deg_per_px_matrix")
+        if (
+            isinstance(mat, (list, tuple))
+            and len(mat) == 2
+            and all(isinstance(row, (list, tuple)) and len(row) == 2 for row in mat)
+        ):
+            fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
+            res_scale = max(0.25, float(fw) / 1280.0)
+            cam_dx_1280 = (dx * float(fw)) / res_scale
+            cam_dy_1280 = (dy * float(fh)) / res_scale
+            m00, m01 = float(mat[0][0]), float(mat[0][1])
+            m10, m11 = float(mat[1][0]), float(mat[1][1])
+            d_sx = -(m00 * cam_dx_1280 + m01 * cam_dy_1280)
+            d_sy = -(m10 * cam_dx_1280 + m11 * cam_dy_1280)
+            ax_map = {a.get("name"): a for a in (stage_status.get("axes") or []) if isinstance(a, dict)}
+            scale_lim = 1.0
+            for ax_name, d_s in (("X", d_sx), ("Y", d_sy)):
+                if abs(d_s) < 1e-6:
+                    continue
+                ax_d = ax_map.get(ax_name) or {}
+                pos = ax_d.get("position_deg")
+                if pos is None:
+                    continue
+                pos_f = float(pos)
+                lo = ax_d.get("effective_min_deg") if ax_d.get("effective_min_deg") is not None else ax_d.get("min_deg")
+                hi = ax_d.get("effective_max_deg") if ax_d.get("effective_max_deg") is not None else ax_d.get("max_deg")
+                if d_s > 0.0 and hi is not None:
+                    room = max(0.0, (float(hi) - 0.2) - pos_f)
+                    scale_lim = min(scale_lim, room / abs(d_s))
+                elif d_s < 0.0 and lo is not None:
+                    room = max(0.0, pos_f - (float(lo) + 0.2))
+                    scale_lim = min(scale_lim, room / abs(d_s))
+            scale_lim = max(0.0, min(1.0, scale_lim))
+            dx = round(dx * scale_lim, 4)
+            dy = round(dy * scale_lim, 4)
+        return dx, dy
 
     @staticmethod
     def match_hero_track(
@@ -1364,8 +1557,9 @@ class StepAndCampChapterFollower:
                 continue
             if int(tr.get("misses") or 0) > 2:
                 continue
-            nx = float(tr.get("cx", fw * 0.5)) / float(fw)
-            ny = float(tr.get("cy", fh * 0.5)) / float(fh)
+            cx_tr, cy_tr = _track_center_px(tr, frame_size=frame_size)
+            nx = cx_tr / float(fw)
+            ny = cy_tr / float(fh)
             dist = math.hypot(nx - ex, ny - ey)
             if dist > max_dist_norm and tr.get("track_id") != prev_id:
                 continue
@@ -1550,6 +1744,7 @@ class StepAndCampChapterFollower:
         """Execute a multi-chapter Step-and-Camp wildlife documentary story follow."""
         frame_size = self._get_frame_size()
         st0 = self.client.get_stage_status()
+        st_ref = st0
         xyz0 = _extract_stage_xyz(st0)
 
         # Enforce spatial diversity cooldown before starting a NEW story on this patch
@@ -1640,7 +1835,10 @@ class StepAndCampChapterFollower:
                 baseline_encs = (self.client.list_encounters(limit=500) or {}).get("encounters") or []
                 baseline_ids = {str(e.get("id")) for e in baseline_encs if e.get("id")} | claimed_enc_ids
 
-                self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
+                self.client.set_vision_optics(
+                    look_mode=self._preferred_filming_look(stage_status=st_ref),
+                    digital_zoom="auto",
+                )
                 self.client.set_vision_mission(mode="track_live", camp_xy=True, auto_record=True)
                 if current_hero.get("track_id") is not None:
                     self.client.lock_vision_target(int(current_hero["track_id"]))
@@ -1729,6 +1927,7 @@ class StepAndCampChapterFollower:
                     )
 
                 stage_now = self.client.get_stage_status()
+                st_ref = stage_now
                 xyz_now = _extract_stage_xyz(stage_now)
                 self.cooldown_ledger.record_visit(xyz_now["x_deg"], xyz_now["y_deg"], story_id=story_id, label=taxon_label)
 
@@ -1855,6 +2054,7 @@ class ShiftConfig:
     map_overlap: float = 0.22
     map_autofocus_mode: str = "tilt3"
     map_look_mode: str = "raw"
+    filming_look_mode: Optional[str] = None  # None/'auto': 'raw_wb' on 40x/100x, 'darkfield' on 10x/4x
     scan_poll_interval_s: float = 10.0
     scan_timeout_s: float = 3600.0
     hunters_per_cycle: int = 4
@@ -2001,8 +2201,10 @@ class UnsupervisedObservatoryDirector:
             cooldown_ledger=self.cooldown_ledger,
             sleep_fn=sleep_fn,
             monotonic_fn=monotonic_fn,
+            filming_look_mode=self.config.filming_look_mode,
         )
 
+        self._active_objective: Optional[str] = None
         self._stop_requested: bool = False
         self._consecutive_empty_scouts: int = 0
         self._last_cycle_new_clips: int = 0
@@ -2030,6 +2232,51 @@ class UnsupervisedObservatoryDirector:
 
     def request_stop(self) -> None:
         self._stop_requested = True
+
+    def _resolve_active_objective(
+        self,
+        stage_status: Optional[dict] = None,
+        vision_status: Optional[dict] = None,
+    ) -> str:
+        """Resolve active objective from provided status, live stage/vision status, or cached `_active_objective`."""
+        obj = _extract_active_objective(stage_status=stage_status, vision_status=vision_status)
+        if not obj:
+            try:
+                st = self.client.get_stage_status()
+                obj = _extract_active_objective(stage_status=st)
+            except Exception:
+                obj = None
+        if not obj:
+            try:
+                vis = self.client.get_vision_status()
+                obj = _extract_active_objective(vision_status=vis)
+            except Exception:
+                obj = None
+        if obj:
+            self._active_objective = obj
+            self.chapter_follower._active_objective = obj
+            return obj
+        return str(self._active_objective or "10x").strip().lower()
+
+    def _preferred_filming_look(
+        self,
+        stage_status: Optional[dict] = None,
+        vision_status: Optional[dict] = None,
+    ) -> str:
+        """Return objective-aware filming look mode:
+        - Explicit `config.filming_look_mode` override when set (and not 'auto'),
+        - 'raw_wb' (Natural Raw WB / pearl-gray Nomarski oblique relief) on 40x / 100x,
+        - 'darkfield' on 10x / 4x.
+        """
+        override = getattr(self.config, "filming_look_mode", None)
+        if override:
+            ov = str(override).strip().lower()
+            if ov and ov != "auto":
+                return ov
+        obj = self._resolve_active_objective(stage_status=stage_status, vision_status=vision_status)
+        if obj in ("40x", "100x"):
+            return "raw_wb"
+        return "darkfield"
 
     def _load_existing_sr_source_ids(self) -> set[str]:
         seen: set[str] = set()
@@ -2563,13 +2810,14 @@ class UnsupervisedObservatoryDirector:
            camp (eliminating 1-frame static-diatom false Story Follows!).
         """
         self.client.set_agent_control(True, "Crossroads Multi-Interaction Camp")
-        self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
+        self.client.set_vision_optics(look_mode=self._preferred_filming_look(), digital_zoom="auto")
         self.client.set_vision_mission(
             preset="group_action",
             camp_xy=True,
             mode="track_live",
             auto_record=True,
         )
+        camp_frame_size = self.chapter_follower._get_frame_size()
         t0 = self._monotonic()
         enable_fast_scout = float(dwell_s) >= 45.0
         eff_dwell_s = min(float(dwell_s), 75.0) if enable_fast_scout else float(dwell_s)
@@ -2633,8 +2881,19 @@ class UnsupervisedObservatoryDirector:
             active = [t for t in tracks if not t.get("is_static_bg")]
             genuinely_motile = [
                 t for t in active
-                if (float(t.get("speed_um_s") or 0.0) >= 10.0 or float(t.get("net_disp_um") or 0.0) >= 18.0)
-                and int(t.get("hits") or 0) >= 6
+                if (
+                    float(t.get("speed_um_s") or 0.0) >= 10.0
+                    or float(t.get("net_disp_um") or 0.0) >= 18.0
+                    or (
+                        float(t.get("focus_score") or 0.0) >= 900.0
+                        and (float(t.get("equiv_diam_um") or 0.0) >= 30.0 or float(t.get("major_um") or 0.0) >= 60.0)
+                        and (
+                            float(t.get("area_pulsation_ratio") or 0.0) >= 0.22
+                            or float(t.get("extent_pulsation_ratio") or 0.0) >= 0.18
+                        )
+                    )
+                )
+                and int(t.get("hits") or 0) >= 5
                 and (float(t.get("equiv_diam_um") or 0.0) >= 14.0 or float(t.get("equiv_diam_um") or 0.0) == 0.0)
             ]
             peak_tracks = max(peak_tracks, len(active))
@@ -2766,7 +3025,7 @@ class UnsupervisedObservatoryDirector:
             # Whenever a rotifer, elongated/unusual morphotype, or bold macro swimmer appears (even at the frame
             # edge!) and is confirmed across 2 polls while NOT mid-recording, immediately pivot to smooth XY follow!
             if (not is_rec_now) and elapsed_c >= 3.0:
-                odd_cand = self.chapter_follower.select_odd_follow_subject(tracks)
+                odd_cand = self.chapter_follower.select_odd_follow_subject(tracks, frame_size=camp_frame_size)
                 if odd_cand is not None:
                     oid = odd_cand.get("track_id")
                     if oid is not None and oid == odd_streak_id:
@@ -2830,11 +3089,62 @@ class UnsupervisedObservatoryDirector:
 
     def _run_smooth_creature_follow(self, target: dict, dwell_s: float = 28.0) -> dict:
         """Execute a continuous silky-smooth motorized XY follow (`cinema_follow`, 1.0x 1080p,
-        steadycam stabilized in post) to capture watchable 7-24s shots of rotifers & odd creatures!"""
+        steadycam stabilized in post) to capture watchable 7-24s shots of rotifers & odd creatures!
+
+        When `target` is a border-edge candidate (`border_clipped` or within 12% of frame edge),
+        executes ONE gentle stage-bounds-clamped `pan_px` centering nudge + 1.2s settle BEFORE
+        locking & filming so anchored telescoping rotifers are pulled cleanly into center interior.
+        """
         lbl = str(target.get("taxon_label") or "Odd Creature")
         tid = target.get("track_id")
+        frame_size = self.chapter_follower._get_frame_size()
+        st_pre: Optional[dict] = None
+        try:
+            st_pre = self.client.get_stage_status()
+        except Exception:
+            st_pre = None
+        look_mode = self._preferred_filming_look(stage_status=st_pre)
         self.client.set_agent_control(True, f"Smooth Cinema Follow: {lbl}")
-        self.client.set_vision_optics(look_mode="darkfield", digital_zoom="1.0")
+        self.client.set_vision_optics(look_mode=look_mode, digital_zoom="1.0")
+
+        centered_from_edge = False
+        center_nudge_norm = [0.0, 0.0]
+        is_border_edge = bool(
+            target.get("edge_telescoping")
+            or target.get("border_edge_candidate")
+            or self.chapter_follower.is_border_edge_track(target, frame_size=frame_size, edge_margin=0.12)
+        )
+        if is_border_edge:
+            dx_n, dy_n = self.chapter_follower.compute_edge_centering_pan(
+                target, frame_size=frame_size, stage_status=st_pre, max_pan_norm=0.38
+            )
+            if math.hypot(dx_n, dy_n) >= 0.02:
+                try:
+                    self.client.set_vision_mode("observe", auto_record=False)
+                    self.client.pan_px(dx_norm=dx_n, dy_norm=dy_n, backlash_comp=True, stream=False)
+                    self.chapter_follower._wait_stage_settled(settle_s=1.2)
+                    centered_from_edge = True
+                    center_nudge_norm = [dx_n, dy_n]
+                    logger.info(
+                        "Centered border-edge %s #%s via pan_px=(%+.3f, %+.3f) + 1.2s settle before cinema_follow.",
+                        lbl,
+                        tid,
+                        dx_n,
+                        dy_n,
+                    )
+                    post_vis = self.client.get_vision_status()
+                    reacq = self.chapter_follower.match_hero_track(
+                        post_vis.get("tracks") or [],
+                        target,
+                        frame_size=frame_size,
+                        expected_norm=(0.5, 0.5),
+                        max_dist_norm=0.42,
+                    )
+                    if reacq is not None and reacq.get("track_id") is not None:
+                        tid = reacq["track_id"]
+                except Exception as exc:
+                    logger.warning("Border-edge centering nudge skipped for %s #%s: %s", lbl, tid, exc)
+
         self.client.set_vision_mission(
             preset="cinema_follow",
             camp_xy=False,
@@ -2873,17 +3183,25 @@ class UnsupervisedObservatoryDirector:
                 break
             self._sleep(min(0.6, max(0.05, float(dwell_s) * 0.1)))
         self.client.set_vision_mode("observe", auto_record=False)
-        self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
+        self.client.set_vision_optics(look_mode=look_mode, digital_zoom="auto")
         xyz_end = _extract_stage_xyz(self.client.get_stage_status())
         logger.info(
-            "Smooth Cinema Follow finished for %s (%.1fs, rec=%s) @ (%.1f, %.1f).",
+            "Smooth Cinema Follow finished for %s (%.1fs, rec=%s, centered=%s) @ (%.1f, %.1f).",
             lbl,
             self._monotonic() - t0,
             saw_recording,
+            centered_from_edge,
             xyz_end.get("x_deg", 0.0),
             xyz_end.get("y_deg", 0.0),
         )
-        return {"ok": True, "label": lbl, "saw_recording": saw_recording, "stage_xyz": xyz_end}
+        return {
+            "ok": True,
+            "label": lbl,
+            "saw_recording": saw_recording,
+            "centered_from_edge": centered_from_edge,
+            "center_nudge_norm": center_nudge_norm,
+            "stage_xyz": xyz_end,
+        }
 
     def run_live_activity_scout(self, grid_x: int = 4, grid_y: int = 3) -> dict:
         """Fast (~55s) live whole-slide darkfield optical motion heatmap across the full XY stage bounds.
@@ -2941,7 +3259,7 @@ class UnsupervisedObservatoryDirector:
             return zp
 
         self.client.set_agent_control(True, "Live Whole-Slide Activity Scout")
-        self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
+        self.client.set_vision_optics(look_mode=self._preferred_filming_look(stage_status=st), digital_zoom="auto")
         self.client.set_vision_mode("observe", auto_record=False)
 
         scored_stations: list[dict] = []
@@ -3155,8 +3473,8 @@ class UnsupervisedObservatoryDirector:
                 )
             xyz = self._navigate_to_habitat(spot)
 
-            # Quick darkfield scout at habitat
-            self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
+            # Quick habitat scout using objective-appropriate optical look ('raw_wb' on 40x/100x, 'darkfield' on 10x)
+            self.client.set_vision_optics(look_mode=self._preferred_filming_look(), digital_zoom="auto")
             self.client.set_vision_mode("observe", auto_record=False)
             if cfg.scout_dwell_s > 0:
                 self._sleep(float(cfg.scout_dwell_s))
@@ -3184,7 +3502,10 @@ class UnsupervisedObservatoryDirector:
             # interactions first and handing off within 3s to Smooth Cinema Follow for rotifers/odd creatures!).
             # Solo rotifers/odd creatures on odd visits launch Smooth Cinema Follow immediately.
             prefer_story = (v_idx % 2 == 0)
-            if odd_lead is not None and (not prefer_story) and len(active_tracks) <= 1:
+            if odd_lead is not None and (
+                (odd_lead.get("edge_telescoping") and hero is None)
+                or ((not prefer_story) and len(active_tracks) <= 1)
+            ):
                 follow_res = self._run_smooth_creature_follow(odd_lead, dwell_s=28.0)
                 if is_revisit:
                     self.revisit_queue.mark_visit(
@@ -3542,7 +3863,7 @@ class UnsupervisedObservatoryDirector:
         except Exception as exc:
             logger.warning("Could not park on best habitat during shutdown: %s", exc)
         try:
-            self.client.set_vision_optics(look_mode="darkfield", digital_zoom="1.0")
+            self.client.set_vision_optics(look_mode=self._preferred_filming_look(), digital_zoom="1.0")
         except Exception:
             pass
         try:
@@ -3654,6 +3975,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-initial-pump", action="store_true", help="Skip pumping on cycle 1 (keep current slide sample first).")
     p.add_argument("--seed-scan-id", default=None, help="Optional completed scan_id whose hotspots seed Cycle 1 clip hunting.")
     p.add_argument("--crossroads-dwell", type=float, default=90.0, help="Crossroads multi-interaction dwell seconds per spot (default: 90).")
+    p.add_argument(
+        "--filming-look",
+        default=None,
+        choices=["auto", "raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"],
+        help="Optional override for live filming optical look (default: auto -> 'raw_wb' on 40x/100x, 'darkfield' on 10x/4x).",
+    )
     p.add_argument("--dry-safety-check", action="store_true", help="Run a single HardwareSafetyWatchdog check and exit.")
     return p
 
@@ -3682,6 +4009,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         pump_seconds=max(0.5, min(10.0, float(args.pump_seconds))),
         hunters_per_cycle=args.hunters_per_cycle,
         crossroads_dwell_s=args.crossroads_dwell,
+        filming_look_mode=args.filming_look,
         data_dir=args.data_dir,
     )
     director = UnsupervisedObservatoryDirector(client=client, config=cfg)
