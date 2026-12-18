@@ -8695,7 +8695,7 @@ class AutonomyController:
                 return round(cand_l, 1)
 
         # Otherwise step cleanly across the water channel thickness (lower = +Z when z_up_sign >= 0)
-        default_sep = {"4x": 140.0, "10x": 85.0, "40x": 118.0, "100x": 65.0}.get(obj_k, 85.0)
+        default_sep = {"4x": 140.0, "10x": 85.0, "40x": 125.0, "100x": 65.0}.get(obj_k, 85.0)
         band = obj_cfg.get("focus_band_deg")
         if obj_k == "10x" and isinstance(band, list) and len(band) == 2 and (float(band[1]) - float(band[0])) >= 40.0:
             default_sep = min(130.0, max(45.0, float(band[1]) - float(band[0]) - 12.0))
@@ -8962,8 +8962,8 @@ class AutonomyController:
                 # If this waypoint came from a verified 10x map specimen with known tilt Z, pre-aim Z right at the tilted wall!
                 hint_z10 = self._patrol_waypoint_z_hints.get((tx, ty)) if (tx is not None and ty is not None) else None
                 if hint_z10 is not None and obj_name == "40x":
-                    # Calibrated 10x -> 40x Upper (+78 deg) / Lower (+198 deg) surface offset, strictly ceiling-clamped
-                    z_off_m = 78.0 if self._patrol_active_surface == "upper" else 198.0
+                    # Calibrated 10x -> 40x Upper (+97 deg) / Lower (+222 deg, 125 deg channel) offset, strictly ceiling-clamped
+                    z_off_m = 97.0 if self._patrol_active_surface == "upper" else 222.0
                     cand_zm = float(hint_z10) + z_off_m
                     try:
                         lo_m, hi_m, _ = self._resolve_z_sweep_bounds()

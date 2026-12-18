@@ -140,7 +140,7 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertIsNone(tx)
             self.assertIsNone(ty)
             self.assertIsNotNone(tz)
-            self.assertAlmostEqual(tz, -2260.0, delta=2.0)
+            self.assertAlmostEqual(tz, -2253.0, delta=2.0)
             self.assertLessEqual(tz, -2139.3 - 18.0, "Lower floor target must stay >=18 deg safe below crash ceiling")
             self.assertEqual(ac._patrol_active_surface, "lower")
             self.assertEqual(ac._patrol_planes_checked_here, 1)
