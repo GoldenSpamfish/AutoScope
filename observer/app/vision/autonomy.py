@@ -2886,19 +2886,22 @@ class AutonomyController:
                     self.recorder.write_frame(bgr, None, pos_snap)
                 next_frame_mono = max(time.monotonic(), next_frame_mono + frame_step_s)
 
-            # 2) Establishing hold (0.8s)
-            t_hold_end = t_rec_start + hold_s
+            # 2) Establishing hold (0.8s for sharp XY pans; compact 0.20s for centered Z-glides so
+            #    we don't linger motionless on the blurry outer bokeh skirt!)
+            use_z_focal_dwell = bool(centered and ("Z" in active_axes) and abs(eff_d["Z"]) >= 2.0)
+            eff_hold_s = 0.20 if use_z_focal_dwell else hold_s
+            t_hold_end = t_rec_start + eff_hold_s
             while time.monotonic() < t_hold_end:
                 if _is_cancelled():
                     cancelled = True
                     break
                 _capture_live_tick()
 
-            # 3) Synchronized cinema dolly glide across (x0->x1, y0->y1, z0->z1) at low velocity (pan_vel, accel=8)
+            # 3) Synchronized cinema dolly glide across (x0->x1, y0->y1, z0->z1)
             glide_targets: dict[str, float] = {}
             glide_vels: dict[str, int] = {}
             if (not cancelled) and active_axes:
-                glide_budget_s = max(1.0, dur - 2.0 * hold_s)
+                glide_budget_s = max(1.0, dur - 2.0 * eff_hold_s)
                 req_vels: dict[str, float] = {}
                 gr_map: dict[str, float] = {}
                 for name in active_axes:
@@ -2908,11 +2911,22 @@ class AutonomyController:
                     req_vels[name] = abs(eff_d[name]) / max(0.25, glide_budget_s * deg_per_s_unit)
 
                 max_req = max(req_vels.values()) if req_vels else 1.0
-                if max_req < 1.0:
-                    # Sub-minimum-velocity cinema glide (e.g., 40x XY dolly at 0.25 deg/s, well below
-                    # XL430's 1.374 deg/s vel=1 floor): stream smooth 10 Hz S-curve waypoints over the
-                    # full glide_budget_s at vel=1, accel=2 so the motion stays silky & blur-free!
-                    wp_vels = {name: 1 for name in active_axes}
+                if (max_req < 1.0) or use_z_focal_dwell:
+                    # Timed 10 Hz cinema pacing:
+                    # - For centered Z-glides: Focal-Center Dwell curve s(u) = 0.22*u + 0.78*(0.5 + 4*(u-0.5)^3)
+                    #   glides briskly through blurry outer bokeh (~2.56x speed at u=0,1) and slows down
+                    #   ~11.6x right through the razor-sharp focal core (70% of clip time inside central +-21% Z)!
+                    # - For XY dollies / non-centered glides: classic ease-in/ease-out smoothstep 3u^2 - 2u^3.
+                    wp_vels: dict[str, int] = {}
+                    for name in active_axes:
+                        if use_z_focal_dwell and name == "Z":
+                            # Peak slope at u=0,1 is 2.56x average speed; allow enough vel to clear blur cleanly
+                            wp_vels[name] = max(2, min(vel_cap, int(np.ceil(req_vels[name] * 2.8))))
+                        elif req_vels[name] < 1.0:
+                            wp_vels[name] = 1
+                        else:
+                            wp_vels[name] = max(1, min(vel_cap, int(np.ceil(req_vels[name] * 1.6))))
+                    wp_accel = 4 if use_z_focal_dwell else 2
                     glide_targets = {name: round(end_pt[name], 3) for name in active_axes}
                     t_glide_start = time.monotonic()
                     wp_interval_s = 0.10
@@ -2926,13 +2940,14 @@ class AutonomyController:
                         now_m = time.monotonic()
                         u = min(1.0, max(0.0, (now_m - t_glide_start) / max(0.25, glide_budget_s)))
                         if now_m >= next_wp_mono or u >= 1.0:
-                            # Smoothstep S-curve (gentle ease-in / ease-out, zero jerk)
-                            s_curve = (3.0 * u * u) - (2.0 * u * u * u)
+                            s_xy = (3.0 * u * u) - (2.0 * u * u * u)
+                            s_z_dwell = (0.22 * u) + 0.78 * (0.5 + 4.0 * ((u - 0.5) ** 3))
                             wp_targets: dict[str, float] = {}
                             changed = False
                             for name in active_axes:
+                                frac = s_z_dwell if (use_z_focal_dwell and name == "Z") else s_xy
                                 tgt_val = round(
-                                    _clamp(start_pt[name] + s_curve * eff_d[name], bounds[name]),
+                                    _clamp(start_pt[name] + frac * eff_d[name], bounds[name]),
                                     3,
                                 )
                                 wp_targets[name] = tgt_val
@@ -2942,7 +2957,7 @@ class AutonomyController:
                                 self.stage.start_synchronized_glide(
                                     wp_targets,
                                     wp_vels,
-                                    accel=2,
+                                    accel=wp_accel,
                                     z_goal_pwm=z_pwm if "Z" in active_axes else None,
                                 )
                                 last_wp_sent = dict(wp_targets)
@@ -3034,9 +3049,9 @@ class AutonomyController:
                 else:
                     actual_end[name] = cur_pos[name]
 
-            # 4) End frame hold (>= 0.8s, and honors target duration_s cleanly)
+            # 4) End frame hold (0.8s for XY pans, compact 0.20s for centered Z-glides)
             if not cancelled:
-                t_end_hold = max(time.monotonic() + hold_s, t_rec_start + dur)
+                t_end_hold = max(time.monotonic() + eff_hold_s, t_rec_start + dur)
                 while time.monotonic() < t_end_hold:
                     if _is_cancelled():
                         cancelled = True

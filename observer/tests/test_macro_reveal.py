@@ -574,6 +574,56 @@ class TestMacroReveal(unittest.TestCase):
             finally:
                 stage.shutdown()
 
+    def test_centered_z_glide_uses_focal_center_dwell_curve(self) -> None:
+        """Centered 3D Z-glide slows down sharply across the central focal volume (>= 60% of Z waypoints
+        within the central +-25% of the Z sweep) rather than lingering in the blurry outer bokeh."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory_zdwell.json"
+            stage, bus = self._make_stage(
+                mem_path,
+                x_deg=-50.0,
+                y_deg=-200.0,
+                z_deg=-2400.0,
+                z_min_deg=-2500.0,
+                z_max_deg=-2300.0,
+                z_ceiling_deg=-2320.0,
+                z_up_sign=1,
+            )
+            try:
+                cam = _SyntheticMacroCamera(_make_z_focus_renderer(best_z=-2400.0), stage, width=640, height=360)
+                cat = EncounterCatalog(Path(tmp) / "cat_zdwell")
+                auto = AutonomyController(camera=cam, stage=stage, relay=_DummyRelay(), catalog=cat)
+
+                res = auto.record_macro_reveal(
+                    pan_dx_deg=0.0,
+                    pan_dy_deg=0.0,
+                    z_sweep_deg=24.0,
+                    centered=True,
+                    duration_s=3.5,
+                    settle_s=0.05,
+                    pan_vel=8,
+                    look_mode="raw_wb",
+                    label="40x Focal-Center Dwell Z-Glide",
+                    return_to_start=False,
+                )
+                self.assertTrue(res["ok"], f"Focal-dwell Z-glide failed: {res}")
+                z_tpd = stage._axes["Z"].ticks_per_deg
+                # Skip first 2 pre-position/backlash moves; inspect glide waypoints strictly inside [-2412, -2388]
+                z_goals = [g / z_tpd for g in bus.axis_raw_goals[3]]  # type: ignore[attr-defined]
+                glide_pts = [zg for zg in z_goals[2:] if -2412.2 <= zg <= -2387.8]
+                self.assertGreaterEqual(len(glide_pts), 12, f"Expected paced Z waypoints, got {len(glide_pts)}")
+                # Central sharp zone = +-6 deg around -2400 (which is 50% of total 24 deg span -> linear gives 50%,
+                # Focal-Center Dwell curve puts ~76% of waypoints inside +-6 deg!)
+                in_sharp_core = sum(1 for zg in glide_pts if abs(zg - (-2400.0)) <= 6.0)
+                frac_core = in_sharp_core / float(len(glide_pts))
+                self.assertGreaterEqual(
+                    frac_core,
+                    0.65,
+                    f"Expected >= 65% of Z-glide waypoints inside sharp central core, got {frac_core:.2%}",
+                )
+            finally:
+                stage.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()
