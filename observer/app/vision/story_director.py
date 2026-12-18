@@ -1846,7 +1846,7 @@ class UnsupervisedObservatoryDirector:
         if usable_map and scan_id:
             self._latest_scan_id = str(scan_id)
             try:
-                hs_resp = self.client.get_scan_hotspots(str(scan_id), top_k=10)
+                hs_resp = self.client.get_scan_hotspots(str(scan_id), top_k=20)
                 hotspots = list(hs_resp.get("hotspots") or [])
             except Exception as exc:
                 logger.warning("Hotspot extraction on %s failed: %s", scan_id, exc)
@@ -1984,7 +1984,18 @@ class UnsupervisedObservatoryDirector:
         return xyz
 
     def _run_crossroads_camp(self, xyz: dict[str, float], dwell_s: float) -> dict:
-        """Park at an active habitat intersection with `group_action` + `camp_xy=True`; flags any hero arrival!"""
+        """Dual-depth Fast Living-Oasis Scout + Multi-Interaction Camp.
+
+        1) Watches the razor-sharp glass-wall biofilm plane for `24 s` (`quiet_scout_s`).
+        2) If ZERO genuinely motile organisms appear on the wall (`dwell_s >= 45 s`), steps cleanly
+           `-20 deg` below the wall (monotonic `+Z` approach with `12 deg` preload) into the
+           open-water swim lane for `18 s` (pausing the wall defocus watchdog).
+        3) If STILL zero living swimmers on BOTH planes by `42 s`, bails immediately to search
+           3x-4x more habitats/hour instead of staring at dead silica diatoms!
+        4) When living activity IS confirmed, extends dwell up to `1.3x` (max `150 s`) to film
+           rich encounters and requires 2 consecutive hero-confirmation polls before interrupting
+           camp (eliminating 1-frame static-diatom false Story Follows!).
+        """
         self.client.set_agent_control(True, "Crossroads Multi-Interaction Camp")
         self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
         self.client.set_vision_mission(
@@ -1994,11 +2005,21 @@ class UnsupervisedObservatoryDirector:
             auto_record=True,
         )
         t0 = self._monotonic()
+        eff_dwell_s = float(dwell_s)
+        enable_fast_scout = float(dwell_s) >= 45.0
         peak_tracks = 0
+        living_seen = False
+        in_swim_lane = False
+        swim_lane_entered_mono = 0.0
+        bail_reason: Optional[str] = None
         spotted_hero: Optional[dict] = None
+        hero_streak_id: Optional[int] = None
+        hero_streak_count = 0
         blurry_streak = 0
         refocused_in_camp = False
-        while (self._monotonic() - t0) < float(dwell_s):
+        wall_z = float(xyz.get("z_deg") or 0.0)
+
+        while (self._monotonic() - t0) < eff_dwell_s:
             if self._stop_requested:
                 break
             rep = self.watchdog.check(halt_on_breach=True)
@@ -2007,16 +2028,39 @@ class UnsupervisedObservatoryDirector:
             vis = self.client.get_vision_status()
             tracks = vis.get("tracks") or []
             active = [t for t in tracks if not t.get("is_static_bg")]
+            genuinely_motile = [
+                t for t in active
+                if (float(t.get("speed_um_s") or 0.0) >= 8.0 or float(t.get("net_disp_um") or 0.0) >= 12.0)
+                and int(t.get("hits") or 0) >= 3
+            ]
             peak_tracks = max(peak_tracks, len(active))
+            is_rec_now = bool(vis.get("recording"))
+            has_live_lock = vis.get("locked_track") is not None
+            if is_rec_now or has_live_lock or len(genuinely_motile) > 0:
+                if not living_seen:
+                    living_seen = True
+                    if enable_fast_scout:
+                        eff_dwell_s = min(150.0, float(dwell_s) * 1.30)
+                        logger.info(
+                            "Living oasis confirmed at (%.1f, %.1f, %.1f%s) — extending camp dwell to %.0fs.",
+                            xyz.get("x_deg", 0.0), xyz.get("y_deg", 0.0),
+                            (wall_z - 20.0) if in_swim_lane else wall_z,
+                            " swim-lane" if in_swim_lane else " wall",
+                            eff_dwell_s,
+                        )
+
             fm = vis.get("frame_metrics") or {}
             f_sharp = float(fm.get("frame_sharpness") or 0.0)
-            # Live Defocus Watchdog: never camp blindly on a blurry plane!
-            if (not vis.get("recording")) and (not refocused_in_camp) and f_sharp > 0.0 and f_sharp < 55.0:
+            elapsed_c = self._monotonic() - t0
+
+            # Live Defocus Watchdog (wall plane ONLY — swim lane intentionally has soft background!)
+            if (not in_swim_lane) and (not is_rec_now) and (not refocused_in_camp) and f_sharp > 0.0 and f_sharp < 55.0:
                 blurry_streak += 1
                 if blurry_streak >= 3:
                     refocused_in_camp = True
                     blurry_streak = 0
                     xyz, _sh_res = self._ensure_habitat_razor_focus(reason="camp defocus rescue", span_deg=65.0)
+                    wall_z = float(xyz.get("z_deg") or wall_z)
                     self.client.set_agent_control(True, "Crossroads Multi-Interaction Camp")
                     self.client.set_vision_mission(
                         preset="group_action",
@@ -2027,27 +2071,88 @@ class UnsupervisedObservatoryDirector:
                     continue
             else:
                 blurry_streak = 0
+
+            # Fast Living-Oasis Scout: if wall plane has 0 living swimmers after 24s, peek -20 deg into
+            # the open-water swim lane for 18s; if STILL 0 swimmers by 42s, bail fast to next habitat!
+            if enable_fast_scout and (not living_seen) and (not is_rec_now):
+                if (not in_swim_lane) and elapsed_c >= 24.0:
+                    in_swim_lane = True
+                    swim_lane_entered_mono = self._monotonic()
+                    z_swim = wall_z - 20.0
+                    st_sw = self.client.get_stage_status()
+                    z_ax = next((a for a in (st_sw.get("axes") or []) if a.get("name") == "Z"), None)
+                    zlo = (
+                        z_ax.get("effective_min_deg")
+                        if (z_ax and z_ax.get("effective_min_deg") is not None)
+                        else (z_ax.get("min_deg") if z_ax else None)
+                    )
+                    if zlo is not None:
+                        z_swim = max(float(zlo) + 14.0, z_swim)
+                    z_pre = z_swim - 12.0
+                    if zlo is not None:
+                        z_pre = max(float(zlo) + 2.0, z_pre)
+                    logger.info(
+                        "Quiet glass wall (24s, 0 swimmers) — peeking open-water swim lane Z=%.1f deg (-20 deg).",
+                        z_swim,
+                    )
+                    self.client.set_vision_mode("observe", auto_record=False)
+                    self.client.move_stage("Z", z_pre)
+                    self._wait_stage_idle(timeout_s=5.0)
+                    self.client.move_stage("Z", z_swim)
+                    self._wait_stage_idle(timeout_s=5.0)
+                    self._sleep(0.35)
+                    self.client.set_agent_control(True, "Open-Water Swim Lane Camp (-20°)")
+                    self.client.set_vision_mission(
+                        preset="group_action",
+                        camp_xy=True,
+                        mode="track_live",
+                        auto_record=True,
+                    )
+                    continue
+                elif in_swim_lane and (self._monotonic() - swim_lane_entered_mono) >= 18.0:
+                    bail_reason = "quiet_habitat_fast_bail"
+                    logger.info(
+                        "Quiet habitat on BOTH wall & swim lane (%.0fs, 0 swimmers) — bailing fast to next hotspot!",
+                        elapsed_c,
+                    )
+                    break
+
             # Hand off from dead-still Crossroads Camp to multi-chapter Story Follow ONLY when:
             #  - we are NOT mid-recording, AND
-            #  - either the hero is heading near the outer 26% border (needs a pan-ahead!), OR we have waited
-            #    >=35s (or 30% on short unit-test dwells) with no active locked_track building a tripod trigger!
-            elapsed_c = self._monotonic() - t0
-            has_live_lock = vis.get("locked_track") is not None
+            #  - hero candidate is confirmed on >=2 consecutive polls (kills 1-frame static-diatom glitches!), AND
+            #  - either the hero is heading near the outer 26% border, OR >=35s elapsed with no active lock!
             min_handoff_s = min(35.0, float(dwell_s) * 0.30)
-            if (not vis.get("recording")) and elapsed_c >= min(12.0, float(dwell_s) * 0.30):
+            if (not is_rec_now) and elapsed_c >= min(12.0, float(dwell_s) * 0.30):
                 cand = self.chapter_follower.select_hero_subject(tracks)
                 if cand is not None:
+                    cid = cand.get("track_id")
+                    if cid is not None and cid == hero_streak_id:
+                        hero_streak_count += 1
+                    else:
+                        hero_streak_id = cid
+                        hero_streak_count = 1
                     hero_leaving = self.chapter_follower.is_near_edge(cand, margin=0.26)
-                    if hero_leaving or (elapsed_c >= min_handoff_s and not has_live_lock):
+                    if hero_streak_count >= 2 and (hero_leaving or (elapsed_c >= min_handoff_s and not has_live_lock)):
                         spotted_hero = cand
                         break
+                else:
+                    hero_streak_id = None
+                    hero_streak_count = 0
             self._sleep(max(0.05, min(1.5, float(dwell_s) * 0.25)))
 
         self.client.set_vision_mode("observe", auto_record=False)
         # Only place the patch on crossroads cooldown if we are NOT immediately handing off to a live hero story!
         if spotted_hero is None:
             self.cooldown_ledger.record_visit(xyz["x_deg"], xyz["y_deg"], story_id=None, label="crossroads_camp")
-        return {"ok": True, "peak_tracks": peak_tracks, "stage_xyz": xyz, "spotted_hero": spotted_hero}
+        return {
+            "ok": True,
+            "peak_tracks": peak_tracks,
+            "living_seen": living_seen,
+            "swim_lane_checked": in_swim_lane,
+            "bail_reason": bail_reason,
+            "stage_xyz": xyz,
+            "spotted_hero": spotted_hero,
+        }
 
     def _run_mixed_hunting_phase(self, cycle_idx: int) -> tuple[list[StoryResult], dict]:
         cfg = self.config
@@ -2453,7 +2558,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     director = UnsupervisedObservatoryDirector(client=client, config=cfg)
     if args.seed_scan_id:
         try:
-            hs = client.get_scan_hotspots(args.seed_scan_id, top_k=12).get("hotspots") or []
+            hs = client.get_scan_hotspots(args.seed_scan_id, top_k=20).get("hotspots") or []
             if hs:
                 director._cached_hotspots = hs
                 director._latest_scan_id = args.seed_scan_id

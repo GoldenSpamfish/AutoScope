@@ -4406,7 +4406,11 @@ class AutonomyController:
                     hint_active = hint is not None and (now_mono - float(hint.get("ts", 0.0))) < 2.5
                     min_acq_hits = 4 if hint_active else 6
                     edge_pad = int(round(110.0 * res_scale))
-                    min_acq_diam_um = 18.0 if (mode in ("track_live", "autonomous") and obj_name == "10x") else 0.0
+                    min_acq_diam_um = (
+                        (14.5 if camp_xy_mode else 18.0)
+                        if (mode in ("track_live", "autonomous") and obj_name == "10x")
+                        else 0.0
+                    )
                     cands = [
                         t for t in tracks
                         if t.hits >= min_acq_hits

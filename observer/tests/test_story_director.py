@@ -1361,6 +1361,39 @@ class TestStoryStitcher(unittest.TestCase):
         self.assertTrue(rep.ok, f"Cable-flex X nudge must recover online_count to 3/3, got: {rep.reasons}")
         self.assertTrue(state["nudged"])
 
+    def test_fast_oasis_scout_peeks_swim_lane_and_bails_early_on_dead_habitat(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock()
+            client = MockAutoScopeClient()
+            client.frame_sharpness = 4500.0
+            client.axis_pos["Z"] = -2930.0
+            client.tracks = [
+                # Only a stationary glass-wall diatom -> zero living swimmers!
+                {
+                    "track_id": 4696, "cx": 960.0, "cy": 540.0, "equiv_diam_um": 32.0,
+                    "focus_score": 11500.0, "speed_um_s": 0.1, "net_disp_um": 0.4,
+                    "confidence": 1.0, "hits": 50, "taxon_label": "Amoeba / Crawler", "is_static_bg": True,
+                }
+            ]
+            wd = HardwareSafetyWatchdog(
+                client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0),
+                sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            cfg = ShiftConfig(hours=0.1, max_cycles=1, map_on_first_cycle=False, pump_on_first_cycle=False, data_dir=Path(td))
+            director = UnsupervisedObservatoryDirector(
+                client=client, config=cfg, watchdog=wd, sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            t_start = clock.monotonic()
+            res = director._run_crossroads_camp({"x_deg": -49.5, "y_deg": -263.0, "z_deg": -2930.0}, dwell_s=110.0)
+            elapsed = clock.monotonic() - t_start
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["swim_lane_checked"], "Quiet glass wall must trigger -20 deg swim-lane peek!")
+            self.assertEqual(res["bail_reason"], "quiet_habitat_fast_bail")
+            self.assertLess(elapsed, 60.0, f"Dead habitat must bail fast (<60s), took {elapsed:.1f}s")
+            z_moves = [kw["target_deg"] for n, kw in client.calls if n == "move_stage" and kw.get("axis") == "Z"]
+            self.assertIn(-2962.0, z_moves, "Swim-lane step must preload -12 deg below target Z!")
+            self.assertIn(-2950.0, z_moves, "Swim-lane peek must land at wall_z - 20 deg!")
+
 
 if __name__ == "__main__":
     unittest.main()
