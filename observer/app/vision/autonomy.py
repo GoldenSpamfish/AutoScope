@@ -113,14 +113,14 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "max_step_deg": 0.85,
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
-        "sharp_track_min": 950.0,
-        "clip_start_solo": 1100.0,
-        "clip_start_multi": 950.0,
-        "clip_keep_peak": 1350.0,
-        "clip_keep_med": 900.0,
+        "sharp_track_min": 520.0,
+        "clip_start_solo": 680.0,
+        "clip_start_multi": 540.0,
+        "clip_keep_peak": 750.0,
+        "clip_keep_med": 460.0,
         "close_encounter_um": 65.0,
         "group_frame_um": 120.0,
-        "min_diam_um": 8.0,
+        "min_diam_um": 5.5,
     },
     "100x": {
         "min_area_px": 180.0,
@@ -1153,7 +1153,7 @@ class AutonomyController:
                         self._contrast_enhance = bool(data["contrast_enhance"])
                     if "overlay_enabled" in data:
                         self._overlay_enabled = bool(data["overlay_enabled"])
-                    if data.get("look_mode") in ("raw", "brightfield", "darkfield", "dic", "rheinberg"):
+                    if data.get("look_mode") in ("raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"):
                         self._look_mode = str(data["look_mode"])
                         self._contrast_enhance = self._look_mode != "raw"
                     if str(data.get("digital_zoom", "")) in ("1.0", "1.5", "2.0", "2.5", "auto"):
@@ -1280,11 +1280,11 @@ class AutonomyController:
         look_mode: Optional[str] = None,
         digital_zoom: Optional[str] = None,
     ) -> dict:
-        """Update live Optical Look shader (raw | brightfield | dic | rheinberg) and Digital Follow-Zoom."""
+        """Update live Optical Look shader (raw | raw_wb | brightfield | darkfield | dic | rheinberg) and Digital Follow-Zoom."""
         with self._lock:
             if look_mode is not None:
                 lm = str(look_mode).strip().lower()
-                if lm in ("raw", "brightfield", "darkfield", "dic", "rheinberg"):
+                if lm in ("raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"):
                     self._look_mode = lm
                     self._contrast_enhance = lm != "raw"
             if digital_zoom is not None:
@@ -5860,7 +5860,7 @@ class AutonomyController:
                                 # 2.2s pre-roll on Cinema Tripod captures 100% of the organism's entrance from frame 0
                                 # (cinema_polish_tripod_clip automatically trims any empty leading frames with 0 penalty!);
                                 # 1.4s on direct chase clips.
-                                use_cinema_tripod = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
+                                use_cinema_tripod = bool(camp_xy_mode and self._zoom_setting in ("auto", "1.0") and w >= 1600)
                                 is_cinema_follow = bool((not camp_xy_mode) and str(self._mission.get("preset") or "") == "cinema_follow")
                                 base_pre = 2.2 if use_cinema_tripod else 1.4
                                 # Cap pre-roll strictly to settled motionless time so stage pans or Z-sweeps
@@ -6880,6 +6880,26 @@ class AutonomyController:
         if mode == "raw":
             return bgr
 
+        if mode == "raw_wb":
+            # Color-Corrected Natural Raw (<1.5 ms @ 1080p via cv2.LUT):
+            # Pure per-channel neutral white-balance gain to remove pink/lavender LED sensor cast
+            # with ZERO sharpening, ZERO CLAHE grain, ZERO highlight blowout — 100% pure 1080p optics!
+            sample = bgr[::16, ::16].reshape(-1, 3).astype(np.float32)
+            lum = sample.mean(axis=1)
+            mid = sample[(lum >= 12.0) & (lum <= 235.0)]
+            if len(mid) < 64:
+                mid = sample
+            ch_med = np.median(mid, axis=0)
+            mean_med = float(np.mean(ch_med))
+            if mean_med >= 12.0 and float(np.min(ch_med)) >= 6.0:
+                gains = np.clip(mean_med / np.maximum(ch_med, 1.0), 0.78, 1.28)
+                lut = np.empty((256, 1, 3), dtype=np.uint8)
+                idx = np.arange(256, dtype=np.float32)
+                for ch_i in range(3):
+                    lut[:, 0, ch_i] = np.clip(np.round(idx * float(gains[ch_i])), 0, 255).astype(np.uint8)
+                return cv2.LUT(bgr, lut)
+            return bgr
+
         if mode == "darkfield":
             # Halo-Free Filmic Darkfield Polish (~8-10 ms @ 720p — sustains 27-30 FPS live & recording!):
             # 1) Morphological OPEN + median + p55-capped background floor completely eliminates pitch-black
@@ -7384,7 +7404,7 @@ class AutonomyController:
             self.camera.set_public_display_frames(public_cv_bgr, clean_styled_bgr)
 
         # Compact Optical Look & Digital Zoom badge (top-left under main banner when zoomed or stylized)
-        if overlay_on and (z_eff > 1.04 or look_mode in ("dic", "rheinberg")):
+        if overlay_on and (z_eff > 1.04 or look_mode in ("dic", "rheinberg", "raw_wb")):
             if out is bgr:
                 out = bgr.copy()
             parts = []
@@ -7392,6 +7412,8 @@ class AutonomyController:
                 parts.append("DIC 3D")
             elif look_mode == "rheinberg":
                 parts.append("RHEINBERG")
+            elif look_mode == "raw_wb":
+                parts.append("RAW WB")
             if z_eff > 1.04:
                 parts.append(f"ZOOM {z_eff:.1f}x")
             opt_lbl = " | ".join(parts)

@@ -308,7 +308,7 @@ class VisionEnhanceRequest(BaseModel):
 
 
 class VisionOpticsRequest(BaseModel):
-    look_mode: Optional[Literal["raw", "brightfield", "darkfield", "dic", "rheinberg"]] = None
+    look_mode: Optional[Literal["raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"]] = None
     digital_zoom: Optional[Literal["1.0", "1.5", "2.0", "2.5", "auto"]] = None
 
 
@@ -327,7 +327,7 @@ class SlideScanStartRequest(BaseModel):
     overlap: float = Field(default=0.22, ge=0.10, le=0.40)
     autofocus_mode: Literal["off", "tilt3", "fly", "fly_fast", "fast", "edf3"] = "fast"
     scope: Literal["local", "full_slide"] = "local"
-    look_mode: Optional[Literal["raw", "brightfield", "darkfield", "dic", "rheinberg"]] = None
+    look_mode: Optional[Literal["raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"]] = None
 
 
 class SlideScanGotoRequest(BaseModel):
@@ -448,7 +448,7 @@ class AgentDirectiveRequest(BaseModel):
 
 class ZDivePhotoRequest(BaseModel):
     span_deg: float = Field(default=18.0, ge=4.0, le=48.0)
-    look_mode: Optional[Literal["raw", "brightfield", "darkfield", "dic", "rheinberg"]] = None
+    look_mode: Optional[Literal["raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"]] = None
     roi_norm: Optional[list[float]] = None
     note: str = Field(default="", max_length=200)
     return_to_best: bool = True
@@ -2032,7 +2032,7 @@ _public_scan_render_sem = asyncio.Semaphore(1)
 async def public_scan_image(
     scan_id: str,
     preview: bool = Query(default=True),
-    look: Optional[Literal["raw", "brightfield", "darkfield", "dic", "rheinberg"]] = Query(default=None),
+    look: Optional[Literal["raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"]] = Query(default=None),
 ) -> FileResponse:
     # Fast path: serve exact cached preview or full-res look straight from disk with zero locking.
     p = await asyncio.to_thread(
@@ -2041,7 +2041,7 @@ async def public_scan_image(
     req_look = (look or "").strip().lower()
     expected_name = (
         f"{'preview' if preview else 'mosaic'}_{req_look}.jpg"
-        if req_look in ("raw", "brightfield", "darkfield", "dic", "rheinberg")
+        if req_look in ("raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg")
         else None
     )
     needs_render = p is None or not p.exists() or (expected_name is not None and p.name != expected_name)
@@ -2094,7 +2094,7 @@ async def public_list_photos(limit: int = Query(default=60, ge=1, le=120)) -> di
 async def public_photo_image(
     photo_id: str,
     variant: Literal["edf", "best"] = Query(default="edf"),
-    look: Optional[Literal["raw", "brightfield", "darkfield", "dic", "rheinberg"]] = Query(default=None),
+    look: Optional[Literal["raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"]] = Query(default=None),
 ) -> FileResponse:
     p = await asyncio.to_thread(photo_capturer.get_photo_image_path, photo_id, variant=variant, look=look)
     if p is None or not p.exists():

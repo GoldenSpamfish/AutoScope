@@ -1294,7 +1294,7 @@ class EncounterRecorder:
                     too_empty = False
                     too_blurry = peak_focus_val < min_peak_focus and self._dramatic_frames < 4
                     if obj_local in ("40x", "100x"):
-                        tiny_phantom = avg_diam < 6.5 and self._peak_diam_um < 8.5
+                        tiny_phantom = avg_diam < 5.0 and self._peak_diam_um < 6.5
                     elif peak_focus_val >= 12000.0:
                         tiny_phantom = avg_diam < 11.8 and self._peak_diam_um < 14.5
                     else:
@@ -1321,7 +1321,7 @@ class EncounterRecorder:
                     )
                     # Kill sub-resolution pinpoint specks scaled to active objective magnification!
                     if obj_local in ("40x", "100x"):
-                        tiny_phantom = avg_diam < 6.5 and self._peak_diam_um < 8.5
+                        tiny_phantom = avg_diam < 5.0 and self._peak_diam_um < 6.5
                     else:
                         tiny_phantom = (
                             (avg_diam < 15.0 and self._peak_diam_um < 18.0)

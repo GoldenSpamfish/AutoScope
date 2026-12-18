@@ -579,20 +579,30 @@ def cinema_polish_tripod_clip(
     out_w, out_h = int(out_size[0]), int(out_size[1])
     min_frames = max(16, int(round(min_active_s * fps)))
 
-    # 1. Exact native-resolution hybrid darkfield background model:
-    # - On persistent bright static biofilm flocs (p15 >= 24), use TRUE MEDIAN (p50) + per-pixel IQR noise envelope
-    #   (1.35 * IQR + 8) so shimmering static debris is 100% annihilated (never faking 7x LIVE or stealing crops!).
-    # - On obsidian dark water (p15 < 24), keep p15 + fg_thr so real grazers lingering 65% of a clip stay 100% visible!
+    # 1. Exact native-resolution hybrid darkfield / brightfield-oblique background model:
+    # - In darkfield (median luma < 45): on persistent bright static biofilm flocs (p15 >= 16), use TRUE MEDIAN (p50)
+    #   + per-pixel IQR noise envelope (1.50 * IQR + 10) so shimmering static debris is 100% annihilated;
+    #   on obsidian dark water (p15 < 16), keep p15 + fg_thr so real grazers lingering 65% of a clip stay visible!
+    # - In brightfield / 40x oblique RAW (median luma >= 45): NEVER classify clean illuminated water (p15 >= 16) as a
+    #   static biofilm floc! Use true median (p50) + tight per-pixel IQR (1.35 * IQR + 5.0) so subtle translucent
+    #   40x RAW organisms pass cleanly while static vibrating edges stay suppressed.
     bg_stack_full = np.stack(bg_grays, axis=0)
     bg_p15_full = np.percentile(bg_stack_full, 15, axis=0).astype(np.float32)
     bg_p50_full = np.percentile(bg_stack_full, 50, axis=0).astype(np.float32)
     bg_p85_full = np.percentile(bg_stack_full, 85, axis=0).astype(np.float32)
-    # Dilate persistent bright static biofilm flocs (p15 >= 16) by 21 px so their entire diffraction rim/halo
-    # ALSO uses p50 + IQR (never fracturing a static floc rim into 4-5 fake moving blobs!).
-    k_floc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
-    is_static_floc_full = cv2.dilate((bg_p15_full >= 16.0).astype(np.uint8), k_floc) > 0
-    bg_med_full = np.where(is_static_floc_full, bg_p50_full, bg_p15_full).astype(np.float32)
-    bg_iqr_full = np.where(is_static_floc_full, np.maximum(6.0, bg_p85_full - bg_p15_full), 0.0).astype(np.float32)
+    bg_luma_med = float(np.median(bg_p50_full[::4, ::4]))
+    is_darkfield_bg = bg_luma_med < 45.0
+    if is_darkfield_bg:
+        # Dilate persistent bright static biofilm flocs (p15 >= 16) by 21 px so their entire diffraction rim/halo
+        # ALSO uses p50 + IQR (never fracturing a static floc rim into 4-5 fake moving blobs!).
+        k_floc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+        is_static_floc_full = cv2.dilate((bg_p15_full >= 16.0).astype(np.uint8), k_floc) > 0
+        bg_med_full = np.where(is_static_floc_full, bg_p50_full, bg_p15_full).astype(np.float32)
+        bg_iqr_full = np.where(is_static_floc_full, np.maximum(6.0, bg_p85_full - bg_p15_full), 0.0).astype(np.float32)
+    else:
+        is_static_floc_full = None
+        bg_med_full = bg_p50_full
+        bg_iqr_full = np.maximum(0.0, bg_p85_full - bg_p15_full).astype(np.float32)
 
     tw, th = 640, max(180, int(round(h * (640.0 / max(1, w)))))
     sx = float(w) / float(tw)
@@ -608,8 +618,15 @@ def cinema_polish_tripod_clip(
         d0 = np.abs(gs - bg_med_small)
         noise_samples.append(float(np.median(d0)) * 1.4826)
     noise_sigma = max(0.8, float(np.median(noise_samples)) if noise_samples else 1.5)
-    fg_thr = max(11.0, min(28.0, 4.8 * noise_sigma + 4.5))
-    bg_thr_small = np.maximum(fg_thr, np.where(bg_iqr_small > 0.0, 1.50 * bg_iqr_small + 10.0, fg_thr))
+    if is_darkfield_bg:
+        fg_thr = max(11.0, min(28.0, 4.8 * noise_sigma + 4.5))
+        bg_thr_small = np.maximum(fg_thr, np.where(bg_iqr_small > 0.0, 1.50 * bg_iqr_small + 10.0, fg_thr))
+    else:
+        fg_thr = max(8.0, min(20.0, 4.2 * noise_sigma + 3.5))
+        bg_thr_small = np.maximum(fg_thr, 1.35 * bg_iqr_small + 5.0)
+        # Brightfield / 40x oblique RAW organisms have translucent ~15-45 gray relief (vs 200-on-0 darkfield),
+        # so scale the foreground Sobel sharpness gate proportionally while keeping 10x darkfield 100% unchanged.
+        eff_min_sharp = min(eff_min_sharp, max(550.0, float(min_fg_sharp) * 0.40 * (1.0 if w >= 1600 else 0.65)))
     min_blob_small = max(8, int(round(eff_min_area_full / max(1.0, sx * sy))))
     del bg_stack_full, bg_p15_full, bg_p50_full, bg_p85_full, is_static_floc_full, bg_grays
 
