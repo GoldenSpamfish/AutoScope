@@ -2762,7 +2762,9 @@ class UnsupervisedObservatoryDirector:
                 self._wait_stage_idle(timeout_s=6.0)
                 self.client.move_stage("Z", round(zv, 2))
                 self._wait_stage_idle(timeout_s=5.0)
-                self._sleep(1.0)
+                # Let darkfield running-average background model settle cleanly (~2.8s) so static biofilm flocs
+                # never trigger false 1-3 frame settling ghost tracks!
+                self._sleep(2.8)
 
                 # If first station is soft (drift shifted since last map), run one quick local focus to lock Z-offset!
                 vis0 = self.client.get_vision_status()
@@ -2797,7 +2799,8 @@ class UnsupervisedObservatoryDirector:
                     mot = [
                         t for t in tr
                         if not t.get("is_static_bg")
-                        and (float(t.get("speed_um_s") or 0.0) >= 6.0 or float(t.get("net_disp_um") or 0.0) >= 8.0)
+                        and int(t.get("hits", 8) or 0) >= 6
+                        and (float(t.get("speed_um_s") or 0.0) >= 7.0 and float(t.get("net_disp_um") or 0.0) >= 12.0)
                     ]
                     bold = [t for t in mot if float(t.get("equiv_diam_um") or 0.0) >= 13.0]
                     max_mot = max(max_mot, len(mot))

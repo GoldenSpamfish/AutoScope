@@ -668,6 +668,7 @@ class AutonomyController:
         self._zoom_cx: float = 0.5
         self._zoom_cy: float = 0.5
         self._last_frame_w: int = 1280
+        self._last_record_block: dict[str, Any] = {}
         self._last_frame_h: int = 720
         self._last_view_rect: tuple[int, int, int, int] = (0, 0, 1280, 720)
         self._mission: dict = dict(MISSION_PRESETS["balanced"])
@@ -921,8 +922,8 @@ class AutonomyController:
         is_1080p_df_10x = (self._last_frame_w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
         # Hardware EXP=-7.0 darkfield: require crisp resolved organisms (F>=3,000 peak, >=1,650 med —
         # matching F=5,900-13,000 sharp specimens and blocking F=1,800 soft bokeh smears!).
-        min_peak_f = 3000.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
-        min_med_f = 1650.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
+        min_peak_f = 1800.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_peak", 1350.0))
+        min_med_f = 1050.0 if is_1080p_df_10x else float(obj_prof.get("clip_keep_med", 900.0))
         min_dur_s = 2.0 if bool(self._mission.get("camp_xy", False)) else 3.2
         def _on_discarded(disc_d: dict) -> None:
             try:
@@ -4166,9 +4167,11 @@ class AutonomyController:
 
             is_1080p_df_10x = (w >= 1600 and obj_name == "10x" and self._look_mode == "darkfield")
             z_chase_base_min = float(obj_prof.get("sharp_track_min", 950.0))
-            sharp_track_min = 2300.0 if is_1080p_df_10x else z_chase_base_min
-            clip_start_solo = 2800.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_solo", 1100.0))
-            clip_start_multi = 2100.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_multi", 950.0))
+            # Open-water swim-lane & translucent ciliates often read F=1,400-2,600 while razor sharp in 1080p;
+            # cinema_polish verifies exact pixel focus & rejects bokeh in post, so keep start gate responsive!
+            sharp_track_min = 1450.0 if is_1080p_df_10x else z_chase_base_min
+            clip_start_solo = 1650.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_solo", 1100.0))
+            clip_start_multi = 1300.0 if is_1080p_df_10x else float(obj_prof.get("clip_start_multi", 950.0))
             close_enc_um = float(obj_prof.get("close_encounter_um", 125.0))
             group_frame_um = float(obj_prof.get("group_frame_um", 220.0))
             min_diam_um = float(obj_prof.get("min_diam_um", 14.5))
@@ -4849,8 +4852,36 @@ class AutonomyController:
                                 len(sharp_live_tracks) >= 2
                                 or close_encounter
                                 or (len(motile_live) >= 2 and is_sharp)
-                                or diam_um >= 15.5
+                                or diam_um >= 13.5
                             )
+                        if not (
+                            not on_cooldown
+                            and z_step_quiet
+                            and locked.misses == 0
+                            and not is_suppressed
+                            and not is_border_clipped
+                            and is_well_framed
+                            and not_tiny_phantom
+                            and is_motile
+                            and is_sharp
+                            and group_tripod_ok
+                        ) and (spd_um >= 8.0 or disp_um >= 14.0):
+                            reasons_b = []
+                            if on_cooldown: reasons_b.append("cooldown")
+                            if not z_step_quiet: reasons_b.append("z_step_quiet")
+                            if locked.misses != 0: reasons_b.append(f"misses={locked.misses}")
+                            if is_suppressed: reasons_b.append("suppressed")
+                            if is_border_clipped: reasons_b.append("border_clipped")
+                            if not is_well_framed: reasons_b.append("not_well_framed")
+                            if not not_tiny_phantom: reasons_b.append(f"small(d={diam_um:.1f}<{min_clip_diam})")
+                            if not is_motile: reasons_b.append(f"not_motile(d={disp_um:.1f},w={w_disp_clip_um:.1f},v={spd_um:.1f},rel={getattr(locked, 'rel_disp_valid', False)})")
+                            if not is_sharp: reasons_b.append(f"soft(F={foc_now:.0f}<{clip_start_solo:.0f})")
+                            if not group_tripod_ok: reasons_b.append(f"group_gate(d={diam_um:.1f})")
+                            self._last_record_block = {
+                                "track_id": locked.track_id,
+                                "ts": datetime.now().strftime("%H:%M:%S"),
+                                "reasons": reasons_b,
+                            }
                         if (
                             not on_cooldown
                             and z_step_quiet
@@ -6513,6 +6544,7 @@ class AutonomyController:
                 "dramatic_event": dict(self._dramatic_event),
                 "last_servo_cmd_deg": dict(self._last_cmd_deg),
                 "frame_metrics": dict(self._frame_metrics),
+                "last_record_block": dict(self._last_record_block),
                 "agent_directive": dict(self._agent_directive),
                 "ai_control": {
                     "active": self._ai_control_active,
