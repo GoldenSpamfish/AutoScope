@@ -1551,17 +1551,21 @@ class EncounterRecorder:
                         pass
                 if (not cinema_done) and auto_stabilize and video_path_local is not None and video_path_local.exists():
                     try:
+                        # Smooth motorized follow shots get extra-silky Gaussian steadycam smoothing (sigma=9.5)
+                        is_follow_pan = stage_travel_local >= 0.45
                         st_res = stabilize_video_file(
                             video_path_local,
-                            smooth_sigma=8.0,
-                            max_crop_frac=0.075,
-                            trigger_below=91.0,
+                            smooth_sigma=9.5 if is_follow_pan else 8.0,
+                            max_crop_frac=0.085 if is_follow_pan else 0.075,
+                            trigger_below=95.0 if is_follow_pan else 91.0,
                             force=False,
                         )
                         final_smooth = float(st_res.get("smoothness_after", final_smooth))
                         did_stab = bool(st_res.get("stabilized", False))
                         after_m = st_res.get("after_metrics") or st_res.get("before_metrics") or {}
                         after_max_step = float(after_m.get("max_step_px", 0.0) or 0.0)
+                        if is_follow_pan and final_smooth >= 78.0 and "smooth_follow" not in final_tags:
+                            final_tags.append("smooth_follow")
                     except Exception:
                         pass
                 # Hard post-stabilize cinema smoothness gate: auto-discard violently shaking / jumping chase clips!

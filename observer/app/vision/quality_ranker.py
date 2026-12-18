@@ -84,7 +84,8 @@ TIER_A_TAGS: dict[str, float] = {
 }
 
 TIER_B_TAGS: dict[str, float] = {
-    "story_follow": 0.35,
+    "smooth_follow": 0.48,
+    "story_follow": 0.38,
     "high_speed_chase": 0.35,
     "biofilm_grazing": 0.32,
     "clockwise_loop": 0.25,
@@ -424,15 +425,17 @@ def recalibrate_encounters_corpus(
             uniq_scores[eid] = 10.0
             continue
 
-        # Refined craft: honest documentary arc + TRUE native 1080p (not macro upscale!) + multi-org craft
+        # Refined craft: watchable >=7s documentary arc + TRUE native 1080p (not macro upscale!) + multi-org craft
         if dur < 2.8:
-            dur_adj = -5.5
-        elif dur < 3.6:
-            dur_adj = -2.0
-        elif dur <= 16.0:
-            dur_adj = min(4.0, (dur - 3.6) * 0.50)
+            dur_adj = -6.0
+        elif dur < 4.5:
+            dur_adj = -2.2
+        elif dur < 7.0:
+            dur_adj = (dur - 4.5) * 1.0  # 0.0 -> +2.5
+        elif dur <= 22.0:
+            dur_adj = 2.5 + min(3.0, (dur - 7.0) * 0.28)  # +2.5 -> +5.5 for >=7s watchable clips!
         else:
-            dur_adj = 3.0
+            dur_adj = 5.0
 
         is_native_hd = ("1080p" in tags or "full360_darkfield" in tags) and ("cinema_macro" not in tags)
         res_adj = 2.5 if is_native_hd else (-5.0 if "cinema_macro" in tags else -1.0)

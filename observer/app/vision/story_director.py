@@ -1216,6 +1216,75 @@ class StepAndCampChapterFollower:
         return best_track
 
     @staticmethod
+    def select_odd_follow_subject(
+        tracks: list[dict],
+        frame_size: tuple[int, int] = (1920, 1080),
+        min_focus_score: float = 750.0,
+    ) -> Optional[dict]:
+        """Identify rotifers, unusual morphotypes, or bold macro creatures worth a continuous
+        smooth XY-following shot (`cinema_follow`, 7-24s stabilized pan) — including edge sightings!"""
+        fw, fh = max(1, int(frame_size[0])), max(1, int(frame_size[1]))
+        ODD_KEYWORDS = (
+            "rotifer", "stentor", "vorticella", "gonium", "volvox", "colonial",
+            "amoeba", "euglena", "spirostomum", "paramecium", "tardigrade",
+            "nematode", "worm", "predat", "elongate", "spindle", "frontonia",
+            "bursaria", "desmid", "arcella",
+        )
+        best_score = -1.0
+        best_tr: Optional[dict] = None
+        for tr in tracks or []:
+            if not isinstance(tr, dict) or tr.get("is_static_bg"):
+                continue
+            if int(tr.get("misses") or 0) > 2:
+                continue
+            focus = float(tr.get("focus_score") or 0.0)
+            if focus < min_focus_score:
+                continue
+            hits = int(tr.get("hits") or 0)
+            if hits < 4:
+                continue
+            diam = float(tr.get("equiv_diam_um") or 0.0)
+            speed = float(tr.get("speed_um_s") or 0.0)
+            net_disp = float(tr.get("net_disp_um") or 0.0)
+            travel = float(tr.get("total_travel_um") or 0.0)
+            rel_disp = float(tr.get("rel_disp_1s_px") or 0.0)
+            # Compute aspect ratio from bbox if present
+            aspect = 1.0
+            bbox = tr.get("bbox")
+            if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+                bw = max(1.0, float(bbox[2]))
+                bh = max(1.0, float(bbox[3]))
+                aspect = max(bw / bh, bh / bw)
+            taxon_raw = f"{tr.get('taxon_label') or ''} {tr.get('taxon_group') or ''}".lower()
+            is_rotifer = ("rotifer" in taxon_raw) or (diam >= 34.0 and aspect >= 1.75 and 5.0 <= speed <= 55.0)
+            is_odd_taxon = any(k in taxon_raw for k in ODD_KEYWORDS)
+            is_bold_macro = diam >= 26.0
+            is_odd_shape = (aspect >= 2.15 and diam >= 18.0)
+            if not (is_rotifer or is_odd_taxon or is_bold_macro or is_odd_shape):
+                continue
+            # Must be genuinely alive/moving (not hyper-twitchy 250+ um/s dart that outruns smooth pan)
+            is_moving = (
+                net_disp >= 10.0
+                or (speed >= 6.0 and travel >= 14.0)
+                or (is_rotifer and (rel_disp >= 3.0 or travel >= 8.0 or net_disp >= 5.0))
+            )
+            if (not is_moving) or speed > 125.0:
+                continue
+            odd_pts = 55.0 if is_rotifer else (40.0 if is_odd_taxon else (28.0 if is_bold_macro else 24.0))
+            size_pts = min(30.0, (min(diam, 140.0) / 40.0) * 20.0)
+            focus_pts = min(20.0, math.log1p(max(0.0, focus)) * 2.0)
+            # Smooth trackable cruise speeds (8-65 um/s) are ideal for silky 7-24s following shots
+            cruise_pts = 15.0 if (6.0 <= speed <= 65.0) else 6.0
+            score = odd_pts + size_pts + focus_pts + cruise_pts
+            if score > best_score:
+                best_score = score
+                cand = dict(tr)
+                cand["odd_follow_score"] = round(score, 1)
+                cand["is_rotifer_priority"] = bool(is_rotifer)
+                best_tr = cand
+        return best_tr if (best_tr is not None and best_score >= 45.0) else None
+
+    @staticmethod
     def is_in_safe_box(
         track: dict,
         frame_size: tuple[int, int] = (1920, 1080),
@@ -2490,6 +2559,9 @@ class UnsupervisedObservatoryDirector:
         spotted_hero: Optional[dict] = None
         hero_streak_id: Optional[int] = None
         hero_streak_count = 0
+        odd_follow_target: Optional[dict] = None
+        odd_streak_id: Optional[int] = None
+        odd_streak_count = 0
         blurry_streak = 0
         refocused_in_camp = False
         wall_z = float(xyz.get("z_deg") or 0.0)
@@ -2662,6 +2734,33 @@ class UnsupervisedObservatoryDirector:
                     )
                     break
 
+            # Immediate Rotifer / Odd-Creature Smooth-Follow Handoff:
+            # Whenever a rotifer, elongated/unusual morphotype, or bold macro swimmer appears (even at the frame
+            # edge!) and is confirmed across 2 polls while NOT mid-recording, immediately pivot to smooth XY follow!
+            if (not is_rec_now) and elapsed_c >= 3.0:
+                odd_cand = self.chapter_follower.select_odd_follow_subject(tracks)
+                if odd_cand is not None:
+                    oid = odd_cand.get("track_id")
+                    if oid is not None and oid == odd_streak_id:
+                        odd_streak_count += 1
+                    else:
+                        odd_streak_id = oid
+                        odd_streak_count = 1
+                    if odd_streak_count >= 2:
+                        odd_follow_target = odd_cand
+                        logger.info(
+                            "Spotted %s #%s (D=%.1fum, V=%.1fum/s, odd=%.1f) — launching Smooth Cinema Follow!",
+                            odd_cand.get("taxon_label") or "Odd Creature",
+                            oid,
+                            float(odd_cand.get("equiv_diam_um") or 0.0),
+                            float(odd_cand.get("speed_um_s") or 0.0),
+                            float(odd_cand.get("odd_follow_score") or 0.0),
+                        )
+                        break
+                else:
+                    odd_streak_id = None
+                    odd_streak_count = 0
+
             # Hand off from dead-still Crossroads Camp to multi-chapter Story Follow ONLY when:
             #  - we are NOT mid-recording, AND
             #  - hero candidate is confirmed on >=2 consecutive polls (kills 1-frame static-diatom glitches!), AND
@@ -2687,8 +2786,8 @@ class UnsupervisedObservatoryDirector:
             self._sleep(max(0.05, min(poll_dt, float(dwell_s) * 0.25)))
 
         self.client.set_vision_mode("observe", auto_record=False)
-        # Only place the patch on crossroads cooldown if we are NOT immediately handing off to a live hero story!
-        if spotted_hero is None:
+        # Only place the patch on crossroads cooldown if we are NOT immediately handing off to a live follow!
+        if spotted_hero is None and odd_follow_target is None:
             self.cooldown_ledger.record_visit(xyz["x_deg"], xyz["y_deg"], story_id=None, label="crossroads_camp")
         return {
             "ok": True,
@@ -2698,7 +2797,65 @@ class UnsupervisedObservatoryDirector:
             "bail_reason": bail_reason,
             "stage_xyz": xyz,
             "spotted_hero": spotted_hero,
+            "odd_follow_target": odd_follow_target,
         }
+
+    def _run_smooth_creature_follow(self, target: dict, dwell_s: float = 28.0) -> dict:
+        """Execute a continuous silky-smooth motorized XY follow (`cinema_follow`, 1.0x 1080p,
+        steadycam stabilized in post) to capture watchable 7-24s shots of rotifers & odd creatures!"""
+        lbl = str(target.get("taxon_label") or "Odd Creature")
+        tid = target.get("track_id")
+        self.client.set_agent_control(True, f"Smooth Cinema Follow: {lbl}")
+        self.client.set_vision_optics(look_mode="darkfield", digital_zoom="1.0")
+        self.client.set_vision_mission(
+            preset="cinema_follow",
+            camp_xy=False,
+            mode="track_live",
+            auto_record=True,
+        )
+        if tid is not None:
+            try:
+                self.client.lock_vision_target(int(tid))
+            except Exception:
+                pass
+        t0 = self._monotonic()
+        last_seen = t0
+        saw_recording = False
+        grace_s = 12.0
+        while True:
+            elapsed = self._monotonic() - t0
+            if self._stop_requested:
+                break
+            rep = self.watchdog.check(halt_on_breach=True)
+            if not rep.ok:
+                break
+            vis = self.client.get_vision_status()
+            is_rec = bool(vis.get("recording"))
+            if is_rec:
+                saw_recording = True
+                last_seen = self._monotonic()
+            else:
+                tracks = [t for t in (vis.get("tracks") or []) if not t.get("is_static_bg")]
+                if tracks:
+                    last_seen = self._monotonic()
+            if elapsed >= float(dwell_s):
+                if (not is_rec) or elapsed >= (float(dwell_s) + grace_s):
+                    break
+            elif (not is_rec) and (self._monotonic() - last_seen) >= 9.0:
+                break
+            self._sleep(min(0.6, max(0.05, float(dwell_s) * 0.1)))
+        self.client.set_vision_mode("observe", auto_record=False)
+        self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
+        xyz_end = _extract_stage_xyz(self.client.get_stage_status())
+        logger.info(
+            "Smooth Cinema Follow finished for %s (%.1fs, rec=%s) @ (%.1f, %.1f).",
+            lbl,
+            self._monotonic() - t0,
+            saw_recording,
+            xyz_end.get("x_deg", 0.0),
+            xyz_end.get("y_deg", 0.0),
+        )
+        return {"ok": True, "label": lbl, "saw_recording": saw_recording, "stage_xyz": xyz_end}
 
     def run_live_activity_scout(self, grid_x: int = 4, grid_y: int = 3) -> dict:
         """Fast (~55s) live whole-slide darkfield optical motion heatmap across the full XY stage bounds.
@@ -2979,11 +3136,21 @@ class UnsupervisedObservatoryDirector:
 
             cam = self.client.get_camera_status()
             frame_size = (int(cam.get("width") or 1920), int(cam.get("height") or 1080))
+            odd_lead = self.chapter_follower.select_odd_follow_subject(tracks, frame_size=frame_size)
             hero = self.chapter_follower.select_hero_subject(tracks, frame_size=frame_size)
 
-            # Alternate Hero Story Follow (even visits or solo hero) & Crossroads Camping (odd visits with >=2 organisms)
+            # Alternate Multi-Chapter Story Follow (even visits, incl. stitched documentaries) &
+            # Crossroads Multi-Interaction Camp (odd visits with >=2 organisms, catching multi-organism
+            # interactions first and handing off within 3s to Smooth Cinema Follow for rotifers/odd creatures!).
+            # Solo rotifers/odd creatures on odd visits launch Smooth Cinema Follow immediately.
             prefer_story = (v_idx % 2 == 0)
-            if hero is not None and (prefer_story or len(active_tracks) <= 1):
+            if odd_lead is not None and (not prefer_story) and len(active_tracks) <= 1:
+                follow_res = self._run_smooth_creature_follow(odd_lead, dwell_s=28.0)
+                if is_revisit:
+                    self.revisit_queue.mark_visit(
+                        float(spot["x_deg"]), float(spot["y_deg"]), produced_activity=bool(active_tracks or follow_res.get("saw_recording"))
+                    )
+            elif hero is not None and (prefer_story or len(active_tracks) <= 1):
                 story = self.chapter_follower.follow_organism_story(
                     initial_hero=hero,
                     max_chapters=cfg.story_max_chapters,
@@ -3010,7 +3177,9 @@ class UnsupervisedObservatoryDirector:
                         float(spot["y_deg"]),
                         produced_activity=bool(camp_res.get("living_seen") or active_tracks),
                     )
-                if camp_res.get("spotted_hero") is not None and not self._stop_requested:
+                if camp_res.get("odd_follow_target") is not None and not self._stop_requested:
+                    self._run_smooth_creature_follow(camp_res["odd_follow_target"], dwell_s=28.0)
+                elif camp_res.get("spotted_hero") is not None and not self._stop_requested:
                     story = self.chapter_follower.follow_organism_story(
                         initial_hero=camp_res["spotted_hero"],
                         max_chapters=cfg.story_max_chapters,

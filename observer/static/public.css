@@ -1047,6 +1047,13 @@ a {
   background: rgba(16, 25, 21, 0.52);
 }
 
+.clip-playback-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .speed-group,
 .clip-nav-group {
   display: flex;
@@ -1547,6 +1554,18 @@ a {
   background: rgba(5, 9, 7, 0.88);
   border: 1px solid var(--border-strong);
   backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.map-loading-pill.is-upgrading {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 0.73rem;
+  color: var(--text-primary);
+  background: rgba(5, 9, 7, 0.78);
+  border-color: rgba(167, 243, 200, 0.22);
 }
 
 .mini-spinner {
@@ -1588,9 +1607,20 @@ a {
   height: 18px;
 }
 
-.zoom-btn:hover {
+.zoom-btn:hover:not(:disabled) {
   color: var(--accent);
   background: rgba(167, 243, 200, 0.14);
+}
+
+.zoom-btn.active {
+  color: var(--accent);
+  background: var(--accent-tint-strong);
+  border-color: rgba(167, 243, 200, 0.44);
+}
+
+.zoom-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
 }
 
 .zoom-fit-btn {
@@ -1626,10 +1656,54 @@ a {
   border-top: 1px solid var(--border-subtle);
 }
 
+.map-meta-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .map-meta-title {
   font-size: 0.92rem;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.map-res-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  font-size: 0.69rem;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  color: var(--text-secondary);
+  background: rgba(167, 243, 200, 0.06);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.map-res-status.is-upgrading {
+  color: var(--accent-dim);
+  border-color: rgba(167, 243, 200, 0.24);
+}
+
+.map-res-status.is-upgrading::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse-mint 1.8s ease-out infinite;
+}
+
+.map-res-status.is-fullres {
+  color: var(--accent);
+  background: var(--accent-tint);
+  border-color: rgba(167, 243, 200, 0.3);
 }
 
 .map-meta-specs {

@@ -1057,14 +1057,16 @@ def cinema_polish_tripod_clip(
             if sc_f > best_frame_sc:
                 best_frame_sc = sc_f
                 best_rel_k = int(vk)
-        # Reward complete longer behavioral arcs (up to ~18s!) instead of favoring tiny 3-4s chops!
-        dur_bonus = min(3.4, (max(0.5, span_dur_loc) / 3.0) ** 0.85)
+        # Reward complete longer behavioral arcs (>=7s watchable cinema shots up to ~22s!) instead of tiny 2s chops!
+        dur_bonus = min(3.8, (max(0.5, span_dur_loc) / 3.0) ** 0.90)
+        long_watch_bonus = 1.0 + 0.38 * float(np.clip((span_dur_loc - 4.0) / 3.0, 0.0, 1.0))
         zoom_bonus = 0.92 + 0.22 * min(1.0, (c_zoom - 1.0) / 1.1)
         hero_rank = (
             ((anchor_hits / 6.0) ** 1.5)
             * (rendered_diam ** 1.15)
             * math.log1p(med_sh)
             * dur_bonus
+            * long_watch_bonus
             * zoom_bonus
         )
         return (
@@ -1145,10 +1147,14 @@ def cinema_polish_tripod_clip(
 
         good = t_has & (~pan_mask) & (t_sharp >= eff_min_sharp) & (t_area >= eff_min_area_full) & (t_pres >= 26.0)
         bridged = good.copy()
+        # Allow up to 44-frame (2.2s) occlusion/biofilm-pause bridging on bold macro organisms (>=900px^2)
+        # so complete 7-25s journeys aren't snapped in half when a creature grazes behind a filament!
+        tr_med_a_b = float(np.median(t_area[v_all])) if len(v_all) > 0 else 0.0
+        max_bridge_gap = 44 if tr_med_a_b >= (900.0 * (scale_lin ** 2)) else 30
         last_good = -1
         for i in range(n):
             if good[i]:
-                if last_good >= 0 and 0 < (i - last_good - 1) <= 28 and (not np.any(pan_mask[last_good : i + 1])):
+                if last_good >= 0 and 0 < (i - last_good - 1) <= max_bridge_gap and (not np.any(pan_mask[last_good : i + 1])):
                     bridged[last_good + 1 : i] = True
                 last_good = i
 
@@ -1212,7 +1218,7 @@ def cinema_polish_tripod_clip(
                     c_s = -1
 
         if span_len_f >= pre_min_obs + 4 and (cand is None or (cand["cinema_zoom"] < 1.25 and (span_len_f / fps) >= 10.5)):
-            win_choices = (1.4, 2.2, 3.4, 5.2, 7.5) if cand is None else (8.0, 12.0, 16.0)
+            win_choices = (1.4, 2.2, 3.4, 5.2, 7.5, 9.5, 12.5) if cand is None else (8.0, 12.0, 16.0)
             min_sub_f = pre_min_obs if cand is None else min_frames
             for win_s in win_choices:
                 win_f = max(min_sub_f, int(round(win_s * fps)))

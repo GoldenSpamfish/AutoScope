@@ -626,6 +626,15 @@ MISSION_PRESETS: dict[str, dict] = {
         "max_chase_s": 55.0,
         "camp_xy": False,
     },
+    "cinema_follow": {
+        "label": "Cinema Smooth Follow",
+        "target_pref": "diversity",
+        "z_strategy": "hold_plane",
+        "search_pace": "linger",
+        "min_size_um": 18.0,
+        "max_chase_s": 38.0,
+        "camp_xy": False,
+    },
 }
 
 
@@ -4735,15 +4744,16 @@ class AutonomyController:
                             rec_idle_streak += 1
                         else:
                             rec_idle_streak = 0
-                        # Cinema Tripod v6.0 captures full native 1080p and post-trims exact soft/empty tails cleanly,
-                        # so give it generous 10-26s breathing room to capture complete journeys & multi-organism scenes!
+                        # Cinema Tripod v6.0 and Cinema Smooth Follow capture full native 1080p with generous
+                        # 10-26s breathing room to capture watchable >=7s journeys & smooth creature follows!
                         is_cinema_tripod_rec = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
-                        max_clip_dur_s = 26.0 if is_cinema_tripod_rec else 16.0
-                        soft_limit_f = 34 if is_cinema_tripod_rec else 10
-                        soft_min_s = 6.5 if is_cinema_tripod_rec else 2.6
-                        border_limit_f = 14 if is_cinema_tripod_rec else 6
-                        idle_limit_f = 70 if is_cinema_tripod_rec else 46
-                        idle_min_s = 7.0 if is_cinema_tripod_rec else 4.0
+                        is_cinema_follow_rec = bool((not camp_xy_mode) and str(self._mission.get("preset") or "") == "cinema_follow")
+                        max_clip_dur_s = 26.0 if is_cinema_tripod_rec else (24.0 if is_cinema_follow_rec else 16.0)
+                        soft_limit_f = 34 if is_cinema_tripod_rec else (24 if is_cinema_follow_rec else 10)
+                        soft_min_s = 6.5 if is_cinema_tripod_rec else (7.0 if is_cinema_follow_rec else 2.6)
+                        border_limit_f = 14 if is_cinema_tripod_rec else (12 if is_cinema_follow_rec else 6)
+                        idle_limit_f = 70 if is_cinema_tripod_rec else (64 if is_cinema_follow_rec else 46)
+                        idle_min_s = 7.0 if (is_cinema_tripod_rec or is_cinema_follow_rec) else 4.0
                         soft_tail_cut = (rec_soft_streak >= soft_limit_f) and (self.recorder.active_duration_s >= soft_min_s)
                         idle_tail_cut = (rec_idle_streak >= idle_limit_f) and (self.recorder.active_duration_s >= idle_min_s)
                         if border_clip_streak >= border_limit_f or soft_tail_cut or idle_tail_cut or self.recorder.active_duration_s >= max_clip_dur_s:
@@ -4811,7 +4821,9 @@ class AutonomyController:
                         # Cinema Auto-Director v6.0 verifies true pixel scale in post, so allow >=15.5um solo / >=13um multi on tripod!
                         if obj_name == "10x":
                             if camp_xy_mode:
-                                min_clip_diam = 12.0 if len(sharp_live_tracks) >= 2 else 13.5
+                                min_clip_diam = 14.5 if len(sharp_live_tracks) >= 2 else 14.8
+                            elif str(self._mission.get("preset") or "") == "cinema_follow":
+                                min_clip_diam = 16.5
                             else:
                                 min_clip_diam = 18.0 if len(sharp_live_tracks) >= 2 else 22.0
                         else:
@@ -4899,6 +4911,7 @@ class AutonomyController:
                                 # (cinema_polish_tripod_clip automatically trims any empty leading frames with 0 penalty!);
                                 # 1.4s on direct chase clips.
                                 use_cinema_tripod = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
+                                is_cinema_follow = bool((not camp_xy_mode) and str(self._mission.get("preset") or "") == "cinema_follow")
                                 base_pre = 2.2 if use_cinema_tripod else 1.4
                                 # Cap pre-roll strictly to settled motionless time so stage pans or Z-sweeps
                                 # that ended <2.5s ago NEVER leak rigid background jumps into frame 0 of a clip!
@@ -4921,7 +4934,9 @@ class AutonomyController:
                                 # auto-trim + optimal 1.45x-2.35x subject-centered HD WebM reframing!):
                                 # Capturing full 1920x1080 eliminates premature zoomed border-clipping (2x-4x longer
                                 # unobstructed organism transit!) and guarantees 0% empty intro/tail & dead-center framing!
-                                if use_cinema_tripod:
+                                if use_cinema_tripod or is_cinema_follow:
+                                    # Lock 1.0x full native 1080p on BOTH Cinema Tripod and Cinema Smooth Follow:
+                                    # zero jarring zoom-pumping & maximum border headroom for 7-24s following shots!
                                     self._clip_locked_zoom = 1.0
                                     self._clip_locked_cx = 0.5
                                     self._clip_locked_cy = 0.5
@@ -5169,12 +5184,13 @@ class AutonomyController:
                     )
                     edge_urgent = (vel_clean and (spd_um_locked >= 26.0) and (t_border < 1.30)) or phys_near_edge
 
+                    is_cinema_follow_mode = (not camp_xy_mode) and (str(self._mission.get("preset") or "") == "cinema_follow")
                     in_rec_safe_zone = (
                         self.recorder.is_recording
-                        and (not is_fast_chase)
-                        and (not is_user_pin)
-                        and (230.0 * res_scale <= locked.cx <= (w - 230.0 * res_scale))
-                        and (150.0 * res_scale <= locked.cy <= (h - 150.0 * res_scale))
+                        and (not is_fast_chase or is_cinema_follow_mode)
+                        and (not is_user_pin or is_cinema_follow_mode)
+                        and ((360.0 if is_cinema_follow_mode else 230.0) * res_scale <= locked.cx <= (w - (360.0 if is_cinema_follow_mode else 230.0) * res_scale))
+                        and ((210.0 if is_cinema_follow_mode else 150.0) * res_scale <= locked.cy <= (h - (210.0 if is_cinema_follow_mode else 150.0) * res_scale))
                     )
                     eff_deadband = (
                         18.0 if is_turbo_chase
@@ -5216,24 +5232,33 @@ class AutonomyController:
                         raw_dx = float(np.clip(cmd_slide[0], -cap_c, cap_c))
                         raw_dy = float(np.clip(cmd_slide[1], -cap_c * self._y_gear_scale, cap_c * self._y_gear_scale))
                     elif edge_urgent:
-                        lead_x = locked.cx + v_ff_x * 0.38 - cx0
-                        lead_y = locked.cy + v_ff_y * 0.38 - cy0
-                        cmd_slide = mat @ np.array([lead_x * 0.78 * kp_scale, lead_y * 0.78 * kp_scale], dtype=np.float64)
-                        max_x_urg = self._max_step_deg * 1.35
-                        max_y_urg = self._max_step_deg * self._y_gear_scale * 1.35
+                        lead_x = locked.cx + v_ff_x * (0.30 if is_cinema_follow_mode else 0.38) - cx0
+                        lead_y = locked.cy + v_ff_y * (0.30 if is_cinema_follow_mode else 0.38) - cy0
+                        g_urg = (0.56 if is_cinema_follow_mode else 0.78) * kp_scale
+                        cmd_slide = mat @ np.array([lead_x * g_urg, lead_y * g_urg], dtype=np.float64)
+                        max_x_urg = min(0.52, self._max_step_deg) if is_cinema_follow_mode else (self._max_step_deg * 1.35)
+                        max_y_urg = max_x_urg * self._y_gear_scale
                         raw_dx = float(np.clip(cmd_slide[0], -max_x_urg, max_x_urg))
                         raw_dy = float(np.clip(cmd_slide[1], -max_y_urg, max_y_urg))
                     elif (not in_rec_safe_zone) and (pos_err_mag > eff_deadband or (vel_clean and err_mag > eff_deadband * 1.15)):
-                        # Smith-Predictor balanced tracking authority: tight <85px steady centering with zero overshoot!
-                        kp_eff = (
-                            0.78 if is_turbo_chase
-                            else (0.72 if is_fast_chase else (0.60 if (is_active_swimmer or is_user_pin) else 0.48))
-                        ) * kp_scale
-                        cmd_slide = mat @ np.array([ex * kp_eff, ey * kp_eff], dtype=np.float64)
-                        step_mult = 1.25 if is_turbo_chase else (1.15 if is_fast_chase else 1.0)
-                        raw_dx = float(np.clip(cmd_slide[0], -self._max_step_deg * step_mult, self._max_step_deg * step_mult))
-                        max_y_step = self._max_step_deg * self._y_gear_scale * step_mult
-                        raw_dy = float(np.clip(cmd_slide[1], -max_y_step, max_y_step))
+                        # Smith-Predictor balanced tracking authority; cinema_follow uses gentle silky pan damping
+                        # so 7-24s creature follows glide smoothly without stepper-hunting!
+                        if is_cinema_follow_mode:
+                            kp_eff = (0.50 if is_fast_chase else 0.42) * kp_scale
+                            step_cap_x = min(0.42, self._max_step_deg * 0.85)
+                            cmd_slide = mat @ np.array([ex * kp_eff, ey * kp_eff], dtype=np.float64)
+                            raw_dx = float(np.clip(cmd_slide[0], -step_cap_x, step_cap_x))
+                            raw_dy = float(np.clip(cmd_slide[1], -step_cap_x * self._y_gear_scale, step_cap_x * self._y_gear_scale))
+                        else:
+                            kp_eff = (
+                                0.78 if is_turbo_chase
+                                else (0.72 if is_fast_chase else (0.60 if (is_active_swimmer or is_user_pin) else 0.48))
+                            ) * kp_scale
+                            cmd_slide = mat @ np.array([ex * kp_eff, ey * kp_eff], dtype=np.float64)
+                            step_mult = 1.25 if is_turbo_chase else (1.15 if is_fast_chase else 1.0)
+                            raw_dx = float(np.clip(cmd_slide[0], -self._max_step_deg * step_mult, self._max_step_deg * step_mult))
+                            max_y_step = self._max_step_deg * self._y_gear_scale * step_mult
+                            raw_dy = float(np.clip(cmd_slide[1], -max_y_step, max_y_step))
                     else:
                         raw_dx = raw_dy = 0.0
 

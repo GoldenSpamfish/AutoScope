@@ -49,6 +49,14 @@ def classify_track_morphology(
         return TaxonGuess("Elongate Ciliate", 0.76, "elongate_ciliate")
 
     # 2. Large ciliate / Paramecium-like / Stentor / Rotifer
+    # Catch flexing/browsing rotifers under -7 EV darkfield (36+ um core or 72+ um length, elongated 1.75x+, sinuous 6-42 um/s)
+    if (
+        (equiv_diam_um >= 36.0 or major_um >= 72.0)
+        and aspect >= 1.75
+        and 6.0 <= speed_um_s <= 42.0
+        and straightness < 0.78
+    ):
+        return TaxonGuess("Rotifer / Grazer", 0.76, "rotifer")
     if equiv_diam_um >= 55.0 or major_um >= 95.0:
         if speed_um_s >= 35.0 and aspect >= 1.65:
             return TaxonGuess("Paramecium-like", 0.82, "paramecium")
@@ -56,7 +64,7 @@ def classify_track_morphology(
             return TaxonGuess("Amoeba / Crawler", 0.74, "amoeba")
         if speed_um_s >= 14.0:
             return TaxonGuess("Large Ciliate", 0.78, "large_ciliate")
-        return TaxonGuess("Rotifer / Grazer", 0.70, "rotifer")
+        return TaxonGuess("Rotifer / Grazer", 0.72, "rotifer")
 
     # 3. Medium oval/fast ciliates (22 - 55 um — classic terrarium ciliates!)
     if equiv_diam_um >= 20.0:

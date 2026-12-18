@@ -1823,6 +1823,62 @@ class TestStoryStitcher(unittest.TestCase):
             soft_direct = [sp for sp in director._cached_hotspots if sp.get("source") == "live_activity_scout"]
             self.assertTrue(all("z_deg_abs" not in sp for sp in soft_direct), "Soft scout stations must not pin stale z_deg_abs")
 
+    def test_rotifer_and_odd_creature_smooth_cinema_follow(self) -> None:
+        """Rotifers (including edge sightings) & odd/macro morphotypes must trigger Smooth Cinema Follow
+        (preset='cinema_follow', camp_xy=False, zoom='1.0', lock_vision_target) and classify cleanly."""
+        from app.vision.classifier import classify_track_morphology
+
+        guess = classify_track_morphology(
+            equiv_diam_um=42.0,
+            bbox_w_px=140,
+            bbox_h_px=62,
+            speed_um_s=18.0,
+            net_disp_um=45.0,
+            total_travel_um=95.0,
+            um_per_px=0.55,
+        )
+        self.assertEqual(guess.group, "rotifer", f"Elongated flexing 42um swimmer must classify as rotifer: {guess}")
+
+        # Routine small oval ciliate should NOT trigger odd follow, while edge-sighted rotifer MUST!
+        tracks = [
+            {
+                "track_id": 10, "is_static_bg": False, "misses": 0, "focus_score": 2400.0, "hits": 12,
+                "equiv_diam_um": 18.0, "speed_um_s": 32.0, "net_disp_um": 40.0, "total_travel_um": 55.0,
+                "bbox": [900, 500, 34, 30], "taxon_label": "Oval Ciliate", "taxon_group": "oval_ciliate",
+            },
+            {
+                "track_id": 99, "is_static_bg": False, "misses": 0, "focus_score": 1800.0, "hits": 6,
+                "equiv_diam_um": 44.0, "speed_um_s": 16.0, "net_disp_um": 24.0, "total_travel_um": 40.0,
+                "bbox": [30, 520, 120, 52], "taxon_label": "Rotifer / Grazer", "taxon_group": "rotifer",
+            },
+        ]
+        pick = StepAndCampChapterFollower.select_odd_follow_subject(tracks)
+        self.assertIsNotNone(pick)
+        assert pick is not None
+        self.assertEqual(pick["track_id"], 99)
+        self.assertTrue(pick["is_rotifer_priority"])
+
+        # Routine small oval alone returns None (stays on clean tripod camp!)
+        self.assertIsNone(StepAndCampChapterFollower.select_odd_follow_subject([tracks[0]]))
+
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock()
+            client = MockAutoScopeClient()
+            client.tracks = [tracks[1]]
+            wd = HardwareSafetyWatchdog(client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0))
+            director = UnsupervisedObservatoryDirector(
+                client=client, config=ShiftConfig(data_dir=Path(td)), watchdog=wd, sleep_fn=clock.sleep, monotonic_fn=clock.monotonic
+            )
+            res = director._run_smooth_creature_follow(pick, dwell_s=2.0)
+            self.assertTrue(res["ok"])
+            mission_calls = [kw for name, kw in client.calls if name == "set_vision_mission"]
+            self.assertTrue(
+                any(m.get("preset") == "cinema_follow" and m.get("camp_xy") is False for m in mission_calls),
+                f"Expected cinema_follow camp_xy=False mission call, got {mission_calls}",
+            )
+            lock_calls = [kw for name, kw in client.calls if name == "lock_vision_target"]
+            self.assertTrue(any(c.get("track_id") == 99 for c in lock_calls))
+
 
 if __name__ == "__main__":
     unittest.main()

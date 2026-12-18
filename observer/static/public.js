@@ -188,6 +188,7 @@
     clipVideoError: $("clip-video-error"),
     clipRetryBtn: $("clip-retry-btn"),
     speedBtns: Array.from(document.querySelectorAll("[data-speed]")),
+    clipLoopBtn: $("clip-loop-btn"),
     clipPrevBtn: $("clip-prev-btn"),
     clipNextBtn: $("clip-next-btn"),
     clipDownloadBtn: $("clip-download-btn"),
@@ -217,9 +218,11 @@
     mapLoadingText: $("map-loading-text"),
     mapZoomIn: $("map-zoom-in"),
     mapZoomOut: $("map-zoom-out"),
+    mapZoomNative: $("map-zoom-native"),
     mapZoomFit: $("map-zoom-fit"),
     mapZoomReadout: $("map-zoom-readout"),
     mapActiveTitle: $("map-active-title"),
+    mapResStatus: $("map-res-status"),
     mapActiveSpecs: $("map-active-specs"),
     mapsCountLabel: $("maps-count-label"),
     mapsList: $("maps-list"),
@@ -277,12 +280,17 @@
   };
 
   // Clips state
+  const CLIP_LOOP_STORAGE_KEY = "autoscope_public_loop";
   let allEncounters = [];
   let encountersLoaded = false;
   let clipsFilter = "all";
   let clipsSort = "quality";
   let selectedClipId = null;
   let playbackSpeed = 1;
+  let clipLoopEnabled = readClipLoopPref();
+  let clipLoopFallbackTimer = null;
+  let clipLoopToken = 0;
+  let clipLoopActiveEndTime = NaN;
 
   // Slide maps state
   let allScans = [];
@@ -291,6 +299,8 @@
   let activeMapLook = "darkfield";
   let mapReqToken = 0;
   let mapHasUserInteracted = false;
+  let mapIsFullRes = false;
+  let pendingMapFullUpgrade = null;
   let publicMapSpecimens = [];
   let activePublicSpecimen = null;
 
@@ -352,8 +362,12 @@
     }
 
     // Pause clip playback when navigating away from Clips
-    if (prevTab === "clips" && target !== "clips" && el.clipVideo && !el.clipVideo.paused) {
-      el.clipVideo.pause();
+    if (prevTab === "clips" && target !== "clips") {
+      clipLoopToken++;
+      clearClipLoopFallback();
+      if (el.clipVideo && !el.clipVideo.paused) {
+        el.clipVideo.pause();
+      }
     }
 
     if (target === "clips") {
@@ -366,8 +380,11 @@
     } else if (target === "maps") {
       if (!scansLoaded) {
         loadScans();
-      } else if (el.mapImg && el.mapImg.naturalWidth > 0 && !mapHasUserInteracted) {
-        requestAnimationFrame(() => fitMapToViewport());
+      } else {
+        if (el.mapImg && el.mapImg.naturalWidth > 0 && !mapHasUserInteracted) {
+          requestAnimationFrame(() => fitMapToViewport());
+        }
+        maybeStartPendingMapFullUpgrade();
       }
     } else if (target === "photos") {
       if (!photosLoaded) {
@@ -1033,6 +1050,99 @@
     if (el.clipNextBtn) el.clipNextBtn.disabled = idx < 0 || idx >= list.length - 1;
   }
 
+  function readClipLoopPref() {
+    try {
+      const saved = window.localStorage.getItem(CLIP_LOOP_STORAGE_KEY);
+      if (saved === "0" || saved === "false") return false;
+    } catch (_) {}
+    return true;
+  }
+
+  function saveClipLoopPref(enabled) {
+    try {
+      window.localStorage.setItem(CLIP_LOOP_STORAGE_KEY, enabled ? "1" : "0");
+    } catch (_) {}
+  }
+
+  function clearClipLoopFallback() {
+    if (clipLoopFallbackTimer) {
+      clearTimeout(clipLoopFallbackTimer);
+      clipLoopFallbackTimer = null;
+    }
+    clipLoopActiveEndTime = NaN;
+  }
+
+  function applyClipLoopState() {
+    if (el.clipVideo) {
+      el.clipVideo.loop = clipLoopEnabled;
+    }
+    if (el.clipLoopBtn) {
+      el.clipLoopBtn.classList.toggle("active", clipLoopEnabled);
+      el.clipLoopBtn.setAttribute("aria-pressed", String(clipLoopEnabled));
+    }
+  }
+
+  function handleClipEnded() {
+    if (!clipLoopEnabled || !selectedClipId || !el.clipVideo || activeTab !== "clips") return;
+    const vid = el.clipVideo;
+    const token = ++clipLoopToken;
+    const expectedClipId = selectedClipId;
+    const clipUrl = `/api/encounters/${encodeURIComponent(expectedClipId)}/video`;
+    const endTime = Number(vid.duration);
+    clearClipLoopFallback();
+    clipLoopActiveEndTime = endTime;
+
+    const reloadAndPlay = () => {
+      clearClipLoopFallback();
+      if (
+        token !== clipLoopToken ||
+        !clipLoopEnabled ||
+        activeTab !== "clips" ||
+        selectedClipId !== expectedClipId ||
+        !el.clipVideo
+      ) {
+        return;
+      }
+      el.clipVideo.loop = clipLoopEnabled;
+      el.clipVideo.src = clipUrl;
+      el.clipVideo.load();
+      applyPlaybackSpeed();
+      el.clipVideo.play().catch(() => {});
+    };
+
+    try {
+      vid.currentTime = 0;
+    } catch (_) {}
+    vid.loop = clipLoopEnabled;
+    applyPlaybackSpeed();
+
+    const playPromise = vid.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {
+        reloadAndPlay();
+      });
+    }
+
+    // Fallback for OpenCV VP8 .webm clips lacking cue tables where currentTime = 0 fails to advance
+    clipLoopFallbackTimer = setTimeout(() => {
+      clipLoopFallbackTimer = null;
+      if (
+        token !== clipLoopToken ||
+        !clipLoopEnabled ||
+        activeTab !== "clips" ||
+        selectedClipId !== expectedClipId
+      ) {
+        return;
+      }
+      const stillAtEnd =
+        Number.isFinite(endTime) && endTime > 0.3 && vid.currentTime >= endTime - 0.12;
+      const didAdvance = !vid.ended && !vid.paused && vid.currentTime > 0.04 && !stillAtEnd;
+      if (!didAdvance) {
+        reloadAndPlay();
+      }
+    }, 450);
+  }
+
   function applyPlaybackSpeed() {
     if (el.clipVideo) {
       el.clipVideo.playbackRate = playbackSpeed;
@@ -1046,6 +1156,8 @@
     const enc = allEncounters.find((e) => e.id === encId);
     if (!enc) return;
 
+    clipLoopToken++;
+    clearClipLoopFallback();
     selectedClipId = enc.id;
 
     // Highlight active card without rebuilding full DOM
@@ -1139,8 +1251,10 @@
 
     if (el.clipVideo) {
       el.clipVideo.poster = `/api/encounters/${encodeURIComponent(enc.id)}/thumbnail?kind=frame`;
+      el.clipVideo.loop = clipLoopEnabled;
       el.clipVideo.src = videoUrl;
       el.clipVideo.load();
+      applyClipLoopState();
       applyPlaybackSpeed();
       if (autoplay) {
         el.clipVideo.play().catch(() => {});
@@ -1227,6 +1341,8 @@
           el.mapEmptyText.textContent = "No slide mosaics captured yet.";
         }
         if (el.mapImg) el.mapImg.classList.add("hidden");
+        setMapLoadingPill(false);
+        setMapResStatus("");
         setMapControlsDisabled(true);
       } else if (!selectedScanId || !allScans.some((s) => s.id === selectedScanId)) {
         selectScan(allScans[0].id);
@@ -1241,6 +1357,9 @@
   function setMapControlsDisabled(disabled) {
     el.mapLookPills.forEach((btn) => {
       btn.disabled = disabled;
+    });
+    [el.mapZoomIn, el.mapZoomOut, el.mapZoomNative, el.mapZoomFit].forEach((btn) => {
+      if (btn) btn.disabled = disabled;
     });
     [el.mapOpenFullBtn, el.mapDownloadBtn].forEach((a) => {
       if (!a) return;
@@ -1391,7 +1510,10 @@
     const vh = el.mapViewport.clientHeight;
     const iw = el.mapImg.naturalWidth;
     const ih = el.mapImg.naturalHeight;
-    const targetScale = Math.min(Math.max(mapView.fitScale * 5.2, 1.5), Math.max(mapView.fitScale * 12, 6));
+    const maxScale = Math.max(mapView.fitScale * 36, 3.0);
+    const targetScale = mapIsFullRes
+      ? Math.min(maxScale, Math.max(mapView.fitScale * 2.5, 0.85))
+      : Math.min(maxScale, Math.max(mapView.fitScale * 5.2, 1.5));
     mapHasUserInteracted = true;
     mapView.scale = targetScale;
     mapView.tx = vw * 0.5 - Number(sp.norm_x) * iw * targetScale;
@@ -1414,11 +1536,112 @@
     el.mapSpecReticle.classList.remove("hidden");
   }
 
+  function setMapResStatus(text, mode = "") {
+    if (!el.mapResStatus) return;
+    if (!text) {
+      el.mapResStatus.textContent = "";
+      el.mapResStatus.classList.add("hidden");
+      el.mapResStatus.classList.remove("is-upgrading", "is-fullres");
+      return;
+    }
+    el.mapResStatus.textContent = text;
+    el.mapResStatus.classList.remove("hidden", "is-upgrading", "is-fullres");
+    if (mode === "upgrading") el.mapResStatus.classList.add("is-upgrading");
+    else if (mode === "fullres") el.mapResStatus.classList.add("is-fullres");
+  }
+
+  function setMapLoadingPill(visible, text = "", upgrading = false) {
+    if (!el.mapLoadingPill) return;
+    if (text && el.mapLoadingText) el.mapLoadingText.textContent = text;
+    el.mapLoadingPill.classList.toggle("hidden", !visible);
+    el.mapLoadingPill.classList.toggle("is-upgrading", Boolean(visible && upgrading));
+  }
+
+  function swapMapImageSrc(url, onReady) {
+    if (!el.mapImg) return;
+    const currentAttr = el.mapImg.getAttribute("src") || "";
+    if (currentAttr === url && el.mapImg.complete && el.mapImg.naturalWidth > 0) {
+      el.mapImg.onload = null;
+      onReady();
+      return;
+    }
+    el.mapImg.onload = () => {
+      el.mapImg.onload = null;
+      onReady();
+    };
+    el.mapImg.src = url;
+  }
+
+  function startMapFullResUpgrade(sc, validLook, reqToken, fullUrl) {
+    if (reqToken !== mapReqToken || !el.mapImg) return;
+    pendingMapFullUpgrade = null;
+    setMapLoadingPill(true, "Upgrading to full resolution\u2026", true);
+    setMapResStatus("Upgrading to full resolution\u2026", "upgrading");
+
+    const hi = new Image();
+    hi.decoding = "async";
+
+    hi.onload = () => {
+      if (reqToken !== mapReqToken || !el.mapImg) return;
+      const oldW = el.mapImg.naturalWidth || 0;
+      const newW = hi.naturalWidth || 0;
+      const newH = hi.naturalHeight || 0;
+
+      swapMapImageSrc(fullUrl, () => {
+        if (reqToken !== mapReqToken || !el.mapImg) return;
+        mapIsFullRes = true;
+        setMapLoadingPill(false);
+
+        if (!mapHasUserInteracted && el.mapViewport && el.mapViewport.clientWidth > 0) {
+          fitMapToViewport();
+        } else if (oldW > 0 && newW > 0 && oldW !== newW) {
+          const ratio = oldW / newW;
+          mapView.scale *= ratio;
+          mapView.fitScale *= ratio;
+          applyMapTransform();
+        } else {
+          applyMapTransform();
+        }
+
+        if (newW > 0 && newH > 0) {
+          const mp = ((newW * newH) / 1e6).toFixed(1);
+          setMapResStatus(`Full-Res ${newW}\u00d7${newH} (${mp} MP)`, "fullres");
+        } else {
+          setMapResStatus("Full-Res", "fullres");
+        }
+      });
+    };
+
+    hi.onerror = () => {
+      if (reqToken !== mapReqToken) return;
+      setMapLoadingPill(false);
+      const pw = el.mapImg?.naturalWidth || 0;
+      const ph = el.mapImg?.naturalHeight || 0;
+      if (pw > 0 && ph > 0) {
+        setMapResStatus(`Preview ${pw}\u00d7${ph}`, "");
+      } else {
+        setMapResStatus("");
+      }
+    };
+
+    hi.src = fullUrl;
+  }
+
+  function maybeStartPendingMapFullUpgrade() {
+    if (!pendingMapFullUpgrade || activeTab !== "maps") return;
+    const job = pendingMapFullUpgrade;
+    pendingMapFullUpgrade = null;
+    if (job.reqToken !== mapReqToken) return;
+    startMapFullResUpgrade(job.sc, job.validLook, job.reqToken, job.fullUrl);
+  }
+
   function loadMapLook(sc, look, refit) {
     if (!sc || !el.mapImg) return;
     const reqToken = ++mapReqToken;
     const validLook = LOOK_LABELS[look] ? look : "darkfield";
     activeMapLook = validLook;
+    mapIsFullRes = false;
+    pendingMapFullUpgrade = null;
 
     setMapControlsDisabled(false);
     el.mapLookPills.forEach((btn) => {
@@ -1437,34 +1660,54 @@
       el.mapDownloadBtn.setAttribute("download", `${safeFilename(sc.id)}_${validLook}_full.jpg`);
     }
 
-    if (el.mapLoadingPill && el.mapLoadingText) {
-      el.mapLoadingText.textContent = `Loading ${formatLookName(validLook)}\u2026`;
-      el.mapLoadingPill.classList.remove("hidden");
-    }
+    setMapLoadingPill(true, `Loading ${formatLookName(validLook)}\u2026`, false);
+    setMapResStatus("Loading preview\u2026", "upgrading");
 
-    const prevW = el.mapImg.naturalWidth || 0;
     const loader = new Image();
     loader.decoding = "async";
 
     loader.onload = () => {
-      if (reqToken !== mapReqToken) return;
-      el.mapImg.src = previewUrl;
-      el.mapImg.classList.remove("hidden");
-      if (el.mapEmpty) el.mapEmpty.classList.add("hidden");
-      if (el.mapLoadingPill) el.mapLoadingPill.classList.add("hidden");
-
+      if (reqToken !== mapReqToken || !el.mapImg) return;
+      const oldW = el.mapImg.naturalWidth || 0;
       const newW = loader.naturalWidth || 0;
-      if (refit || !prevW) {
-        requestAnimationFrame(() => fitMapToViewport());
-      } else if (prevW > 0 && newW > 0 && prevW !== newW) {
-        mapView.scale *= prevW / newW;
-        applyMapTransform();
-      }
+
+      swapMapImageSrc(previewUrl, () => {
+        if (reqToken !== mapReqToken || !el.mapImg) return;
+        el.mapImg.classList.remove("hidden");
+        if (el.mapEmpty) el.mapEmpty.classList.add("hidden");
+
+        if (refit || !oldW) {
+          if (el.mapViewport && el.mapViewport.clientWidth > 0) {
+            fitMapToViewport();
+          } else {
+            requestAnimationFrame(() => {
+              if (reqToken !== mapReqToken) return;
+              if (!mapHasUserInteracted) fitMapToViewport();
+            });
+          }
+        } else if (oldW > 0 && newW > 0 && oldW !== newW) {
+          const ratio = oldW / newW;
+          mapView.scale *= ratio;
+          mapView.fitScale *= ratio;
+          applyMapTransform();
+        } else {
+          applyMapTransform();
+        }
+
+        if (activeTab === "maps") {
+          startMapFullResUpgrade(sc, validLook, reqToken, fullUrl);
+        } else {
+          setMapLoadingPill(false);
+          setMapResStatus("");
+          pendingMapFullUpgrade = { sc, validLook, reqToken, fullUrl };
+        }
+      });
     };
 
     loader.onerror = () => {
       if (reqToken !== mapReqToken) return;
-      if (el.mapLoadingPill) el.mapLoadingPill.classList.add("hidden");
+      setMapLoadingPill(false);
+      setMapResStatus("");
       if (el.mapEmpty && el.mapEmptyText && el.mapImg.classList.contains("hidden")) {
         el.mapEmpty.classList.remove("hidden");
         el.mapEmptyText.textContent = "Slide map image could not be loaded.";
@@ -1502,8 +1745,22 @@
     el.mapImg.style.transform = `translate3d(${mapView.tx.toFixed(2)}px, ${mapView.ty.toFixed(2)}px, 0) scale(${mapView.scale.toFixed(5)})`;
 
     if (el.mapZoomReadout && mapView.fitScale > 0) {
-      const pct = Math.round((mapView.scale / mapView.fitScale) * 100);
-      el.mapZoomReadout.textContent = `${pct}%`;
+      const fitPct = Math.round((mapView.scale / mapView.fitScale) * 100);
+      if (mapIsFullRes) {
+        const nativePct = Math.round(mapView.scale * 100);
+        el.mapZoomReadout.textContent =
+          Math.abs(nativePct - 100) <= 1 ? `${fitPct}% \u00b7 1:1` : `${fitPct}% \u00b7 ${nativePct}% px`;
+      } else {
+        el.mapZoomReadout.textContent = `${fitPct}%`;
+      }
+    }
+    if (el.mapZoomNative) {
+      const isNative = mapIsFullRes && Math.abs(mapView.scale - 1.0) <= 0.035;
+      el.mapZoomNative.classList.toggle("active", isNative);
+    }
+    if (el.mapZoomFit && mapView.fitScale > 0) {
+      const isFit = Math.abs(mapView.scale - mapView.fitScale) / mapView.fitScale <= 0.03;
+      el.mapZoomFit.classList.toggle("active", isFit);
     }
     updatePublicReticle();
   }
@@ -1518,7 +1775,7 @@
 
     const pad = vw <= 820 ? 12 : 24;
     const fit = Math.min((vw - pad * 2) / iw, (vh - pad * 2) / ih);
-    mapView.fitScale = Math.max(0.02, fit);
+    mapView.fitScale = Math.max(0.005, fit);
     mapView.scale = mapView.fitScale;
     mapView.tx = (vw - iw * mapView.scale) * 0.5;
     mapView.ty = (vh - ih * mapView.scale) * 0.5;
@@ -1528,14 +1785,31 @@
   function zoomMapAt(factor, anchorX, anchorY) {
     if (!el.mapViewport || !el.mapImg || !el.mapImg.naturalWidth) return;
     mapHasUserInteracted = true;
-    const minScale = mapView.fitScale * 0.65;
-    const maxScale = Math.max(mapView.fitScale * 14, 6);
+    const minScale = Math.min(mapView.fitScale * 0.65, 0.5);
+    const maxScale = Math.max(mapView.fitScale * 36, 3.0);
     const nextScale = Math.min(maxScale, Math.max(minScale, mapView.scale * factor));
     const ratio = nextScale / mapView.scale;
     mapView.tx = anchorX - (anchorX - mapView.tx) * ratio;
     mapView.ty = anchorY - (anchorY - mapView.ty) * ratio;
     mapView.scale = nextScale;
     applyMapTransform();
+  }
+
+  function zoomMapToNative() {
+    if (!el.mapViewport || !el.mapImg || !el.mapImg.naturalWidth) return;
+    const vp = el.mapViewport;
+    const cx = vp.clientWidth * 0.5;
+    const cy = vp.clientHeight * 0.5;
+    let targetScale = 1.0;
+    if (!mapIsFullRes) {
+      const sc = allScans.find((s) => s.id === selectedScanId);
+      const { w } = extractScanDimensions(sc);
+      if (w > el.mapImg.naturalWidth) {
+        targetScale = w / el.mapImg.naturalWidth;
+      }
+    }
+    const factor = targetScale / Math.max(1e-6, mapView.scale);
+    zoomMapAt(factor, cx, cy);
   }
 
   function setupMapInteractions() {
@@ -1549,6 +1823,7 @@
 
     vp.addEventListener("mousedown", (e) => {
       if (e.button !== 0 || !el.mapImg.naturalWidth) return;
+      if (e.target.closest(".map-zoom-controls")) return;
       mouseDragging = true;
       mapHasUserInteracted = true;
       lastMouseX = e.clientX;
@@ -1589,10 +1864,13 @@
     // Double-click quick zoom / reset
     vp.addEventListener("dblclick", (e) => {
       if (!el.mapImg.naturalWidth) return;
+      if (e.target.closest(".map-zoom-controls")) return;
       const rect = vp.getBoundingClientRect();
       const cx = e.clientX - rect.left;
       const cy = e.clientY - rect.top;
-      if (mapView.scale > mapView.fitScale * 2.4) {
+      const resetThreshold = mapIsFullRes ? Math.max(0.95, mapView.fitScale * 3.5) : mapView.fitScale * 2.4;
+      if (mapView.scale >= resetThreshold) {
+        mapHasUserInteracted = false;
         fitMapToViewport();
       } else {
         zoomMapAt(2.2, cx, cy);
@@ -1636,7 +1914,9 @@
 
           if (now - lastTapTime < 280) {
             lastTapTime = 0;
-            if (mapView.scale > mapView.fitScale * 2.4) {
+            const resetThreshold = mapIsFullRes ? Math.max(0.95, mapView.fitScale * 3.5) : mapView.fitScale * 2.4;
+            if (mapView.scale >= resetThreshold) {
+              mapHasUserInteracted = false;
               fitMapToViewport();
             } else {
               zoomMapAt(2.2, tx, ty);
@@ -1710,7 +1990,7 @@
       touchMode = "none";
     });
 
-    // Floating + / - / Fit buttons
+    // Floating + / - / 1:1 / Fit buttons
     if (el.mapZoomIn) {
       el.mapZoomIn.addEventListener("click", () => {
         zoomMapAt(1.38, vp.clientWidth * 0.5, vp.clientHeight * 0.5);
@@ -1719,6 +1999,11 @@
     if (el.mapZoomOut) {
       el.mapZoomOut.addEventListener("click", () => {
         zoomMapAt(1 / 1.38, vp.clientWidth * 0.5, vp.clientHeight * 0.5);
+      });
+    }
+    if (el.mapZoomNative) {
+      el.mapZoomNative.addEventListener("click", () => {
+        zoomMapToNative();
       });
     }
     if (el.mapZoomFit) {
@@ -1997,12 +2282,39 @@
       });
     });
 
+    if (el.clipLoopBtn) {
+      el.clipLoopBtn.addEventListener("click", () => {
+        clipLoopEnabled = !clipLoopEnabled;
+        saveClipLoopPref(clipLoopEnabled);
+        if (!clipLoopEnabled) {
+          clipLoopToken++;
+          clearClipLoopFallback();
+        }
+        applyClipLoopState();
+      });
+    }
+
     if (el.clipPrevBtn) el.clipPrevBtn.addEventListener("click", () => stepClip(-1));
     if (el.clipNextBtn) el.clipNextBtn.addEventListener("click", () => stepClip(1));
 
     if (el.clipVideo) {
-      el.clipVideo.addEventListener("loadedmetadata", applyPlaybackSpeed);
+      el.clipVideo.addEventListener("loadedmetadata", () => {
+        applyPlaybackSpeed();
+        applyClipLoopState();
+      });
       el.clipVideo.addEventListener("play", applyPlaybackSpeed);
+      el.clipVideo.addEventListener("timeupdate", () => {
+        if (!clipLoopFallbackTimer || !el.clipVideo) return;
+        const vid = el.clipVideo;
+        const stillAtEnd =
+          Number.isFinite(clipLoopActiveEndTime) &&
+          clipLoopActiveEndTime > 0.3 &&
+          vid.currentTime >= clipLoopActiveEndTime - 0.12;
+        if (!vid.ended && !vid.paused && vid.currentTime > 0.04 && !stillAtEnd) {
+          clearClipLoopFallback();
+        }
+      });
+      el.clipVideo.addEventListener("ended", handleClipEnded);
       el.clipVideo.addEventListener("error", () => {
         if (selectedClipId && el.clipVideoError) {
           el.clipVideoError.classList.remove("hidden");
@@ -2055,6 +2367,8 @@
           zoomMapAt(1.3, el.mapViewport.clientWidth * 0.5, el.mapViewport.clientHeight * 0.5);
         } else if (e.key === "-") {
           zoomMapAt(1 / 1.3, el.mapViewport.clientWidth * 0.5, el.mapViewport.clientHeight * 0.5);
+        } else if (e.key === "1") {
+          zoomMapToNative();
         } else if (e.key === "0") {
           mapHasUserInteracted = false;
           fitMapToViewport();
@@ -2067,6 +2381,7 @@
 
   function init() {
     updateHudToggleUi();
+    applyClipLoopState();
     bindEvents();
 
     const startTab = parseInitialTab();

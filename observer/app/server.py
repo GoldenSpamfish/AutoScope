@@ -1931,20 +1931,41 @@ async def public_scans_status() -> dict:
     return _sanitize_scans_public(scanner.get_status())
 
 
+_public_scan_render_sem = asyncio.Semaphore(1)
+
+
 @public_app.get("/api/scans/{scan_id}/image")
 async def public_scan_image(
     scan_id: str,
     preview: bool = Query(default=True),
     look: Optional[Literal["raw", "brightfield", "darkfield", "dic", "rheinberg"]] = Query(default=None),
 ) -> FileResponse:
-    # Public safety: allow lazy render on fast <=2048px preview only; serve cached full-res without 70MP CPU stampede
+    # Fast path: serve exact cached preview or full-res look straight from disk with zero locking.
     p = await asyncio.to_thread(
-        scanner.get_scan_image_path, scan_id, preview=preview, look=look, allow_render=bool(preview)
+        scanner.get_scan_image_path, scan_id, preview=preview, look=look, allow_render=False
     )
+    req_look = (look or "").strip().lower()
+    expected_name = (
+        f"{'preview' if preview else 'mosaic'}_{req_look}.jpg"
+        if req_look in ("raw", "brightfield", "darkfield", "dic", "rheinberg")
+        else None
+    )
+    needs_render = p is None or not p.exists() or (expected_name is not None and p.name != expected_name)
+    if needs_render:
+        # Serialize on-demand rendering so public traffic can never trigger a concurrent 70 MP CPU stampede.
+        async with _public_scan_render_sem:
+            p = await asyncio.to_thread(
+                scanner.get_scan_image_path, scan_id, preview=preview, look=look, allow_render=True
+            )
     if p is None or not p.exists():
         raise HTTPException(status_code=404, detail="Scan image not found.")
-    look_tag = f"_{look.lower()}" if look else ""
-    return FileResponse(p, media_type="image/jpeg", filename=f"{scan_id}{look_tag}{'_preview' if preview else '_full'}.jpg")
+    look_tag = f"_{req_look}" if req_look else ""
+    return FileResponse(
+        p,
+        media_type="image/jpeg",
+        filename=f"{scan_id}{look_tag}{'_preview' if preview else '_full'}.jpg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @public_app.get("/api/scans/{scan_id}/specimens")
