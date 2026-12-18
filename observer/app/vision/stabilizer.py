@@ -622,8 +622,11 @@ def cinema_polish_tripod_clip(
         fg_thr = max(11.0, min(28.0, 4.8 * noise_sigma + 4.5))
         bg_thr_small = np.maximum(fg_thr, np.where(bg_iqr_small > 0.0, 1.50 * bg_iqr_small + 10.0, fg_thr))
     else:
-        fg_thr = max(8.0, min(20.0, 4.2 * noise_sigma + 3.5))
-        bg_thr_small = np.maximum(fg_thr, 1.35 * bg_iqr_small + 5.0)
+        fg_thr = max(9.5, min(20.0, 4.5 * noise_sigma + 4.0))
+        # Do NOT add per-pixel (p85 - p15) IQR in brightfield/40x oblique: a slow grazer lingering
+        # >15% of a 10-14s clip inflates p85-p15 on its own footprint and erases itself! Static edges
+        # have zero net displacement and are already filtered cleanly by track net_disp gates.
+        bg_thr_small = np.full((th, tw), fg_thr, dtype=np.float32)
         # Brightfield / 40x oblique RAW organisms have translucent ~15-45 gray relief (vs 200-on-0 darkfield),
         # so scale the foreground Sobel sharpness gate proportionally while keeping 10x darkfield 100% unchanged.
         eff_min_sharp = min(eff_min_sharp, max(550.0, float(min_fg_sharp) * 0.40 * (1.0 if w >= 1600 else 0.65)))
