@@ -13,7 +13,11 @@ OBSERVER_DIR = Path(__file__).resolve().parent
 if str(OBSERVER_DIR) not in sys.path:
     sys.path.insert(0, str(OBSERVER_DIR))
 
+import cv2
 import uvicorn
+
+# Cap OpenCV threadpool to 3 workers (default 12 thrashes caches at 720p & starves COM3 serial / FastAPI)
+cv2.setNumThreads(3)
 
 
 def _detect_lan_ip() -> str:

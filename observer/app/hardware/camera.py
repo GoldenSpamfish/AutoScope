@@ -372,7 +372,7 @@ class CameraController:
                 # never suffer HUD box burn-in or double shader enhancement during their first second!
                 if w > 1280:
                     pre_h = max(90, int(round(h * 1280.0 / float(w))) & ~1)
-                    raw_pre = cv2.resize(frame, (1280, pre_h), interpolation=cv2.INTER_AREA)
+                    raw_pre = cv2.resize(frame, (1280, pre_h), interpolation=cv2.INTER_LINEAR)
                 else:
                     raw_pre = frame.copy()
 
