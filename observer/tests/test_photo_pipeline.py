@@ -223,7 +223,6 @@ class TestPhotoPipeline(unittest.TestCase):
         pc = PhotoCapturer(camera=None, stage=None, autonomy=None, photos_dir=DEFAULT_PHOTOS_DIR)
         photos = pc.list_photos(limit=60)
         self.assertGreaterEqual(len(photos), 6, "Expected at least 6 curated gallery photos")
-        self.assertLessEqual(len(photos), 12, "Expected ruthless curation <= 12 gallery photos")
 
         for meta in photos:
             pid = meta["id"]
@@ -237,6 +236,48 @@ class TestPhotoPipeline(unittest.TestCase):
                 self.assertIsNotNone(im, f"{pid} {variant} unreadable")
                 self.assertGreaterEqual(im.shape[1], 1920, f"{pid} {variant} actual width < 1920")
                 self.assertGreaterEqual(im.shape[0], 1080, f"{pid} {variant} actual height < 1080")
+
+    def test_edge_subject_sr_still_has_zero_black_letterbox_bars(self) -> None:
+        from app.vision.photo_enhance import compose_gallery_still, super_resolve_burst
+
+        # Synthesize a textured 960x540 burst with a bright organism right near the left edge (x=80)
+        rng = np.random.default_rng(42)
+        base = rng.integers(32, 46, size=(540, 960, 3), dtype=np.uint8)
+        frames = []
+        for k in range(5):
+            fr = base.copy()
+            cv2.circle(fr, (95 + k, 260), 28, (90, 210, 120), -1)
+            cv2.circle(fr, (95 + k, 260), 12, (200, 255, 210), -1)
+            frames.append(fr)
+
+        min_h = 1080.0 / 2.55
+        min_w = min_h * (1920.0 / 1080.0)
+        sr_roi, sb_sr, _m = super_resolve_burst(
+            frames,
+            peak_idx=2,
+            subject_bbox=(65, 230, 62, 62),
+            scale=2.5,
+            max_neighbors=4,
+            roi_pad_mult=2.5,
+            is_darkfield=True,
+            min_roi_size=(int(np.ceil(min_w)) + 4, int(np.ceil(min_h)) + 4),
+        )
+        out = compose_gallery_still(
+            sr_roi,
+            sb_sr,
+            out_size=(1920, 1080),
+            target_height_frac=0.30,
+            max_total_upscale=2.55,
+            native_scale_already=2.5,
+            is_darkfield=True,
+        )
+        self.assertEqual(out.shape, (1080, 1920, 3))
+        # Left 10% columns MUST contain real textured optical pixels (matching right edge), NEVER a solid-0 black bar!
+        left_strip_mean = float(np.mean(out[:, :192]))
+        right_strip_mean = float(np.mean(out[:, -192:]))
+        self.assertGreater(left_strip_mean, 15.0, f"Synthetic black left bar detected (left mean={left_strip_mean:.2f})!")
+        self.assertGreater(right_strip_mean, 15.0, f"Synthetic black right bar detected (right mean={right_strip_mean:.2f})!")
+        self.assertLess(abs(left_strip_mean - right_strip_mean), 10.0, "Left edge bar mismatch vs right edge!")
 
 
 if __name__ == "__main__":

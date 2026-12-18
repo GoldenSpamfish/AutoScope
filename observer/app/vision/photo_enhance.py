@@ -625,6 +625,7 @@ def super_resolve_burst(
     is_darkfield: Optional[bool] = None,
     bg_ref: Optional[np.ndarray] = None,
     allow_rotation: bool = True,
+    min_roi_size: Optional[tuple[int, int]] = None,
 ) -> tuple[np.ndarray, tuple[int, int, int, int], dict]:
     """Sub-pixel multi-frame shift-and-add super-resolution & motion-gated denoising.
 
@@ -654,6 +655,21 @@ def super_resolve_burst(
     rx1 = min(fw, bx + bw + pad_x)
     ry1 = min(fh, by + bh + pad_y)
     rw, rh = rx1 - rx0, ry1 - ry0
+
+    # Expand ROI cleanly inside [0, fw] x [0, fh] to satisfy required gallery crop dimensions
+    # (prevents synthetic black letterbox bars when the hero organism is near a frame edge!)
+    if min_roi_size is not None:
+        req_w = min(fw, max(rw, int(np.ceil(float(min_roi_size[0])))))
+        req_h = min(fh, max(rh, int(np.ceil(float(min_roi_size[1])))))
+        cx_s = bx + bw * 0.5
+        cy_s = by + bh * 0.5
+        if req_w > rw:
+            rx0 = max(0, min(fw - req_w, int(round(cx_s - req_w * 0.5))))
+            rx1 = rx0 + req_w
+        if req_h > rh:
+            ry0 = max(0, min(fh - req_h, int(round(cy_s - req_h * 0.5))))
+            ry1 = ry0 + req_h
+        rw, rh = rx1 - rx0, ry1 - ry0
 
     # Inner tight patch for ECC registration (locks strictly onto the hero organism, NOT background!)
     inner_pad = max(18, int(round(max(bw, bh) * 0.28)))
@@ -905,55 +921,22 @@ def compose_gallery_still(
     crop_h = max(desired_crop_h, min_crop_h_optical)
     crop_w = crop_h * (float(out_w) / float(out_h))
 
-    # Clamp crop box to available SR ROI (pad smoothly with clean background only if near an edge)
+    # Clamp crop strictly inside available SR ROI while preserving exact output aspect ratio
+    # so edge-located organisms NEVER produce synthetic solid-black letterbox bars!
     cw_i = max(32, int(round(crop_w)))
     ch_i = max(32, int(round(crop_h)))
+    aspect = float(out_w) / max(1.0, float(out_h))
+    if cw_i > rw or ch_i > rh:
+        fit_h = min(float(rh), float(rw) / aspect)
+        fit_w = fit_h * aspect
+        ch_i = max(16, min(rh, int(round(fit_h))))
+        cw_i = max(16, min(rw, int(round(fit_w))))
 
-    x0 = int(round(scx - cw_i * 0.5))
-    y0 = int(round(scy - ch_i * 0.5))
+    x0 = max(0, min(rw - cw_i, int(round(scx - cw_i * 0.5))))
+    y0 = max(0, min(rh - ch_i, int(round(scy - ch_i * 0.5))))
     x1 = x0 + cw_i
     y1 = y0 + ch_i
-
-    # If crop fits inside ROI, shift gently so we stay 100% inside real pixels without clipping subject
-    if cw_i <= rw:
-        if x0 < 0:
-            shift = -x0
-            if (sx - (x0 + shift)) >= cw_i * 0.12:
-                x0 += shift
-                x1 += shift
-        if x1 > rw:
-            shift = x1 - rw
-            if ((x1 - shift) - (sx + sw)) >= cw_i * 0.12:
-                x0 -= shift
-                x1 -= shift
-    if ch_i <= rh:
-        if y0 < 0:
-            shift = -y0
-            if (sy - (y0 + shift)) >= ch_i * 0.12:
-                y0 += shift
-                y1 += shift
-        if y1 > rh:
-            shift = y1 - rh
-            if ((y1 - shift) - (sy + sh)) >= ch_i * 0.12:
-                y0 -= shift
-                y1 -= shift
-
-    # Extract with clean background padding only where strictly outside SR ROI bounds
-    if x0 >= 0 and y0 >= 0 and x1 <= rw and y1 <= rh:
-        crop = sr_roi[y0:y1, x0:x1]
-    else:
-        if is_darkfield:
-            bg_col = np.percentile(sr_roi[::4, ::4].reshape(-1, 3), 10, axis=0).astype(np.uint8)
-        else:
-            bg_col = np.median(sr_roi[::4, ::4].reshape(-1, 3), axis=0).astype(np.uint8)
-        canvas = np.empty((ch_i, cw_i, 3), dtype=np.uint8)
-        canvas[:, :] = bg_col[None, None, :]
-        src_x0, src_y0 = max(0, x0), max(0, y0)
-        src_x1, src_y1 = min(rw, x1), min(rh, y1)
-        dst_x0, dst_y0 = src_x0 - x0, src_y0 - y0
-        if src_x1 > src_x0 and src_y1 > src_y0:
-            canvas[dst_y0 : dst_y0 + (src_y1 - src_y0), dst_x0 : dst_x0 + (src_x1 - src_x0)] = sr_roi[src_y0:src_y1, src_x0:src_x1]
-        crop = canvas
+    crop = sr_roi[y0:y1, x0:x1]
 
     interp = cv2.INTER_AREA if (crop.shape[1] >= out_w and crop.shape[0] >= out_h) else cv2.INTER_LANCZOS4
     out = cv2.resize(crop, (out_w, out_h), interpolation=interp)
@@ -1260,6 +1243,9 @@ def extract_super_resolved_encounter_still(
     if subject_bbox is None:
         subject_bbox = (fw // 4, fh // 4, fw // 2, fh // 2)
 
+    # Ensure SR ROI spans at least the full contextual 16:9 crop required by `max_total_upscale_edf`
+    min_src_h = float(out_size[1]) / max(1.0, float(max_total_upscale_edf))
+    min_src_w = min_src_h * (float(out_size[0]) / max(1.0, float(out_size[1])))
     sr_roi, sb_sr, sr_metrics = super_resolve_burst(
         frames,
         peak_idx=peak_idx,
@@ -1270,6 +1256,7 @@ def extract_super_resolved_encounter_still(
         is_darkfield=is_df,
         bg_ref=bg_ref if (not is_df) else None,
         allow_rotation=True,
+        min_roi_size=(int(np.ceil(min_src_w)) + 4, int(np.ceil(min_src_h)) + 4),
     )
 
     edf_1080p = compose_gallery_still(

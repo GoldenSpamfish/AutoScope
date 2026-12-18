@@ -1412,6 +1412,86 @@ class TestStoryStitcher(unittest.TestCase):
             self.assertEqual(len(cur["stitched_stories"]), 1, "2+ high-Q camp clips must auto-stitch an Oasis Highlight Mini-Doc!")
             self.assertEqual(cur["stitched_stories"][0]["chapters"], 2, "Audit-flagged clip must be excluded from Oasis Highlight Reel!")
 
+    def test_crossroads_camp_holds_grace_during_active_recording(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock()
+            client = MockAutoScopeClient()
+            client.frame_sharpness = 4500.0
+            client.axis_pos["Z"] = -2900.0
+            orig_vis = client.get_vision_status
+
+            def _vis_with_late_rec():
+                st = orig_vis()
+                elapsed = clock.monotonic()
+                # Recording starts right at t=108s and runs until t=118s (past 110s dwell, inside +22s grace!)
+                st["recording"] = (108.0 <= elapsed < 118.0)
+                st["tracks"] = [
+                    {
+                        "track_id": 77, "cx": 960.0, "cy": 540.0, "equiv_diam_um": 35.0,
+                        "focus_score": 8000.0, "speed_um_s": 40.0, "net_disp_um": 55.0,
+                        "confidence": 0.9, "hits": 20, "taxon_label": "Large Ciliate", "is_static_bg": False,
+                    }
+                ]
+                return st
+
+            client.get_vision_status = _vis_with_late_rec  # type: ignore[method-assign]
+            wd = HardwareSafetyWatchdog(
+                client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0),
+                sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            cfg = ShiftConfig(hours=0.1, max_cycles=1, map_on_first_cycle=False, pump_on_first_cycle=False, data_dir=Path(td))
+            director = UnsupervisedObservatoryDirector(
+                client=client, config=cfg, watchdog=wd, sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            # Short 40s camp (<45s so fast-scout extension stays at exact 40s) with recording running 38s..48s!
+            t0 = clock.monotonic()
+
+            def _vis_short_rec():
+                st = orig_vis()
+                elapsed = clock.monotonic() - t0
+                st["recording"] = (38.0 <= elapsed < 48.0)
+                st["tracks"] = []
+                return st
+
+            client.get_vision_status = _vis_short_rec  # type: ignore[method-assign]
+            res = director._run_crossroads_camp({"x_deg": -30.0, "y_deg": -240.0, "z_deg": -2900.0}, dwell_s=40.0)
+            dur = clock.monotonic() - t0
+            self.assertTrue(res["ok"])
+            self.assertGreaterEqual(dur, 48.0, f"Camp must NOT chop active recording at 40s dwell; exited at {dur:.1f}s!")
+            self.assertLess(dur, 52.0, f"Camp must exit promptly once recording finishes at 48s; ran {dur:.1f}s!")
+
+    def test_habitat_focus_skips_redundant_quick_focus_when_dog_zero_and_sharp(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock()
+            client = MockAutoScopeClient()
+            client.frame_sharpness = 950.0
+            qf_calls: list[dict] = []
+
+            def _mock_qf(span_deg=95.0, full_range=False):
+                qf_calls.append({"span_deg": span_deg, "full_range": full_range})
+                return {"sharpness": 3500.0}
+
+            orig_vis = client.get_vision_status
+            def _vis_dog_zero():
+                st = orig_vis()
+                st["frame_metrics"] = {"frame_sharpness": 950.0, "dog_contrast": 0.0}
+                return st
+
+            client.quick_focus = _mock_qf  # type: ignore[attr-defined]
+            client.get_vision_status = _vis_dog_zero  # type: ignore[method-assign]
+            client.fine_focus = lambda: {"sharpness": 4200.0}  # type: ignore[method-assign]
+            wd = HardwareSafetyWatchdog(
+                client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0),
+                sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            director = UnsupervisedObservatoryDirector(
+                client=client, config=ShiftConfig(data_dir=Path(td)), watchdog=wd,
+                sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            _xyz, landed_sh = director._ensure_habitat_razor_focus(reason="unit test")
+            self.assertEqual(len(qf_calls), 0, "dog_contrast=0.0 (uninitialized) with sharp=950 must NOT trigger wasteful 95 deg quick_focus!")
+            self.assertEqual(landed_sh, 4200.0)
+
 
 if __name__ == "__main__":
     unittest.main()

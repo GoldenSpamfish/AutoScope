@@ -1885,7 +1885,9 @@ class UnsupervisedObservatoryDirector:
         dog_c = float(fm.get("dog_contrast") or 0.0)
         qf_fn = getattr(self.client, "quick_focus", None)
         did_qf = False
-        if (f_sharp < 140.0 or dog_c < 28.0) and callable(qf_fn):
+        # Only test dog_contrast < 28.0 when dog_c > 0.0 (right after switching to `observe`, dog_contrast
+        # can momentarily read 0.0 before the vision loop updates — skip wasteful 95 deg sweeps when sharp >= 140!)
+        if (f_sharp < 140.0 or (dog_c > 0.0 and dog_c < 28.0)) and callable(qf_fn):
             logger.info(
                 "Habitat focus soft on %s (frame_sharpness=%.1f, dog=%.1f) — running quick_focus(span=%.0f deg).",
                 reason, f_sharp, dog_c, span_deg,
@@ -1936,6 +1938,23 @@ class UnsupervisedObservatoryDirector:
             except Exception as exc:
                 logger.warning("Local tilt rescue focus failed on %s: %s", reason, exc)
         st = self._wait_stage_idle(timeout_s=6.0)
+        z_ax_end = next((a for a in (st.get("axes") or []) if a.get("name") == "Z"), None)
+        if z_ax_end and z_ax_end.get("position_deg") is not None:
+            z_hi_end = (
+                z_ax_end.get("effective_max_deg")
+                if z_ax_end.get("effective_max_deg") is not None
+                else z_ax_end.get("max_deg")
+            )
+            if z_hi_end is not None:
+                z_margin_hi = float(z_hi_end) - float(z_ax_end["position_deg"])
+                if z_margin_hi <= 15.0:
+                    logger.warning(
+                        "Z upper soft-limit margin tight on %s: Z=%.2f deg (only %.1f deg below z_max=%.2f deg).",
+                        reason,
+                        float(z_ax_end["position_deg"]),
+                        z_margin_hi,
+                        float(z_hi_end),
+                    )
         self._sleep(0.25)
         return _extract_stage_xyz(st), landed_sh
 
@@ -2025,8 +2044,22 @@ class UnsupervisedObservatoryDirector:
         blurry_streak = 0
         refocused_in_camp = False
         wall_z = float(xyz.get("z_deg") or 0.0)
+        is_rec_now = False
+        max_rec_grace_s = min(22.0, max(0.0, float(dwell_s) * 0.5))
+        rec_grace_logged = False
 
-        while (self._monotonic() - t0) < eff_dwell_s:
+        while True:
+            elapsed_loop = self._monotonic() - t0
+            if elapsed_loop >= eff_dwell_s:
+                if not (is_rec_now and elapsed_loop < (eff_dwell_s + max_rec_grace_s)):
+                    break
+                if not rec_grace_logged:
+                    rec_grace_logged = True
+                    logger.info(
+                        "Camp dwell %.0fs elapsed mid-recording — holding tripod steady up to +%.0fs so clip finishes cleanly.",
+                        eff_dwell_s,
+                        max_rec_grace_s,
+                    )
             if self._stop_requested:
                 break
             rep = self.watchdog.check(halt_on_breach=True)
@@ -2042,6 +2075,9 @@ class UnsupervisedObservatoryDirector:
             ]
             peak_tracks = max(peak_tracks, len(active))
             is_rec_now = bool(vis.get("recording"))
+            if rec_grace_logged and not is_rec_now:
+                logger.info("Active recording completed cleanly during camp grace — wrapping up habitat.")
+                break
             has_live_lock = vis.get("locked_track") is not None
             elapsed_c = self._monotonic() - t0
             plane_age_s = (self._monotonic() - swim_lane_entered_mono) if in_swim_lane else elapsed_c
@@ -2152,7 +2188,8 @@ class UnsupervisedObservatoryDirector:
                 else:
                     hero_streak_id = None
                     hero_streak_count = 0
-            self._sleep(max(0.05, min(1.5, float(dwell_s) * 0.25)))
+            poll_dt = 0.5 if rec_grace_logged else 1.5
+            self._sleep(max(0.05, min(poll_dt, float(dwell_s) * 0.25)))
 
         self.client.set_vision_mode("observe", auto_record=False)
         # Only place the patch on crossroads cooldown if we are NOT immediately handing off to a live hero story!
@@ -2331,14 +2368,14 @@ class UnsupervisedObservatoryDirector:
                 logger.warning("Failed to stitch story %s: %s", story.story_id, exc)
 
         # 1b) Oasis Highlight Mini-Documentary: when a high-yield cycle captures >=2 verified new clips
-        # (Q >= 84, dur >= 3.0s) during Crossroads Camps (even without explicit pan-follow chapters),
+        # (Q >= 80, dur >= 2.5s) during Crossroads Camps (even without explicit pan-follow chapters),
         # assemble a polished 2-4 chapter 1920x1080 Oasis Mini-Documentary automatically!
         if not stitched_outputs:
             oasis_clips = [
                 e
                 for e in new_encs
-                if float(e.get("quality_score") or 0.0) >= 84.0
-                and float(e.get("duration_s") or 0.0) >= 3.0
+                if float(e.get("quality_score") or 0.0) >= 80.0
+                and float(e.get("duration_s") or 0.0) >= 2.5
                 and not any(str(tg).startswith("audit_flagged_") for tg in (e.get("behavior_tags") or []))
                 and e.get("video_path")
                 and Path(str(e["video_path"])).exists()
