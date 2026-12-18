@@ -313,6 +313,28 @@ class Test40xFineFocusController(unittest.TestCase):
                 f"Ensemble clip must preserve full >=7.5s arc instead of chopping to 2s overlap: {res}",
             )
 
+    def test_raw_wb_v2_brightfield_studio_levels_and_darkfield_neutral(self):
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x()
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            # Brightfield oblique frame with pink cast & flat gray bg ~150, dark organism ~110
+            bf = np.full((128, 128, 3), [140, 145, 165], dtype=np.uint8)
+            bf[44:84, 44:84] = [100, 105, 120]
+            out_bf = ac._enhance_frame_bgr(bf, look_mode="raw_wb")
+            bg_med = float(np.median(out_bf[:20, :20]))
+            fg_med = float(np.median(out_bf[54:74, 54:74]))
+            self.assertGreaterEqual(bg_med, 185.0)
+            self.assertLessEqual(bg_med, 212.0)
+            self.assertGreater(bg_med - fg_med, 50.0, "Optical levels curve must expand specimen contrast cleanly")
+            self.assertLessEqual(int(out_bf.max()), 252, "Highlight shoulder must prevent hard clipping")
+            # Darkfield frame must keep obsidian background untouched (no brightfield lift!)
+            df = np.full((128, 128, 3), [4, 5, 6], dtype=np.uint8)
+            df[50:70, 50:70] = [40, 180, 90]
+            out_df = ac._enhance_frame_bgr(df, look_mode="raw_wb")
+            self.assertLessEqual(float(np.median(out_df[:20, :20])), 12.0)
+
 
 if __name__ == "__main__":
     unittest.main()
