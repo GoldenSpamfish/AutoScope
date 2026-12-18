@@ -443,6 +443,57 @@ def record_macro_reveal(
     return json.dumps(res, indent=2)
 
 
+@mcp.tool()
+def spiral_acquire_macro_target(
+    target_x_deg: Optional[float] = None,
+    target_y_deg: Optional[float] = None,
+    target_z_deg: Optional[float] = None,
+    rings: int = 2,
+    step_x_deg: Optional[float] = None,
+    step_y_deg: Optional[float] = None,
+    z_search_half_span_deg: float = 24.0,
+    min_dark_px: int = 8000,
+    min_area_px: int = 16000,
+    min_sharp_norm: float = 35.0,
+    center_target: bool = True,
+) -> str:
+    """Jump to a target (X, Y, Z) map pin (or spiral around current live XYZ if omitted), actively lock
+    Z focus across local slide tilt, execute an expanding square spiral search until a giant macro
+    organism enters the narrow high-mag (40x/100x) FOV, and automatically dead-center + fine Z-polish it.
+
+    Strictly clamps all X, Y, Z moves inside objective soft limits and coverslip z_ceiling_deg, honors
+    the Z torque PWM safety cap, supports immediate stop_all() cancellation, and restores hold_focus /
+    auto_record / AI control state cleanly on exit.
+    """
+    if rings < 1 or rings > 4:
+        raise ValueError("MCP spiral acquire safety cap: rings must be between 1 and 4.")
+    if z_search_half_span_deg < 0.0 or z_search_half_span_deg > 180.0:
+        raise ValueError("MCP spiral acquire safety cap: z_search_half_span_deg must be between 0.0 and 180.0 deg.")
+    if step_x_deg is not None and (step_x_deg <= 0.05 or step_x_deg > 45.0):
+        raise ValueError("MCP spiral acquire safety cap: step_x_deg must be between 0.05 and 45.0 deg.")
+    if step_y_deg is not None and (step_y_deg <= 0.05 or step_y_deg > 45.0):
+        raise ValueError("MCP spiral acquire safety cap: step_y_deg must be between 0.05 and 45.0 deg.")
+    res = _request_json(
+        "POST",
+        "/api/vision/spiral-acquire",
+        {
+            "target_x_deg": target_x_deg,
+            "target_y_deg": target_y_deg,
+            "target_z_deg": target_z_deg,
+            "rings": rings,
+            "step_x_deg": step_x_deg,
+            "step_y_deg": step_y_deg,
+            "z_search_half_span_deg": z_search_half_span_deg,
+            "min_dark_px": min_dark_px,
+            "min_area_px": min_area_px,
+            "min_sharp_norm": min_sharp_norm,
+            "center_target": center_target,
+        },
+        timeout_s=max(60.0, float((2 * rings + 1) ** 2) * 3.5 + 30.0),
+    )
+    return json.dumps(res, indent=2)
+
+
 # ---------------------------------------------------------------------------
 # Microfluidic Peristaltic Pump (DSD TECH SH-UR01A)
 # ---------------------------------------------------------------------------

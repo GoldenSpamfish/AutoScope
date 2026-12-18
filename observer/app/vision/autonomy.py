@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 
 from app.hardware.camera import CameraController
-from app.hardware.dynamixel import DynamixelStageController
+from app.hardware.dynamixel import DynamixelStageController, StageLimitError
 from app.hardware.relay import SHUR01AController
 from app.vision.classifier import SpeciesDiversityTracker, classify_track_morphology
 from app.vision.recorder import (
@@ -411,6 +411,212 @@ def analyze_discovery_frame(bgr: np.ndarray, objective: str = "40x") -> dict:
         "saturated_frac": round(saturated_frac, 4),
         "is_diffuser": is_diffuser,
         "uniform_noise_only": uniform_noise_only,
+    }
+
+
+def score_macro_object_frame(
+    bgr: np.ndarray,
+    min_dark_px: int = 8000,
+    min_area_px: int = 16000,
+    min_sharp_norm: float = 35.0,
+) -> dict:
+    """Pure-CV macro-organism detector & focus scorer for narrow high-mag (40x/100x) acquisition.
+
+    Combines:
+      1. Lighting-normalized Difference-of-Gaussians focus (`sharp_norm`, sigma=1.0 vs 3.5),
+         which cancels linear brightfield/oblique illumination ramps and normalizes by background
+         luminance (`bg_med`).
+      2. Robust 2D linear illumination-plane background subtraction + adaptive contrast &
+         dark-core connected-component segmentation relative to `bg_med`.
+      3. Speck & vignette filtering: ignores tiny specks and giant >55% vignette/border regions
+         while preserving large organisms (even partially entering from a frame edge).
+
+    Returns `{sharp_norm, full_area_px, full_dark_px, span_px, cx_n, cy_n, bg_med, has_macro_target}`.
+    """
+    if bgr is None or not isinstance(bgr, np.ndarray) or bgr.size == 0 or bgr.ndim < 2:
+        return {
+            "sharp_norm": 0.0,
+            "full_area_px": 0,
+            "full_dark_px": 0,
+            "span_px": 0.0,
+            "cx_n": 0.5,
+            "cy_n": 0.5,
+            "bg_med": 0.0,
+            "has_macro_target": False,
+        }
+
+    orig_h, orig_w = int(bgr.shape[0]), int(bgr.shape[1])
+    if orig_h < 8 or orig_w < 8:
+        return {
+            "sharp_norm": 0.0,
+            "full_area_px": 0,
+            "full_dark_px": 0,
+            "span_px": 0.0,
+            "cx_n": 0.5,
+            "cy_n": 0.5,
+            "bg_med": 0.0,
+            "has_macro_target": False,
+        }
+
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+    work_w = min(orig_w, 480)
+    work_h = max(32, int(round(work_w * orig_h / float(max(1, orig_w)))))
+    small_u8 = (
+        cv2.resize(gray, (work_w, work_h), interpolation=cv2.INTER_AREA)
+        if (orig_w != work_w or orig_h != work_h)
+        else gray
+    )
+    small = small_u8.astype(np.float32)
+    scale_x = orig_w / float(work_w)
+    scale_y = orig_h / float(work_h)
+    scale_area = scale_x * scale_y
+    work_total_px = float(work_w * work_h)
+
+    # Background median from inner 80% so corner eyepiece vignettes never drag bg_med dark
+    iy0 = int(work_h * 0.10)
+    iy1 = max(iy0 + 1, int(work_h * 0.90))
+    ix0 = int(work_w * 0.10)
+    ix1 = max(ix0 + 1, int(work_w * 0.90))
+    bg_med = float(np.median(small[iy0:iy1, ix0:ix1]))
+
+    # Local high-frequency sensor noise estimate (immune to ramps, giant organisms, and vignettes)
+    sm_blur = cv2.GaussianBlur(small, (5, 5), 0)
+    sigma_bg = max(1.0, min(14.0, 1.4826 * float(np.median(np.abs(small - sm_blur)))))
+
+    # 2-pass robust 2D linear illumination plane on inner subsampled grid (cancels oblique ramps!)
+    ys_all = np.linspace(-1.0, 1.0, work_h, dtype=np.float32)
+    xs_all = np.linspace(-1.0, 1.0, work_w, dtype=np.float32)
+    step_sub = 8
+    sub = small[iy0:iy1:step_sub, ix0:ix1:step_sub]
+    if sub.size >= 12:
+        ys_s = ys_all[iy0:iy1:step_sub]
+        xs_s = xs_all[ix0:ix1:step_sub]
+        gx_s, gy_s = np.meshgrid(xs_s, ys_s)
+        a_mat = np.column_stack([np.ones(sub.size, dtype=np.float32), gx_s.ravel(), gy_s.ravel()])
+        b_vec = sub.ravel()
+        valid_p1 = (b_vec >= max(12.0, 0.22 * bg_med)) if bg_med >= 80.0 else np.ones(b_vec.size, dtype=bool)
+        if int(np.count_nonzero(valid_p1)) < max(12, int(0.25 * b_vec.size)):
+            valid_p1 = np.ones(b_vec.size, dtype=bool)
+        coef, _, _, _ = np.linalg.lstsq(a_mat[valid_p1], b_vec[valid_p1], rcond=None)
+        res = b_vec - (a_mat @ coef)
+        mad = float(np.median(np.abs(res[valid_p1])))
+        inliers = valid_p1 & (np.abs(res) <= max(10.0, 2.8 * max(mad, sigma_bg)))
+        inlier_frac = float(np.count_nonzero(inliers)) / float(max(1, b_vec.size))
+        if inlier_frac >= 0.45 and int(np.count_nonzero(inliers)) >= 12:
+            coef, _, _, _ = np.linalg.lstsq(a_mat[inliers], b_vec[inliers], rcond=None)
+            res_in = b_vec[inliers] - (a_mat[inliers] @ coef)
+            inlier_mad = float(np.median(np.abs(res_in)))
+            if inlier_mad <= max(8.0, 2.5 * sigma_bg):
+                bg_plane = coef[0] + coef[1] * xs_all[None, :] + coef[2] * ys_all[:, None]
+            else:
+                bg_plane = np.full_like(small, bg_med)
+        else:
+            bg_plane = np.full_like(small, bg_med)
+    else:
+        bg_plane = np.full_like(small, bg_med)
+
+    # Lighting-normalized DoG focus (sigma=1.0 vs 3.5) with light 3% border trim
+    bx = max(2, int(work_w * 0.03))
+    by = max(2, int(work_h * 0.03))
+    roi_s = small[by : work_h - by, bx : work_w - bx] if (work_w > 16 and work_h > 16) else small
+    g_fine = cv2.GaussianBlur(roi_s, (0, 0), 1.0)
+    g_coarse = cv2.GaussianBlur(roi_s, (0, 0), 3.5)
+    dog = np.abs(g_fine - g_coarse)
+    dog_p995 = float(np.percentile(dog, 99.5))
+    dog_med = float(np.median(dog))
+    dog_q25 = float(np.percentile(dog, 25))
+    bg_noise = min(dog_med, dog_q25 * 1.6)
+    noise_floor = max(2.5 * bg_noise, 0.75)
+    dog_e = float(np.mean(dog * dog))
+    denom_luma = max(20.0, bg_med, float(np.mean(roi_s)))
+    dog_norm_p995 = max(0.0, dog_p995 - noise_floor) / denom_luma
+    dog_norm_e = max(0.0, dog_e - (2.5 * bg_noise) ** 2) / (denom_luma * denom_luma)
+    sharp_norm = float(450.0 * dog_norm_p995 + 10000.0 * dog_norm_e)
+
+    # Adaptive contrast & dark-core connected-component segmentation relative to bg_plane / bg_med
+    diff_signed = bg_plane - small  # Positive where pixel is darker than local water background
+    abs_diff = np.abs(diff_signed)
+    contrast_thr = max(10.0, 0.08 * max(bg_med, 40.0), 4.0 * sigma_bg)
+    dark_thr = max(16.0, 0.14 * max(bg_med, 40.0), 5.0 * sigma_bg)
+    contrast_mask = (abs_diff > contrast_thr).astype(np.uint8)
+    if bg_med >= 80.0:
+        dark_mask = (diff_signed > dark_thr).astype(np.uint8)
+    else:
+        # Darkfield / oblique low-bg mode: dense organism body scatters strongly or absorbs dark core
+        core_thr_df = max(18.0, 0.35 * max(bg_med, 30.0), 5.5 * sigma_bg)
+        dark_mask = ((diff_signed > max(12.0, 4.0 * sigma_bg)) | ((-diff_signed) > core_thr_df)).astype(np.uint8)
+
+    k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    contrast_clean = cv2.morphologyEx(contrast_mask, cv2.MORPH_OPEN, k_open)
+    contrast_clean = cv2.morphologyEx(contrast_clean, cv2.MORPH_CLOSE, k_close)
+
+    n_lbl, labels, stats, centroids = cv2.connectedComponentsWithStats(contrast_clean, connectivity=8)
+    min_work_speck = max(12, int(round(350.0 / max(1.0, scale_area))))
+    max_work_area = 0.55 * work_total_px
+
+    best: Optional[tuple[float, float, float, float, float]] = None
+    best_rank = -1.0
+    for i in range(1, n_lbl):
+        area_w = int(stats[i, cv2.CC_STAT_AREA])
+        if area_w < min_work_speck or area_w > max_work_area:
+            continue
+        lx = int(stats[i, cv2.CC_STAT_LEFT])
+        ly = int(stats[i, cv2.CC_STAT_TOP])
+        lw = int(stats[i, cv2.CC_STAT_WIDTH])
+        lh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        edges_touched = (
+            int(lx <= 1)
+            + int(ly <= 1)
+            + int((lx + lw) >= work_w - 1)
+            + int((ly + lh) >= work_h - 1)
+        )
+        # Reject encircling eyepiece/condenser/turret vignette borders touching >=3 frame edges
+        if edges_touched >= 3 and area_w >= 0.22 * work_total_px:
+            continue
+        comp_mask = labels == i
+        dark_in_comp = (dark_mask > 0) & comp_mask
+        dark_w = int(np.count_nonzero(dark_in_comp))
+        area_full = area_w * scale_area
+        dark_full = dark_w * scale_area
+        rank = dark_full * 2.0 + area_full
+        if rank > best_rank:
+            best_rank = rank
+            if dark_w >= 20:
+                ys_d, xs_d = np.nonzero(dark_in_comp)
+                cx_w = float(np.mean(xs_d))
+                cy_w = float(np.mean(ys_d))
+            else:
+                cx_w = float(centroids[i, 0])
+                cy_w = float(centroids[i, 1])
+            span_px = math.hypot(lw * scale_x, lh * scale_y)
+            best = (area_full, dark_full, span_px, cx_w / float(work_w), cy_w / float(work_h))
+
+    if best is None:
+        full_area_px = 0.0
+        full_dark_px = 0.0
+        span_px = 0.0
+        cx_n = 0.5
+        cy_n = 0.5
+    else:
+        full_area_px, full_dark_px, span_px, cx_n, cy_n = best
+
+    full_area_i = int(round(full_area_px))
+    full_dark_i = int(round(full_dark_px))
+    has_macro_target = bool(
+        full_dark_i >= int(min_dark_px)
+        and full_area_i >= int(min_area_px)
+        and sharp_norm >= float(min_sharp_norm)
+    )
+    return {
+        "sharp_norm": round(sharp_norm, 2),
+        "full_area_px": full_area_i,
+        "full_dark_px": full_dark_i,
+        "span_px": round(float(span_px), 1),
+        "cx_n": round(float(np.clip(cx_n, 0.0, 1.0)), 4),
+        "cy_n": round(float(np.clip(cy_n, 0.0, 1.0)), 4),
+        "bg_med": round(bg_med, 2),
+        "has_macro_target": has_macro_target,
     }
 
 
@@ -3198,6 +3404,676 @@ class AutonomyController:
             with self._lock:
                 self._manual_direct_rec = False
                 self._focus_busy = False
+                self._auto_record = prev_auto_record
+            try:
+                self.set_ai_control(prev_ai_active, prev_ai_task)
+            except Exception:
+                pass
+            if prev_hold:
+                try:
+                    self.set_hold_focus(True)
+                except Exception:
+                    pass
+            self._notify()
+
+    def spiral_acquire_macro_target(
+        self,
+        target_x_deg: Optional[float] = None,
+        target_y_deg: Optional[float] = None,
+        target_z_deg: Optional[float] = None,
+        rings: int = 2,
+        step_x_deg: Optional[float] = None,
+        step_y_deg: Optional[float] = None,
+        z_search_half_span_deg: float = 24.0,
+        min_dark_px: int = 8000,
+        min_area_px: int = 16000,
+        min_sharp_norm: float = 35.0,
+        center_target: bool = True,
+    ) -> dict:
+        """Jump to a seed map pin (or current live XYZ), actively lock Z across local slide tilt,
+        execute an expanding square spiral search until a macro organism enters the narrow high-mag
+        FOV, and optionally dead-center it via closed-loop `pan_by_screen_delta` + fine Z-polish.
+
+        Strictly clamps all X, Y, Z moves inside active soft limits & coverslip `z_ceiling_deg`
+        (honoring both `z_up_sign=+1` and `-1`), caps Z torque at `goal_pwm <= _z_pwm_cap`,
+        checks `stage.stop_generation` on every spiral & Z step, and restores `hold_focus` /
+        `auto_record` / AI control cleanly in `finally:`.
+        """
+        st = self.stage.get_status()
+        if not st.get("connected"):
+            raise RuntimeError("Stage is not connected.")
+        if not self.camera.get_status().get("streaming"):
+            raise RuntimeError("Camera is not streaming.")
+
+        rings_i = int(np.clip(int(rings), 1, 4))
+        z_half = float(np.clip(float(z_search_half_span_deg), 0.0, 180.0))
+        min_dark = max(0, int(min_dark_px))
+        min_area = max(0, int(min_area_px))
+        min_sharp = max(0.0, float(min_sharp_norm))
+
+        cal = st.get("calibration") or {}
+        obj_name = str(cal.get("active_objective") or "40x")
+        obj_cfg = (cal.get("objectives") or {}).get(obj_name) or {}
+        ax_map = {a["name"]: a for a in st.get("axes", [])}
+        online_axes = {n: bool(ax_map.get(n, {}).get("online", False)) for n in ("X", "Y", "Z")}
+        bounds = self._resolve_macro_reveal_bounds(st)
+
+        def _clamp(val: float, axis_name: str) -> float:
+            lo, hi = bounds[axis_name]
+            out = float(val)
+            if lo is not None:
+                out = max(float(lo), out)
+            if hi is not None:
+                out = min(float(hi), out)
+            return out
+
+        start_stop_gen = int(getattr(self.stage, "stop_generation", 0))
+
+        def _is_cancelled() -> bool:
+            return (int(getattr(self.stage, "stop_generation", 0)) != start_stop_gen) or self._stop_event.is_set()
+
+        def _sleep_cancelable(wait_s: float) -> bool:
+            end_m = time.monotonic() + max(0.0, float(wait_s))
+            while time.monotonic() < end_m:
+                if _is_cancelled():
+                    return True
+                time.sleep(min(0.03, max(0.005, end_m - time.monotonic())))
+            return _is_cancelled()
+
+        z_cap = int(getattr(self.stage, "_z_pwm_cap", 420))
+        z_pwm = min(z_cap, max(120, min(z_cap, 240)))
+        xy_vel = 24 if obj_name in ("40x", "100x") else 36
+        z_vel = 24 if obj_name in ("40x", "100x") else 34
+
+        with self._lock:
+            if self._focus_busy:
+                raise RuntimeError("Another autofocus or acquisition routine is already in progress.")
+            prev_hold = bool(self._hold_focus_enabled)
+            prev_auto_record = bool(self._auto_record)
+            prev_ai_active = bool(self._ai_control_active)
+            prev_ai_task = str(self._ai_control_task or "")
+            prev_calibrating = bool(self._calibrating)
+            self._auto_record = False
+            self._focus_busy = True
+            self._calibrating = True
+
+        t0 = time.monotonic()
+        steps_checked = 0
+        seed_pos = {"X": 0.0, "Y": 0.0, "Z": 0.0}
+        last_metrics = score_macro_object_frame(None)
+
+        def _read_xyz_live() -> dict[str, float]:
+            out_pos: dict[str, float] = {}
+            for name in ("X", "Y", "Z"):
+                if online_axes[name]:
+                    try:
+                        p_deg, _mv, _cg = self.stage.read_axis_live(name)
+                        out_pos[name] = float(p_deg)
+                        continue
+                    except Exception:
+                        pass
+                out_pos[name] = float(ax_map.get(name, {}).get("position_deg") or 0.0)
+            return out_pos
+
+        def _build_return(
+            ok: bool,
+            found: bool,
+            cancelled: bool,
+            metrics: dict,
+            centered: bool,
+            step_x: float = 0.0,
+            step_y: float = 0.0,
+            reason: Optional[str] = None,
+        ) -> dict:
+            cur_xyz = _read_xyz_live()
+            payload: dict = {
+                "ok": bool(ok),
+                "found": bool(found),
+                "cancelled": bool(cancelled),
+                "steps_checked": int(steps_checked),
+                "landed_pos": {
+                    "X": round(cur_xyz["X"], 3),
+                    "Y": round(cur_xyz["Y"], 3),
+                    "Z": round(cur_xyz["Z"], 3),
+                },
+                "offset_from_seed_deg": {
+                    "dx": round(cur_xyz["X"] - seed_pos["X"], 3),
+                    "dy": round(cur_xyz["Y"] - seed_pos["Y"], 3),
+                    "dz": round(cur_xyz["Z"] - seed_pos["Z"], 3),
+                },
+                "metrics": dict(metrics),
+                "centered": bool(centered),
+                "objective": obj_name,
+                "seed_pos": {
+                    "X": round(seed_pos["X"], 3),
+                    "Y": round(seed_pos["Y"], 3),
+                    "Z": round(seed_pos["Z"], 3),
+                },
+                "step_deg": {"x": round(step_x, 3), "y": round(step_y, 3)},
+                "elapsed_s": round(time.monotonic() - t0, 2),
+            }
+            if reason is not None:
+                payload["reason"] = reason
+            return payload
+
+        try:
+            if prev_hold:
+                self.set_hold_focus(False)
+            self.set_ai_control(True, f"Spiral Acquire ({obj_name})")
+
+            cur_xyz = _read_xyz_live()
+            seed_pos = {
+                "X": _clamp(float(target_x_deg) if target_x_deg is not None else cur_xyz["X"], "X"),
+                "Y": _clamp(float(target_y_deg) if target_y_deg is not None else cur_xyz["Y"], "Y"),
+                "Z": _clamp(float(target_z_deg) if target_z_deg is not None else cur_xyz["Z"], "Z"),
+            }
+
+            if _is_cancelled():
+                return _build_return(False, False, True, last_metrics, False, reason="cancelled_by_stop")
+
+            def _move_axis_safe(
+                axis_name: str,
+                target_deg: float,
+                vel: int,
+                acc: int = 16,
+                tol_deg: Optional[float] = None,
+            ) -> tuple[float, bool, bool]:
+                """Return (actual_pos_deg, moved, aborted_or_cancelled)."""
+                if not online_axes.get(axis_name, False):
+                    return cur_xyz.get(axis_name, 0.0), False, False
+                if _is_cancelled():
+                    p_now, _mv, _cg = self.stage.read_axis_live(axis_name)
+                    return float(p_now), False, True
+                clamped = _clamp(target_deg, axis_name)
+                p_cur, _mv0, cg0 = self.stage.read_axis_live(axis_name)
+                if cg0:
+                    return float(p_cur), False, True
+                min_delta = 0.08 if axis_name == "Z" else 0.04
+                if abs(clamped - p_cur) < min_delta:
+                    return float(p_cur), False, _is_cancelled()
+                tol = float(tol_deg) if tol_deg is not None else (0.85 if axis_name == "Z" else 0.30)
+                self.stage.move_axis_and_wait(
+                    axis_name,
+                    round(clamped, 3),
+                    profile_velocity=vel,
+                    profile_acceleration=acc,
+                    goal_pwm=(z_pwm if axis_name == "Z" else None),
+                    timeout_s=8.0,
+                    tol_deg=tol,
+                )
+                p_after, _mv1, cg1 = self.stage.read_axis_live(axis_name)
+                if axis_name in ("X", "Y"):
+                    with self._lock:
+                        self._sync_xy_slide_observer({axis_name: float(p_after)}, time.monotonic())
+                return float(p_after), True, (_is_cancelled() or bool(cg1))
+
+            def _grab_fresh_frame(settle_s: float = 0.04) -> tuple[Optional[np.ndarray], bool]:
+                if settle_s > 0.0 and _sleep_cancelable(settle_s):
+                    return None, True
+                if _is_cancelled():
+                    return None, True
+                seq0, _ts0, fr0 = self.camera.get_latest_bgr()
+                _seq1, _ts1, fr1 = self.camera.wait_for_bgr_frame(seq0, timeout_s=0.35)
+                frame = fr1 if (fr1 is not None and fr1.size > 0) else fr0
+                if frame is None or frame.size == 0:
+                    raise RuntimeError("Camera frame unavailable during spiral acquisition.")
+                return frame, _is_cancelled()
+
+            def _sync_frame_geometry(frame: np.ndarray) -> tuple[int, int]:
+                fh_f, fw_f = int(frame.shape[0]), int(frame.shape[1])
+                with self._lock:
+                    if self._zoom_curr <= 1.02 or self._last_view_rect[2] <= 0 or self._last_view_rect[3] <= 0:
+                        self._last_frame_w = fw_f
+                        self._last_frame_h = fh_f
+                        self._last_view_rect = (0, 0, fw_f, fh_f)
+                return fw_f, fh_f
+
+            def _z_lock_local(
+                center_z: float,
+                half_span_deg: float,
+                n_coarse: int = 8,
+                do_refine: bool = True,
+                keep_seed_if_empty: bool = True,
+                extend_edge_steps: int = 0,
+            ) -> tuple[float, dict, bool, bool]:
+                """Clamped, low-torque local Z sweep returning (landed_z, landed_metrics, locked, cancelled)."""
+                if (not online_axes["Z"]) or half_span_deg < 0.5:
+                    fr_cur, canc = _grab_fresh_frame(settle_s=0.02)
+                    if canc or fr_cur is None:
+                        return center_z, last_metrics, False, True
+                    return center_z, score_macro_object_frame(fr_cur, min_dark, min_area, min_sharp), False, False
+
+                lo = _clamp(center_z - half_span_deg, "Z")
+                hi = _clamp(center_z + half_span_deg, "Z")
+                if (hi - lo) < 0.8:
+                    fr_cur, canc = _grab_fresh_frame(settle_s=0.02)
+                    if canc or fr_cur is None:
+                        return _clamp(center_z, "Z"), last_metrics, False, True
+                    return _clamp(center_z, "Z"), score_macro_object_frame(fr_cur, min_dark, min_area, min_sharp), False, False
+
+                coarse_zs = [float(z_val) for z_val in np.linspace(lo, hi, max(3, int(n_coarse) + 1))]
+                samples: list[tuple[float, float, dict]] = []
+                for zt in coarse_zs:
+                    if _is_cancelled():
+                        return center_z, last_metrics, False, True
+                    az, moved_z, aborted_z = _move_axis_safe("Z", zt, vel=z_vel, acc=18, tol_deg=0.9)
+                    if aborted_z:
+                        return az, last_metrics, False, True
+                    fr_z, canc = _grab_fresh_frame(settle_s=(0.03 if moved_z else 0.01))
+                    if canc or fr_z is None:
+                        return az, last_metrics, False, True
+                    mz = score_macro_object_frame(fr_z, min_dark, min_area, min_sharp)
+                    samples.append((az, float(mz["sharp_norm"]), mz))
+
+                # Optional boundary extension if focus is still climbing right at the bracket edge
+                if extend_edge_steps > 0 and len(samples) >= 3:
+                    step_ext = max(1.5, (hi - lo) / max(1, len(coarse_zs) - 1))
+                    for _ in range(extend_edge_steps):
+                        if _is_cancelled():
+                            return samples[-1][0], samples[-1][2], False, True
+                        bi_now = max(range(len(samples)), key=lambda i: samples[i][1])
+                        if bi_now == len(samples) - 1:
+                            nxt_z = _clamp(samples[-1][0] + step_ext, "Z")
+                            if abs(nxt_z - samples[-1][0]) < 0.4:
+                                break
+                            az, moved_z, aborted_z = _move_axis_safe("Z", nxt_z, vel=z_vel, acc=18, tol_deg=0.8)
+                            if aborted_z:
+                                return az, samples[bi_now][2], False, True
+                            fr_z, canc = _grab_fresh_frame(settle_s=(0.03 if moved_z else 0.01))
+                            if canc or fr_z is None:
+                                return az, samples[bi_now][2], False, True
+                            mz = score_macro_object_frame(fr_z, min_dark, min_area, min_sharp)
+                            samples.append((az, float(mz["sharp_norm"]), mz))
+                            if float(mz["sharp_norm"]) <= samples[-2][1]:
+                                break
+                        elif bi_now == 0:
+                            nxt_z = _clamp(samples[0][0] - step_ext, "Z")
+                            if abs(nxt_z - samples[0][0]) < 0.4:
+                                break
+                            az, moved_z, aborted_z = _move_axis_safe("Z", nxt_z, vel=z_vel, acc=18, tol_deg=0.8)
+                            if aborted_z:
+                                return az, samples[bi_now][2], False, True
+                            fr_z, canc = _grab_fresh_frame(settle_s=(0.03 if moved_z else 0.01))
+                            if canc or fr_z is None:
+                                return az, samples[bi_now][2], False, True
+                            mz = score_macro_object_frame(fr_z, min_dark, min_area, min_sharp)
+                            samples.insert(0, (az, float(mz["sharp_norm"]), mz))
+                            if float(mz["sharp_norm"]) <= samples[1][1]:
+                                break
+                        else:
+                            break
+
+                best_i = max(range(len(samples)), key=lambda i: samples[i][1])
+                best_z, best_s, best_m = samples[best_i]
+
+                if best_s < 10.0:
+                    # Featureless empty water across entire Z window: stay/return cleanly to clamped center_z
+                    if keep_seed_if_empty and not _is_cancelled():
+                        az_ret, moved_ret, aborted_ret = _move_axis_safe("Z", _clamp(center_z, "Z"), vel=z_vel, acc=18, tol_deg=0.9)
+                        if aborted_ret:
+                            return az_ret, best_m, False, True
+                        fr_ret, canc = _grab_fresh_frame(settle_s=(0.03 if moved_ret else 0.01))
+                        if canc or fr_ret is None:
+                            return az_ret, best_m, False, True
+                        return az_ret, score_macro_object_frame(fr_ret, min_dark, min_area, min_sharp), False, False
+                    return samples[-1][0], samples[-1][2], False, False
+
+                def _parabolic_peak(pts: list[tuple[float, float, dict]], idx: int) -> float:
+                    if 0 < idx < len(pts) - 1:
+                        zl, yl, _ = pts[idx - 1]
+                        zc, yc, _ = pts[idx]
+                        zr, yr, _ = pts[idx + 1]
+                        denom = yl - 2.0 * yc + yr
+                        if denom < -1e-6:
+                            frac = float(np.clip(0.5 * (yl - yr) / denom, -0.45, 0.45))
+                            return _clamp(zc + frac * 0.5 * (zr - zl), "Z")
+                    return _clamp(pts[idx][0], "Z")
+
+                target_best_z = _parabolic_peak(samples, best_i)
+
+                if do_refine:
+                    coarse_step = (hi - lo) / max(1, len(coarse_zs) - 1)
+                    f_lo = _clamp(best_z - coarse_step, "Z")
+                    f_hi = _clamp(best_z + coarse_step, "Z")
+                    if (f_hi - f_lo) >= 1.2:
+                        f_step = max(0.8, min(2.0, coarse_step / 3.0))
+                        n_fine = max(3, min(9, int(round((f_hi - f_lo) / f_step)) + 1))
+                        fine_samples: list[tuple[float, float, dict]] = []
+                        for zf in np.linspace(f_lo, f_hi, n_fine):
+                            if _is_cancelled():
+                                return best_z, best_m, False, True
+                            az, moved_z, aborted_z = _move_axis_safe("Z", float(zf), vel=z_vel, acc=16, tol_deg=0.6)
+                            if aborted_z:
+                                return az, best_m, False, True
+                            fr_z, canc = _grab_fresh_frame(settle_s=(0.025 if moved_z else 0.01))
+                            if canc or fr_z is None:
+                                return az, best_m, False, True
+                            mz = score_macro_object_frame(fr_z, min_dark, min_area, min_sharp)
+                            fine_samples.append((az, float(mz["sharp_norm"]), mz))
+                        if fine_samples:
+                            fi = max(range(len(fine_samples)), key=lambda i: fine_samples[i][1])
+                            if fine_samples[fi][1] >= best_s * 0.95:
+                                target_best_z = _parabolic_peak(fine_samples, fi)
+
+                az_fin, moved_fin, aborted_fin = _move_axis_safe("Z", target_best_z, vel=z_vel, acc=16, tol_deg=0.6)
+                if aborted_fin:
+                    return az_fin, best_m, False, True
+                fr_fin, canc = _grab_fresh_frame(settle_s=(0.03 if moved_fin else 0.01))
+                if canc or fr_fin is None:
+                    return az_fin, best_m, False, True
+                m_fin = score_macro_object_frame(fr_fin, min_dark, min_area, min_sharp)
+                with self._lock:
+                    self._patrol_anchor_z = az_fin
+                return az_fin, m_fin, True, False
+
+            # Grab initial frame to determine exact sensor aspect ratio & FOV spiral step
+            fr_init, canc_init = _grab_fresh_frame(settle_s=0.0)
+            if canc_init or fr_init is None:
+                return _build_return(False, False, True, last_metrics, False, reason="cancelled_by_stop")
+            fw, fh = _sync_frame_geometry(fr_init)
+
+            # Default spiral steps = ~70% of active objective FOV from canonical 1280px deg_per_px_matrix
+            mat_base = np.array(
+                obj_cfg.get("deg_per_px_matrix", [[0.003, 0.0], [0.0, 0.003]]),
+                dtype=np.float64,
+            )
+            if mat_base.shape != (2, 2):
+                mat_base = np.array([[0.003, 0.0], [0.0, 0.003]], dtype=np.float64)
+            canon_w = 1280.0
+            canon_h = 1280.0 * (float(fh) / float(max(1, fw)))
+            fov_x_deg = math.hypot(float(mat_base[0, 0]) * canon_w, float(mat_base[0, 1]) * canon_h)
+            fov_y_deg = math.hypot(float(mat_base[1, 0]) * canon_w, float(mat_base[1, 1]) * canon_h)
+            fallback_steps = {
+                "4x": (12.0, 8.0),
+                "10x": (3.8, 2.4),
+                "40x": (1.20, 1.00),
+                "100x": (0.48, 0.36),
+            }
+            fb_x, fb_y = fallback_steps.get(obj_name, (1.20, 1.00))
+            eff_step_x = (
+                float(np.clip(float(step_x_deg), 0.05, 45.0))
+                if step_x_deg is not None
+                else (round(float(np.clip(0.70 * fov_x_deg, 0.15, 35.0)), 3) if fov_x_deg >= 0.15 else fb_x)
+            )
+            eff_step_y = (
+                float(np.clip(float(step_y_deg), 0.05, 45.0))
+                if step_y_deg is not None
+                else (round(float(np.clip(0.70 * fov_y_deg, 0.15, 35.0)), 3) if fov_y_deg >= 0.15 else fb_y)
+            )
+
+            # 1) Move safely to clamped seed (X, Y, Z) map pin
+            for ax_n, vel_n in (("X", xy_vel), ("Y", xy_vel), ("Z", z_vel)):
+                _p, _mv, aborted = _move_axis_safe(ax_n, seed_pos[ax_n], vel=vel_n, acc=18)
+                if aborted:
+                    return _build_return(
+                        False, False, True, last_metrics, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                    )
+
+            cur_z = _read_xyz_live()["Z"]
+
+            # 2) Initial active tilt-aware Z-lock at seed pin
+            m_seed: Optional[dict] = None
+            if z_half > 0.0 and online_axes["Z"]:
+                cur_z, m_seed, _z_ok, canc_z = _z_lock_local(
+                    cur_z,
+                    half_span_deg=z_half,
+                    n_coarse=8,
+                    do_refine=True,
+                    keep_seed_if_empty=True,
+                )
+                last_metrics = m_seed
+                if canc_z:
+                    return _build_return(
+                        False, False, True, last_metrics, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                    )
+
+            # 3) Build expanding continuous square spiral up to (2*rings+1)^2 positions
+            total_pts = (2 * rings_i + 1) ** 2
+            spiral_grid: list[tuple[int, int]] = [(0, 0)]
+            gx, gy = 0, 0
+            dirs = ((1, 0), (0, 1), (-1, 0), (0, -1))
+            seg_len = 1
+            dir_i = 0
+            while len(spiral_grid) < total_pts:
+                for _ in range(2):
+                    ddx, ddy = dirs[dir_i % 4]
+                    for _ in range(seg_len):
+                        if len(spiral_grid) >= total_pts:
+                            break
+                        gx += ddx
+                        gy += ddy
+                        spiral_grid.append((gx, gy))
+                    dir_i += 1
+                seg_len += 1
+
+            waypoints: list[tuple[float, float]] = []
+            for ix, iy in spiral_grid:
+                wx = _clamp(seed_pos["X"] + float(ix) * eff_step_x, "X")
+                wy = _clamp(seed_pos["Y"] + float(iy) * eff_step_y, "Y")
+                if waypoints and any(abs(wx - px) < 0.05 and abs(wy - py) < 0.05 for px, py in waypoints):
+                    continue
+                waypoints.append((wx, wy))
+
+            self._log(
+                "info",
+                f"Spiral Acquire [{obj_name}] starting from ({seed_pos['X']:+.2f}°, {seed_pos['Y']:+.2f}°, "
+                f"{cur_z:+.1f}°): {len(waypoints)} stops, step=({eff_step_x:.2f}°, {eff_step_y:.2f}°)",
+            )
+
+            # 4) Execute expanding square spiral search with periodic micro-trim & defocused silhouette Z-lock
+            found = False
+            best_metrics = dict(last_metrics)
+            best_score_rank = -1.0
+            micro_half = min(10.0, max(4.0, 0.35 * z_half)) if z_half > 0.0 else 0.0
+
+            for step_idx, (wx, wy) in enumerate(waypoints):
+                if _is_cancelled():
+                    return _build_return(
+                        False, False, True, last_metrics, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                    )
+
+                moved_xy = False
+                if step_idx > 0:
+                    _px, mv_x, ab_x = _move_axis_safe("X", wx, vel=xy_vel, acc=18, tol_deg=0.30)
+                    if ab_x:
+                        return _build_return(
+                            False, False, True, last_metrics, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                        )
+                    _py, mv_y, ab_y = _move_axis_safe("Y", wy, vel=xy_vel, acc=18, tol_deg=0.30)
+                    if ab_y:
+                        return _build_return(
+                            False, False, True, last_metrics, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                        )
+                    moved_xy = mv_x or mv_y
+
+                steps_checked += 1
+
+                if step_idx == 0 and m_seed is not None:
+                    m = m_seed
+                elif step_idx > 0 and (step_idx % 4 == 0) and micro_half >= 1.0 and online_axes["Z"]:
+                    # Compact Z micro-trim every 4th spiral stop to track local slide tilt
+                    cur_z, m, _zl_m, canc_m = _z_lock_local(
+                        cur_z,
+                        half_span_deg=micro_half,
+                        n_coarse=4,
+                        do_refine=False,
+                        keep_seed_if_empty=True,
+                    )
+                    if canc_m:
+                        return _build_return(
+                            False, False, True, last_metrics, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                        )
+                else:
+                    fr, canc_f = _grab_fresh_frame(settle_s=(0.04 if moved_xy else 0.02))
+                    if canc_f or fr is None:
+                        return _build_return(
+                            False, False, True, last_metrics, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                        )
+                    m = score_macro_object_frame(fr, min_dark, min_area, min_sharp)
+
+                last_metrics = m
+
+                # If a giant defocused macro silhouette enters FOV before Z-lock caught up to tilt, lock Z right here!
+                silhouette_seen = (
+                    int(m["full_dark_px"]) >= int(0.55 * min_dark)
+                    and int(m["full_area_px"]) >= int(0.55 * min_area)
+                )
+                if (not m["has_macro_target"]) and silhouette_seen and z_half > 0.0 and online_axes["Z"]:
+                    cur_z, m, _zl_s, canc_s = _z_lock_local(
+                        cur_z,
+                        half_span_deg=z_half,
+                        n_coarse=8,
+                        do_refine=True,
+                        keep_seed_if_empty=False,
+                    )
+                    last_metrics = m
+                    if canc_s:
+                        return _build_return(
+                            False, False, True, last_metrics, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                        )
+
+                cand_rank = float(m["full_dark_px"]) * 2.0 + float(m["full_area_px"]) + float(m["sharp_norm"]) * 40.0
+                if cand_rank > best_score_rank:
+                    best_score_rank = cand_rank
+                    best_metrics = dict(m)
+
+                if m["has_macro_target"]:
+                    found = True
+                    best_metrics = dict(m)
+                    break
+
+            if not found:
+                # Return cleanly to clamped seed map pin when nothing was found
+                if not _is_cancelled():
+                    for ax_n, vel_n in (("X", xy_vel), ("Y", xy_vel), ("Z", z_vel)):
+                        _p, _mv, aborted = _move_axis_safe(ax_n, seed_pos[ax_n], vel=vel_n, acc=18)
+                        if aborted:
+                            return _build_return(
+                                False, False, True, best_metrics, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                            )
+                self._log("info", f"Spiral Acquire [{obj_name}]: no macro target found in {steps_checked} stops")
+                return _build_return(True, False, False, best_metrics, False, eff_step_x, eff_step_y)
+
+            # 5) Found! Optional closed-loop centering via pan_by_screen_delta (up to 3 iterations) + fine Z-polish
+            m_cur = dict(best_metrics)
+            good_xyz = _read_xyz_live()
+            best_x, best_y = good_xyz["X"], good_xyz["Y"]
+            centered = False
+
+            if center_target:
+                prev_stalled = False
+                for _c_iter in range(3):
+                    if _is_cancelled():
+                        return _build_return(
+                            False, False, True, m_cur, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                        )
+                    dx_n = 0.5 - float(m_cur["cx_n"])
+                    dy_n = 0.5 - float(m_cur["cy_n"])
+                    err_before = math.hypot(dx_n, dy_n)
+                    if err_before <= 0.045:
+                        break
+                    # Refresh live snapshot before pan_by_screen_delta so its starting XY is exact
+                    live_xy = _read_xyz_live()
+                    with self._lock:
+                        self._sync_xy_slide_observer({"X": live_xy["X"], "Y": live_xy["Y"]}, time.monotonic())
+                    try:
+                        pan_res = self.pan_by_screen_delta(dx_n, dy_n, backlash_comp=prev_stalled, stream=False)
+                    except (StageLimitError, RuntimeError):
+                        break
+
+                    if pan_res.get("moved"):
+                        tx_p = float(pan_res.get("target_x", live_xy["X"]))
+                        ty_p = float(pan_res.get("target_y", live_xy["Y"]))
+                        t_wait_end = time.monotonic() + 5.0
+                        while time.monotonic() < t_wait_end:
+                            if _is_cancelled():
+                                return _build_return(
+                                    False, False, True, m_cur, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                                )
+                            px_l, mv_xl, cg_xl = self.stage.read_axis_live("X") if online_axes["X"] else (tx_p, False, False)
+                            py_l, mv_yl, cg_yl = self.stage.read_axis_live("Y") if online_axes["Y"] else (ty_p, False, False)
+                            if cg_xl or cg_yl:
+                                break
+                            if (not mv_xl) and (not mv_yl) and abs(px_l - tx_p) <= 0.35 and abs(py_l - ty_p) <= 0.35:
+                                break
+                            time.sleep(0.025)
+
+                    fr_c, canc_c = _grab_fresh_frame(settle_s=0.05)
+                    if canc_c or fr_c is None:
+                        return _build_return(
+                            False, False, True, m_cur, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                        )
+                    m_new = score_macro_object_frame(fr_c, min_dark, min_area, min_sharp)
+
+                    # Guard against overshooting the organism off-screen: roll back if lost
+                    still_visible = (
+                        int(m_new["full_area_px"]) >= int(0.35 * min_area)
+                        or int(m_new["full_dark_px"]) >= int(0.35 * min_dark)
+                    )
+                    if not still_visible:
+                        _move_axis_safe("X", best_x, vel=xy_vel, acc=18, tol_deg=0.30)
+                        _move_axis_safe("Y", best_y, vel=xy_vel, acc=18, tol_deg=0.30)
+                        fr_rb, canc_rb = _grab_fresh_frame(settle_s=0.04)
+                        if canc_rb or fr_rb is None:
+                            return _build_return(
+                                False, False, True, m_cur, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                            )
+                        m_cur = score_macro_object_frame(fr_rb, min_dark, min_area, min_sharp)
+                        break
+
+                    err_after = math.hypot(0.5 - float(m_new["cx_n"]), 0.5 - float(m_new["cy_n"]))
+                    prev_stalled = bool(
+                        pan_res.get("moved")
+                        and err_after > 0.06
+                        and ((err_before - err_after) < 0.35 * err_before)
+                    )
+                    m_cur = m_new
+                    new_xy = _read_xyz_live()
+                    best_x, best_y = new_xy["X"], new_xy["Y"]
+                    if err_after <= 0.045:
+                        break
+
+            # Fine Z-polish right on the centered organism (strictly clamped & PWM-capped!)
+            if z_half > 0.0 and online_axes["Z"] and not _is_cancelled():
+                polish_half = min(8.0, max(3.0, 0.30 * z_half))
+                cur_z, m_pol, _zl_p, canc_p = _z_lock_local(
+                    cur_z,
+                    half_span_deg=polish_half,
+                    n_coarse=6,
+                    do_refine=False,
+                    keep_seed_if_empty=False,
+                    extend_edge_steps=3,
+                )
+                if canc_p:
+                    return _build_return(
+                        False, False, True, m_cur, False, eff_step_x, eff_step_y, reason="cancelled_by_stop"
+                    )
+                if (
+                    float(m_pol["sharp_norm"]) >= float(m_cur["sharp_norm"]) * 0.90
+                    and (m_pol["has_macro_target"] or int(m_pol["full_area_px"]) >= int(0.50 * min_area))
+                ):
+                    m_cur = m_pol
+
+            final_err = math.hypot(0.5 - float(m_cur["cx_n"]), 0.5 - float(m_cur["cy_n"]))
+            centered = bool(center_target and final_err <= 0.12)
+            res_out = _build_return(True, True, False, m_cur, centered, eff_step_x, eff_step_y)
+            self._log(
+                "ok",
+                f"Spiral Acquire [{obj_name}] LOCKED in {steps_checked} stops -> "
+                f"({res_out['landed_pos']['X']:+.2f}°, {res_out['landed_pos']['Y']:+.2f}°, {res_out['landed_pos']['Z']:+.1f}°) "
+                f"d=({res_out['offset_from_seed_deg']['dx']:+.2f}°, {res_out['offset_from_seed_deg']['dy']:+.2f}°, "
+                f"{res_out['offset_from_seed_deg']['dz']:+.1f}°) | S={m_cur['sharp_norm']:.1f} "
+                f"dark={m_cur['full_dark_px']}px err={final_err:.3f}",
+            )
+            return res_out
+        finally:
+            try:
+                self.stage.restore_axis_profiles(("X", "Y", "Z"))
+            except Exception:
+                pass
+            with self._lock:
+                self._focus_busy = False
+                self._calibrating = prev_calibrating
                 self._auto_record = prev_auto_record
             try:
                 self.set_ai_control(prev_ai_active, prev_ai_task)
