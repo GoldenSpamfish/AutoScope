@@ -235,6 +235,70 @@ class VisionCalibrateXYRequest(BaseModel):
     test_step_deg: float = Field(default=4.0, gt=0.2, le=45.0)
 
 
+class VisionDiscoverObjectiveRequest(BaseModel):
+    ref_objective: Literal["4x", "10x", "40x", "100x"] = Field(
+        default="10x",
+        description="Reference objective whose memorized parfocal_z_deg anchors the hard geometric ceiling.",
+    )
+    hard_ceiling_offset_deg: float = Field(
+        default=350.0,
+        ge=0.0,
+        le=3000.0,
+        description="Maximum safe travel past ref_objective parfocal Z in the z_up_sign (toward-lens) direction.",
+    )
+    hard_ceiling_z_deg: Optional[float] = Field(
+        default=None,
+        ge=-100000.0,
+        le=100000.0,
+        description="Optional explicit absolute hard ceiling Z (deg); overrides ref_objective + offset when provided.",
+    )
+    check_below_deg: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=2000.0,
+        description="Optional zero-risk away-from-lens check distance (deg) before crawling toward the lens.",
+    )
+    coarse_step_deg: Optional[float] = Field(default=None, ge=10.0, le=500.0)
+    fine_step_deg: Optional[float] = Field(default=None, ge=4.0, le=150.0)
+    ultra_fine: bool = Field(
+        default=True,
+        description="Run ultra-fine wall peak extraction inside the discovered bright/structured band.",
+    )
+    ultra_fine_step_deg: Optional[float] = Field(default=None, ge=2.0, le=50.0)
+    min_wall_sep_deg: Optional[float] = Field(default=None, ge=10.0, le=300.0)
+    max_fine_span_deg: Optional[float] = Field(default=None, ge=40.0, le=2000.0)
+    max_load_pct: float = Field(
+        default=14.0,
+        ge=5.0,
+        le=25.0,
+        description="Real-time servo load abort threshold (%). Exceeding triggers immediate safety retract.",
+    )
+    goal_pwm: int = Field(
+        default=190,
+        ge=120,
+        le=200,
+        description="Low-torque XL430 Goal PWM cap during discovery crawl (strictly <= 200).",
+    )
+    safety_retract_deg: float = Field(
+        default=220.0,
+        ge=40.0,
+        le=2000.0,
+        description="Distance (deg) to retract away from lens (-z_up_sign) on load spike or crash guard trip.",
+    )
+    apply_limits: bool = Field(
+        default=True,
+        description="Atomically persist conservative z_min_deg, z_max_deg, z_ceiling_deg, and parfocal_z_deg.",
+    )
+    seed_xy_matrix: bool = Field(
+        default=True,
+        description="Seed initial deg_per_px_matrix scaled from calibrated reference objective if target is uncalibrated.",
+    )
+    force_seed_xy_matrix: bool = Field(
+        default=False,
+        description="Overwrite an already calibrated=True deg_per_px_matrix when seeding from reference magnification ratio.",
+    )
+
+
 class VisionHoldFocusRequest(BaseModel):
     enabled: bool
 
@@ -1019,6 +1083,36 @@ async def run_find_bio_plane() -> dict:
     try:
         return await asyncio.to_thread(autonomy.find_bio_plane, 38)
     except (RuntimeError, StageConnectionError, StageLimitError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/vision/discover-objective")
+async def discover_objective_planes(
+    body: VisionDiscoverObjectiveRequest = VisionDiscoverObjectiveRequest(),
+) -> dict:
+    try:
+        return await asyncio.to_thread(
+            autonomy.discover_objective_planes,
+            body.ref_objective,
+            body.hard_ceiling_offset_deg,
+            body.hard_ceiling_z_deg,
+            body.check_below_deg,
+            body.coarse_step_deg,
+            body.fine_step_deg,
+            body.ultra_fine,
+            body.ultra_fine_step_deg,
+            body.min_wall_sep_deg,
+            body.max_fine_span_deg,
+            body.max_load_pct,
+            body.goal_pwm,
+            body.safety_retract_deg,
+            body.apply_limits,
+            body.seed_xy_matrix,
+            body.force_seed_xy_matrix,
+        )
+    except (StageLimitError, StageConfigError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (RuntimeError, StageConnectionError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 

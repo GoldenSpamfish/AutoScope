@@ -449,6 +449,7 @@ class DynamixelStageController:
         self._cancel_seek = threading.Event()
         self._stop_generation: int = 0
         self._z_crash_ceiling_deg: Optional[float] = None
+        self._last_move_peak_load_pct: dict[str, float] = {n: 0.0 for n in AXIS_ORDER}
 
         self._load_memory()
         with self._lock:
@@ -2347,6 +2348,26 @@ class DynamixelStageController:
             self._read_axis_telemetry_locked(ax)
             return float(ax.position_deg), bool(ax.moving), bool(ax.crash_guard_tripped)
 
+    def read_axis_telemetry(self, axis_name: str) -> dict:
+        """Direct telemetry read for one axis including load_pct, velocity, hardware error, and crash guard state."""
+        with self._lock:
+            ax = self._require_axis_online_locked(axis_name)
+            self._read_axis_telemetry_locked(ax)
+            return {
+                "position_deg": float(ax.position_deg),
+                "moving": bool(ax.moving),
+                "load_pct": float(ax.load_pct),
+                "present_velocity": int(ax.present_velocity),
+                "crash_guard_tripped": bool(ax.crash_guard_tripped),
+                "hw_error": int(ax.hw_error),
+            }
+
+    def get_last_move_peak_load_pct(self, axis_name: str) -> float:
+        """Return peak absolute servo load (%) observed during the most recent move_axis_and_wait on axis_name."""
+        key = (axis_name or "").strip().upper()
+        with self._lock:
+            return float(self._last_move_peak_load_pct.get(key, 0.0))
+
     def move_axis_and_wait(
         self,
         axis_name: str,
@@ -2356,14 +2377,24 @@ class DynamixelStageController:
         tol_deg: float = 1.5,
         profile_acceleration: Optional[int] = None,
         goal_pwm: Optional[int] = None,
+        max_load_pct: Optional[float] = None,
+        on_tick: Optional[Callable[[float, float], bool]] = None,
     ) -> float:
-        """Move a single axis cleanly to target_deg with optional temporary vel/accel/PWM, waiting until arrival."""
+        """Move a single axis cleanly to target_deg with optional temporary vel/accel/PWM & real-time load guard."""
         start_stop_gen = self._stop_generation
         with self._lock:
             ax = self._require_axis_online_locked(axis_name)
             orig_vel = max(1, ax.profile_velocity)
             orig_acc = max(1, ax.profile_acceleration)
             orig_pwm = self._z_pwm_cap if ax.name == "Z" else self._normal_pwm_cap
+            self._last_move_peak_load_pct[ax.name] = 0.0
+            # Clear any leftover fast-slew state BEFORE applying temporary move caps so
+            # _command_logical_ticks_locked never clobbers a low-torque goal_pwm (e.g. after swap retract).
+            if getattr(ax, "_fast_slew_active", False):
+                self._write2_locked(ax.servo_id, ADDR_GOAL_PWM, orig_pwm)
+                self._write4_locked(ax.servo_id, ADDR_PROFILE_ACCEL, orig_acc)
+                self._write4_locked(ax.servo_id, ADDR_PROFILE_VEL, orig_vel)
+                ax._fast_slew_active = False
             if goal_pwm is not None:
                 # Never allow temporary move PWM to exceed Z safety cap on Z axis!
                 cap_hi = self._z_pwm_cap if ax.name == "Z" else 885
@@ -2376,19 +2407,47 @@ class DynamixelStageController:
             applied = self._command_logical_ticks_locked(ax, target_ticks, clamp_limits=True)
             applied_deg = applied / ax.ticks_per_deg
 
+        peak_load = 0.0
         deadline = time.monotonic() + max(0.5, float(timeout_s))
         try:
             while time.monotonic() < deadline:
                 if self._stop_generation != start_stop_gen:
                     break
+                should_break = False
+                cur_pos_deg = 0.0
+                cur_load = 0.0
                 with self._lock:
                     if not self._connected or not ax.online:
                         break
                     self._read_axis_telemetry_locked(ax)
-                    if abs(ax.position_deg - applied_deg) <= tol_deg and (not ax.moving or abs(ax.present_velocity) <= 1):
-                        break
-                    if ax.crash_guard_tripped:
-                        break
+                    cur_pos_deg = float(ax.position_deg)
+                    cur_load = abs(float(ax.load_pct))
+                    if cur_load > peak_load:
+                        peak_load = cur_load
+                        self._last_move_peak_load_pct[ax.name] = peak_load
+                    if max_load_pct is not None and cur_load > float(max_load_pct):
+                        self._halt_axis_locked(ax)
+                        ax.crash_guard_tripped = True
+                        self._log(
+                            "warn",
+                            f"LOAD GUARD: {ax.name} load {cur_load:.1f}% > {float(max_load_pct):.1f}% — halted immediately",
+                        )
+                        should_break = True
+                    elif ax.crash_guard_tripped or ax.hw_error != 0:
+                        should_break = True
+                    elif abs(cur_pos_deg - applied_deg) <= tol_deg and (not ax.moving or abs(ax.present_velocity) <= 1):
+                        should_break = True
+                if should_break:
+                    break
+                if on_tick is not None:
+                    try:
+                        if on_tick(cur_pos_deg, cur_load):
+                            with self._lock:
+                                if self._connected and ax.online:
+                                    self._halt_axis_locked(ax)
+                            break
+                    except Exception:
+                        pass
                 time.sleep(0.02)
         finally:
             with self._lock:
@@ -2526,6 +2585,77 @@ class DynamixelStageController:
             self._dirty_memory = True
             self._save_memory_locked(force=True)
             self._log("ok", f"{obj_name} Z {bound} set to {pos:+.2f}°")
+        self._notify()
+        return self.get_status()
+
+    def set_objective_z_limits(
+        self,
+        z_min_deg: Optional[float] = None,
+        z_max_deg: Optional[float] = None,
+        z_ceiling_deg: Optional[float] = None,
+        parfocal_z_deg: Optional[float] = None,
+        z_floor_deg: Optional[float] = None,
+        focus_band_deg: Optional[list[float]] = None,
+        objective: Optional[str] = None,
+    ) -> dict:
+        """Atomically persist per-objective Z soft limits, coverslip ceiling, and parfocal plane
+        without requiring physical jogging to each endpoint."""
+        with self._lock:
+            obj_name = objective or self._calibration["active_objective"]
+            if obj_name not in self._calibration["objectives"]:
+                raise StageConfigError(f"Unknown objective {obj_name!r}. Expected one of {OBJECTIVE_ORDER}.")
+            obj = self._calibration["objectives"][obj_name]
+            z_up_sign = int(self._calibration.get("z_up_sign", 1))
+
+            eff_min = float(z_min_deg) if z_min_deg is not None else obj.get("z_min_deg")
+            eff_max = float(z_max_deg) if z_max_deg is not None else obj.get("z_max_deg")
+            if eff_min is not None and eff_max is not None and float(eff_min) > float(eff_max):
+                raise StageLimitError(
+                    f"Cannot set {obj_name} Z min ({float(eff_min):+.2f}°) above Z max ({float(eff_max):+.2f}°)."
+                )
+
+            if z_min_deg is not None:
+                obj["z_min_deg"] = round(float(z_min_deg), 2)
+            if z_max_deg is not None:
+                obj["z_max_deg"] = round(float(z_max_deg), 2)
+            if z_ceiling_deg is not None:
+                obj["z_ceiling_deg"] = round(float(z_ceiling_deg), 3)
+            if z_floor_deg is not None:
+                obj["z_floor_deg"] = round(float(z_floor_deg), 3)
+            if parfocal_z_deg is not None:
+                obj["parfocal_z_deg"] = round(float(parfocal_z_deg), 3)
+            if focus_band_deg is not None and len(focus_band_deg) == 2:
+                lo_b, hi_b = sorted((float(focus_band_deg[0]), float(focus_band_deg[1])))
+                obj["focus_band_deg"] = [round(lo_b, 1), round(hi_b, 1)]
+
+            if obj_name == self._calibration["active_objective"]:
+                ax_z = self._axes["Z"]
+                if z_min_deg is not None:
+                    ax_z.min_pos_ticks = ax_z.deg_to_logical_ticks(float(z_min_deg))
+                    ax_z.homed = True
+                    ax_z.recovery_status = "homed"
+                if z_max_deg is not None:
+                    ax_z.max_pos_ticks = ax_z.deg_to_logical_ticks(float(z_max_deg))
+                    ax_z.homed = True
+                    ax_z.recovery_status = "homed"
+                if (z_up_sign >= 0 and (z_max_deg is not None or z_ceiling_deg is not None)) or (
+                    z_up_sign < 0 and (z_min_deg is not None or z_ceiling_deg is not None)
+                ):
+                    self._z_crash_ceiling_deg = None
+
+            self._refresh_snapshots_locked()
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            parts = []
+            if z_min_deg is not None:
+                parts.append(f"min={float(z_min_deg):+.1f}°")
+            if z_max_deg is not None:
+                parts.append(f"max={float(z_max_deg):+.1f}°")
+            if z_ceiling_deg is not None:
+                parts.append(f"ceil={float(z_ceiling_deg):+.1f}°")
+            if parfocal_z_deg is not None:
+                parts.append(f"parfocal={float(parfocal_z_deg):+.1f}°")
+            self._log("ok", f"{obj_name} Z limits updated atomically ({', '.join(parts) or 'unchanged'})")
         self._notify()
         return self.get_status()
 

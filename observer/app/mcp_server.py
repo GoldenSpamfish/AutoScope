@@ -37,13 +37,19 @@ mcp = MCPServer(
 )
 
 
-def _client() -> httpx.Client:
-    return httpx.Client(base_url=BASE_URL, timeout=HTTP_TIMEOUT_S)
+def _client(timeout_s: float = HTTP_TIMEOUT_S) -> httpx.Client:
+    return httpx.Client(base_url=BASE_URL, timeout=timeout_s)
 
 
-def _request_json(method: str, path: str, payload: Optional[dict[str, Any]] = None, params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+def _request_json(
+    method: str,
+    path: str,
+    payload: Optional[dict[str, Any]] = None,
+    params: Optional[dict[str, Any]] = None,
+    timeout_s: float = HTTP_TIMEOUT_S,
+) -> dict[str, Any]:
     try:
-        with _client() as cli:
+        with _client(timeout_s=timeout_s) as cli:
             resp = cli.request(method, path, json=payload, params=params)
     except httpx.ConnectError as exc:
         raise RuntimeError(
@@ -315,6 +321,46 @@ def quick_focus() -> str:
     focal planes (e.g. bottom glass, mid-channel specimens/droplets, top glass) and locking onto Peak #1.
     """
     res = _request_json("POST", "/api/vision/quick-focus", {})
+    return json.dumps(res, indent=2)
+
+
+@mcp.tool()
+def discover_objective_planes(
+    ref_objective: Literal["4x", "10x", "40x", "100x"] = "10x",
+    hard_ceiling_offset_deg: float = 350.0,
+    check_below_deg: float = 0.0,
+    ultra_fine: bool = True,
+    max_load_pct: float = 14.0,
+    goal_pwm: int = 190,
+    apply_limits: bool = True,
+    seed_xy_matrix: bool = True,
+) -> str:
+    """Run guarded autonomous Z-plane discovery & soft-limit auto-calibration for the active objective.
+
+    Enforces three independent safety layers: (1) hard geometric ceiling anchored to ref_objective's
+    parfocal_z_deg + z_up_sign * hard_ceiling_offset_deg, (2) low-torque PWM cap (<=200) + real-time
+    servo load monitoring (> max_load_pct -> immediate 220 deg safety retract away from lens), and
+    (3) lighting-normalized DoG closed-loop coarse/fine/ultra-fine crawl that auto-persists conservative
+    per-objective z_min_deg, z_max_deg, z_ceiling_deg, and parfocal_z_deg without ever exceeding
+    verified contact-free Z.
+    """
+    if goal_pwm < 120 or goal_pwm > 200:
+        raise ValueError("MCP objective discovery safety cap: goal_pwm must be between 120 and 200.")
+    res = _request_json(
+        "POST",
+        "/api/vision/discover-objective",
+        {
+            "ref_objective": ref_objective,
+            "hard_ceiling_offset_deg": hard_ceiling_offset_deg,
+            "check_below_deg": check_below_deg,
+            "ultra_fine": ultra_fine,
+            "max_load_pct": max_load_pct,
+            "goal_pwm": goal_pwm,
+            "apply_limits": apply_limits,
+            "seed_xy_matrix": seed_xy_matrix,
+        },
+        timeout_s=120.0,
+    )
     return json.dumps(res, indent=2)
 
 

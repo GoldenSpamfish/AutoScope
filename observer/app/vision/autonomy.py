@@ -267,6 +267,145 @@ def compute_center_focus_score(bgr: np.ndarray, objective: str = "10x") -> float
     return specimen_score
 
 
+DISCOVERY_OBJECTIVE_PROFILES: dict[str, dict[str, float]] = {
+    "4x": {
+        "mag": 4.0,
+        "coarse_step_deg": 240.0,
+        "fine_step_deg": 60.0,
+        "ultra_fine_step_deg": 20.0,
+        "max_fine_span_deg": 960.0,
+        "min_wall_sep_deg": 75.0,
+        "wall_pad_away_deg": 360.0,
+        "wall_pad_lens_deg": 120.0,
+        "coarse_vel": 75.0,
+        "fine_vel": 48.0,
+        "ultra_fine_vel": 32.0,
+    },
+    "10x": {
+        "mag": 10.0,
+        "coarse_step_deg": 150.0,
+        "fine_step_deg": 30.0,
+        "ultra_fine_step_deg": 10.0,
+        "max_fine_span_deg": 540.0,
+        "min_wall_sep_deg": 40.0,
+        "wall_pad_away_deg": 240.0,
+        "wall_pad_lens_deg": 90.0,
+        "coarse_vel": 55.0,
+        "fine_vel": 32.0,
+        "ultra_fine_vel": 22.0,
+    },
+    "40x": {
+        "mag": 40.0,
+        "coarse_step_deg": 80.0,
+        "fine_step_deg": 18.0,
+        "ultra_fine_step_deg": 6.0,
+        "max_fine_span_deg": 360.0,
+        "min_wall_sep_deg": 36.0,
+        "wall_pad_away_deg": 180.0,
+        "wall_pad_lens_deg": 60.0,
+        "coarse_vel": 42.0,
+        "fine_vel": 24.0,
+        "ultra_fine_vel": 16.0,
+    },
+    "100x": {
+        "mag": 100.0,
+        "coarse_step_deg": 80.0,
+        "fine_step_deg": 16.0,
+        "ultra_fine_step_deg": 4.0,
+        "max_fine_span_deg": 260.0,
+        "min_wall_sep_deg": 36.0,
+        "wall_pad_away_deg": 120.0,
+        "wall_pad_lens_deg": 30.0,
+        "coarse_vel": 32.0,
+        "fine_vel": 18.0,
+        "ultra_fine_vel": 12.0,
+    },
+}
+
+
+def analyze_discovery_frame(bgr: np.ndarray, objective: str = "40x") -> dict:
+    """Lighting-normalized Difference-of-Gaussians (sigma=1.5 vs 6.0) + specimen focus analyzer.
+
+    Robust against strong oblique/darkfield illumination ramps (e.g. mean=5 -> 175 across Z under 40x
+    with a 10x darkfield patch stop) where naive whole-frame Laplacian gets fooled by bright background
+    shot noise, while cleanly pinpointing razor-thin (~5 deg FWHM) microfluidic channel walls.
+    """
+    h, w = bgr.shape[:2]
+    x0, x1 = int(w * 0.10), int(w * 0.90)
+    y0, y1 = int(h * 0.10), int(h * 0.90)
+    roi = bgr[y0:y1, x0:x1]
+    if roi.size == 0:
+        roi = bgr
+    gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray, (480, 270), interpolation=cv2.INTER_AREA).astype(np.float32)
+    mean_luma = float(np.mean(small))
+    denom_luma = max(15.0, mean_luma)
+
+    g_fine = cv2.GaussianBlur(small, (0, 0), 1.5)
+    g_coarse = cv2.GaussianBlur(small, (0, 0), 6.0)
+    dog = np.abs(g_fine - g_coarse)
+    dog_p995 = float(np.percentile(dog, 99.5))
+    dog_med = float(np.median(dog))
+    dog_e = float(np.mean(dog * dog))
+    dog_tail_ratio = dog_p995 / max(dog_med, 0.25)
+
+    # Medium-scale bokeh bandpass (sigma=4.0 vs 16.0): catches defocused channel walls up to
+    # ~40-45 deg away so an 80 deg coarse crawl never hops blindly over a razor-thin 5 deg FWHM wall,
+    # while staying completely flat on empty illumination ramps and uniform frosted grain!
+    g_b1 = cv2.GaussianBlur(small, (0, 0), 4.0)
+    g_b2 = cv2.GaussianBlur(small, (0, 0), 16.0)
+    dog_b = np.abs(g_b1 - g_b2)
+    bokeh_p995 = float(np.percentile(dog_b, 99.5))
+    bokeh_med = float(np.median(dog_b))
+    bokeh_tail_ratio = bokeh_p995 / max(bokeh_med, 0.15)
+    bokeh_norm_p995 = max(0.0, bokeh_p995 - max(3.2 * bokeh_med, 0.45)) / denom_luma
+    has_bokeh = bool(bokeh_p995 >= 1.8 and bokeh_tail_ratio >= 7.5 and bokeh_norm_p995 >= 0.010)
+
+    fm = analyze_focus_frame(bgr, objective=objective)
+    specimen_score = float(fm["specimen_score"])
+    is_diffuser = bool(fm["is_diffuser"])
+    saturated_frac = float(fm["saturated_frac"])
+    rich_tiles = int(fm["rich_tiles"])
+
+    # Reject uniform frosted back-pane / pure bright shot noise ONLY when BOTH Sobel macro_ratio
+    # flags uniform fine grain AND DoG tail ratio matches flat Gaussian noise (< 5.5).
+    uniform_noise_only = is_diffuser and (dog_tail_ratio < 5.5) and (not has_bokeh)
+    if uniform_noise_only:
+        dog_norm_p995 = 0.0
+        dog_norm_e = 0.0
+        dog_score = 0.0
+    else:
+        floor_mult = 3.2 if is_diffuser else 1.5
+        noise_floor = max(floor_mult * dog_med, 0.75)
+        dog_norm_p995 = max(0.0, dog_p995 - noise_floor) / denom_luma
+        dog_norm_e = dog_e / denom_luma
+        dog_score = float(450.0 * dog_norm_p995 + 120.0 * dog_norm_e)
+
+    spec_contrib = 0.0 if is_diffuser else float(min(400.0, 0.35 * specimen_score))
+    sat_damp = 1.0 - 0.65 * max(0.0, saturated_frac - 0.35) / 0.65
+    combined_score = max(0.0, (dog_score + spec_contrib) * sat_damp)
+    return {
+        "score": round(combined_score, 2),
+        "dog_score": round(dog_score, 2),
+        "dog_p995": round(dog_p995, 3),
+        "dog_med": round(dog_med, 3),
+        "dog_e": round(dog_e, 3),
+        "dog_norm_p995": round(dog_norm_p995, 5),
+        "dog_norm_e": round(dog_norm_e, 5),
+        "dog_tail_ratio": round(dog_tail_ratio, 2),
+        "bokeh_p995": round(bokeh_p995, 3),
+        "bokeh_tail_ratio": round(bokeh_tail_ratio, 2),
+        "bokeh_norm_p995": round(bokeh_norm_p995, 5),
+        "has_bokeh": has_bokeh,
+        "specimen_score": round(specimen_score, 2),
+        "mean_luma": round(mean_luma, 2),
+        "rich_tiles": rich_tiles,
+        "saturated_frac": round(saturated_frac, 4),
+        "is_diffuser": is_diffuser,
+        "uniform_noise_only": uniform_noise_only,
+    }
+
+
 def compute_signed_defocus_cue(
     bgr: np.ndarray,
     bbox: Optional[tuple[int, int, int, int]] = None,
@@ -3037,6 +3176,817 @@ class AutonomyController:
                 self._focus_busy = False
             if was_hold:
                 self.set_hold_focus(True)
+
+    def discover_objective_planes(
+        self,
+        ref_objective: str = "10x",
+        hard_ceiling_offset_deg: float = 350.0,
+        hard_ceiling_z_deg: Optional[float] = None,
+        check_below_deg: float = 0.0,
+        coarse_step_deg: Optional[float] = None,
+        fine_step_deg: Optional[float] = None,
+        ultra_fine: bool = True,
+        ultra_fine_step_deg: Optional[float] = None,
+        min_wall_sep_deg: Optional[float] = None,
+        max_fine_span_deg: Optional[float] = None,
+        max_load_pct: float = 14.0,
+        goal_pwm: int = 190,
+        safety_retract_deg: float = 220.0,
+        apply_limits: bool = True,
+        seed_xy_matrix: bool = True,
+        force_seed_xy_matrix: bool = False,
+        settle_s: float = 0.06,
+    ) -> dict:
+        """Carousel-ready guarded autonomous objective Z-discovery & soft-limit auto-calibration.
+
+        Three independent collision-prevention layers (strictly sign-invariant across z_up_sign = +1 / -1):
+          1. Hard geometric ceiling derived from ref_objective's memorized parfocal_z_deg +
+             z_up_sign * hard_ceiling_offset_deg (default 10x + 350 deg) — NEVER crawls past it.
+          2. Low-torque PWM cap (goal_pwm <= 200) + real-time servo load monitoring
+             (abs(load_pct) > max_load_pct, default 14%, OR crash_guard_tripped) -> IMMEDIATE abort
+             and safety retract (-z_up_sign * safety_retract_deg, default 220 deg away from lens).
+          3. Optical closed-loop multi-stage crawl (optional zero-risk away-from-lens check ->
+             guarded coarse crawl -> fine crawl -> optional ultra-fine wall peak extraction) using
+             lighting-normalized DoG (sigma=1.5 vs 6.0) + analyze_focus_frame so brightness ramps
+             never fool detection. Atomically persists conservative per-objective Z limits without
+             ever setting the lens-side limit closer than verified contact-free Z.
+        """
+        if not self.camera.get_status()["streaming"]:
+            raise RuntimeError("Start the Server (OpenCV) camera feed before running Objective Discovery.")
+        if not self.stage.get_status()["connected"]:
+            raise RuntimeError("Connect the U2D2 stage controller before running Objective Discovery.")
+
+        with self._lock:
+            if self._focus_busy:
+                raise RuntimeError("Autofocus or discovery sweep already in progress.")
+            self._focus_busy = True
+            was_hold = self._hold_focus_enabled
+        if was_hold:
+            self.set_hold_focus(False)
+
+        t0 = time.monotonic()
+        start_stop_gen = getattr(self.stage, "stop_generation", 0)
+        aborted = False
+        retracted = False
+        retract_z_deg: Optional[float] = None
+        abort_reason: Optional[str] = None
+
+        try:
+            st = self.stage.get_status()
+            cal = st["calibration"]
+            obj_name = str(cal.get("active_objective", "40x"))
+            objectives_map = cal.get("objectives") or {}
+            dprof = DISCOVERY_OBJECTIVE_PROFILES.get(obj_name, DISCOVERY_OBJECTIVE_PROFILES["40x"])
+
+            # Strictly respect z_up_sign (+1: +Z moves stage UP toward lens; -1: -Z moves stage UP toward lens)
+            up_dir = 1 if int(cal.get("z_up_sign", 1)) >= 0 else -1
+            away_dir = -up_dir
+
+            def _min_toward_lens(*zs: float) -> float:
+                """Return the safest (furthest from lens) Z value among zs."""
+                return min(zs) if up_dir >= 0 else max(zs)
+
+            def _max_toward_lens(*zs: float) -> float:
+                """Return the closest-to-lens Z value among zs."""
+                return max(zs) if up_dir >= 0 else min(zs)
+
+            def _clamp_not_past_ceiling(z_val: float, ceil_z: float) -> float:
+                return min(z_val, ceil_z) if up_dir >= 0 else max(z_val, ceil_z)
+
+            def _is_past_ceiling(z_val: float, ceil_z: float, eps: float = 1e-6) -> bool:
+                return (up_dir * (z_val - ceil_z)) > eps
+
+            eff_pwm = max(120, min(200, int(goal_pwm)))
+            eff_max_load = max(5.0, min(25.0, float(max_load_pct)))
+            eff_retract = max(40.0, abs(float(safety_retract_deg)))
+            eff_coarse_step = max(10.0, float(coarse_step_deg if coarse_step_deg is not None else dprof["coarse_step_deg"]))
+            eff_fine_step = max(4.0, float(fine_step_deg if fine_step_deg is not None else dprof["fine_step_deg"]))
+            eff_uf_step = max(2.0, float(ultra_fine_step_deg if ultra_fine_step_deg is not None else dprof["ultra_fine_step_deg"]))
+            eff_min_wall_sep = max(10.0, float(min_wall_sep_deg if min_wall_sep_deg is not None else dprof["min_wall_sep_deg"]))
+            eff_max_fine_span = max(40.0, float(max_fine_span_deg if max_fine_span_deg is not None else dprof["max_fine_span_deg"]))
+            eff_check_below = max(0.0, float(check_below_deg))
+            eff_settle = max(0.0, float(settle_s))
+
+            coarse_vel = int(dprof["coarse_vel"])
+            fine_vel = int(dprof["fine_vel"])
+            uf_vel = int(dprof["ultra_fine_vel"])
+
+            def _read_z_safety() -> tuple[float, bool, float, bool, int]:
+                if hasattr(self.stage, "read_axis_telemetry"):
+                    tel = self.stage.read_axis_telemetry("Z")
+                    return (
+                        float(tel["position_deg"]),
+                        bool(tel["moving"]),
+                        float(tel.get("load_pct", 0.0)),
+                        bool(tel.get("crash_guard_tripped", False)),
+                        int(tel.get("hw_error", 0)),
+                    )
+                pos_v, mov_v, trip_v = self.stage.read_axis_live("Z")
+                load_v = 0.0
+                hw_v = 0
+                try:
+                    st_now = self.stage.get_status()
+                    ax_d = next((a for a in st_now.get("axes", []) if a.get("name") == "Z"), None)
+                    if ax_d is not None:
+                        load_v = float(ax_d.get("load_pct", 0.0) or 0.0)
+                        hw_v = int(ax_d.get("hw_error", 0) or 0)
+                except Exception:
+                    pass
+                return float(pos_v), bool(mov_v), load_v, bool(trip_v), hw_v
+
+            def _last_move_peak_load() -> float:
+                if hasattr(self.stage, "get_last_move_peak_load_pct"):
+                    try:
+                        return float(self.stage.get_last_move_peak_load_pct("Z"))
+                    except Exception:
+                        return 0.0
+                return 0.0
+
+            def _is_cancelled() -> bool:
+                return getattr(self.stage, "stop_generation", 0) != start_stop_gen
+
+            # Layer 1: Resolve Hard Geometric Ceiling (NEVER crawl blindly without one!)
+            if hard_ceiling_z_deg is not None:
+                hard_ceiling_z = float(hard_ceiling_z_deg)
+            else:
+                ref_entry = objectives_map.get(ref_objective) or {}
+                ref_parfocal = ref_entry.get("parfocal_z_deg")
+                if ref_parfocal is None:
+                    raise RuntimeError(
+                        f"Cannot determine hard geometric ceiling: reference objective {ref_objective!r} has no memorized "
+                        f"parfocal_z_deg and no explicit hard_ceiling_z_deg was provided."
+                    )
+                hard_ceiling_z = float(ref_parfocal) + up_dir * abs(float(hard_ceiling_offset_deg))
+
+            cg_ceil = getattr(self.stage, "z_crash_ceiling_deg", None)
+            if cg_ceil is not None:
+                hard_ceiling_z = _min_toward_lens(hard_ceiling_z, float(cg_ceil))
+
+            start_z, _mov0, start_load, start_tripped, start_hw = _read_z_safety()
+            max_observed_load = abs(start_load)
+            max_verified_safe_z = start_z
+            all_samples: list[dict] = []
+            last_frame_seq = -1
+
+            def _make_result(
+                *,
+                found: bool,
+                z_deg: float,
+                sharpness: float = 0.0,
+                peaks: Optional[list[dict]] = None,
+                walls_z: Optional[list[float]] = None,
+                reached_hard_ceiling: bool = False,
+                limits_applied: bool = False,
+                applied_limits: Optional[dict] = None,
+                xy_seeded: bool = False,
+                xy_seed_source: Optional[str] = None,
+            ) -> dict:
+                pks = peaks or []
+                wz = walls_z or []
+                wall_sep = round(abs(wz[-1] - wz[0]), 2) if len(wz) >= 2 else 0.0
+                return {
+                    "found": found,
+                    "aborted": aborted,
+                    "abort_reason": abort_reason,
+                    "retracted": retracted,
+                    "retract_z_deg": round(retract_z_deg, 2) if retract_z_deg is not None else None,
+                    "objective": obj_name,
+                    "ref_objective": ref_objective,
+                    "z_up_sign": up_dir,
+                    "start_z_deg": round(start_z, 2),
+                    "hard_ceiling_z_deg": round(hard_ceiling_z, 2),
+                    "reached_hard_ceiling": reached_hard_ceiling,
+                    "max_verified_safe_z_deg": round(max_verified_safe_z, 2),
+                    "max_observed_load_pct": round(max_observed_load, 2),
+                    "goal_pwm_used": eff_pwm,
+                    "elapsed_s": round(time.monotonic() - t0, 2),
+                    "samples": len(all_samples),
+                    "z_deg": round(float(z_deg), 2),
+                    "sharpness": round(float(sharpness), 2),
+                    "peaks": pks,
+                    "wall_count": len(wz),
+                    "walls_z_deg": [round(float(v), 2) for v in wz],
+                    "wall_separation_deg": wall_sep,
+                    "limits_applied": limits_applied,
+                    "applied_limits": applied_limits,
+                    "xy_matrix_seeded": xy_seeded,
+                    "xy_matrix_seed_source": xy_seed_source,
+                    "vision": self.get_status(),
+                }
+
+            def _move_stage_z(
+                target_deg: float,
+                vel: int,
+                acc: int = 16,
+                pwm: Optional[int] = None,
+                load_guard: Optional[float] = None,
+                on_tick: Optional[Callable[[float, float], bool]] = None,
+                tol: float = 1.5,
+                timeout: float = 10.0,
+            ) -> float:
+                kwargs: dict = {
+                    "profile_velocity": vel,
+                    "profile_acceleration": acc,
+                    "goal_pwm": pwm,
+                    "tol_deg": tol,
+                    "timeout_s": timeout,
+                }
+                if load_guard is not None:
+                    kwargs["max_load_pct"] = load_guard
+                if on_tick is not None:
+                    kwargs["on_tick"] = on_tick
+                try:
+                    return float(self.stage.move_axis_and_wait("Z", target_deg, **kwargs))
+                except TypeError:
+                    # Graceful compatibility with simplified mock stage objects in tests
+                    kwargs.pop("max_load_pct", None)
+                    kwargs.pop("on_tick", None)
+                    return float(self.stage.move_axis_and_wait("Z", target_deg, **kwargs))
+
+            def _emergency_retract(cur_pos: float, reason: str, peak_load: float) -> float:
+                nonlocal aborted, retracted, retract_z_deg, abort_reason
+                aborted = True
+                abort_reason = reason
+                target_ret = cur_pos + away_dir * eff_retract
+                try:
+                    landed = _move_stage_z(
+                        target_ret,
+                        vel=max(coarse_vel, 60),
+                        acc=24,
+                        pwm=min(280, int(getattr(self.stage, "_z_pwm_cap", 280))),
+                        load_guard=None,
+                        tol=2.0,
+                        timeout=8.0,
+                    )
+                    retracted = True
+                    retract_z_deg = landed
+                except Exception:
+                    retracted = False
+                    retract_z_deg = cur_pos
+                self._log(
+                    "warn",
+                    f"Objective Discovery [{obj_name}] ABORTED ({reason}, peak load {peak_load:.1f}%) "
+                    f"→ safety retract {eff_retract:.0f}° away from lens to Z={retract_z_deg:+.1f}°",
+                )
+                return float(retract_z_deg)
+
+            def _grab_sample(z_pos: float, load_val: float, phase: str) -> dict:
+                nonlocal last_frame_seq
+                if eff_settle > 0.0:
+                    time.sleep(eff_settle)
+                seq, _ts, bgr = self.camera.wait_for_bgr_frame(last_frame_seq, timeout_s=0.35)
+                if bgr is None:
+                    seq, _ts, bgr = self.camera.get_latest_bgr()
+                if bgr is None:
+                    raise RuntimeError("No live camera frame available during Objective Discovery.")
+                last_frame_seq = seq
+                metrics = analyze_discovery_frame(bgr, objective=obj_name)
+                rec = {
+                    "z_deg": round(float(z_pos), 2),
+                    "score": float(metrics["score"]),
+                    "dog_score": float(metrics["dog_score"]),
+                    "dog_p995": float(metrics["dog_p995"]),
+                    "dog_e": float(metrics["dog_e"]),
+                    "dog_norm_p995": float(metrics["dog_norm_p995"]),
+                    "dog_norm_e": float(metrics["dog_norm_e"]),
+                    "bokeh_p995": float(metrics["bokeh_p995"]),
+                    "bokeh_norm_p995": float(metrics["bokeh_norm_p995"]),
+                    "has_bokeh": bool(metrics["has_bokeh"]),
+                    "specimen_score": float(metrics["specimen_score"]),
+                    "mean_luma": float(metrics["mean_luma"]),
+                    "is_diffuser": bool(metrics["is_diffuser"]),
+                    "uniform_noise_only": bool(metrics["uniform_noise_only"]),
+                    "load_pct": round(float(load_val), 2),
+                    "phase": phase,
+                }
+                all_samples.append(rec)
+                with self._lock:
+                    self._hold_focus_sharpness = rec["score"]
+                return rec
+
+            def _has_structure(sample: dict, quiet_bg: float, allow_bokeh: bool = False) -> bool:
+                if sample.get("uniform_noise_only"):
+                    return False
+                if allow_bokeh and sample.get("has_bokeh"):
+                    return True
+                sc = float(sample["score"])
+                spec = float(sample["specimen_score"])
+                p995 = float(sample["dog_p995"])
+                norm_p = float(sample["dog_norm_p995"])
+                norm_e = float(sample["dog_norm_e"])
+                return bool(
+                    sc >= max(32.0, quiet_bg * 2.4 + 18.0)
+                    or spec >= 45.0
+                    or (norm_p >= 0.065 and p995 >= 3.2)
+                    or (norm_e >= 0.025 and p995 >= 3.2)
+                )
+
+            def _guarded_move(
+                target_z: float,
+                vel: int,
+                acc: int = 16,
+                tol: float = 1.5,
+                on_tick: Optional[Callable[[float, float], bool]] = None,
+            ) -> tuple[float, float, bool]:
+                """Execute one strictly ceiling-clamped, low-torque, load-monitored Z step.
+
+                Returns (landed_z, load_pct, ok). On safety violation, immediately retracts away from lens!
+                """
+                nonlocal max_observed_load, max_verified_safe_z, aborted, abort_reason
+                if _is_cancelled():
+                    aborted = True
+                    abort_reason = "cancelled"
+                    return start_z, 0.0, False
+
+                pos_pre, _m_pre, load_pre, trip_pre, hw_pre = _read_z_safety()
+                max_observed_load = max(max_observed_load, abs(load_pre))
+                if hw_pre != 0:
+                    ret_z = _emergency_retract(pos_pre, "hw_error", abs(load_pre))
+                    return ret_z, load_pre, False
+                if trip_pre:
+                    ret_z = _emergency_retract(pos_pre, "crash_guard", abs(load_pre))
+                    return ret_z, load_pre, False
+                if abs(load_pre) > eff_max_load:
+                    ret_z = _emergency_retract(pos_pre, "load_spike", abs(load_pre))
+                    return ret_z, load_pre, False
+
+                # Enforce hard geometric ceiling on any move toward the lens
+                cmd_z = float(target_z)
+                if up_dir * (cmd_z - pos_pre) > 0.05:
+                    cmd_z = _clamp_not_past_ceiling(cmd_z, hard_ceiling_z)
+                if up_dir * (cmd_z - pos_pre) > 0.05 and _is_past_ceiling(cmd_z, hard_ceiling_z):
+                    cmd_z = hard_ceiling_z
+
+                _move_stage_z(
+                    cmd_z,
+                    vel=vel,
+                    acc=acc,
+                    pwm=eff_pwm,
+                    load_guard=eff_max_load,
+                    on_tick=on_tick,
+                    tol=tol,
+                    timeout=10.0,
+                )
+
+                if _is_cancelled():
+                    aborted = True
+                    abort_reason = "cancelled"
+                    pos_c, _mc, lc, _tc, _hc = _read_z_safety()
+                    return pos_c, lc, False
+
+                pos_post, _m_post, load_post, trip_post, hw_post = _read_z_safety()
+                peak_l = max(abs(load_post), _last_move_peak_load())
+                max_observed_load = max(max_observed_load, peak_l)
+
+                if hw_post != 0:
+                    ret_z = _emergency_retract(pos_post, "hw_error", peak_l)
+                    return ret_z, peak_l, False
+                if peak_l > eff_max_load:
+                    ret_z = _emergency_retract(pos_post, "load_spike", peak_l)
+                    return ret_z, peak_l, False
+                if trip_post:
+                    ret_z = _emergency_retract(pos_post, "crash_guard", peak_l)
+                    return ret_z, peak_l, False
+
+                max_verified_safe_z = _max_toward_lens(max_verified_safe_z, pos_post)
+                return pos_post, load_post, True
+
+            # Pre-flight safety checks
+            if start_hw != 0:
+                ret_z = _emergency_retract(start_z, "hw_error", abs(start_load))
+                return _make_result(found=False, z_deg=ret_z)
+            if start_tripped:
+                ret_z = _emergency_retract(start_z, "crash_guard", abs(start_load))
+                return _make_result(found=False, z_deg=ret_z)
+            if abs(start_load) > eff_max_load:
+                ret_z = _emergency_retract(start_z, "load_spike", abs(start_load))
+                return _make_result(found=False, z_deg=ret_z)
+            if _is_past_ceiling(start_z, hard_ceiling_z, eps=1.0):
+                aborted = True
+                abort_reason = "start_past_hard_ceiling"
+                self._log(
+                    "warn",
+                    f"Objective Discovery [{obj_name}] refused: start Z={start_z:+.1f}° is already past hard ceiling "
+                    f"{hard_ceiling_z:+.1f}° (z_up_sign={up_dir:+d}). Retract Z away from lens first!",
+                )
+                return _make_result(found=False, z_deg=start_z, reached_hard_ceiling=True)
+
+            # Capture starting baseline
+            base_sample = _grab_sample(start_z, start_load, phase="baseline")
+            quiet_scores: list[float] = [base_sample["score"]] if base_sample["score"] < 28.0 else [0.0]
+
+            def _quiet_bg() -> float:
+                return float(np.median(quiet_scores)) if quiet_scores else 0.0
+
+            detected_z: Optional[float] = None
+            prev_quiet_z: float = start_z
+            cur_z = start_z
+            reached_ceiling = False
+
+            if _has_structure(base_sample, 0.0, allow_bokeh=True):
+                detected_z = start_z
+                prev_quiet_z = start_z + away_dir * eff_coarse_step
+
+            # ------------------------------------------------------------------
+            # PHASE 1: Optional zero-risk away-from-lens check (ONLY moves away!)
+            # Runs whenever check_below_deg > 0 so even if start_z sits inside the
+            # upper wall's bokeh we safely step AWAY until below the entire band!
+            # ------------------------------------------------------------------
+            if eff_check_below > 1.0:
+                below_target_limit = start_z + away_dir * eff_check_below
+                below_hit_z: Optional[float] = detected_z
+                below_quiet_after_hit = 0
+                probe_z = start_z
+                while abs(probe_z - below_target_limit) > 1.0:
+                    step_dest = probe_z + away_dir * eff_coarse_step
+                    if away_dir * (step_dest - below_target_limit) > 0.0:
+                        step_dest = below_target_limit
+                    landed_z, load_v, ok = _guarded_move(step_dest, vel=coarse_vel, acc=18)
+                    if not ok:
+                        return _make_result(found=False, z_deg=landed_z)
+                    smp = _grab_sample(landed_z, load_v, phase="check_below")
+                    cur_z = landed_z
+                    if _has_structure(smp, _quiet_bg(), allow_bokeh=True):
+                        below_hit_z = landed_z
+                        below_quiet_after_hit = 0
+                    else:
+                        if smp["score"] < 28.0:
+                            quiet_scores.append(smp["score"])
+                        if below_hit_z is not None:
+                            below_quiet_after_hit += 1
+                            if below_quiet_after_hit >= 2:
+                                prev_quiet_z = landed_z
+                                break
+                    if abs(landed_z - probe_z) < 1.0:
+                        break
+                    probe_z = landed_z
+
+                if below_hit_z is not None:
+                    detected_z = below_hit_z
+                    prev_quiet_z = cur_z
+                else:
+                    # Return cleanly to start_z before upward coarse crawl
+                    landed_z, _lv, ok = _guarded_move(start_z, vel=coarse_vel, acc=18)
+                    if not ok:
+                        return _make_result(found=False, z_deg=landed_z)
+                    cur_z = landed_z
+
+            # ------------------------------------------------------------------
+            # PHASE 2: Guarded coarse crawl toward lens (strictly <= hard_ceiling_z)
+            # ------------------------------------------------------------------
+            if detected_z is None:
+                mid_step_hit: dict[str, Optional[float]] = {"z": None}
+                last_tick_seq = last_frame_seq
+
+                def _coarse_watch_tick(pos_now: float, _load_now: float) -> bool:
+                    nonlocal last_tick_seq
+                    seq_t, _ts_t, bgr_t = self.camera.get_latest_bgr()
+                    if bgr_t is None or seq_t == last_tick_seq:
+                        return False
+                    last_tick_seq = seq_t
+                    m_t = analyze_discovery_frame(bgr_t, objective=obj_name)
+                    if _has_structure(m_t, _quiet_bg(), allow_bokeh=True):
+                        mid_step_hit["z"] = pos_now
+                        return True
+                    return False
+
+                while True:
+                    if abs(cur_z - hard_ceiling_z) <= 1.0 or _is_past_ceiling(cur_z, hard_ceiling_z, eps=0.0):
+                        reached_ceiling = True
+                        break
+                    next_z = _clamp_not_past_ceiling(cur_z + up_dir * eff_coarse_step, hard_ceiling_z)
+                    if abs(next_z - cur_z) < 1.0:
+                        reached_ceiling = True
+                        break
+                    prev_step_z = cur_z
+                    mid_step_hit["z"] = None
+                    landed_z, load_v, ok = _guarded_move(next_z, vel=coarse_vel, acc=16, on_tick=_coarse_watch_tick)
+                    if not ok:
+                        return _make_result(found=False, z_deg=landed_z)
+                    smp = _grab_sample(landed_z, load_v, phase="coarse")
+                    cur_z = landed_z
+
+                    if mid_step_hit["z"] is not None or _has_structure(smp, _quiet_bg(), allow_bokeh=True):
+                        detected_z = mid_step_hit["z"] if mid_step_hit["z"] is not None else landed_z
+                        prev_quiet_z = prev_step_z
+                        break
+
+                    if smp["score"] < 28.0:
+                        quiet_scores.append(smp["score"])
+                    if abs(landed_z - hard_ceiling_z) <= 1.5:
+                        reached_ceiling = True
+                        break
+                    if abs(landed_z - prev_step_z) < 1.0:
+                        # Clamped cleanly at an existing stage safety ceiling
+                        reached_ceiling = True
+                        break
+
+            # No optical structure found anywhere up to the hard geometric ceiling -> abort safely!
+            if detected_z is None:
+                aborted = True
+                abort_reason = "hard_ceiling_reached"
+                # Return safely away from ceiling back to start_z (zero risk, moves away from lens)
+                if abs(cur_z - start_z) > 2.0 and up_dir * (start_z - cur_z) < 0.0:
+                    try:
+                        cur_z = _move_stage_z(
+                            start_z,
+                            vel=max(coarse_vel, 55),
+                            acc=20,
+                            pwm=eff_pwm,
+                            load_guard=None,
+                            tol=2.0,
+                            timeout=8.0,
+                        )
+                    except Exception:
+                        pass
+                self._log(
+                    "warn",
+                    f"Objective Discovery [{obj_name}]: no optical planes found before hard ceiling "
+                    f"Z={hard_ceiling_z:+.1f}° (max safe Z={max_verified_safe_z:+.1f}°, returned to Z={cur_z:+.1f}°)",
+                )
+                return _make_result(found=False, z_deg=cur_z, reached_hard_ceiling=reached_ceiling)
+
+            # ------------------------------------------------------------------
+            # PHASE 3: Guarded fine crawl across the discovered optical band
+            # ------------------------------------------------------------------
+            # Back off safely AWAY from lens before sweeping fine steps unidirectionally toward lens
+            dist_prev = up_dir * (detected_z - prev_quiet_z)
+            if 10.0 <= dist_prev <= eff_coarse_step * 2.5:
+                fine_start_z = prev_quiet_z
+            else:
+                fine_start_z = detected_z + away_dir * eff_coarse_step
+
+            if abs(cur_z - fine_start_z) > 1.5:
+                landed_z, _lv, ok = _guarded_move(fine_start_z, vel=coarse_vel, acc=18)
+                if not ok:
+                    return _make_result(found=False, z_deg=landed_z)
+                cur_z = landed_z
+
+            fine_samples: list[dict] = []
+            active_fine_z: list[float] = []
+            first_active_fine_z: Optional[float] = None
+            quiet_streak = 0
+            peak_min_score = max(28.0, _quiet_bg() * 2.2 + 16.0)
+
+            # Sample fine start point
+            smp0 = _grab_sample(cur_z, 0.0, phase="fine")
+            fine_samples.append(smp0)
+            if _has_structure(smp0, _quiet_bg()):
+                first_active_fine_z = cur_z
+                active_fine_z.append(cur_z)
+
+            fine_steps_max = int(math.ceil((eff_max_fine_span + eff_coarse_step * 2.0) / eff_fine_step)) + 2
+            for _ in range(fine_steps_max):
+                if abs(cur_z - hard_ceiling_z) <= 1.0 or _is_past_ceiling(cur_z, hard_ceiling_z, eps=0.0):
+                    reached_ceiling = True
+                    break
+                next_z = _clamp_not_past_ceiling(cur_z + up_dir * eff_fine_step, hard_ceiling_z)
+                if abs(next_z - cur_z) < 0.8:
+                    reached_ceiling = True
+                    break
+                prev_f_z = cur_z
+                landed_z, load_v, ok = _guarded_move(next_z, vel=fine_vel, acc=16, tol=1.2)
+                if not ok:
+                    return _make_result(found=False, z_deg=landed_z)
+                smp = _grab_sample(landed_z, load_v, phase="fine")
+                fine_samples.append(smp)
+                cur_z = landed_z
+
+                if _has_structure(smp, _quiet_bg()):
+                    if first_active_fine_z is None:
+                        first_active_fine_z = landed_z
+                    active_fine_z.append(landed_z)
+                    quiet_streak = 0
+                else:
+                    if first_active_fine_z is not None:
+                        quiet_streak += 1
+
+                # Clean early stop once BOTH channel walls have been passed and we are back in quiet space
+                if first_active_fine_z is not None and quiet_streak >= 2 and len(fine_samples) >= 5:
+                    live_pks = extract_focus_peaks(
+                        [(s["z_deg"], s["score"]) for s in fine_samples],
+                        min_sep_deg=eff_min_wall_sep,
+                        max_peaks=4,
+                    )
+                    strong_pks = [p for p in live_pks if p["sharpness"] >= peak_min_score]
+                    if len(strong_pks) >= 2:
+                        lens_most_pk = _max_toward_lens(*(p["z_deg"] for p in strong_pks))
+                        if up_dir * (cur_z - lens_most_pk) >= eff_fine_step * 1.5:
+                            break
+
+                # Span cap measured from first active optical detection (or from detected_z if none active yet)
+                span_anchor = first_active_fine_z if first_active_fine_z is not None else detected_z
+                if up_dir * (cur_z - span_anchor) >= eff_max_fine_span:
+                    break
+                if first_active_fine_z is None and up_dir * (cur_z - detected_z) >= max(eff_coarse_step * 1.2, 120.0):
+                    break
+                if abs(landed_z - hard_ceiling_z) <= 1.5 or abs(landed_z - prev_f_z) < 0.8:
+                    reached_ceiling = True
+                    break
+
+            # ------------------------------------------------------------------
+            # PHASE 4: Optional ultra-fine wall peak extraction inside active band
+            # ------------------------------------------------------------------
+            ultra_fine_samples: list[dict] = []
+            if ultra_fine and active_fine_z:
+                band_away_z = _min_toward_lens(*active_fine_z)
+                band_lens_z = _max_toward_lens(*active_fine_z)
+                uf_pad = max(eff_fine_step * 1.25, eff_uf_step * 2.5)
+                uf_away_z = band_away_z + away_dir * uf_pad
+                uf_lens_z = _min_toward_lens(
+                    band_lens_z + up_dir * uf_pad,
+                    max_verified_safe_z,
+                    hard_ceiling_z,
+                )
+                uf_span = up_dir * (uf_lens_z - uf_away_z)
+                if uf_span >= eff_uf_step * 2.0 and uf_span <= eff_max_fine_span + eff_fine_step * 4.0:
+                    # Move safely AWAY to uf_away_z, then step unidirectionally toward lens (zero backlash!)
+                    landed_z, load_v, ok = _guarded_move(uf_away_z, vel=fine_vel, acc=18, tol=1.0)
+                    if not ok:
+                        return _make_result(found=False, z_deg=landed_z)
+                    cur_z = landed_z
+                    ultra_fine_samples.append(_grab_sample(cur_z, load_v, phase="ultra_fine"))
+
+                    uf_steps_max = int(math.ceil(uf_span / eff_uf_step)) + 2
+                    for _ in range(uf_steps_max):
+                        if abs(cur_z - uf_lens_z) <= 0.8 or _is_past_ceiling(cur_z, uf_lens_z, eps=0.0):
+                            break
+                        next_z = _clamp_not_past_ceiling(cur_z + up_dir * eff_uf_step, uf_lens_z)
+                        if abs(next_z - cur_z) < 0.5:
+                            break
+                        prev_u_z = cur_z
+                        landed_z, load_v, ok = _guarded_move(next_z, vel=uf_vel, acc=14, tol=0.8)
+                        if not ok:
+                            return _make_result(found=False, z_deg=landed_z)
+                        ultra_fine_samples.append(_grab_sample(landed_z, load_v, phase="ultra_fine"))
+                        cur_z = landed_z
+                        if abs(landed_z - prev_u_z) < 0.5:
+                            break
+
+            # Extract distinct channel wall peaks (preferring ultra-fine when strong)
+            analysis_samples = (
+                ultra_fine_samples
+                if (len(ultra_fine_samples) >= 5 and max(s["score"] for s in ultra_fine_samples) >= peak_min_score)
+                else fine_samples
+            )
+            raw_peaks = extract_focus_peaks(
+                [(s["z_deg"], s["score"]) for s in analysis_samples],
+                min_sep_deg=eff_min_wall_sep,
+                max_peaks=4,
+            )
+            peaks = [p for p in raw_peaks if p["sharpness"] >= peak_min_score]
+
+            if not peaks:
+                aborted = True
+                abort_reason = "no_distinct_peaks"
+                if abs(cur_z - start_z) > 2.0 and up_dir * (start_z - cur_z) < 0.0:
+                    try:
+                        cur_z = _move_stage_z(start_z, vel=coarse_vel, acc=18, pwm=eff_pwm, tol=2.0, timeout=8.0)
+                    except Exception:
+                        pass
+                self._log("warn", f"Objective Discovery [{obj_name}]: no distinct focal walls confirmed (returned to Z={cur_z:+.1f}°)")
+                return _make_result(found=False, z_deg=cur_z, reached_hard_ceiling=reached_ceiling)
+
+            # Enrich each peak with nearest optical telemetry
+            for pk in peaks:
+                nearest = min(analysis_samples, key=lambda s: abs(s["z_deg"] - pk["z_deg"]))
+                pk["dog_p995"] = nearest["dog_p995"]
+                pk["dog_norm_e"] = nearest["dog_norm_e"]
+                pk["specimen_score"] = nearest["specimen_score"]
+                pk["mean_luma"] = nearest["mean_luma"]
+
+            # Order discovered walls strictly from away-from-lens -> closest-to-lens
+            walls_ordered = sorted((float(p["z_deg"]) for p in peaks), key=lambda zv: up_dir * zv)
+            wall_away_z = walls_ordered[0]
+            wall_lens_z = walls_ordered[-1]
+            best_peak = peaks[0]  # extract_focus_peaks returns sharpest bio wall first
+            best_z = float(best_peak["z_deg"])
+            best_s = float(best_peak["sharpness"])
+
+            # ------------------------------------------------------------------
+            # PHASE 5: Conservative per-objective limits, parfocal memory & XY seed
+            # ------------------------------------------------------------------
+            pad_away = float(dprof["wall_pad_away_deg"])
+            pad_lens = float(dprof["wall_pad_lens_deg"])
+            desired_lens_bound = wall_lens_z + up_dir * pad_lens
+            # HARD INVARIANT: NEVER set lens-side limit closer to lens than verified contact-free Z or hard_ceiling_z!
+            safe_lens_bound = _min_toward_lens(desired_lens_bound, max_verified_safe_z, hard_ceiling_z)
+            safe_away_bound = wall_away_z + away_dir * pad_away
+
+            if up_dir >= 0:
+                new_z_min = round(safe_away_bound, 2)
+                new_z_max = round(safe_lens_bound, 2)
+            else:
+                new_z_min = round(safe_lens_bound, 2)
+                new_z_max = round(safe_away_bound, 2)
+            new_z_ceil = round(safe_lens_bound, 3)
+
+            band_pad = 15.0 if obj_name in ("40x", "100x") else (120.0 if obj_name == "4x" else 36.0)
+            band_lo = max(new_z_min, min(wall_away_z, wall_lens_z) - band_pad)
+            band_hi = min(new_z_max, max(wall_away_z, wall_lens_z) + band_pad)
+            focus_band = [round(band_lo, 1), round(band_hi, 1)] if band_hi > band_lo + 2.0 else None
+
+            applied_limits_dict: Optional[dict] = None
+            limits_applied = False
+            xy_seeded = False
+            xy_seed_source: Optional[str] = None
+
+            if apply_limits:
+                if hasattr(self.stage, "set_objective_z_limits"):
+                    self.stage.set_objective_z_limits(
+                        z_min_deg=new_z_min,
+                        z_max_deg=new_z_max,
+                        z_ceiling_deg=new_z_ceil,
+                        parfocal_z_deg=round(best_z, 3),
+                        focus_band_deg=focus_band,
+                    )
+                else:
+                    self.stage.update_calibration(z_ceiling_deg=new_z_ceil)
+                limits_applied = True
+                applied_limits_dict = {
+                    "z_min_deg": new_z_min,
+                    "z_max_deg": new_z_max,
+                    "z_ceiling_deg": new_z_ceil,
+                    "parfocal_z_deg": round(best_z, 3),
+                    "focus_band_deg": focus_band,
+                }
+
+                # Optional initial deg_per_px_matrix scaled from calibrated reference objective
+                if seed_xy_matrix:
+                    target_entry = objectives_map.get(obj_name) or {}
+                    target_already_cal = bool(target_entry.get("calibrated"))
+                    if (not target_already_cal) or force_seed_xy_matrix:
+                        seed_ref = ref_objective if ref_objective != obj_name else "10x"
+                        ref_entry = objectives_map.get(seed_ref) or {}
+                        ref_mat = ref_entry.get("deg_per_px_matrix")
+                        ref_mag = float(DISCOVERY_OBJECTIVE_PROFILES.get(seed_ref, {}).get("mag", 10.0))
+                        tgt_mag = float(dprof["mag"])
+                        if (
+                            seed_ref != obj_name
+                            and bool(ref_entry.get("calibrated"))
+                            and isinstance(ref_mat, list)
+                            and len(ref_mat) == 2
+                            and len(ref_mat[0]) == 2
+                            and len(ref_mat[1]) == 2
+                            and tgt_mag > 0.0
+                        ):
+                            scale = ref_mag / tgt_mag
+                            seeded_mat = [
+                                [round(float(ref_mat[r][c]) * scale, 6) for c in range(2)]
+                                for r in range(2)
+                            ]
+                            # Keep calibrated=False so operator knows this is an analytical initial seed
+                            self.stage.update_calibration(deg_per_px_matrix=seeded_mat)
+                            xy_seeded = True
+                            xy_seed_source = seed_ref
+
+            # Park cleanly in crisp focus on the sharpest bio wall (guarded unidirectional approach!)
+            if abs(cur_z - best_z) > 1.0:
+                bl = min(self._z_backlash_deg, 6.0)
+                if up_dir * (best_z - cur_z) < 0.0 and bl > 0.5:
+                    pre_z = best_z + away_dir * bl
+                    _lz, _lv, ok_pre = _guarded_move(pre_z, vel=fine_vel, acc=16, tol=1.0)
+                    if not ok_pre:
+                        return _make_result(found=False, z_deg=_lz)
+                landed_best, _lv_b, ok_best = _guarded_move(best_z, vel=uf_vel, acc=14, tol=0.8)
+                if not ok_best:
+                    return _make_result(found=False, z_deg=landed_best)
+                cur_z = landed_best
+
+            with self._lock:
+                self._focus_peaks = peaks
+                self._focus_peak_idx = 0
+                self._z_profile = self._downsample_z_profile([(s["z_deg"], s["score"]) for s in analysis_samples])
+                self._last_focus_time_s = round(time.monotonic() - t0, 2)
+                self._hold_focus_sharpness = best_s
+                self._tilt_samples.clear()
+                self._tilt_slope = (0.0, 0.0)
+
+            wall_str = ", ".join(f"{z:+.1f}°" for z in walls_ordered)
+            self._log(
+                "ok",
+                f"Objective Discovery [{obj_name}] ({time.monotonic() - t0:.1f}s): {len(walls_ordered)} wall(s) "
+                f"[{wall_str}] → parfocal Z={best_z:+.1f}°, limits [{new_z_min:+.1f}°, {new_z_max:+.1f}°], "
+                f"ceil={new_z_ceil:+.1f}° (max load {max_observed_load:.1f}%)",
+            )
+            return _make_result(
+                found=True,
+                z_deg=best_z,
+                sharpness=best_s,
+                peaks=peaks,
+                walls_z=walls_ordered,
+                reached_hard_ceiling=reached_ceiling,
+                limits_applied=limits_applied,
+                applied_limits=applied_limits_dict,
+                xy_seeded=xy_seeded,
+                xy_seed_source=xy_seed_source,
+            )
+        finally:
+            with self._lock:
+                self._focus_busy = False
+            if was_hold and not aborted:
+                self.set_hold_focus(True)
+            self._notify()
 
     def jump_to_z_plane(self, target_z: float, polish: bool = False) -> dict:
         """Glide Z cleanly to a user-selected depth on the Z-Column visualizer (unidirectional +Z approach)."""
