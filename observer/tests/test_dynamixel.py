@@ -574,6 +574,42 @@ class TestDynamixelStageController(unittest.TestCase):
             finally:
                 ctrl.shutdown()
 
+    def test_clear_single_limit_min_or_max_preserves_opposite_bound(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mem_path = Path(tmp) / "stage_memory.json"
+            s1 = FakeXL430(1, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s2 = FakeXL430(2, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            s3 = FakeXL430(3, raw_pos=2000, mode=4, baud=DEFAULT_BAUD)
+            ctrl = self._make_controller({1: s1, 2: s2, 3: s3}, mem_path)
+            try:
+                ctrl.connect(port="COM9")
+                ctrl.set_zero("Z")
+                ctrl.move_abs("Z", -500.0)
+                ctrl.set_limit("Z", "min")
+                ctrl.move_abs("Z", -100.0)
+                st_both = ctrl.set_limit("Z", "max")
+                ax_z = next(a for a in st_both["axes"] if a["name"] == "Z")
+                self.assertIsNotNone(ax_z["min_deg"])
+                self.assertIsNotNone(ax_z["max_deg"])
+
+                # Remove ONLY max -> min MUST remain intact!
+                st_no_max = ctrl.set_limit("Z", "clear_max")
+                ax_z2 = next(a for a in st_no_max["axes"] if a["name"] == "Z")
+                self.assertAlmostEqual(ax_z2["min_deg"], -500.0, delta=1.0)
+                self.assertIsNone(ax_z2["max_deg"])
+                self.assertIsNone(st_no_max["calibration"]["objectives"]["10x"]["z_max_deg"])
+                self.assertIsNotNone(st_no_max["calibration"]["objectives"]["10x"]["z_min_deg"])
+
+                # Re-set max and remove ONLY min -> max MUST remain intact!
+                ctrl.move_abs("Z", -50.0)
+                ctrl.set_limit("Z", "max")
+                st_no_min = ctrl.set_limit("Z", "clear_min")
+                ax_z3 = next(a for a in st_no_min["axes"] if a["name"] == "Z")
+                self.assertIsNone(ax_z3["min_deg"])
+                self.assertAlmostEqual(ax_z3["max_deg"], -50.0, delta=1.0)
+            finally:
+                ctrl.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

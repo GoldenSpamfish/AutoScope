@@ -935,7 +935,7 @@
       tele: q("tele"),
     };
 
-    // --- Homing & Limits Card ---
+    // --- Limits & Homing Card (streamlined: per-bound Set/Clear Min & Max + Set Zero) ---
     const hCard = document.createElement("div");
     hCard.className = "axis-card";
     hCard.innerHTML = `
@@ -947,40 +947,36 @@
         </div>
         <span class="axis-pos-readout muted" data-role="hpos">&mdash;</span>
       </div>
-      <div class="homing-actions">
-        <button type="button" class="ml-btn btn-xs" data-role="hfree">Freewheel</button>
-        <button type="button" class="ml-btn btn-xs btn-run-sm" data-role="hzero">Set Zero</button>
-        <button type="button" class="ml-btn btn-xs" data-role="hmin">Set Min</button>
-        <button type="button" class="ml-btn btn-xs" data-role="hmax">Set Max</button>
-        <button type="button" class="ml-btn btn-xs" data-role="hclear">Clear Lim</button>
+      <div class="axis-subline limits-readout-row" data-role="hlim">
+        <span>Min: &mdash;</span>
+        <span>Max: &mdash;</span>
+      </div>
+      <div class="homing-actions limits-actions-row">
+        <div class="limit-pair">
+          <button type="button" class="ml-btn btn-xs" data-role="hmin" title="Set current position as ${axisName} MIN limit">Set Min</button>
+          <button type="button" class="ml-btn btn-xs limit-clear-btn" data-role="hclear-min" title="Remove only ${axisName} MIN limit">&times;</button>
+        </div>
+        <div class="limit-pair">
+          <button type="button" class="ml-btn btn-xs" data-role="hmax" title="Set current position as ${axisName} MAX limit">Set Max</button>
+          <button type="button" class="ml-btn btn-xs limit-clear-btn" data-role="hclear-max" title="Remove only ${axisName} MAX limit">&times;</button>
+        </div>
+        <button type="button" class="ml-btn btn-xs btn-run-sm" data-role="hzero" title="Set current position as 0.0°">Zero</button>
         <button type="button" class="ml-btn btn-xs tool-btn-danger hidden" data-role="hreboot">Reboot</button>
       </div>
-      <div class="homing-actions">
-        <button type="button" class="ml-btn btn-xs" data-role="hseek-min" title="Creep gently at low torque until touching MIN stop &amp; back off">Seek Min</button>
-        <button type="button" class="ml-btn btn-xs" data-role="hseek-max" title="Creep gently at low torque until touching MAX stop &amp; back off">Seek Max</button>
-        <button type="button" class="ml-btn btn-xs primary-btn-sm ${axisName === "Z" ? "hidden" : ""}" data-role="hauto-range" title="Find MIN and MAX stops gently and center X/Y">Auto-Range</button>
-      </div>
-      <div class="homing-config-row">
-        <label class="cfg-field">ID <input type="number" min="0" max="252" class="ml-input num-xs" data-role="cfg-id" /></label>
-        <label class="cfg-field">Gear <input type="number" step="0.1" min="0.1" max="50" class="ml-input num-sm" data-role="cfg-gear" /></label>
-        <label class="cfg-field">Vel <input type="number" min="1" max="500" class="ml-input num-sm" data-role="cfg-vel" /></label>
-        <label class="inline-check"><input type="checkbox" data-role="cfg-inv" /><span>Inv</span></label>
-        <button type="button" class="ml-btn btn-xs" data-role="cfg-save">Save</button>
-      </div>
+      <details class="limits-servo-fold">
+        <summary class="limits-servo-summary">Servo Config</summary>
+        <div class="homing-config-row">
+          <label class="cfg-field">ID <input type="number" min="0" max="252" class="ml-input num-xs" data-role="cfg-id" /></label>
+          <label class="cfg-field">Gear <input type="number" step="0.1" min="0.1" max="50" class="ml-input num-sm" data-role="cfg-gear" /></label>
+          <label class="cfg-field">Vel <input type="number" min="1" max="500" class="ml-input num-sm" data-role="cfg-vel" /></label>
+          <label class="inline-check"><input type="checkbox" data-role="cfg-inv" /><span>Inv</span></label>
+          <button type="button" class="ml-btn btn-xs" data-role="cfg-save">Save</button>
+        </div>
+      </details>
     `;
     el.stageHomingList.appendChild(hCard);
 
     const hq = (role) => hCard.querySelector(`[data-role="${role}"]`);
-    hq("hfree").addEventListener("click", async () => {
-      const ax = latestStage?.axes?.find((a) => a.name === axisName);
-      const nextEnable = !(ax && ax.torque_enabled);
-      showStageError(null);
-      try {
-        renderStageState(await apiPost("/api/stage/torque", { axis: axisName, enable: nextEnable }));
-      } catch (err) {
-        showStageError(err.message);
-      }
-    });
     hq("hzero").addEventListener("click", async () => {
       showStageError(null);
       try {
@@ -997,6 +993,14 @@
         showStageError(err.message);
       }
     });
+    hq("hclear-min").addEventListener("click", async () => {
+      showStageError(null);
+      try {
+        renderStageState(await apiPost("/api/stage/limit", { axis: axisName, bound: "clear_min" }));
+      } catch (err) {
+        showStageError(err.message);
+      }
+    });
     hq("hmax").addEventListener("click", async () => {
       showStageError(null);
       try {
@@ -1005,10 +1009,10 @@
         showStageError(err.message);
       }
     });
-    hq("hclear").addEventListener("click", async () => {
+    hq("hclear-max").addEventListener("click", async () => {
       showStageError(null);
       try {
-        renderStageState(await apiPost("/api/stage/limit", { axis: axisName, bound: "clear" }));
+        renderStageState(await apiPost("/api/stage/limit", { axis: axisName, bound: "clear_max" }));
       } catch (err) {
         showStageError(err.message);
       }
@@ -1017,30 +1021,6 @@
       showStageError(null);
       try {
         renderStageState(await apiPost("/api/stage/reboot", { axis: axisName }));
-      } catch (err) {
-        showStageError(err.message);
-      }
-    });
-    hq("hseek-min").addEventListener("click", async () => {
-      showStageError(null);
-      try {
-        renderStageState(await apiPost("/api/stage/seek-stop", { axis: axisName, direction: -1, auto_set_limit: true }));
-      } catch (err) {
-        showStageError(err.message);
-      }
-    });
-    hq("hseek-max").addEventListener("click", async () => {
-      showStageError(null);
-      try {
-        renderStageState(await apiPost("/api/stage/seek-stop", { axis: axisName, direction: 1, auto_set_limit: true }));
-      } catch (err) {
-        showStageError(err.message);
-      }
-    });
-    hq("hauto-range").addEventListener("click", async () => {
-      showStageError(null);
-      try {
-        renderStageState(await apiPost("/api/stage/auto-range", { axis: axisName }));
       } catch (err) {
         showStageError(err.message);
       }
@@ -1067,15 +1047,13 @@
       name: hq("hname"),
       badge: hq("hbadge"),
       pos: hq("hpos"),
-      free: hq("hfree"),
+      limReadout: hq("hlim"),
       zero: hq("hzero"),
       min: hq("hmin"),
+      clearMin: hq("hclear-min"),
       max: hq("hmax"),
-      clear: hq("hclear"),
+      clearMax: hq("hclear-max"),
       reboot: hq("hreboot"),
-      seekMin: hq("hseek-min"),
-      seekMax: hq("hseek-max"),
-      autoRange: hq("hauto-range"),
       cfgId: hq("cfg-id"),
       cfgGear: hq("cfg-gear"),
       cfgVel: hq("cfg-vel"),
@@ -1340,25 +1318,25 @@
         ? "Comm err"
         : "—";
 
-      // Update Homing Card (never clobber focused config inputs)
+      // Update Limits Card (never clobber focused config inputs)
       hdom.lamp.className = lamp;
       hdom.name.textContent = `${ax.name} (${ax.label})`;
       hdom.badge.className = `axis-badge ${badge.cls}`;
       hdom.badge.textContent = badge.text;
       hdom.pos.textContent = formatDeg(ax.position_deg);
       hdom.pos.classList.toggle("muted", !ax.online);
+      if (hdom.limReadout) {
+        const minTxt = ax.min_deg !== null && ax.min_deg !== undefined ? `${ax.min_deg.toFixed(1)}°` : "none";
+        const maxTxt = ax.max_deg !== null && ax.max_deg !== undefined ? `${ax.max_deg.toFixed(1)}°` : "none";
+        hdom.limReadout.innerHTML = `<span>Min: <strong>${minTxt}</strong></span><span>Max: <strong>${maxTxt}</strong></span>`;
+      }
 
-      hdom.free.disabled = !ax.online;
-      hdom.free.textContent = ax.torque_enabled ? "Freewheel" : "Hold";
       hdom.zero.disabled = !ax.online;
       hdom.min.disabled = !ax.online;
+      hdom.clearMin.disabled = !ax.online || ax.min_deg === null || ax.min_deg === undefined;
       hdom.max.disabled = !ax.online;
-      hdom.clear.disabled = ax.min_deg === null && ax.max_deg === null;
+      hdom.clearMax.disabled = !ax.online || ax.max_deg === null || ax.max_deg === undefined;
       hdom.reboot.classList.toggle("hidden", !ax.hw_error);
-      const seeking = Boolean(state.crash_guard?.seeking_axis);
-      hdom.seekMin.disabled = !ax.online || seeking;
-      hdom.seekMax.disabled = !ax.online || seeking;
-      hdom.autoRange.disabled = !ax.online || seeking;
 
       if (document.activeElement !== hdom.cfgId) hdom.cfgId.value = String(ax.servo_id);
       if (document.activeElement !== hdom.cfgGear) hdom.cfgGear.value = String(ax.gear_ratio);

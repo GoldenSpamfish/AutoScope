@@ -378,7 +378,7 @@
                 <span>Tracker</span>
               </button>
               <button type="button" class="dock-tab" data-stage-tab="homing" role="tab" aria-selected="false">
-                <span>Homing</span>
+                <span>Limits</span>
               </button>
               <button type="button" class="dock-tab" data-stage-tab="setup" role="tab" aria-selected="false">
                 <span>ID Setup</span>
@@ -550,78 +550,77 @@
             <div id="vision-error-banner" class="error-banner hidden" role="alert"></div>
           </div>
 
-          <!-- TAB 3: Homing, Soft Limits & Objective 3D Safety Envelopes -->
+          <!-- TAB 3: Soft Limits & Homing -->
           <div id="stage-tab-homing" class="dock-content stage-tab-pane hidden">
-            <div class="axis-card obj-homing-card">
-              <div class="axis-card-top">
-                <span class="axis-name" id="homing-obj-title">Objective 10&times; Envelope</span>
-                <select id="homing-zsign-select" class="ml-select zsign-select" title="Which Z direction moves the stage UP toward the lens">
-                  <option value="1">+Z = Stage Up</option>
-                  <option value="-1">&minus;Z = Stage Up</option>
-                </select>
-              </div>
-              <div id="homing-obj-summary" class="axis-subline">
-                <span>Focus: &mdash; &middot; Floor: &mdash; &middot; Ceil: &mdash;</span>
-              </div>
-              <div class="homing-actions" style="margin-top:6px;">
-                <button id="homing-mem-focus-btn" class="ml-btn btn-xs btn-run-sm" type="button" title="Save current Z as this objective's parfocal plane">Mem Focus</button>
-                <button id="homing-mem-focus-xy-btn" class="ml-btn btn-xs" type="button" title="Save current Z focus + XY parcentric center shift">Mem Z+XY</button>
-                <button id="homing-zfloor-btn" class="ml-btn btn-xs" type="button" title="Save current Z as Quartz fluid floor">Z Floor</button>
-                <button id="homing-zceil-btn" class="ml-btn btn-xs tool-btn-danger" type="button" title="Hard crash ceiling against Willow Glass coverslip">Z Ceil</button>
-                <button id="homing-swapz-btn" class="ml-btn btn-xs" type="button" title="Memorize current Z as safe turret-swap height">Set Swap Z</button>
-              </div>
-              <div class="homing-actions">
-                <button class="ml-btn btn-xs" type="button" data-xy-bound="x_min" title="Active objective funnel X min">Funnel X&minus;</button>
-                <button class="ml-btn btn-xs" type="button" data-xy-bound="x_max" title="Active objective funnel X max">Funnel X+</button>
-                <button class="ml-btn btn-xs" type="button" data-xy-bound="y_min" title="Active objective funnel Y min">Funnel Y&minus;</button>
-                <button class="ml-btn btn-xs" type="button" data-xy-bound="y_max" title="Active objective funnel Y max">Funnel Y+</button>
-                <button class="ml-btn btn-xs" type="button" data-xy-bound="clear" title="Clear active objective XY funnel bounds">Clear XY</button>
-              </div>
-              <div id="homing-xy-summary" class="axis-subline">
-                <span>Funnel XY: unrestricted</span>
-                <span id="homing-swapz-readout">Swap Z: auto (&minus;4500&deg;)</span>
-              </div>
-              <div class="clearance-editor">
-                <div class="clearance-row">
-                  <span class="clearance-lbl">Rotation Clearance Z</span>
-                  <input id="clearance-z-input" class="ml-input clearance-input" type="number" step="10" placeholder="abs deg" title="Absolute Z position (deg) to retract to before rotating objective turret" />
-                  <button id="clearance-z-save-btn" class="ml-btn btn-xs primary-btn-sm" type="button">Set Z</button>
-                  <button id="clearance-z-auto-btn" class="ml-btn btn-xs" type="button" title="Clear absolute Z and use relative drop delta below">Auto</button>
-                </div>
-                <div class="clearance-row">
-                  <span class="clearance-lbl">Rotation Min X (40&times; tube)</span>
-                  <input id="clearance-x-input" class="ml-input clearance-input" type="number" step="1" placeholder="min deg" title="Minimum X (deg) required during Swap Retract so the 40x objective clears the slide inlet tube" />
-                  <button id="clearance-x-save-btn" class="ml-btn btn-xs primary-btn-sm" type="button">Set X</button>
-                  <button id="clearance-x-here-btn" class="ml-btn btn-xs" type="button" title="Memorize current X position as minimum rotation X">Here</button>
-                  <button id="clearance-x-clear-btn" class="ml-btn btn-xs" type="button" title="Disable X swap clearance check">&times;</button>
-                </div>
-                <div class="clearance-row">
-                  <span class="clearance-lbl">Fallback Z Drop &Delta;</span>
-                  <input id="clearance-delta-input" class="ml-input clearance-input" type="number" min="100" max="30000" step="100" value="4500" title="Relative Z retract distance (deg) away from lens when absolute Clearance Z is not set" />
-                  <button id="clearance-delta-save-btn" class="ml-btn btn-xs" type="button">Save &Delta;</button>
-                </div>
-              </div>
+            <div id="stage-homing-list" class="homing-cards">
+              <!-- Populated dynamically for X, Y, Z -->
             </div>
 
             <div class="axis-card obj-homing-card">
               <div class="axis-card-top">
-                <span class="axis-name">Crash Guard &amp; Stall-Assist</span>
+                <span class="axis-name">Crash Guard</span>
                 <label class="inline-check">
                   <input id="crash-guard-toggle" type="checkbox" checked />
                   <span id="crash-guard-meta" class="mono-readout">ON · ≥38% · PWM 460</span>
                 </label>
               </div>
-              <div class="axis-subline">
-                <span>Halts &amp; backs off automatically on hard stops. Use Seek Min/Max below to find X/Y stops gently (Z upward seek is safety-blocked).</span>
-              </div>
             </div>
 
-            <div class="panel-hint">
-              <strong>Master Home:</strong> Use <strong>Seek Min/Max</strong> (or <strong>Auto-Range</strong> on X/Y) to feel out end-stops gently, or jog to slide center / 10&times; focus and click <strong>Set Zero</strong>.
-            </div>
-            <div id="stage-homing-list" class="homing-cards">
-              <!-- Populated dynamically for X, Y, Z -->
-            </div>
+            <details class="axis-card obj-homing-card limits-advanced-fold">
+              <summary class="limits-fold-summary">
+                <span class="axis-name" id="homing-obj-title">Objective 10&times; &amp; Swap Clearance</span>
+                <span class="mono-readout muted">Advanced</span>
+              </summary>
+              <div class="limits-fold-body">
+                <div class="axis-card-top" style="margin-top:6px;">
+                  <span id="homing-obj-summary" class="axis-subline">
+                    <span>Focus: &mdash; &middot; Floor: &mdash; &middot; Ceil: &mdash;</span>
+                  </span>
+                  <select id="homing-zsign-select" class="ml-select zsign-select" title="Which Z direction moves the stage UP toward the lens">
+                    <option value="1">+Z = Stage Up</option>
+                    <option value="-1">&minus;Z = Stage Up</option>
+                  </select>
+                </div>
+                <div class="homing-actions" style="margin-top:6px;">
+                  <button id="homing-mem-focus-btn" class="ml-btn btn-xs btn-run-sm" type="button" title="Save current Z as this objective's parfocal plane">Mem Focus</button>
+                  <button id="homing-mem-focus-xy-btn" class="ml-btn btn-xs" type="button" title="Save current Z focus + XY parcentric center shift">Mem Z+XY</button>
+                  <button id="homing-zfloor-btn" class="ml-btn btn-xs" type="button" title="Save current Z as Quartz fluid floor">Z Floor</button>
+                  <button id="homing-zceil-btn" class="ml-btn btn-xs tool-btn-danger" type="button" title="Hard crash ceiling against Willow Glass coverslip">Z Ceil</button>
+                  <button id="homing-swapz-btn" class="ml-btn btn-xs" type="button" title="Memorize current Z as safe turret-swap height">Set Swap Z</button>
+                </div>
+                <div class="homing-actions">
+                  <button class="ml-btn btn-xs" type="button" data-xy-bound="x_min" title="Active objective funnel X min">Funnel X&minus;</button>
+                  <button class="ml-btn btn-xs" type="button" data-xy-bound="x_max" title="Active objective funnel X max">Funnel X+</button>
+                  <button class="ml-btn btn-xs" type="button" data-xy-bound="y_min" title="Active objective funnel Y min">Funnel Y&minus;</button>
+                  <button class="ml-btn btn-xs" type="button" data-xy-bound="y_max" title="Active objective funnel Y max">Funnel Y+</button>
+                  <button class="ml-btn btn-xs" type="button" data-xy-bound="clear" title="Clear active objective XY funnel bounds">Clear XY</button>
+                </div>
+                <div id="homing-xy-summary" class="axis-subline">
+                  <span>Funnel XY: unrestricted</span>
+                  <span id="homing-swapz-readout">Swap Z: auto (&minus;4500&deg;)</span>
+                </div>
+                <div class="clearance-editor">
+                  <div class="clearance-row">
+                    <span class="clearance-lbl">Rotation Clearance Z</span>
+                    <input id="clearance-z-input" class="ml-input clearance-input" type="number" step="10" placeholder="abs deg" title="Absolute Z position (deg) to retract to before rotating objective turret" />
+                    <button id="clearance-z-save-btn" class="ml-btn btn-xs primary-btn-sm" type="button">Set Z</button>
+                    <button id="clearance-z-auto-btn" class="ml-btn btn-xs" type="button" title="Clear absolute Z and use relative drop delta below">Auto</button>
+                  </div>
+                  <div class="clearance-row">
+                    <span class="clearance-lbl">Rotation Min X (40&times; tube)</span>
+                    <input id="clearance-x-input" class="ml-input clearance-input" type="number" step="1" placeholder="min deg" title="Minimum X (deg) required during Swap Retract so the 40x objective clears the slide inlet tube" />
+                    <button id="clearance-x-save-btn" class="ml-btn btn-xs primary-btn-sm" type="button">Set X</button>
+                    <button id="clearance-x-here-btn" class="ml-btn btn-xs" type="button" title="Memorize current X position as minimum rotation X">Here</button>
+                    <button id="clearance-x-clear-btn" class="ml-btn btn-xs" type="button" title="Disable X swap clearance check">&times;</button>
+                  </div>
+                  <div class="clearance-row">
+                    <span class="clearance-lbl">Fallback Z Drop &Delta;</span>
+                    <input id="clearance-delta-input" class="ml-input clearance-input" type="number" min="100" max="30000" step="100" value="4500" title="Relative Z retract distance (deg) away from lens when absolute Clearance Z is not set" />
+                    <button id="clearance-delta-save-btn" class="ml-btn btn-xs" type="button">Save &Delta;</button>
+                  </div>
+                </div>
+              </div>
+            </details>
           </div>
 
           <!-- TAB 4: One-at-a-Time Factory ID Setup Helper -->

@@ -1937,6 +1937,19 @@ class DynamixelStageController:
                     obj["z_max_deg"] = z_val
                     self._z_crash_ceiling_deg = None
                 self._log("ok", f"{ax.name} soft MAX set to {z_val:+.2f}° ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
+            elif bound == "clear_min":
+                ax.min_pos_ticks = None
+                if ax.name == "Z":
+                    obj = self._calibration["objectives"][self._calibration["active_objective"]]
+                    obj["z_min_deg"] = None
+                self._log("info", f"{ax.name} soft MIN cleared ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
+            elif bound == "clear_max":
+                ax.max_pos_ticks = None
+                if ax.name == "Z":
+                    obj = self._calibration["objectives"][self._calibration["active_objective"]]
+                    obj["z_max_deg"] = None
+                    self._z_crash_ceiling_deg = None
+                self._log("info", f"{ax.name} soft MAX cleared ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
             elif bound == "clear":
                 ax.min_pos_ticks = None
                 ax.max_pos_ticks = None

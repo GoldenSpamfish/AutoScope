@@ -3063,3 +3063,78 @@ body.viewer-readonly .scan-controls-body {
     padding: 10px 12px;
   }
 }
+
+/* ---------- Streamlined Per-Bound Limits Tab ---------- */
+.limits-readout-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  margin: 4px 0 6px;
+}
+.limits-readout-row strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.limits-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.limit-pair {
+  display: inline-flex;
+  align-items: stretch;
+}
+.limit-pair .ml-btn:first-child {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.limit-pair .limit-clear-btn {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: none;
+  padding: 2px 7px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+.limit-pair .limit-clear-btn:hover:not(:disabled) {
+  background: var(--red-dark);
+  border-color: var(--red);
+  color: #ffffff;
+}
+.limits-servo-fold {
+  margin-top: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+.limits-servo-summary,
+.limits-fold-summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-muted);
+  user-select: none;
+}
+.limits-servo-summary::-webkit-details-marker,
+.limits-fold-summary::-webkit-details-marker {
+  display: none;
+}
+.limits-servo-summary::before,
+.limits-fold-summary::before {
+  content: "▸ ";
+  color: var(--text-dim);
+  margin-right: 4px;
+}
+.limits-servo-fold[open] > .limits-servo-summary::before,
+.limits-advanced-fold[open] > .limits-fold-summary::before {
+  content: "▾ ";
+}
+.limits-servo-fold .homing-config-row {
+  margin-top: 6px;
+}

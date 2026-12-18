@@ -136,7 +136,7 @@ class StageTorqueRequest(BaseModel):
 
 class StageLimitRequest(BaseModel):
     axis: str = Field(..., description="Axis name: X, Y, or Z.")
-    bound: Literal["min", "max", "clear"] = Field(..., description="Soft limit action.")
+    bound: Literal["min", "max", "clear", "clear_min", "clear_max"] = Field(..., description="Soft limit action.")
 
 
 class StageConfigRequest(BaseModel):
