@@ -1115,8 +1115,9 @@ class AutonomyController:
 
         # Patrol / post-pump rapid re-search / replenish settings
         self._max_chase_s: float = 90.0
-        self._idle_flush_timeout_s: float = 1800.0
-        self._flush_duration_s: float = 8.0
+        self._idle_flush_timeout_s: float = 1320.0  # 22 min without saved clip -> auto fresh lake-water pulse (<=3/hr cap)
+        self._flush_duration_s: float = 9.0
+        self._last_clip_saved_mono: float = time.monotonic()
         self._patrol_waypoints: list[tuple[float, float]] = []
         self._patrol_waypoint_z_hints: dict[tuple[float, float], float] = {}
         self._patrol_idx: int = 0
@@ -1339,6 +1340,7 @@ class AutonomyController:
         self._active_clip_rare_reason = ""
 
         def _on_saved(saved_enc: dict) -> None:
+            self._last_clip_saved_mono = time.monotonic()
             if tx_lbl:
                 try:
                     if saved_enc.get("taxon_label") in (None, "", "Unclassified"):
@@ -6906,6 +6908,7 @@ class AutonomyController:
         rec_idle_streak = 0
         z_rec_soft_streak = 0
         recent_recorded_tracks: dict[int, float] = {}  # track_id -> mono_ts cooldown (prevents duplicate fragments!)
+        zombie_blacklist: dict[int, float] = {}  # track_id -> expiry mono_ts (blocks re-locking static biofilm clumps!)
         prev_headings: dict[int, tuple[float, float]] = {}  # track_id -> (heading_rad, last_turn_mono)
         prev_slide_exp: Optional[tuple[float, float]] = None
 
@@ -7102,13 +7105,19 @@ class AutonomyController:
                         self.diversity.record_observation(tr.track_id, guess)
 
             # Post-pump settle & rapid 2D re-search trigger: whenever Clear Slide finishes pumping fresh water,
-            # wait 4.5s for fluid turbulence to calm, then engage rapid 2D novelty-prioritized search!
+            # wait 15.0s for fluid turbulence & thin coverglass flex to calm, clear stale pre-pump Z anchors
+            # (forces active visual quick_focus on newly settled glass!), then engage rapid 2D diversity search!
             pump_running = bool(self.relay.get_status().get("running"))
             if self._prev_pump_running and not pump_running:
-                self._post_pump_settle_until = now_mono + 4.5
+                self._post_pump_settle_until = now_mono + 15.0
                 self._post_pump_search_active = True
+                self._patrol_focus_pulled_here = False
+                self._patrol_upper_z = None
+                self._patrol_lower_z = None
+                self._patrol_anchor_z = None
+                self._last_clip_saved_mono = now_mono
                 self.diversity.reset_for_new_sample()
-                self._log("ok", "Slide pump complete -> settling 4.5s then launching rapid 2D diversity re-search")
+                self._log("ok", "Slide pump complete -> settling 15.0s & clearing stale Z anchors for active visual refocus")
             self._prev_pump_running = pump_running
             if pump_running or now_mono < self._post_pump_settle_until:
                 metrics["suppressed"] = "PUMP/SETTLE"
@@ -7385,6 +7394,10 @@ class AutonomyController:
                                     if done_drop and not done_drop.get("discarded"):
                                         recent_recorded_tracks[drop_tid] = now_mono
                                 self._log("info", f"Dropped static/zombie target #{locked.track_id} (world_disp={w_disp_um:.1f}um)")
+                                # Blacklist dropped static/zombie track for 120s so brightfield contour flicker
+                                # never re-locks and re-records the exact same static biofilm clump in a loop!
+                                zombie_blacklist[drop_tid] = now_mono + 120.0
+                                recent_recorded_tracks[drop_tid] = now_mono
                                 self._locked_id = None
                                 self._user_locked_id = None
                                 self._locked_init_spd_um = 0.0
@@ -7459,6 +7472,8 @@ class AutonomyController:
                     cands: list[TrackedMicrobe] = []
                     for t in tracks:
                         if t.hits < min_acq_hits or t.misses != 0 or getattr(t, "is_static_bg", False):
+                            continue
+                        if now_mono < zombie_blacklist.get(t.track_id, 0.0):
                             continue
                         t_diam = 2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px
                         t_spd = t.speed_px_s * um_per_px
@@ -8820,18 +8835,22 @@ class AutonomyController:
             return None
 
         self._auto_state = "POST-PUMP SEARCH" if self._post_pump_search_active else "PATROL"
-        # Check idle replenish trigger
+        # Check idle replenish trigger (fires after 22 min without a real saved clip or target activity;
+        # relay enforces hardware <= 10.0s & <= 3 clears/hr safety limits automatically!)
+        quiet_since_clip = now_mono - float(getattr(self, "_last_clip_saved_mono", self._last_target_seen_mono))
+        quiet_since_target = now_mono - self._last_target_seen_mono
         if (
-            (now_mono - self._last_target_seen_mono) >= self._idle_flush_timeout_s
+            max(quiet_since_clip, quiet_since_target) >= self._idle_flush_timeout_s
             and self.relay.get_status().get("connected")
             and not self.relay.get_status().get("running")
         ):
             self._auto_state = "REPLENISH"
             self._last_target_seen_mono = now_mono
+            self._last_clip_saved_mono = now_mono
             try:
-                safe_flush_s = max(0.5, min(8.0, float(self._flush_duration_s)))
+                safe_flush_s = max(0.5, min(9.5, float(self._flush_duration_s)))
                 self.relay.start_slide_clear(safe_flush_s)
-                self._log("ok", f"Autonomous replenish: pumped {safe_flush_s:.1f}s fresh terrarium water")
+                self._log("ok", f"Autonomous replenish: pumped {safe_flush_s:.1f}s fresh lake water (quiet={quiet_since_clip/60.0:.0f}m)")
             except Exception as exc:
                 self._log("warn", f"Autonomous replenish skipped: {exc}")
             return None
