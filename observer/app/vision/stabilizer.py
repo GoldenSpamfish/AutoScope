@@ -800,16 +800,19 @@ def cinema_polish_tripod_clip(
         sub_cx = t_cx[bs : be + 1]
         sub_cy = t_cy[bs : be + 1]
         valid_idx = np.where(sub_has)[0]
-        if len(valid_idx) < max(10, int(min_frames * 0.60)):
+        if len(valid_idx) < max(10, int(min_frames * 0.48)):
             return None, "too few valid track frames"
         med_sh = float(np.median(sub_sharp[valid_idx]))
         pk_sh = float(np.max(sub_sharp[valid_idx]))
         p80_sh = float(np.percentile(sub_sharp[valid_idx], 80))
         med_pres = float(np.median(sub_pres[valid_idx]))
         med_ar_pre = float(np.median(sub_area[valid_idx]))
-        # Fast bold swimmers (e.g. 140-185 um/s Large Ciliate, pkSh>=7.5k, medSh>=3.5k, area>=1400px) cross the
-        # 10x FOV quickly; allow 1.7s unobstructed sharp transit while keeping >=min_active_s for smaller specks!
-        is_bold_fast_hero = (pk_sh >= 7500.0 and med_sh >= 3500.0 and med_ar_pre >= 1400.0 * (scale_lin ** 2))
+        # Fast bold swimmers (140-185 um/s Large Ciliate, pkSh>=7.5k, area>=1400px) OR ultra-sharp agile
+        # swimmers (e.g. pkSh>=20k, medSh>=8k, area>=380px) cross the 10x FOV quickly; allow 1.7s sharp transit!
+        is_bold_fast_hero = (
+            (pk_sh >= 7500.0 and med_sh >= 3500.0 and med_ar_pre >= 1400.0 * (scale_lin ** 2))
+            or (pk_sh >= 20000.0 and med_sh >= 8000.0 and med_ar_pre >= 380.0 * (scale_lin ** 2))
+        )
         eff_min_frames_loc = min(min_frames, max(34, int(round(1.70 * fps)))) if is_bold_fast_hero else min_frames
         if span_n_loc < eff_min_frames_loc:
             return None, f"span too short ({span_dur_loc:.1f}s < {eff_min_frames_loc / fps:.1f}s)"
@@ -979,7 +982,7 @@ def cinema_polish_tripod_clip(
     living_tracks_info: list[dict] = []
 
     for t_idx_all, tr in enumerate(tracks):
-        if len(tr["obs"]) < max(10, int(min_frames * 0.72)):
+        if len(tr["obs"]) < max(10, int(min_frames * 0.50)):
             continue
         t_has = np.zeros(n, dtype=bool)
         t_sharp = np.zeros(n, dtype=np.float64)

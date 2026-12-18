@@ -2009,6 +2009,7 @@ class UnsupervisedObservatoryDirector:
         enable_fast_scout = float(dwell_s) >= 45.0
         peak_tracks = 0
         living_seen = False
+        living_poll_streak = 0
         in_swim_lane = False
         swim_lane_entered_mono = 0.0
         bail_reason: Optional[str] = None
@@ -2031,12 +2032,20 @@ class UnsupervisedObservatoryDirector:
             genuinely_motile = [
                 t for t in active
                 if (float(t.get("speed_um_s") or 0.0) >= 8.0 or float(t.get("net_disp_um") or 0.0) >= 12.0)
-                and int(t.get("hits") or 0) >= 3
+                and int(t.get("hits") or 0) >= 5
             ]
             peak_tracks = max(peak_tracks, len(active))
             is_rec_now = bool(vis.get("recording"))
             has_live_lock = vis.get("locked_track") is not None
-            if is_rec_now or has_live_lock or len(genuinely_motile) > 0:
+            elapsed_c = self._monotonic() - t0
+            plane_age_s = (self._monotonic() - swim_lane_entered_mono) if in_swim_lane else elapsed_c
+            if is_rec_now or has_live_lock:
+                living_poll_streak = 2
+            elif plane_age_s >= 4.0 and len(genuinely_motile) > 0:
+                living_poll_streak += 1
+            else:
+                living_poll_streak = 0
+            if living_poll_streak >= 2:
                 if not living_seen:
                     living_seen = True
                     if enable_fast_scout:
@@ -2051,7 +2060,6 @@ class UnsupervisedObservatoryDirector:
 
             fm = vis.get("frame_metrics") or {}
             f_sharp = float(fm.get("frame_sharpness") or 0.0)
-            elapsed_c = self._monotonic() - t0
 
             # Live Defocus Watchdog (wall plane ONLY — swim lane intentionally has soft background!)
             if (not in_swim_lane) and (not is_rec_now) and (not refocused_in_camp) and f_sharp > 0.0 and f_sharp < 55.0:

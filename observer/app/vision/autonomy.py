@@ -4331,7 +4331,11 @@ class AutonomyController:
                         proved_motile_habitat = camp_xy_here and self.recorder.is_recording and z_quiet_here and (
                             grazing_pause_ok or (w_disp_um >= 24.0 and (locked.net_disp_px * um_per_px) >= 26.0)
                         )
-                        proven_static_bg = bool(getattr(locked, "is_static_bg", False)) and (not proved_motile_habitat)
+                        proven_static_bg = (
+                            bool(getattr(locked, "is_static_bg", False))
+                            and (not proved_motile_habitat)
+                            and (w_disp_um < 22.0)
+                        )
                         camp_rec_grace = (
                             camp_xy_here
                             and self.recorder.is_recording
@@ -4376,9 +4380,14 @@ class AutonomyController:
                                 self._sluggish_since_mono = now_mono
                             elif (not z_moving or (now_mono - self._sluggish_since_mono) >= 0.9) and (now_mono - self._sluggish_since_mono) >= (0.35 if (zombie_fast or blur_zombie) else 1.0) and mode in ("track_live", "autonomous"):
                                 drop_tid = locked.track_id
-                                done_drop = self._finish_auto_recording()
-                                if done_drop and not done_drop.get("discarded"):
-                                    recent_recorded_tracks[drop_tid] = now_mono
+                                if camp_xy_here and self.recorder.is_recording and self.recorder.active_duration_s < 18.0 and (self._zoom_setting == "auto" and w >= 1600):
+                                    # Studio Tripod: roll 4.2s outro instead of slamming the clip shut mid-occlusion!
+                                    # Cinema Auto-Director v6.0 cleanly trims any dead tail with zero penalty.
+                                    self._habitat_outro_until = max(self._habitat_outro_until, now_mono + 4.2)
+                                else:
+                                    done_drop = self._finish_auto_recording()
+                                    if done_drop and not done_drop.get("discarded"):
+                                        recent_recorded_tracks[drop_tid] = now_mono
                                 self._log("info", f"Dropped static/zombie target #{locked.track_id} (world_disp={w_disp_um:.1f}um)")
                                 self._locked_id = None
                                 self._user_locked_id = None
