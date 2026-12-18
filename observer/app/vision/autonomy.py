@@ -8745,27 +8745,28 @@ class AutonomyController:
         if safe_hi <= safe_lo + 16.0:
             return None
 
-        # Prefer already-learned opposite glass surface if clearly separated from cur_z
-        learned_target = self._patrol_lower_z if target_surface == "lower" else self._patrol_upper_z
-        if learned_target is not None:
-            cand_l = max(safe_lo, min(safe_hi, float(learned_target)))
-            if abs(cand_l - float(cur_z)) >= 24.0:
-                return round(cand_l, 1)
-
-        # Otherwise step cleanly across the water channel thickness (lower = +Z when z_up_sign >= 0)
-        # Live-measured 40x channel depth: S4=+143 deg, S5=+134 deg -> 137 deg mean (clamped safely below z_ceiling)
-        default_sep = {"4x": 140.0, "10x": 85.0, "40x": 137.0, "100x": 65.0}.get(obj_k, 85.0)
+        # Step cleanly across the local water channel thickness from the current locally-focused wall
+        # (channel depth ~135-137 deg on 40x stays nearly constant even when the slide tilts 75 deg corner-to-corner!).
+        # Never let a stale far-corner scalar _patrol_upper_z/_patrol_lower_z drag us >22 deg off the local wall!
+        default_sep = {"4x": 140.0, "10x": 85.0, "40x": 135.0, "100x": 65.0}.get(obj_k, 85.0)
         band = obj_cfg.get("focus_band_deg")
         if obj_k == "10x" and isinstance(band, list) and len(band) == 2 and (float(band[1]) - float(band[0])) >= 40.0:
             default_sep = min(130.0, max(45.0, float(band[1]) - float(band[0]) - 12.0))
+        sep_lo, sep_hi = (112.0, 152.0) if obj_k == "40x" else (35.0, 170.0)
         sep = (
             float(self._patrol_channel_sep_deg)
-            if (self._patrol_channel_sep_deg is not None and 35.0 <= float(self._patrol_channel_sep_deg) <= 170.0)
+            if (self._patrol_channel_sep_deg is not None and sep_lo <= float(self._patrol_channel_sep_deg) <= sep_hi)
             else default_sep
         )
         # With z_up_sign >= 0: upper coverglass is MORE NEGATIVE, lower slide floor is MORE POSITIVE
         dir_sign = (1.0 if target_surface == "lower" else -1.0) * (1.0 if z_up_sign >= 0 else -1.0)
         cand = max(safe_lo, min(safe_hi, float(cur_z) + dir_sign * sep))
+        # Only refine toward the cached scalar anchor if it agrees closely (<=22 deg) with the local channel wall
+        learned_target = self._patrol_lower_z if target_surface == "lower" else self._patrol_upper_z
+        if learned_target is not None:
+            cand_l = max(safe_lo, min(safe_hi, float(learned_target)))
+            if abs(cand_l - cand) <= 22.0 and abs(cand_l - float(cur_z)) >= 24.0:
+                cand = cand_l
         if abs(cand - float(cur_z)) < 16.0:
             return None
         return round(cand, 1)
@@ -8787,6 +8788,15 @@ class AutonomyController:
                 res = self.quick_focus(span_deg=span_q, full_range=False)
                 new_z = res.get("z_deg")
                 new_s = float(res.get("sharpness") or 0.0)
+                # Active visual recovery: if coverglass bow or tilt pushed the glass wall outside the local bubble,
+                # automatically widen ONCE to +/-55 deg (strictly ceiling-clamped) so we always find the true glass plane!
+                if obj_k == "40x" and (res.get("found") is False or new_s < 40.0) and self._mode == "autonomous":
+                    self._log("info", f"Patrol focus [{surface}]: widening visual search (+/-55 deg) to re-acquire bowed glass plane")
+                    res_w = self.quick_focus(span_deg=110.0, full_range=False)
+                    if float(res_w.get("sharpness") or 0.0) > new_s:
+                        res = res_w
+                        new_z = res.get("z_deg")
+                        new_s = float(res.get("sharpness") or 0.0)
                 with self._lock:
                     now_done = time.monotonic()
                     self._patrol_focus_pulled_here = True
@@ -8932,8 +8942,9 @@ class AutonomyController:
                 if camp_age < max_camp_s and (quiet_age < max_quiet_s or (has_seen_mover and self._camp_plane_idx < 4)):
                     z_strat = str(self._mission.get("z_strategy", "habitat_planes"))
                     no_recent_mover = (now_mono - self._camp_last_mover_mono) >= 6.0
-                    # On 40x/100x, NEVER detune a razor-sharp locked focal plane (sharp>=500) by stepping off-peak!
-                    hold_sharp_hm = bool(obj_name in ("40x", "100x") and frame_sharpness >= 500.0)
+                    # On 40x/100x, NEVER detune a sharp locked focal plane by stepping off-peak!
+                    hm_hold_thr = 250.0 if self._patrol_active_surface == "lower" else 450.0
+                    hold_sharp_hm = bool(obj_name in ("40x", "100x") and frame_sharpness >= hm_hold_thr)
                     if (not hold_sharp_hm) and z_strat in ("habitat_planes", "cycle_planes") and no_recent_mover and (now_mono - self._camp_last_z_step_mono) >= 7.8:
                         anchor_z = self._patrol_anchor_z
                         if anchor_z is None:

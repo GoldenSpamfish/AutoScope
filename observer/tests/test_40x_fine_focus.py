@@ -133,14 +133,14 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertIsNone(act_dwell)
             self.assertEqual(ac._camp_started_mono, 0.0, "Blurry frame must never trigger 18s Habitat Camp")
 
-            # 3) After dwell on upper wall, MUST check LOWER floor at same XY (tx=None, ty=None, tz ~ -2241 = -2378 + 137)
+            # 3) After dwell on upper wall, MUST check LOWER floor at same XY (tx=None, ty=None, tz ~ -2243 = -2378 + 135)
             act_lower = ac._step_autonomous_patrol_locked(110.0, xy_moving=False, z_moving=False, frame_sharpness=2.0)
             self.assertIsNotNone(act_lower)
             tx, ty, tz = act_lower
             self.assertIsNone(tx)
             self.assertIsNone(ty)
             self.assertIsNotNone(tz)
-            self.assertAlmostEqual(tz, -2241.0, delta=2.0)
+            self.assertAlmostEqual(tz, -2243.0, delta=2.0)
             self.assertLessEqual(tz, -2139.3 - 18.0, "Lower floor target must stay >=18 deg safe below crash ceiling")
             self.assertEqual(ac._patrol_active_surface, "lower")
             self.assertEqual(ac._patrol_planes_checked_here, 1)
@@ -163,13 +163,15 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertEqual(ac._patrol_planes_checked_here, 0)
             self.assertFalse(ac._patrol_focus_pulled_here)
 
-            # 6) At the new XY stop, after lower focus pull + dwell, MUST flip back to UPPER wall!
-            ac._patrol_upper_z = -2376.0
+            # 6) At a tilted new XY stop (Z_lower=-2184), a stale far-corner _patrol_upper_z=-2386 MUST NOT
+            # drag the flip 68 deg off the local wall; MUST use local channel depth (-2184 - 135 = -2319)!
+            st.z_pos = -2184.0
+            ac._patrol_upper_z = -2386.6
             ac._patrol_focus_pulled_here = True
             ac._patrol_surface_arrived_mono = 125.0
             ac._last_patrol_step_mono = 125.0
             act_back_up = ac._step_autonomous_patrol_locked(130.0, xy_moving=False, z_moving=False, frame_sharpness=10.0)
-            self.assertEqual(act_back_up, (None, None, -2376.0))
+            self.assertEqual(act_back_up, (None, None, -2319.0))
             self.assertEqual(ac._patrol_active_surface, "upper")
 
     def test_tracker_concurrent_reset_and_process_thread_safety(self):
