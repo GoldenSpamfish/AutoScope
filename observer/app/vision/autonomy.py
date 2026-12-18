@@ -4808,7 +4808,7 @@ class AutonomyController:
                         # Cinema Auto-Director v6.0 verifies true pixel scale in post, so allow >=15.5um solo / >=13um multi on tripod!
                         if obj_name == "10x":
                             if camp_xy_mode:
-                                min_clip_diam = 13.0 if len(sharp_live_tracks) >= 2 else 15.5
+                                min_clip_diam = 12.0 if len(sharp_live_tracks) >= 2 else 13.5
                             else:
                                 min_clip_diam = 18.0 if len(sharp_live_tracks) >= 2 else 22.0
                         else:

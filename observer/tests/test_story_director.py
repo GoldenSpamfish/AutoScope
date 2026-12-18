@@ -1367,6 +1367,16 @@ class TestStoryStitcher(unittest.TestCase):
             client = MockAutoScopeClient()
             client.frame_sharpness = 4500.0
             client.axis_pos["Z"] = -2930.0
+            client.z_max = -2400.0
+            orig_st = client.get_stage_status
+            def _st_headroom():
+                st = orig_st()
+                for ax in st.get("axes", []):
+                    if ax.get("name") == "Z":
+                        ax["max_deg"] = -2400.0
+                        ax["effective_max_deg"] = -2400.0
+                return st
+            client.get_stage_status = _st_headroom  # type: ignore[method-assign]
             client.tracks = [
                 # Only a stationary glass-wall diatom -> zero living swimmers!
                 {
@@ -1387,12 +1397,58 @@ class TestStoryStitcher(unittest.TestCase):
             res = director._run_crossroads_camp({"x_deg": -49.5, "y_deg": -263.0, "z_deg": -2930.0}, dwell_s=110.0)
             elapsed = clock.monotonic() - t_start
             self.assertTrue(res["ok"])
-            self.assertTrue(res["swim_lane_checked"], "Quiet glass wall must trigger -20 deg swim-lane peek!")
+            self.assertTrue(res["swim_lane_checked"], "Quiet glass wall must trigger +22 deg liquid swim-lane peek!")
             self.assertEqual(res["bail_reason"], "quiet_habitat_fast_bail")
             self.assertLess(elapsed, 60.0, f"Dead habitat must bail fast (<60s), took {elapsed:.1f}s")
             z_moves = [kw["target_deg"] for n, kw in client.calls if n == "move_stage" and kw.get("axis") == "Z"]
-            self.assertIn(-2962.0, z_moves, "Swim-lane step must preload -12 deg below target Z!")
-            self.assertIn(-2950.0, z_moves, "Swim-lane peek must land at wall_z - 20 deg!")
+            self.assertIn(-2920.0, z_moves, "Swim-lane step must preload -12 deg below target Z!")
+            self.assertIn(-2908.0, z_moves, "Swim-lane peek must land upward at wall_z + 22 deg (into liquid channel)!")
+
+    def test_live_activity_scout_finds_and_prioritizes_teeming_edge_swarm(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            client = MockAutoScopeClient()
+            client.axis_limits = {
+                "X": (-117.0, -6.0),
+                "Y": (-389.0, -94.0),
+                "Z": (-3850.0, -1960.0),
+            }
+            # Override get_stage_status & get_vision_status so only the top-left corner (X<-90, Y>-160) has a bold swarm!
+            orig_stage = client.get_stage_status
+            def _stage_with_limits():
+                st = orig_stage()
+                for ax in st.get("axes", []):
+                    lo, hi = client.axis_limits.get(ax["name"], (None, None))
+                    ax["min_deg"] = lo
+                    ax["max_deg"] = hi
+                    ax["effective_min_deg"] = lo
+                    ax["effective_max_deg"] = hi
+                return st
+            client.get_stage_status = _stage_with_limits  # type: ignore[method-assign]
+
+            orig_vis = client.get_vision_status
+            def _vis_by_xy():
+                v = orig_vis()
+                v["frame_metrics"] = {"frame_sharpness": 350.0}
+                if client.axis_pos["X"] <= -90.0 and client.axis_pos["Y"] >= -160.0:
+                    v["tracks"] = [
+                        {"track_id": 1, "equiv_diam_um": 18.0, "speed_um_s": 65.0, "net_disp_um": 25.0, "is_static_bg": False},
+                        {"track_id": 2, "equiv_diam_um": 21.0, "speed_um_s": 40.0, "net_disp_um": 18.0, "is_static_bg": False},
+                    ]
+                else:
+                    v["tracks"] = []
+                return v
+            client.get_vision_status = _vis_by_xy  # type: ignore[method-assign]
+
+            wd = HardwareSafetyWatchdog(client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0))
+            cfg = ShiftConfig(hours=0.1, max_cycles=1, data_dir=Path(td))
+            director = UnsupervisedObservatoryDirector(client=client, config=cfg, watchdog=wd, sleep_fn=lambda _s: None)
+            director._cached_hotspots = [{"x_deg": -50.0, "y_deg": -250.0, "z_deg": -2600.0, "aoi_score": 60.0}]
+            res = director.run_live_activity_scout(grid_x=4, grid_y=3)
+            self.assertTrue(res["ran"])
+            self.assertEqual(res["active_zones"], 1)
+            self.assertGreaterEqual(res["injected_targets"], 3)
+            self.assertLessEqual(director._cached_hotspots[0]["x_deg"], -90.0)
+            self.assertGreaterEqual(director._cached_hotspots[0]["y_deg"], -160.0)
 
     def test_curation_stitches_oasis_highlight_mini_doc_from_two_high_q_camp_clips(self) -> None:
         with tempfile.TemporaryDirectory() as td:

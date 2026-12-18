@@ -1795,9 +1795,10 @@ class ShiftConfig:
     story_chapter_dwell_s: float = 35.0
     story_reacquire_timeout_s: float = 12.0
     story_poll_interval_s: float = 0.5
-    sr_min_quality: float = 84.0
+    sr_min_quality: float = 78.0
     sr_min_duration_s: float = 3.5
     sr_max_per_cycle: int = 1
+    live_scout_enabled: bool = True
     data_dir: Path = field(default_factory=lambda: DEFAULT_DATA_DIR)
 
 
@@ -1935,6 +1936,7 @@ class UnsupervisedObservatoryDirector:
 
         self._stop_requested: bool = False
         self._consecutive_empty_scouts: int = 0
+        self._last_cycle_new_clips: int = 0
         self._cached_hotspots: list[dict] = []
         self._latest_scan_id: Optional[str] = None
         self._map_z_offset_deg: float = 0.0
@@ -2598,12 +2600,12 @@ class UnsupervisedObservatoryDirector:
                 blurry_streak = 0
 
             # Fast Living-Oasis Scout: if wall plane has 0 living swimmers after wall_quiet_wait_s (24s, or 4s if ceiling-clipped),
-            # peek -20 deg into the open-water swim lane for 18s; if STILL 0 swimmers, bail fast to next habitat!
+            # peek +22 deg UP into the liquid open-water swim lane (verified empirically: -Z enters solid bottom glass
+            # with 0 tracks, while +Z enters the liquid channel!); fall back to -20 deg ONLY when ceiling-clipped near z_max!
             if enable_fast_scout and (not living_seen) and (not is_rec_now):
                 if (not in_swim_lane) and elapsed_c >= wall_quiet_wait_s:
                     in_swim_lane = True
                     swim_lane_entered_mono = self._monotonic()
-                    z_swim = wall_z - 20.0
                     st_sw = self.client.get_stage_status()
                     z_ax = next((a for a in (st_sw.get("axes") or []) if a.get("name") == "Z"), None)
                     zlo = (
@@ -2611,14 +2613,29 @@ class UnsupervisedObservatoryDirector:
                         if (z_ax and z_ax.get("effective_min_deg") is not None)
                         else (z_ax.get("min_deg") if z_ax else None)
                     )
-                    if zlo is not None:
-                        z_swim = max(float(zlo) + 14.0, z_swim)
+                    zhi = (
+                        z_ax.get("effective_max_deg")
+                        if (z_ax and z_ax.get("effective_max_deg") is not None)
+                        else (z_ax.get("max_deg") if z_ax else None)
+                    )
+                    can_peek_up = (zhi is None) or ((float(zhi) - wall_z) >= 36.0)
+                    if can_peek_up:
+                        z_swim = wall_z + 22.0
+                        if zhi is not None:
+                            z_swim = min(float(zhi) - 12.0, z_swim)
+                        peek_lbl = "+22 deg"
+                    else:
+                        z_swim = wall_z - 20.0
+                        if zlo is not None:
+                            z_swim = max(float(zlo) + 14.0, z_swim)
+                        peek_lbl = "-20 deg"
                     z_pre = z_swim - 12.0
                     if zlo is not None:
                         z_pre = max(float(zlo) + 2.0, z_pre)
                     logger.info(
-                        "Quiet glass wall (24s, 0 swimmers) — peeking open-water swim lane Z=%.1f deg (-20 deg).",
+                        "Quiet glass wall (24s, 0 swimmers) — peeking open-water swim lane Z=%.1f deg (%s).",
                         z_swim,
+                        peek_lbl,
                     )
                     self.client.set_vision_mode("observe", auto_record=False)
                     self.client.move_stage("Z", z_pre)
@@ -2626,7 +2643,7 @@ class UnsupervisedObservatoryDirector:
                     self.client.move_stage("Z", z_swim)
                     self._wait_stage_idle(timeout_s=5.0)
                     self._sleep(0.35)
-                    self.client.set_agent_control(True, "Open-Water Swim Lane Camp (-20°)")
+                    self.client.set_agent_control(True, f"Open-Water Swim Lane Camp ({peek_lbl})")
                     self.client.set_vision_mission(
                         preset="group_action",
                         camp_xy=True,
@@ -2678,6 +2695,181 @@ class UnsupervisedObservatoryDirector:
             "bail_reason": bail_reason,
             "stage_xyz": xyz,
             "spotted_hero": spotted_hero,
+        }
+
+    def run_live_activity_scout(self, grid_x: int = 4, grid_y: int = 3) -> dict:
+        """Fast (~55s) live whole-slide darkfield optical motion heatmap across the full XY stage bounds.
+
+        Instead of only camping on hours-old static map biofilm clumps (which may sit in depleted middle zones
+        after gentle 8s fresh-pond pulls), this sweeps a 4x3 grid using our 3D slide tilt plane + learned Z-offset,
+        ranks every region by real live motile organism count, and prepends the hottest active swarms + local
+        neighbor patches straight to the front of `self._cached_hotspots`!
+        """
+        st = self.client.get_stage_status()
+        axes = {a.get("name"): a for a in (st.get("axes") or []) if a.get("name")}
+        x_ax, y_ax, z_ax = axes.get("X") or {}, axes.get("Y") or {}, axes.get("Z") or {}
+        x_lo = x_ax.get("effective_min_deg") if x_ax.get("effective_min_deg") is not None else x_ax.get("min_deg")
+        x_hi = x_ax.get("effective_max_deg") if x_ax.get("effective_max_deg") is not None else x_ax.get("max_deg")
+        y_lo = y_ax.get("effective_min_deg") if y_ax.get("effective_min_deg") is not None else y_ax.get("min_deg")
+        y_hi = y_ax.get("effective_max_deg") if y_ax.get("effective_max_deg") is not None else y_ax.get("max_deg")
+        if x_lo is None or x_hi is None or y_lo is None or y_hi is None:
+            return {"ran": False, "reason": "missing_xy_limits"}
+
+        x_lo_f, x_hi_f = float(x_lo), float(x_hi)
+        y_lo_f, y_hi_f = float(y_lo), float(y_hi)
+        if (x_hi_f - x_lo_f) < 10.0 or (y_hi_f - y_lo_f) < 20.0:
+            return {"ran": False, "reason": "xy_span_too_small"}
+
+        mx = (x_hi_f - x_lo_f) * 0.12
+        my = (y_hi_f - y_lo_f) * 0.12
+        xs = [x_lo_f + mx + (x_hi_f - x_lo_f - 2.0 * mx) * (i / max(1, grid_x - 1)) for i in range(grid_x)]
+        ys = [y_lo_f + my + (y_hi_f - y_lo_f - 2.0 * my) * (j / max(1, grid_y - 1)) for j in range(grid_y)]
+
+        z_cur = float(z_ax.get("position_deg") or -2600.0)
+        z_lo = z_ax.get("effective_min_deg") if z_ax.get("effective_min_deg") is not None else z_ax.get("min_deg")
+        z_hi = z_ax.get("effective_max_deg") if z_ax.get("effective_max_deg") is not None else z_ax.get("max_deg")
+
+        def _pred_z(xv: float, yv: float) -> float:
+            plane = getattr(self.chapter_follower, "tilt_plane", None)
+            if plane is not None:
+                zp = float(plane[0]) * xv + float(plane[1]) * yv + float(plane[2]) + float(self._map_z_offset_deg)
+            else:
+                zp = z_cur
+            if z_lo is not None:
+                zp = max(float(z_lo) + 18.0, zp)
+            if z_hi is not None:
+                zp = min(float(z_hi) - 18.0, zp)
+            return zp
+
+        self.client.set_agent_control(True, "Live Whole-Slide Activity Scout")
+        self.client.set_vision_optics(look_mode="darkfield", digital_zoom="auto")
+        self.client.set_vision_mode("observe", auto_record=False)
+
+        scored_stations: list[dict] = []
+        calibrated_z_once = False
+        for yv in ys:
+            for xv in xs:
+                if self._stop_requested:
+                    break
+                rep = self.watchdog.check(halt_on_breach=True)
+                if not rep.ok:
+                    return {"ran": True, "aborted": True, "stations": len(scored_stations)}
+                zv = _pred_z(xv, yv)
+                self.client.move_stage("X", round(xv, 2))
+                self.client.move_stage("Y", round(yv, 2))
+                self.client.move_stage("Z", round(zv - 12.0, 2))
+                self._wait_stage_idle(timeout_s=6.0)
+                self.client.move_stage("Z", round(zv, 2))
+                self._wait_stage_idle(timeout_s=5.0)
+                self._sleep(1.0)
+
+                # If first station is soft (drift shifted since last map), run one quick local focus to lock Z-offset!
+                vis0 = self.client.get_vision_status()
+                sh0 = float((vis0.get("frame_metrics") or {}).get("frame_sharpness") or 0.0)
+                if (not calibrated_z_once) and sh0 < 90.0:
+                    calibrated_z_once = True
+                    try:
+                        qf = self.client.quick_focus(span_deg=110.0)
+                        best_z = qf.get("best_z_deg")
+                        best_sh = float(qf.get("best_sharpness") or 0.0)
+                        plane = getattr(self.chapter_follower, "tilt_plane", None)
+                        if best_z is not None and best_sh >= 180.0 and plane is not None:
+                            plane_z = float(plane[0]) * xv + float(plane[1]) * yv + float(plane[2])
+                            self._map_z_offset_deg = float(best_z) - plane_z
+                            self._map_z_offset_samples = max(1, self._map_z_offset_samples + 1)
+                            zv = float(best_z)
+                            logger.info(
+                                "Live scout locked current slide Z-offset -> %+.1f deg (sharp=%.0f).",
+                                self._map_z_offset_deg,
+                                best_sh,
+                            )
+                    except Exception:
+                        pass
+
+                max_mot = 0
+                max_bold = 0
+                best_sh = sh0
+                for _ in range(4):
+                    v = self.client.get_vision_status()
+                    tr = v.get("tracks") or []
+                    best_sh = max(best_sh, float((v.get("frame_metrics") or {}).get("frame_sharpness") or 0.0))
+                    mot = [
+                        t for t in tr
+                        if not t.get("is_static_bg")
+                        and (float(t.get("speed_um_s") or 0.0) >= 6.0 or float(t.get("net_disp_um") or 0.0) >= 8.0)
+                    ]
+                    bold = [t for t in mot if float(t.get("equiv_diam_um") or 0.0) >= 13.0]
+                    max_mot = max(max_mot, len(mot))
+                    max_bold = max(max_bold, len(bold))
+                    self._sleep(0.50)
+
+                act_score = float(max_bold * 3 + max_mot)
+                scored_stations.append(
+                    {
+                        "x_deg": round(xv, 2),
+                        "y_deg": round(yv, 2),
+                        "z_deg": round(zv - float(self._map_z_offset_deg), 2),
+                        "live_motile": max_mot,
+                        "live_bold": max_bold,
+                        "sharp": round(best_sh, 1),
+                        "activity_score": act_score,
+                        "aoi_score": 85.0 + min(15.0, act_score * 2.0),
+                        "rank_score": 100.0 + act_score * 10.0,
+                        "source": "live_activity_scout",
+                    }
+                )
+
+        active_hits = [s for s in scored_stations if s["activity_score"] > 0]
+        active_hits.sort(key=lambda s: (s["live_bold"], s["live_motile"], s["sharp"]), reverse=True)
+
+        # Build prioritized swarm spots: top live stations + local +-10 deg neighbor explorations around top 2 swarms!
+        injected: list[dict] = []
+        for idx_h, st_h in enumerate(active_hits[:6]):
+            injected.append(st_h)
+            if idx_h < 2 and st_h["live_bold"] >= 1:
+                for dx, dy in ((10.0, 0.0), (-10.0, 0.0), (0.0, 14.0), (0.0, -14.0)):
+                    nx = max(x_lo_f + 4.0, min(x_hi_f - 4.0, st_h["x_deg"] + dx))
+                    ny = max(y_lo_f + 6.0, min(y_hi_f - 6.0, st_h["y_deg"] + dy))
+                    if math.hypot(nx - st_h["x_deg"], ny - st_h["y_deg"]) < 6.0:
+                        continue
+                    nz = _pred_z(nx, ny) - float(self._map_z_offset_deg)
+                    injected.append(
+                        {
+                            "x_deg": round(nx, 2),
+                            "y_deg": round(ny, 2),
+                            "z_deg": round(nz, 2),
+                            "aoi_score": 78.0,
+                            "rank_score": 90.0 + st_h["activity_score"] * 5.0,
+                            "source": "live_swarm_neighbor",
+                        }
+                    )
+
+        if injected:
+            # Clear stale cooldowns on newly confirmed live swarms and prepend them ahead of old map clumps!
+            kept_old = [
+                sp for sp in self._cached_hotspots
+                if all(math.hypot(float(sp.get("x_deg", 0)) - s["x_deg"], float(sp.get("y_deg", 0)) - s["y_deg"]) >= 8.0 for s in injected)
+            ]
+            self._cached_hotspots = injected + kept_old
+            top_s = active_hits[0]
+            logger.info(
+                "Live whole-slide scout found %d/%d active zones — top swarm @ (%.1f, %.1f) [%d bold / %d motile] -> injected %d fresh targets!",
+                len(active_hits),
+                len(scored_stations),
+                top_s["x_deg"],
+                top_s["y_deg"],
+                top_s["live_bold"],
+                top_s["live_motile"],
+                len(injected),
+            )
+        else:
+            logger.info("Live whole-slide scout checked %d zones (0 immediate movers; keeping map hotspots).", len(scored_stations))
+        return {
+            "ran": True,
+            "stations": len(scored_stations),
+            "active_zones": len(active_hits),
+            "injected_targets": len(injected),
+            "top_zone": active_hits[0] if active_hits else None,
         }
 
     def _run_mixed_hunting_phase(self, cycle_idx: int) -> tuple[list[StoryResult], dict]:
@@ -3075,12 +3267,31 @@ class UnsupervisedObservatoryDirector:
             cycle_rec["status"] = "STOPPED"
             return cycle_rec
 
+        # 3b) Adaptive Live Whole-Slide Microbe Scout (45-60s):
+        # Run on Cycle 1, right after any fresh pond clear, or whenever the previous cycle saved 0 clips
+        # so we fly straight to wherever live microbes are swarming RIGHT NOW (e.g. inlet/outlet ends)!
+        if (
+            self.config.live_scout_enabled
+            and float(self.config.crossroads_dwell_s) >= 45.0
+            and (
+                cycle_idx == 1
+                or bool((cycle_rec["pump"] or {}).get("pumped"))
+                or self._last_cycle_new_clips == 0
+            )
+            and not self._stop_requested
+        ):
+            cycle_rec["live_scout"] = self.run_live_activity_scout()
+            if self._stop_requested:
+                cycle_rec["status"] = "STOPPED"
+                return cycle_rec
+
         # 4) Mixed Clip Hunting + Step-and-Camp Story Following
         cycle_stories, hunt_summary = self._run_mixed_hunting_phase(cycle_idx)
         cycle_rec["hunting"] = hunt_summary
 
         # 5) Post-Cycle Auto-Curation
         cycle_rec["curation"] = self._run_post_cycle_curation(cycle_stories, pre_enc_ids)
+        self._last_cycle_new_clips = int((cycle_rec["curation"] or {}).get("new_clips_count") or 0)
         cycle_rec["elapsed_s"] = round(self._monotonic() - t0, 2)
         cycle_rec["ended_at"] = datetime.now().isoformat(timespec="seconds")
         cycle_rec["status"] = "COMPLETED"
