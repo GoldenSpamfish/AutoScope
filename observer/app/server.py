@@ -1189,6 +1189,13 @@ async def regrade_encounters(body: EncounterRegradeRequest = EncounterRegradeReq
     return await asyncio.to_thread(autonomy.catalog.regrade_all_encounters, active_id)
 
 
+@app.post("/api/encounters/recalibrate")
+async def recalibrate_encounters() -> dict:
+    """Fast (<30 ms) live corpus recalibration of uniqueness & non-saturating quality scores."""
+    active_id = autonomy.recorder.active_encounter_id
+    return await asyncio.to_thread(autonomy.catalog.recalibrate_quality_scores, active_id)
+
+
 @app.post("/api/encounters/prune")
 async def prune_encounters(body: EncounterPruneRequest) -> dict:
     return await asyncio.to_thread(

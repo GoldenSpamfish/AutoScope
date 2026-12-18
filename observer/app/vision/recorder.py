@@ -147,6 +147,9 @@ class EncounterCatalog:
                     avg_speed_um_s REAL DEFAULT 0.0,
                     equiv_diam_um REAL DEFAULT 0.0,
                     quality_score REAL DEFAULT 0.0,
+                    raw_craft_score REAL DEFAULT NULL,
+                    uniqueness_score REAL DEFAULT 50.0,
+                    visual_sig TEXT DEFAULT '',
                     sharp_frames INTEGER DEFAULT 0,
                     active_frames INTEGER DEFAULT 0,
                     max_sharp_microbes INTEGER DEFAULT 1,
@@ -184,6 +187,13 @@ class EncounterCatalog:
                 conn.execute("ALTER TABLE encounters ADD COLUMN smoothness_score REAL DEFAULT 100.0")
             if "stabilized" not in cols:
                 conn.execute("ALTER TABLE encounters ADD COLUMN stabilized INTEGER DEFAULT 0")
+            if "raw_craft_score" not in cols:
+                conn.execute("ALTER TABLE encounters ADD COLUMN raw_craft_score REAL DEFAULT NULL")
+                conn.execute("UPDATE encounters SET raw_craft_score = quality_score WHERE raw_craft_score IS NULL")
+            if "uniqueness_score" not in cols:
+                conn.execute("ALTER TABLE encounters ADD COLUMN uniqueness_score REAL DEFAULT 50.0")
+            if "visual_sig" not in cols:
+                conn.execute("ALTER TABLE encounters ADD COLUMN visual_sig TEXT DEFAULT ''")
             conn.commit()
 
     def create_encounter(
@@ -233,7 +243,7 @@ class EncounterCatalog:
                     """
                     UPDATE encounters
                     SET ended_at = ?, duration_s = ?, frame_count = ?, peak_focus = ?,
-                        avg_speed_um_s = ?, equiv_diam_um = ?, quality_score = ?,
+                        avg_speed_um_s = ?, equiv_diam_um = ?, quality_score = ?, raw_craft_score = ?,
                         sharp_frames = ?, active_frames = ?,
                         max_sharp_microbes = ?, multi_frames = ?, interaction_events = ?,
                         smoothness_score = ?, stabilized = ?,
@@ -247,6 +257,7 @@ class EncounterCatalog:
                         round(peak_focus, 1),
                         round(avg_speed_um_s, 1),
                         round(equiv_diam_um, 1),
+                        round(quality_score, 3),
                         round(quality_score, 3),
                         int(sharp_frames),
                         int(active_frames),
@@ -264,7 +275,7 @@ class EncounterCatalog:
                     """
                     UPDATE encounters
                     SET ended_at = ?, duration_s = ?, frame_count = ?, peak_focus = ?,
-                        avg_speed_um_s = ?, equiv_diam_um = ?, quality_score = ?,
+                        avg_speed_um_s = ?, equiv_diam_um = ?, quality_score = ?, raw_craft_score = ?,
                         sharp_frames = ?, active_frames = ?,
                         max_sharp_microbes = ?, multi_frames = ?, interaction_events = ?,
                         smoothness_score = ?, stabilized = ?
@@ -278,6 +289,7 @@ class EncounterCatalog:
                         round(avg_speed_um_s, 1),
                         round(equiv_diam_um, 1),
                         round(quality_score, 3),
+                        round(quality_score, 3),
                         int(sharp_frames),
                         int(active_frames),
                         int(max_sharp_microbes),
@@ -289,6 +301,10 @@ class EncounterCatalog:
                     ),
                 )
             conn.commit()
+        try:
+            self.recalibrate_quality_scores()
+        except Exception:
+            pass
 
     def stabilize_encounter(
         self,
@@ -332,15 +348,19 @@ class EncounterCatalog:
             conn.execute(
                 """
                 UPDATE encounters
-                SET smoothness_score = ?, stabilized = ?, quality_score = ?, behavior_tags = ?
+                SET smoothness_score = ?, stabilized = ?, quality_score = ?, raw_craft_score = ?, behavior_tags = ?
                 WHERE id = ?
                 """,
-                (round(sm_after, 1), 1 if did_stab else 0, new_q, json.dumps(tags), enc_id),
+                (round(sm_after, 1), 1 if did_stab else 0, new_q, new_q, json.dumps(tags), enc_id),
             )
             conn.commit()
+        try:
+            self.recalibrate_quality_scores()
+        except Exception:
+            pass
         return {"encounter": self.get_encounter(enc_id), "stabilizer": res}
 
-    def regrade_encounter(self, enc_id: str) -> Optional[dict]:
+    def regrade_encounter(self, enc_id: str, recalibrate: bool = True) -> Optional[dict]:
         """Re-compute unified pixel-space quality & smoothness directly from the clip video file."""
         from app.vision.stabilizer import grade_clip_video_quality
 
@@ -382,20 +402,69 @@ class EncounterCatalog:
             conn.execute(
                 """
                 UPDATE encounters
-                SET quality_score = ?, smoothness_score = ?, max_sharp_microbes = ?, behavior_tags = ?
+                SET quality_score = ?, raw_craft_score = ?, smoothness_score = ?, max_sharp_microbes = ?, behavior_tags = ?
                 WHERE id = ?
                 """,
-                (round(new_q, 1), round(new_s, 1), new_max_sharp, json.dumps(new_tags), enc_id),
+                (round(new_q, 1), round(new_q, 1), round(new_s, 1), new_max_sharp, json.dumps(new_tags), enc_id),
             )
             conn.commit()
+        if recalibrate:
+            try:
+                self.recalibrate_quality_scores()
+            except Exception:
+                pass
+        updated_enc = self.get_encounter(enc_id)
+        final_q = float((updated_enc or {}).get("quality_score", new_q))
         return {
             "id": enc_id,
             "quality_before": round(old_q, 1),
-            "quality_after": round(new_q, 1),
+            "quality_after": round(final_q, 1),
+            "raw_craft_after": round(new_q, 1),
+            "uniqueness_after": round(float((updated_enc or {}).get("uniqueness_score", 50.0)), 1),
             "smoothness_before": round(old_s, 1),
             "smoothness_after": round(new_s, 1),
             "grade": res,
-            "encounter": self.get_encounter(enc_id),
+            "encounter": updated_enc,
+        }
+
+    def recalibrate_quality_scores(
+        self,
+        skip_active_id: Optional[str] = None,
+        extract_missing_sigs: bool = True,
+    ) -> dict:
+        """Continuously recalibrate corpus-relative uniqueness & non-saturating quality scores (<30 ms)."""
+        from app.vision.quality_ranker import recalibrate_encounters_corpus
+
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM encounters WHERE ended_at IS NOT NULL OR quality_score > 0").fetchall()
+            items = [self._row_to_dict(r) for r in rows if (not skip_active_id or str(r["id"]) != skip_active_id)]
+            if not items:
+                return {"calibrated_count": 0}
+            scored = recalibrate_encounters_corpus(items, extract_missing_sigs=extract_missing_sigs)
+            updates = [
+                (
+                    vals["quality_score"],
+                    vals["raw_craft_score"],
+                    vals["uniqueness_score"],
+                    vals["visual_sig"],
+                    eid,
+                )
+                for eid, vals in scored.items()
+            ]
+            conn.executemany(
+                """
+                UPDATE encounters
+                SET quality_score = ?, raw_craft_score = ?, uniqueness_score = ?, visual_sig = ?
+                WHERE id = ?
+                """,
+                updates,
+            )
+            conn.commit()
+        qs = sorted(v["quality_score"] for v in scored.values())
+        return {
+            "calibrated_count": len(updates),
+            "median_quality": qs[len(qs) // 2] if qs else 0.0,
+            "top_quality": qs[-1] if qs else 0.0,
         }
 
     def regrade_all_encounters(
@@ -415,7 +484,7 @@ class EncounterCatalog:
             if skip_active_id and eid == skip_active_id:
                 skipped.append(eid)
                 continue
-            r = self.regrade_encounter(eid)
+            r = self.regrade_encounter(eid, recalibrate=False)
             if r is not None:
                 updated.append(
                     {
@@ -432,6 +501,15 @@ class EncounterCatalog:
                 )
             else:
                 skipped.append(eid)
+        try:
+            self.recalibrate_quality_scores(skip_active_id=skip_active_id)
+            for item in updated:
+                refreshed = self.get_encounter(item["id"])
+                if refreshed:
+                    item["quality_after"] = round(float(refreshed.get("quality_score") or item["quality_after"]), 1)
+                    item["uniqueness_after"] = round(float(refreshed.get("uniqueness_score") or 50.0), 1)
+        except Exception:
+            pass
         updated.sort(key=lambda x: x["quality_after"], reverse=True)
         return {
             "regraded_count": len(updated),
@@ -465,8 +543,11 @@ class EncounterCatalog:
                 (new_taxon, new_conf, new_tags, new_notes, enc_id),
             )
             conn.commit()
-            updated = conn.execute("SELECT * FROM encounters WHERE id = ?", (enc_id,)).fetchone()
-            return self._row_to_dict(updated) if updated else None
+        try:
+            self.recalibrate_quality_scores()
+        except Exception:
+            pass
+        return self.get_encounter(enc_id)
 
     def star_encounter(self, enc_id: str, starred: bool) -> Optional[dict]:
         with self._lock, self._connect() as conn:
@@ -475,8 +556,11 @@ class EncounterCatalog:
                 return None
             conn.execute("UPDATE encounters SET starred = ? WHERE id = ?", (1 if starred else 0, enc_id))
             conn.commit()
-            updated = conn.execute("SELECT * FROM encounters WHERE id = ?", (enc_id,)).fetchone()
-            return self._row_to_dict(updated) if updated else None
+        try:
+            self.recalibrate_quality_scores()
+        except Exception:
+            pass
+        return self.get_encounter(enc_id)
 
     def delete_encounter(self, enc_id: str) -> bool:
         with self._lock, self._connect() as conn:
@@ -495,6 +579,10 @@ class EncounterCatalog:
                 vp = Path(video_path)
                 if vp.parent.parent.resolve() == self.encounters_dir.resolve():
                     shutil.rmtree(vp.parent, ignore_errors=True)
+        except Exception:
+            pass
+        try:
+            self.recalibrate_quality_scores()
         except Exception:
             pass
         return True
@@ -599,6 +687,9 @@ class EncounterCatalog:
         d["starred"] = bool(d.get("starred", 0))
         d["stabilized"] = bool(d.get("stabilized", 0))
         d["smoothness_score"] = round(float(d.get("smoothness_score") if d.get("smoothness_score") is not None else 100.0), 1)
+        rc = d.get("raw_craft_score")
+        d["raw_craft_score"] = round(float(rc if rc is not None else (d.get("quality_score") or 0.0)), 1)
+        d["uniqueness_score"] = round(float(d.get("uniqueness_score") if d.get("uniqueness_score") is not None else 50.0), 1)
         d["sharp_frames"] = int(d.get("sharp_frames") or 0)
         d["active_frames"] = int(d.get("active_frames") or 0)
         d["max_sharp_microbes"] = int(d.get("max_sharp_microbes") or 1)

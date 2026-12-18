@@ -883,6 +883,7 @@
 
       const title = formatSpecimenTitle(enc);
       const qual = Math.round(Number(enc.quality_score || 0));
+      const uniq = enc.uniqueness_score != null ? Math.round(Number(enc.uniqueness_score)) : null;
       const dur = formatDuration(enc.duration_s);
       const obj = formatObjective(enc.objective);
       const ts = formatTimestamp(enc.started_at, true);
@@ -939,6 +940,12 @@
     const sorted = [...list];
     if (clipsSort === "newest") {
       sorted.sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")));
+    } else if (clipsSort === "unique") {
+      sorted.sort((a, b) => {
+        const du = Number(b.uniqueness_score ?? 50) - Number(a.uniqueness_score ?? 50);
+        if (du !== 0) return du;
+        return Number(b.quality_score || 0) - Number(a.quality_score || 0);
+      });
     } else if (clipsSort === "longest") {
       sorted.sort((a, b) => Number(b.duration_s || 0) - Number(a.duration_s || 0));
     } else {
@@ -978,6 +985,7 @@
 
       const title = formatSpecimenTitle(enc);
       const qual = Math.round(Number(enc.quality_score || 0));
+      const uniq = enc.uniqueness_score != null ? Math.round(Number(enc.uniqueness_score)) : null;
       const dur = formatDuration(enc.duration_s);
       const obj = formatObjective(enc.objective);
       const ts = formatTimestamp(enc.started_at, true);
@@ -996,7 +1004,8 @@
             ${ts ? `<span class="clip-card-time mono">${escapeHtml(ts)}</span>` : ""}
           </div>
           <div class="clip-card-pills">
-            <span class="badge-pill badge-quality mono">Q:${qual}</span>
+            <span class="badge-pill badge-quality mono" title="Self-calibrating Quality v2 (craft + rarity)">Q:${qual}</span>
+            ${uniq != null ? `<span class="badge-pill badge-neutral mono" title="Corpus Uniqueness & Rarity (0-100)">U:${uniq}</span>` : ""}
             <span class="badge-pill badge-neutral mono">${escapeHtml(obj)}</span>
             ${enc.starred ? `<span class="badge-pill badge-star">&#9733;</span>` : ""}
             ${tripod ? `<span class="badge-pill badge-tripod">TRIPOD</span>` : ""}

@@ -1510,6 +1510,12 @@
       );
     } else if (clipSort === "quality") {
       list.sort((a, b) => Number(b.quality_score || 0) - Number(a.quality_score || 0));
+    } else if (clipSort === "unique") {
+      list.sort(
+        (a, b) =>
+          (Number(b.uniqueness_score ?? 50) - Number(a.uniqueness_score ?? 50))
+          || (Number(b.quality_score || 0) - Number(a.quality_score || 0))
+      );
     } else if (clipSort === "smoothness") {
       list.sort((a, b) => Number(b.smoothness_score ?? 100) - Number(a.smoothness_score ?? 100));
     } else if (clipSort === "focus") {
@@ -1576,6 +1582,7 @@
       card.dataset.encId = enc.id;
       const peakF = Math.round(Number(enc.peak_focus || 0));
       const qual = Math.round(Number(enc.quality_score || 0));
+      const uniq = enc.uniqueness_score != null ? Math.round(Number(enc.uniqueness_score)) : null;
       const smooth = Math.round(Number(enc.smoothness_score ?? 100));
       const isStab = Boolean(enc.stabilized);
       const isTripod = Array.isArray(enc.behavior_tags) && enc.behavior_tags.includes("cinema_tripod_fixed");
@@ -1599,7 +1606,8 @@
             </span>
           </div>
           <div class="clip-card-meta">
-            <span class="clip-pill ${qualityPillClass(qual)}">Q:${qual}</span>
+            <span class="clip-pill ${qualityPillClass(qual)}" title="Self-calibrating Quality v2 (craft + corpus uniqueness)">Q:${qual}</span>
+            ${uniq != null ? `<span class="clip-pill ${uniq >= 60 ? "interact" : uniq >= 40 ? "mid" : "poor"}" title="Corpus uniqueness & biological rarity (0-100)">U:${uniq}</span>` : ""}
             <span class="clip-pill ${qualityPillClass(smooth)}" title="Optical camera smoothness (0-100)">S:${smooth}</span>
             ${isTripod ? `<span class="clip-pill good" title="Cinema Auto-Director Studio Tripod">TRIPOD</span>` : ""}
             ${isStab ? `<span class="clip-pill multi" title="Post-stabilized">STAB</span>` : ""}
