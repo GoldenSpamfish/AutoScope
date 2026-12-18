@@ -587,9 +587,12 @@ def cinema_polish_tripod_clip(
     bg_p15_full = np.percentile(bg_stack_full, 15, axis=0).astype(np.float32)
     bg_p50_full = np.percentile(bg_stack_full, 50, axis=0).astype(np.float32)
     bg_p85_full = np.percentile(bg_stack_full, 85, axis=0).astype(np.float32)
-    is_static_floc_full = bg_p15_full >= 24.0
+    # Dilate persistent bright static biofilm flocs (p15 >= 16) by 21 px so their entire diffraction rim/halo
+    # ALSO uses p50 + IQR (never fracturing a static floc rim into 4-5 fake moving blobs!).
+    k_floc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+    is_static_floc_full = cv2.dilate((bg_p15_full >= 16.0).astype(np.uint8), k_floc) > 0
     bg_med_full = np.where(is_static_floc_full, bg_p50_full, bg_p15_full).astype(np.float32)
-    bg_iqr_full = np.where(is_static_floc_full, np.maximum(0.0, bg_p85_full - bg_p15_full), 0.0).astype(np.float32)
+    bg_iqr_full = np.where(is_static_floc_full, np.maximum(6.0, bg_p85_full - bg_p15_full), 0.0).astype(np.float32)
 
     tw, th = 640, max(180, int(round(h * (640.0 / max(1, w)))))
     sx = float(w) / float(tw)
@@ -606,7 +609,7 @@ def cinema_polish_tripod_clip(
         noise_samples.append(float(np.median(d0)) * 1.4826)
     noise_sigma = max(0.8, float(np.median(noise_samples)) if noise_samples else 1.5)
     fg_thr = max(11.0, min(28.0, 4.8 * noise_sigma + 4.5))
-    bg_thr_small = np.maximum(fg_thr, np.where(bg_iqr_small > 0.0, 1.35 * bg_iqr_small + 8.0, fg_thr))
+    bg_thr_small = np.maximum(fg_thr, np.where(bg_iqr_small > 0.0, 1.50 * bg_iqr_small + 10.0, fg_thr))
     min_blob_small = max(8, int(round(eff_min_area_full / max(1.0, sx * sy))))
     del bg_stack_full, bg_p15_full, bg_p50_full, bg_p85_full, is_static_floc_full, bg_grays
 
@@ -704,7 +707,7 @@ def cinema_polish_tripod_clip(
                 patch_iqr = bg_iqr_full[uy0:uy1, ux0:ux1]
                 patch_abs = np.abs(patch_res)
                 base_pthr = max(10.0, fg_thr * 0.85)
-                pmask = patch_abs >= np.where(patch_iqr > 0.0, np.maximum(base_pthr, 1.35 * patch_iqr + 8.0), base_pthr)
+                pmask = patch_abs >= np.where(patch_iqr > 0.0, np.maximum(base_pthr, 1.50 * patch_iqr + 10.0), base_pthr)
                 n_pix = int(np.count_nonzero(pmask))
                 if n_pix < max(36, int(eff_min_area_full * 0.30)):
                     continue
@@ -1561,9 +1564,10 @@ def grade_clip_video_quality(
     bg_p50_f = np.percentile(bg_stack, 50, axis=0).astype(np.float32)
     bg_p85_f = np.percentile(bg_stack, 85, axis=0).astype(np.float32)
     if is_darkfield:
-        is_floc_f = bg_p15_f >= 24.0
+        k_floc_g = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+        is_floc_f = cv2.dilate((bg_p15_f >= 16.0).astype(np.uint8), k_floc_g) > 0
         bg_ref_full = np.where(is_floc_f, bg_p50_f, bg_p15_f).astype(np.float32)
-        bg_iqr_full = np.where(is_floc_f, np.maximum(0.0, bg_p85_f - bg_p15_f), 0.0).astype(np.float32)
+        bg_iqr_full = np.where(is_floc_f, np.maximum(6.0, bg_p85_f - bg_p15_f), 0.0).astype(np.float32)
     else:
         bg_ref_full = bg_p50_f
         raw_iqr_bf = np.maximum(0.0, bg_p85_f - bg_p15_f)
@@ -1576,19 +1580,26 @@ def grade_clip_video_quality(
     bg_hp_std = float(np.std(bg_ref_full - cv2.GaussianBlur(bg_ref_full, (31, 31), 0)))
 
     # --- 1a. 4-Quadrant 320x180 Stage-Pan Artifact Detector (runs BEFORE tripod shortcut!) ---
-    # Catches darkfield rigid stage jumps (like 41px X-nudge pans on 90% black water where quiet_max_p82 stays <7.5!)
+    # Check true contiguous adjacent frames (`smooth_frames` when available, else `eval_frames`) for a violent
+    # rigid jump (>=10.0 px on 320x180 = >=60 px at 1080p, >=3/4 quadrants) so real 41px stage pans are caught
+    # cleanly without ever false-flagging strided 5-7px organism motion or subtle optical vibration!
     pan_w, pan_h = 320, max(90, int(round(h0 * (320.0 / max(1, w0)))))
     pan_hann = cv2.createHanningWindow((pan_w, pan_h), cv2.CV_32F)
     stage_pan_jumps = 0
     max_pan_shift_320 = 0.0
+    pan_src_grays = (
+        [cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY) for fr in smooth_frames]
+        if len(smooth_frames) >= 8
+        else eval_grays_full
+    )
     prev_pg: Optional[np.ndarray] = None
-    for g_f in eval_grays_full:
+    for g_f in pan_src_grays:
         pg = cv2.resize(g_f, (pan_w, pan_h), interpolation=cv2.INTER_AREA).astype(np.float32)
         if prev_pg is not None:
             try:
                 (pdx, pdy), presp = cv2.phaseCorrelate(prev_pg, pg, pan_hann)
                 sh_p = float(math.hypot(pdx, pdy))
-                if presp >= 0.20 and sh_p >= 4.0:
+                if presp >= 0.22 and sh_p >= 10.0:
                     d_pan = np.abs(pg - prev_pg) >= 12.0
                     mh, mw = pan_h // 2, pan_w // 2
                     q_hits = sum(
@@ -1681,7 +1692,7 @@ def grade_clip_video_quality(
         if is_stationary:
             diff_sm = np.abs(g_sm - bg_ref_sm)
             bg_patch_src = bg_ref_full
-            thr_map_sm = np.where(bg_iqr_sm > 0.0, np.maximum(fg_thr, 1.35 * bg_iqr_sm + 8.0), fg_thr)
+            thr_map_sm = np.where(bg_iqr_sm > 0.0, np.maximum(fg_thr, 1.50 * bg_iqr_sm + 10.0), fg_thr)
         else:
             j = i + step_chase if (i + step_chase < n_eval) else max(0, i - step_chase)
             ddx = (eval_cum_x[i] - eval_cum_x[j]) / sx
@@ -1746,7 +1757,7 @@ def grade_clip_video_quality(
             if is_stationary:
                 patch_iqr = bg_iqr_full[uy0:uy1, ux0:ux1]
                 base_gthr = max(8.5, fg_thr * 0.85)
-                pmask = patch_abs >= np.where(patch_iqr > 0.0, np.maximum(base_gthr, 1.35 * patch_iqr + 8.0), base_gthr)
+                pmask = patch_abs >= np.where(patch_iqr > 0.0, np.maximum(base_gthr, 1.50 * patch_iqr + 10.0), base_gthr)
             else:
                 pmask = patch_abs >= max(8.5, fg_thr * 0.85)
             n_pix = int(np.count_nonzero(pmask))
