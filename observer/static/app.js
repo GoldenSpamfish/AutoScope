@@ -1450,6 +1450,18 @@
       el.watchLogToggleBtn.classList.toggle("btn-active-pill", v === "watch" && watchLogOpen);
       el.watchLogToggleBtn.setAttribute("aria-pressed", String(v === "watch" && watchLogOpen));
     }
+    const needLiveMjpeg = (v === "home" || v === "watch");
+    if (el.cameraMjpeg && activeMode === "server") {
+      if (!needLiveMjpeg) {
+        // Pause background 25 FPS MJPEG stream when watching clips / maps / photos to free
+        // Chrome's HTTP/1.1 connection pool and video decoder for instant smooth clip playback!
+        if (el.cameraMjpeg.getAttribute("src")) {
+          el.cameraMjpeg.removeAttribute("src");
+        }
+      } else if (cameraActive && !userStoppedCamera && !el.cameraMjpeg.getAttribute("src")) {
+        el.cameraMjpeg.src = `/api/camera/stream?t=${Date.now()}`;
+      }
+    }
     if (v === "clips") {
       loadEncounters(selectedClipId);
     } else if (el.clipVideo && !el.clipVideo.paused) {
@@ -2561,7 +2573,11 @@
     el.cameraVideo.classList.add("hidden");
     el.cameraVideo.srcObject = null;
 
-    el.cameraMjpeg.src = `/api/camera/stream?t=${Date.now()}`;
+    if (currentView === "home" || currentView === "watch") {
+      el.cameraMjpeg.src = `/api/camera/stream?t=${Date.now()}`;
+    } else {
+      el.cameraMjpeg.removeAttribute("src");
+    }
     el.cameraMjpeg.classList.remove("hidden");
 
     syncViewportAspect(status.width, status.height);

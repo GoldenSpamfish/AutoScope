@@ -526,7 +526,7 @@ def _public_state_snapshot() -> dict:
         "stage": {
             "calibration": {"active_objective": st_cal.get("active_objective", "10x")},
         },
-        "scan_running": bool(scanner.get_status().get("running", False)),
+        "scan_running": scanner.is_running,
         "viewers": max(1, _public_stream_viewers),
     }
 
@@ -1187,7 +1187,11 @@ async def get_encounter_video(enc_id: str, download: bool = Query(default=False)
         raise HTTPException(status_code=404, detail="Encounter video not available.")
     video_path, media_type = res
     out_name = f"{enc_id}{video_path.suffix}" if download else video_path.name
-    headers = {"Content-Disposition": f'attachment; filename="{out_name}"'} if download else None
+    headers = (
+        {"Content-Disposition": f'attachment; filename="{out_name}"'}
+        if download
+        else {"Cache-Control": "public, max-age=86400"}
+    )
     return FileResponse(video_path, media_type=media_type, filename=out_name, headers=headers)
 
 
@@ -1606,7 +1610,7 @@ def _combined_state() -> dict:
         "pump": relay.get_status(),
         "stage": stage.get_status(),
         "vision": autonomy.get_status(),
-        "scan_running": bool(scanner.get_status().get("running", False)),
+        "scan_running": scanner.is_running,
     }
 
 
@@ -1637,6 +1641,13 @@ async def stream_events(request: Request) -> StreamingResponse:
             while True:
                 try:
                     await asyncio.wait_for(queue.get(), timeout=1.0)
+                    # Coalesce high-rate stage/vision bursts (~16 Hz max) so SSE never starves video playback!
+                    await asyncio.sleep(0.06)
+                    while not queue.empty():
+                        try:
+                            queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
                     yield f"data: {json.dumps(_state_payload())}\n\n"
                 except asyncio.TimeoutError:
                     # Push periodic lightweight update when vision tracking or Hold Focus is active
@@ -1646,7 +1657,7 @@ async def stream_events(request: Request) -> StreamingResponse:
                         or v_st.get("focus", {}).get("hold_enabled")
                         or v_st.get("focus", {}).get("busy")
                         or v_st.get("ai_control", {}).get("active")
-                        or scanner.get_status().get("running")
+                        or scanner.is_running
                     ):
                         yield f"data: {json.dumps(_state_payload())}\n\n"
                     else:
@@ -1897,7 +1908,11 @@ async def public_encounter_video(enc_id: str, download: bool = Query(default=Fal
         raise HTTPException(status_code=404, detail="Encounter video not available.")
     video_path, media_type = res
     out_name = f"{enc_id}{video_path.suffix}" if download else video_path.name
-    headers = {"Content-Disposition": f'attachment; filename="{out_name}"'} if download else None
+    headers = (
+        {"Content-Disposition": f'attachment; filename="{out_name}"'}
+        if download
+        else {"Cache-Control": "public, max-age=86400"}
+    )
     return FileResponse(video_path, media_type=media_type, filename=out_name, headers=headers)
 
 

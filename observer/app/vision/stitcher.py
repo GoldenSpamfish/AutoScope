@@ -762,8 +762,26 @@ def stitch_grid_tiles(
         sy1 = sy0 + (y1 - y0)
 
         w_sub = feather[sy0:sy1, sx0:sx1]
-        accum[y0:y1, x0:x1] += img_f[sy0:sy1, sx0:sx1] * w_sub[:, :, None]
-        w_acc[y0:y1, x0:x1] += w_sub
+        # Sharpness-weighted overlap seam blending (<0.5 ms/tile): empty water blends identically
+        # via flat feathering, while textured organisms/debris in the 22% overlap automatically
+        # favor the sharper tile so a softer neighbor never cuts a crisp specimen in half!
+        tile_crop_u8 = img_f[sy0:sy1, sx0:sx1]
+        sh_h, sh_w = max(8, (sy1 - sy0) // 8), max(8, (sx1 - sx0) // 8)
+        g_sm_w = cv2.cvtColor(
+            cv2.resize(tile_crop_u8, (sh_w, sh_h), interpolation=cv2.INTER_LINEAR),
+            cv2.COLOR_BGR2GRAY,
+        )
+        gx_w = cv2.Sobel(g_sm_w, cv2.CV_32F, 1, 0, ksize=3)
+        gy_w = cv2.Sobel(g_sm_w, cv2.CV_32F, 0, 1, ksize=3)
+        gmag_w = cv2.GaussianBlur(cv2.magnitude(gx_w, gy_w), (5, 5), 0, borderType=cv2.BORDER_REFLECT_101)
+        sharp_boost = cv2.resize(
+            0.35 + 1.85 * np.clip((gmag_w - 4.0) / 38.0, 0.0, 1.0),
+            (sx1 - sx0, sy1 - sy0),
+            interpolation=cv2.INTER_LINEAR,
+        )
+        w_eff = w_sub * sharp_boost
+        accum[y0:y1, x0:x1] += tile_crop_u8 * w_eff[:, :, None]
+        w_acc[y0:y1, x0:x1] += w_eff
 
         placed_tiles.append(
             {
@@ -904,7 +922,13 @@ class SlideMosaicScanner:
         self._message: str = ""
         self._last_error: Optional[str] = None
         self._latest_scan_id: Optional[str] = None
+        self._scan_summary_cache: dict[str, tuple[int, dict]] = {}
         self._discover_latest_scan()
+
+    @property
+    def is_running(self) -> bool:
+        """O(1) non-blocking running flag (never reads disk meta.json files on the asyncio event loop!)."""
+        return bool(self._running)
 
     def _discover_latest_scan(self) -> None:
         scans = self.list_scans(limit=1)
@@ -915,6 +939,7 @@ class SlideMosaicScanner:
         out: list[dict] = []
         if not self.scans_dir.exists():
             return out
+        seen_names: set[str] = set()
         for d in sorted(self.scans_dir.iterdir(), reverse=True):
             if not d.is_dir():
                 continue
@@ -922,16 +947,30 @@ class SlideMosaicScanner:
             if not mp.exists():
                 continue
             try:
-                data = json.loads(mp.read_text(encoding="utf-8"))
-                data["id"] = d.name
-                # Omit massive per-tile coordinate lists (1,400+ entries) from summary list polling;
-                # full tile coordinates are loaded on demand by get_scan_meta() for Click-to-GoTo!
-                data.pop("tiles", None)
-                out.append(data)
-                if len(out) >= limit:
-                    break
-            except Exception:
+                mtime_ns = mp.stat().st_mtime_ns
+            except OSError:
                 continue
+            seen_names.add(d.name)
+            cached = self._scan_summary_cache.get(d.name)
+            if cached is not None and cached[0] == mtime_ns:
+                out.append(dict(cached[1]))
+            else:
+                try:
+                    data = json.loads(mp.read_text(encoding="utf-8"))
+                    data["id"] = d.name
+                    # Omit massive per-tile coordinate lists (1,400+ entries) from summary list polling;
+                    # full tile coordinates are loaded on demand by get_scan_meta() for Click-to-GoTo!
+                    data.pop("tiles", None)
+                    self._scan_summary_cache[d.name] = (mtime_ns, data)
+                    out.append(dict(data))
+                except Exception:
+                    continue
+            if len(out) >= limit:
+                break
+        if len(self._scan_summary_cache) > max(64, limit * 2):
+            for k in list(self._scan_summary_cache.keys()):
+                if k not in seen_names:
+                    self._scan_summary_cache.pop(k, None)
         return out
 
     def get_scan_meta(self, scan_id: str) -> Optional[dict]:
@@ -1802,6 +1841,74 @@ class SlideMosaicScanner:
             fused = fuse_focus_stack_edf(styled_stack)
             return fused, best_z, best_sc
         return _style(best_raw), best_z, best_sc
+
+    def _continuous_micro_dive_tile(
+        self,
+        z_center: float,
+        z_lo: float,
+        z_hi: float,
+        obj_name: str,
+        initial_raw: np.ndarray,
+        initial_sharp: float,
+        half_span_deg: float = 7.5,
+    ) -> tuple[np.ndarray, float, float]:
+        """Fast (~0.45 s) on-the-fly continuous Z micro-dive for textured/soft tiles.
+
+        Pre-loads Z slightly below `z_center - half_span_deg`, glides continuously upward across
+        `+/-half_span_deg` while grabbing live 24 FPS frames without per-step stops, picks the
+        single sharpest frame (or fuses top-2 distinct Z peaks via mini-EDF for thick 3D debris!),
+        and restores normal Z profile before returning.
+        """
+        z_start = float(np.clip(z_center - half_span_deg, z_lo, z_hi))
+        z_end = float(np.clip(z_center + half_span_deg, z_lo, z_hi))
+        if (z_end - z_start) < 4.0:
+            return initial_raw, z_center, initial_sharp
+
+        z_pre = float(np.clip(z_start - 9.0, z_lo, z_hi))
+        self.stage.move_abs("Z", z_pre)
+        self._wait_stage_idle(2.2)
+        self.stage.move_abs("Z", z_start)
+        self._wait_stage_idle(1.8)
+
+        samples: list[tuple[float, float, np.ndarray]] = [(z_center, float(initial_sharp), initial_raw)]
+        try:
+            self.stage.start_synchronized_glide({"Z": z_end}, {"Z": 62}, accel=28)
+            t0 = time.monotonic()
+            last_seq = -1
+            while (time.monotonic() - t0) < 1.35 and not self._stop_event.is_set():
+                seq, _ts, frm = self.camera.wait_for_bgr_frame(last_seq, timeout_s=0.08)
+                if frm is not None and seq != last_seq:
+                    last_seq = seq
+                    pos_z = self.stage.get_positions_snapshot().get("Z")
+                    z_now = float(pos_z) if pos_z is not None else z_center
+                    if not self._is_bubble_contaminated(frm):
+                        sc_f, _, _ = compute_focus_metrics(frm, objective=obj_name)
+                        samples.append((z_now, float(sc_f), frm.copy()))
+                    if z_now >= z_end - 0.8:
+                        break
+                fr = self.stage.get_motion_flags()
+                if not fr.get("Z") and (time.monotonic() - t0) >= 0.20:
+                    break
+        finally:
+            try:
+                self.stage.restore_axis_profiles(("Z",))
+            except Exception:
+                pass
+
+        best_z, best_sc, best_frm = max(samples, key=lambda item: item[1])
+        # If a second distinct Z plane (>=3.0 deg away) is also strong (>=0.72x peak) on thick 3D debris,
+        # fuse top-2 planes via mini-EDF so both upper and lower layers of the clump stay razor-sharp!
+        second_cands = [
+            item for item in samples
+            if abs(item[0] - best_z) >= 3.0 and item[1] >= max(160.0, best_sc * 0.72)
+        ]
+        if second_cands and best_sc >= max(160.0, initial_sharp * 1.08):
+            sec_z, _sec_sc, sec_frm = max(second_cands, key=lambda item: item[1])
+            fused = fuse_focus_stack_edf([best_frm, sec_frm])
+            return fused, float(0.5 * (best_z + sec_z)), float(best_sc)
+        if best_sc > initial_sharp * 1.06:
+            return best_frm, float(best_z), float(best_sc)
+        return initial_raw, z_center, initial_sharp
 
     def _run_scan_worker(
         self,
@@ -2831,18 +2938,19 @@ class SlideMosaicScanner:
                             raw_frm = self._grab_clean_frame(0.06)
                             best_z = z_plane_target if z_plane_target is not None else z_running
                             sharp = 0.0
-                            # Periodic closed-loop Z-drift micro-refocus every 3 rows (~1.8 s per check):
-                            # catches thermal Z drift, fine-focus gear creep, and mid-slide coverslip bow!
+                            # 1) Periodic closed-loop Z-drift micro-refocus strictly at ROW START (c <= 2)
+                            #    every 3 rows — NEVER jumps Z mid-row across a specimen seam!
                             if (
                                 obj_name == "10x"
                                 and z_plane_target is not None
                                 and (r % 3 == 1)
                                 and (r != last_drift_check_row)
-                                and (abs(c - cols // 2) <= 3)
+                                and (c <= 2)
                                 and (not self._is_bubble_contaminated(raw_frm))
                                 and (not self._stop_event.is_set())
                             ):
                                 sc0_d, _, _ = compute_focus_metrics(raw_frm, objective=obj_name)
+                                sharp = float(sc0_d)
                                 if sc0_d >= 90.0:
                                     last_drift_check_row = r
                                     try:
@@ -2854,17 +2962,42 @@ class SlideMosaicScanner:
                                             and sc_d_best >= max(160.0, sc0_d * 1.12)
                                             and abs(zd_best - z_plane_target) <= 4.5
                                         ):
-                                            dz_meas = float(np.clip(zd_best - z_plane_target, -4.5, 4.5))
-                                            z_drift_offset = float(np.clip(z_drift_offset + 0.55 * dz_meas, -12.0, 12.0))
+                                            dz_meas = float(np.clip(zd_best - z_plane_target, -3.5, 3.5))
+                                            z_drift_offset = float(np.clip(z_drift_offset + 0.45 * dz_meas, -12.0, 12.0))
                                             raw_frm = im_d
                                             best_z = zd_best
                                             last_z_step = zd_best
                                             sharp = float(sc_d_best)
                                     except Exception as drift_exc:
-                                        # Never let a transient RS-485 glitch during periodic Z-drift check kill a 1,271-tile scan!
                                         _wait_bus_online_step(10.0)
                                         with self._lock:
                                             self._message = f"Skipped R{r + 1} drift check ({drift_exc}) — continuing scan"
+
+                            # 2) Adaptive On-the-Fly Continuous Z Micro-Dive (~0.45 s) ONLY on textured/occupied
+                            #    non-bubble tiles that look softer than crisp peak (0.0 s overhead on empty water!):
+                            if (
+                                obj_name == "10x"
+                                and z_plane_target is not None
+                                and (not self._is_bubble_contaminated(raw_frm))
+                                and (not self._stop_event.is_set())
+                            ):
+                                aoi_t, clump_t, sh_t = self._fast_tile_habitat_score(raw_frm)
+                                if sharp <= 0.0:
+                                    sharp = float(sh_t)
+                                if (clump_t >= 0.45 or aoi_t >= 42.0) and sh_t < 1350.0:
+                                    try:
+                                        dive_frm, dive_z, dive_sc = self._continuous_micro_dive_tile(
+                                            z_plane_target, z_lo, z_hi, obj_name, raw_frm, sh_t, half_span_deg=7.5
+                                        )
+                                        if dive_sc > sh_t * 1.06:
+                                            raw_frm = dive_frm
+                                            best_z = dive_z
+                                            sharp = float(dive_sc)
+                                        # Return Z smoothly to z_plane_target for clean next-tile continuity
+                                        last_z_step = dive_z
+                                    except Exception:
+                                        _wait_bus_online_step(8.0)
+
                             styled_full = raw_frm if look_mode == "raw" else AutonomyController._enhance_frame_bgr(raw_frm, clip_limit=1.70, look_mode=look_mode)
                         else:
                             styled_full, best_z, sharp = self._micro_focus_tile(

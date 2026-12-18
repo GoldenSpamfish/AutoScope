@@ -394,6 +394,9 @@ class HttpAutoScopeClient:
         q = urllib.parse.urlencode({"top_k": max(1, min(25, int(top_k)))})
         return self._request("GET", f"/api/scans/{urllib.parse.quote(scan_id)}/hotspots?{q}", timeout_s=60.0)
 
+    def get_scan_specimens(self, scan_id: str) -> dict:
+        return self._request("GET", f"/api/scans/{urllib.parse.quote(scan_id)}/specimens", timeout_s=30.0)
+
     def goto_scan_point(self, scan_id: str, norm_x: float, norm_y: float, move_z: bool = True) -> dict:
         return self._request(
             "POST",
@@ -896,6 +899,173 @@ def _infer_chapter_subtitle(chapter_num: int, track: Optional[dict], exit_reason
     else:
         behavior = "Habitat Grazing" if chapter_num == 1 else "Close Inspection"
     return f"Chapter {chapter_num} \u00b7 {behavior}"
+
+
+class SpecimenRevisitQueue:
+    """Persistent priority queue of cool, rare, or unfamiliar organism habitats for return expeditions."""
+
+    RARE_TAXA_KEYWORDS = (
+        "rotifer",
+        "gonium",
+        "vorticella",
+        "stentor",
+        "paramecium",
+        "amoeba",
+        "euglena",
+        "diatom",
+        "predat",
+        "colonial",
+        "volvox",
+        "unfamiliar",
+        "coccoid",
+        "desmid",
+        "arcella",
+    )
+
+    def __init__(
+        self,
+        store_path: Path,
+        monotonic_fn: Callable[[], float] = time.monotonic,
+        max_items: int = 24,
+        merge_radius_deg: float = 10.0,
+    ) -> None:
+        self.store_path = Path(store_path)
+        self._monotonic = monotonic_fn
+        self.max_items = max(4, int(max_items))
+        self.merge_radius_deg = float(merge_radius_deg)
+        self._entries: list[dict[str, Any]] = []
+        self._load()
+
+    def _load(self) -> None:
+        if not self.store_path.exists():
+            return
+        try:
+            data = json.loads(self.store_path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                self._entries = [d for d in data if isinstance(d, dict) and "x_deg" in d and "y_deg" in d]
+        except Exception:
+            self._entries = []
+
+    def _save(self) -> None:
+        try:
+            self.store_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.store_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._entries, indent=2), encoding="utf-8")
+            os.replace(tmp, self.store_path)
+        except Exception:
+            pass
+
+    @classmethod
+    def compute_novelty_score(
+        cls,
+        label: str,
+        quality_score: float = 0.0,
+        source: str = "clip",
+        multi_org: int = 1,
+        starred: bool = False,
+    ) -> float:
+        low = str(label or "").lower()
+        score = float(quality_score or 0.0)
+        if any(k in low for k in cls.RARE_TAXA_KEYWORDS):
+            score += 20.0
+        if int(multi_org or 0) >= 2:
+            score += min(16.0, 6.0 * int(multi_org))
+        if starred:
+            score += 14.0
+        if source == "map":
+            score = max(score, 86.0) + 12.0
+        return round(score, 1)
+
+    def record_sighting(
+        self,
+        x_deg: float,
+        y_deg: float,
+        z_deg: Optional[float],
+        label: str,
+        quality_score: float = 0.0,
+        source: str = "clip",
+        multi_org: int = 1,
+        starred: bool = False,
+        encounter_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        novelty = self.compute_novelty_score(
+            label=label, quality_score=quality_score, source=source, multi_org=multi_org, starred=starred
+        )
+        for existing in self._entries:
+            if math.hypot(float(existing["x_deg"]) - float(x_deg), float(existing["y_deg"]) - float(y_deg)) <= self.merge_radius_deg:
+                if novelty >= float(existing.get("novelty_score") or 0.0):
+                    existing["novelty_score"] = novelty
+                    existing["label"] = str(label or existing.get("label") or "Specimen")
+                    existing["source"] = source
+                    if z_deg is not None:
+                        existing["z_deg"] = round(float(z_deg), 2)
+                    if encounter_id:
+                        existing["encounter_id"] = str(encounter_id)
+                existing["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                self._save()
+                return existing
+
+        entry: dict[str, Any] = {
+            "x_deg": round(float(x_deg), 2),
+            "y_deg": round(float(y_deg), 2),
+            "z_deg": round(float(z_deg), 2) if z_deg is not None else None,
+            "label": str(label or "Specimen")[:64],
+            "source": source,
+            "novelty_score": novelty,
+            "visits": 0,
+            "hits": 0,
+            "last_visited_mono": -1e9,
+            "encounter_id": str(encounter_id) if encounter_id else None,
+            "updated_at": datetime.now().isoformat(timespec="seconds"),
+        }
+        self._entries.append(entry)
+        self._entries.sort(key=lambda r: float(r.get("novelty_score") or 0.0), reverse=True)
+        self._entries = self._entries[: self.max_items]
+        self._save()
+        return entry
+
+    def pick_next_target(self, cooldown_s: float = 2400.0) -> Optional[dict[str, Any]]:
+        now = self._monotonic()
+        best: Optional[dict[str, Any]] = None
+        best_rank = -1e9
+        for entry in self._entries:
+            last_v = float(entry.get("last_visited_mono", -1e9))
+            if last_v > -1e8 and (now - last_v) < float(cooldown_s):
+                continue
+            visits = int(entry.get("visits") or 0)
+            hits = int(entry.get("hits") or 0)
+            rank = float(entry.get("novelty_score") or 0.0) - (12.0 * visits) + (8.0 * hits)
+            if rank > best_rank:
+                best_rank = rank
+                best = entry
+        if best is None:
+            return None
+        out = dict(best)
+        out["is_revisit_specimen"] = True
+        out["aoi_score"] = max(60.0, float(best.get("novelty_score") or 60.0))
+        return out
+
+    def mark_visit(self, x_deg: float, y_deg: float, produced_activity: bool) -> None:
+        now = self._monotonic()
+        for entry in self._entries:
+            if math.hypot(float(entry["x_deg"]) - float(x_deg), float(entry["y_deg"]) - float(y_deg)) <= self.merge_radius_deg:
+                entry["visits"] = int(entry.get("visits") or 0) + 1
+                if produced_activity:
+                    entry["hits"] = int(entry.get("hits") or 0) + 1
+                entry["last_visited_mono"] = now
+                entry["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                self._save()
+                return
+
+    def clear_on_pump(self) -> None:
+        """Clear pre-pump specimen locations once fresh pond water flushes the slide."""
+        if self._entries:
+            self._entries.clear()
+            self._save()
+
+    @property
+    def count(self) -> int:
+        return len(self._entries)
 
 
 class StepAndCampChapterFollower:
@@ -1651,6 +1821,10 @@ class UnsupervisedObservatoryDirector:
             monotonic_fn=monotonic_fn,
         )
         self.cooldown_ledger = cooldown_ledger or SpatialCooldownLedger(monotonic_fn=monotonic_fn)
+        self.revisit_queue = SpecimenRevisitQueue(
+            store_path=self.data_dir / "specimen_revisit_queue.json",
+            monotonic_fn=monotonic_fn,
+        )
         self.chapter_follower = chapter_follower or StepAndCampChapterFollower(
             client=client,
             watchdog=self.watchdog,
@@ -1757,6 +1931,7 @@ class UnsupervisedObservatoryDirector:
             self._sleep(float(cfg.pump_settle_s))
 
         self._consecutive_empty_scouts = 0
+        self.revisit_queue.clear_on_pump()
         return {"pumped": True, "seconds": cfg.pump_seconds, "settle_s": cfg.pump_settle_s, "reason": reason}
 
     def _lock_safe_bio_plane(self, cycle_idx: int = 1) -> dict:
@@ -1905,6 +2080,24 @@ class UnsupervisedObservatoryDirector:
                 logger.warning("Hotspot extraction on %s failed: %s", scan_id, exc)
             if hotspots:
                 self._cached_hotspots = hotspots
+            # Also ingest any visually confirmed map specimen IDs into the priority Revisit Queue!
+            spec_fn = getattr(self.client, "get_scan_specimens", None)
+            if callable(spec_fn):
+                try:
+                    sp_resp = spec_fn(str(scan_id)) or {}
+                    for sp in sp_resp.get("specimens") or []:
+                        if sp.get("source") == "map" and sp.get("x_deg") is not None and sp.get("y_deg") is not None:
+                            self.revisit_queue.record_sighting(
+                                x_deg=float(sp["x_deg"]),
+                                y_deg=float(sp["y_deg"]),
+                                z_deg=float(sp["z_deg"]) if sp.get("z_deg") is not None else None,
+                                label=str(sp.get("label") or "Map Specimen"),
+                                quality_score=90.0,
+                                source="map",
+                                starred=True,
+                            )
+                except Exception:
+                    pass
             self._map_z_offset_deg = 0.0
             self._map_z_offset_samples = 0
             if state == "DONE":
@@ -2312,17 +2505,46 @@ class UnsupervisedObservatoryDirector:
 
         stories: list[StoryResult] = []
         crossroads_runs = 0
+        revisit_runs = 0
         total_active_seen = 0
         visits = min(max(1, int(cfg.hunters_per_cycle)), max(1, len(fresh_spots)))
 
-        for v_idx in range(visits):
+        # Build visit itinerary: reserve 1 priority slot (when visits >= 2) for our highest-novelty
+        # Cool/Unfamiliar Specimen Revisit Expedition alongside fresh biofilm map hotspots!
+        visit_plan: list[dict] = []
+        revisit_spot = self.revisit_queue.pick_next_target(cooldown_s=2400.0) if visits >= 2 else None
+        if revisit_spot is not None:
+            visit_plan.append(revisit_spot)
+        for sp in fresh_spots:
+            if len(visit_plan) >= visits:
+                break
+            if revisit_spot is not None and math.hypot(
+                float(sp.get("x_deg", 0.0)) - float(revisit_spot["x_deg"]),
+                float(sp.get("y_deg", 0.0)) - float(revisit_spot["y_deg"]),
+            ) < 8.0:
+                continue
+            visit_plan.append(sp)
+        if not visit_plan:
+            visit_plan = [fresh_spots[0]]
+
+        for v_idx, spot in enumerate(visit_plan):
             if self._stop_requested:
                 break
             rep = self._ensure_safe()
             if not rep.ok:
                 break
 
-            spot = fresh_spots[v_idx % len(fresh_spots)]
+            is_revisit = bool(spot.get("is_revisit_specimen"))
+            if is_revisit:
+                revisit_runs += 1
+                logger.info(
+                    "Revisit Expedition -> %s @ (%.1f, %.1f, Z=%s) [novelty=%.1f]",
+                    spot.get("label", "Specimen"),
+                    float(spot.get("x_deg", 0.0)),
+                    float(spot.get("y_deg", 0.0)),
+                    spot.get("z_deg"),
+                    float(spot.get("novelty_score") or 0.0),
+                )
             xyz = self._navigate_to_habitat(spot)
 
             # Quick darkfield scout at habitat
@@ -2363,10 +2585,20 @@ class UnsupervisedObservatoryDirector:
                 if story.chapters:
                     stories.append(story)
                     self._shift_state["total_stories"] += 1
+                if is_revisit:
+                    self.revisit_queue.mark_visit(
+                        float(spot["x_deg"]), float(spot["y_deg"]), produced_activity=bool(active_tracks or story.chapters)
+                    )
             elif active_tracks or float(spot.get("aoi_score") or 0.0) >= 30.0:
                 camp_res = self._run_crossroads_camp(xyz, dwell_s=cfg.crossroads_dwell_s)
                 crossroads_runs += 1
                 total_active_seen += int(camp_res.get("peak_tracks") or 0)
+                if is_revisit:
+                    self.revisit_queue.mark_visit(
+                        float(spot["x_deg"]),
+                        float(spot["y_deg"]),
+                        produced_activity=bool(camp_res.get("living_seen") or active_tracks),
+                    )
                 if camp_res.get("spotted_hero") is not None and not self._stop_requested:
                     story = self.chapter_follower.follow_organism_story(
                         initial_hero=camp_res["spotted_hero"],
@@ -2381,6 +2613,8 @@ class UnsupervisedObservatoryDirector:
                     if story.chapters:
                         stories.append(story)
                         self._shift_state["total_stories"] += 1
+            elif is_revisit:
+                self.revisit_queue.mark_visit(float(spot["x_deg"]), float(spot["y_deg"]), produced_activity=False)
 
         if total_active_seen == 0:
             self._consecutive_empty_scouts += 1
@@ -2388,7 +2622,9 @@ class UnsupervisedObservatoryDirector:
             self._consecutive_empty_scouts = 0
 
         summary = {
-            "visits": visits,
+            "visits": len(visit_plan),
+            "revisit_expeditions": revisit_runs,
+            "revisit_queue_size": self.revisit_queue.count,
             "stories_recorded": len(stories),
             "crossroads_camps": crossroads_runs,
             "active_tracks_seen": total_active_seen,
@@ -2541,11 +2777,47 @@ class UnsupervisedObservatoryDirector:
             except Exception as exc:
                 logger.warning("SR photo extraction failed for %s: %s", enc.get("id"), exc)
 
+        # 3) Record high-value / rare / multi-organism new sightings into persistent Revisit Queue!
+        revisit_added = 0
+        for enc in new_encs:
+            q_e = float(enc.get("quality_score") or 0.0)
+            tags_e = [str(tg).lower() for tg in (enc.get("behavior_tags") or [])]
+            if any(tg.startswith("audit_flagged_") for tg in tags_e):
+                continue
+            lbl_e = str(enc.get("taxon_label") or "")
+            is_rare = any(k in lbl_e.lower() for k in SpecimenRevisitQueue.RARE_TAXA_KEYWORDS)
+            n_org = int(enc.get("max_sharp_microbes") or 1)
+            starred_e = bool(enc.get("starred"))
+            if not (q_e >= 82.0 or starred_e or (is_rare and q_e >= 72.0) or (n_org >= 2 and q_e >= 76.0)):
+                continue
+            tpath = enc.get("telemetry_path")
+            if not tpath or not Path(str(tpath)).exists():
+                continue
+            try:
+                first_line = Path(str(tpath)).read_text(encoding="utf-8").splitlines()[0]
+                st_d = (json.loads(first_line).get("stage") or {})
+                if st_d.get("X") is not None and st_d.get("Y") is not None:
+                    self.revisit_queue.record_sighting(
+                        x_deg=float(st_d["X"]),
+                        y_deg=float(st_d["Y"]),
+                        z_deg=float(st_d["Z"]) if st_d.get("Z") is not None else None,
+                        label=lbl_e or "Notable Organism",
+                        quality_score=q_e,
+                        source="clip",
+                        multi_org=n_org,
+                        starred=starred_e,
+                        encounter_id=str(enc.get("id") or ""),
+                    )
+                    revisit_added += 1
+            except Exception:
+                continue
+
         return {
             "regraded": regraded,
             "new_encounters": len(new_encs),
             "stitched_stories": stitched_outputs,
             "sr_photos": sr_photos,
+            "revisit_added": revisit_added,
         }
 
     def run_cycle(self, cycle_idx: int) -> dict:

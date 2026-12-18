@@ -5109,16 +5109,26 @@ class AutonomyController:
                         self.recorder.is_recording
                         and (not is_fast_chase)
                         and (not is_user_pin)
-                        and (180.0 * res_scale <= locked.cx <= (w - 180.0 * res_scale))
-                        and (120.0 * res_scale <= locked.cy <= (h - 120.0 * res_scale))
+                        and (230.0 * res_scale <= locked.cx <= (w - 230.0 * res_scale))
+                        and (150.0 * res_scale <= locked.cy <= (h - 150.0 * res_scale))
                     )
                     eff_deadband = (
                         18.0 if is_turbo_chase
                         else (22.0 if (is_fast_chase or is_user_pin) else (28.0 if is_active_swimmer else self._deadband_px))
                     ) * res_scale
 
-                    # HARD ANTI-RUNAWAY INTERLOCK (NEVER freeze XY during Z FOCUS/ZOOM when track is visibly locked!):
+                    # HARD ANTI-RUNAWAY INTERLOCK + BRIEF VELOCITY COAST-THROUGH (1-4 missed frames):
+                    # When a confirmed fast swimmer suffers 1-4 frames of pan blur or crosses bright debris,
+                    # coast-pursue gently along its last clean velocity instead of freezing XY dead and losing it!
                     in_frame_ok = (4.0 <= locked.cx <= (w - 4.0)) and (4.0 <= locked.cy <= (h - 4.0))
+                    coast_ok = (
+                        (1 <= locked.misses <= 4)
+                        and in_frame_ok
+                        and (locked.age_frames >= 6)
+                        and truly_moving_world
+                        and (spd_um_locked >= 30.0)
+                        and (sup_now_str not in ("EXPOSURE", "XY-JOG"))
+                    )
                     track_valid_for_xy = (
                         (locked.misses == 0)
                         and in_frame_ok
@@ -5126,9 +5136,20 @@ class AutonomyController:
                         and (sup_now_str != "EXPOSURE")
                     )
                     kp_scale = max(0.45, self._kp_xy / 0.62)
-                    if (not track_valid_for_xy) or (camp_xy_mode and not is_user_pin):
+                    if (not track_valid_for_xy and not coast_ok) or (camp_xy_mode and not is_user_pin):
                         # Habitat Watch tripod mode: NEVER yank XY motors mid-clip! Keep camera rock-steady!
                         raw_dx = raw_dy = 0.0
+                    elif coast_ok:
+                        # Damped predictive coast-through (<=0.55 deg/step, decays with miss count -> zero runaway)
+                        decay = 0.55 * (0.82 ** (locked.misses - 1))
+                        c_vx = float(np.clip(locked.vx_px_s, -650.0, 650.0))
+                        c_vy = float(np.clip(locked.vy_px_s, -650.0, 650.0))
+                        c_ex = (locked.cx + c_vx * 0.14) - cx0
+                        c_ey = (locked.cy + c_vy * 0.14) - cy0
+                        cmd_slide = mat @ np.array([c_ex * decay * kp_scale, c_ey * decay * kp_scale], dtype=np.float64)
+                        cap_c = min(0.55, self._max_step_deg * 0.85)
+                        raw_dx = float(np.clip(cmd_slide[0], -cap_c, cap_c))
+                        raw_dy = float(np.clip(cmd_slide[1], -cap_c * self._y_gear_scale, cap_c * self._y_gear_scale))
                     elif edge_urgent:
                         lead_x = locked.cx + v_ff_x * 0.38 - cx0
                         lead_y = locked.cy + v_ff_y * 0.38 - cy0
@@ -5227,7 +5248,7 @@ class AutonomyController:
                     self._last_cmd_deg = {"X": 0.0, "Y": 0.0, "Z": round(dz_deg, 3)}
 
                     pending_stream_cmd: Optional[tuple[float, float, float]] = None
-                    eff_interval = 0.08 if (is_fast_chase or edge_urgent) else (0.14 if (is_active_swimmer or is_user_pin) else 0.30)
+                    eff_interval = 0.06 if (is_turbo_chase or edge_urgent) else (0.08 if is_fast_chase else (0.14 if (is_active_swimmer or is_user_pin) else 0.30))
                     if (
                         mode in ("track_live", "autonomous")
                         and ((now_mono - self._last_servo_mono) >= eff_interval or abs(dz_deg) >= 0.45)
@@ -5274,12 +5295,13 @@ class AutonomyController:
                             ax_opt_settled = abs(ax_opt_step) < 0.055  # < ~16 px/frame along THIS axis only!
                             ax_idle_dt = now_mono - self._axis_last_moving_mono.get(ax_name, 0.0)
                             # Early hairpin-turn reversal flush on THIS axis (completely independent of the other axis!)
+                            hairpin_idle_req = 0.09 if (is_fast_chase or edge_urgent) else 0.14
                             hairpin_flip = (
                                 (not ax_info["moving"])
                                 and ax_opt_settled
                                 and (cur_move_dir != 0)
-                                and ((p_sl_err * cur_move_dir) <= -0.36)
-                                and (ax_idle_dt >= 0.14)
+                                and ((p_sl_err * cur_move_dir) <= -0.32)
+                                and (ax_idle_dt >= hairpin_idle_req)
                             )
                             ax_settled = (
                                 (not ax_info["moving"])
@@ -5287,7 +5309,7 @@ class AutonomyController:
                                     hairpin_flip
                                     or (
                                         (now_mono >= self._axis_settle_mono.get(ax_name, 0.0))
-                                        and (ax_idle_dt >= 0.22)
+                                        and (ax_idle_dt >= (0.16 if (is_fast_chase or edge_urgent) else 0.22))
                                     )
                                 )
                             )
@@ -5300,19 +5322,19 @@ class AutonomyController:
                                 want_dir = 1 if rem_slide > 0 else -1
                                 flank_off = m_now - s_now
                                 is_reversal = (want_dir * flank_off) < -(half_b * 0.25)
-                                rev_thr = 0.22 if high_err_boost else (0.24 if is_fast_chase else 0.34)
+                                rev_thr = 0.20 if high_err_boost else (0.22 if is_fast_chase else 0.34)
                                 if is_reversal and ((not ax_opt_settled) or abs(p_sl_err) < rev_thr or (p_sl_err * want_dir) <= 0.0):
                                     continue
-                                # Scale reversals gently (0.76x) & cap PHYSICAL SLIDE move (<=0.72 X / 0.65 Y) so initial
+                                # Scale reversals gently (0.78x) & cap PHYSICAL SLIDE move (<=0.74 X / 0.68 Y) so initial
                                 # & reversal steps stay <=85 px/frame with shift_ncc >= 0.85 and ZERO blur drops!
-                                eff_rem = rem_slide * (0.76 if is_reversal else 1.0)
+                                eff_rem = rem_slide * (0.78 if is_reversal else 1.0)
                                 if is_reversal:
-                                    slide_rev_cap = 0.82 if edge_urgent else (0.72 if ax_name == "X" else 0.65)
+                                    slide_rev_cap = 0.84 if edge_urgent else (0.74 if ax_name == "X" else 0.68)
                                     eff_rem = float(np.clip(eff_rem, -slide_rev_cap, slide_rev_cap))
                                 dm = self._slide_delta_to_motor_delta(ax_name, eff_rem, m_now, reverse_thresh=0.04)
                                 if abs(dm) >= 0.08:
                                     self._committed_slide_target[ax_name] = s_now + eff_rem
-                                    blank_s = 0.32 if is_reversal else 0.16
+                                    blank_s = (0.22 if (is_fast_chase or edge_urgent) else 0.30) if is_reversal else 0.14
                                     self._axis_settle_mono[ax_name] = now_mono + blank_s
                                     self._axis_last_moving_mono[ax_name] = now_mono
                                     if is_reversal:
@@ -5325,7 +5347,7 @@ class AutonomyController:
                                 # Axis is currently gliding -> continuously extend forward in SAME direction ONLY!
                                 if committed is None:
                                     continue
-                                if (now_mono - self._axis_last_rev_mono.get(ax_name, 0.0)) < 0.22:
+                                if (now_mono - self._axis_last_rev_mono.get(ax_name, 0.0)) < (0.14 if (is_fast_chase or edge_urgent) else 0.22):
                                     continue
                                 extra = desired_slide_abs - committed
                                 ext_thr = 0.14 if high_err_boost else (0.18 if is_fast_chase else 0.26)

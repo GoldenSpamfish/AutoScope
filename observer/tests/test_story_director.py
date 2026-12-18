@@ -1586,6 +1586,30 @@ class TestStoryStitcher(unittest.TestCase):
             self.assertEqual(res2.get("method"), "local_quick_focus")
             self.assertEqual(len(fbp_calls), 0, "Cycle 2 must NOT run 1000-deg find_bio_plane when offset is already verified!")
 
+    def test_specimen_revisit_queue_prioritizes_rare_taxa_and_clears_on_pump(self) -> None:
+        from app.vision.story_director import SpecimenRevisitQueue
+
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock()
+            q = SpecimenRevisitQueue(Path(td) / "revisit.json", monotonic_fn=clock.monotonic)
+            q.record_sighting(-40.0, -250.0, -2400.0, "Agile Flagellate", quality_score=84.0)
+            q.record_sighting(-60.0, -175.0, -2410.0, "Gonium pectorale (16-Cell)", quality_score=93.8, multi_org=2)
+            top = q.pick_next_target(cooldown_s=1800.0)
+            self.assertIsNotNone(top)
+            assert top is not None
+            self.assertIn("Gonium", top["label"])
+            self.assertTrue(top["is_revisit_specimen"])
+            q.mark_visit(-60.0, -175.0, produced_activity=True)
+            # Cooled down -> next pick returns the second habitat
+            nxt = q.pick_next_target(cooldown_s=1800.0)
+            self.assertIsNotNone(nxt)
+            assert nxt is not None
+            self.assertEqual(nxt["label"], "Agile Flagellate")
+            # Fresh pond pump clears pre-pump specimen locations
+            q.clear_on_pump()
+            self.assertEqual(q.count, 0)
+            self.assertIsNone(q.pick_next_target())
+
 
 if __name__ == "__main__":
     unittest.main()
