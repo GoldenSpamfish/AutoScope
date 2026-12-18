@@ -1543,6 +1543,49 @@ class TestStoryStitcher(unittest.TestCase):
             # 4s wall + 18s swim lane ≈ 22-25s (instead of 44s!)
             self.assertLess(elapsed, 30.0, f"Ceiling-clipped habitat must peek swim lane in 4s & bail <30s, took {elapsed:.1f}s!")
 
+    def test_bio_plane_seeds_map_z_offset_and_rejects_lower_wall_poison(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            clock = FakeClock()
+            client = MockAutoScopeClient()
+            client.axis_pos["Z"] = -3060.0
+            fbp_calls: list[int] = []
+            client.quick_focus = lambda span_deg=95.0, full_range=False: {"sharpness": 7200.0}  # type: ignore[attr-defined]
+            client.fine_focus = lambda: {"sharpness": 7569.0}  # type: ignore[method-assign]
+            client.find_bio_plane = lambda: (fbp_calls.append(1) or {"z_deg": -3100.0, "sharpness": 1000.0})  # type: ignore[method-assign]
+
+            wd = HardwareSafetyWatchdog(
+                client=client, disk_path=Path(td), disk_usage_fn=FakeDiskUsage(free_gb=80.0),
+                sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            director = UnsupervisedObservatoryDirector(
+                client=client, config=ShiftConfig(data_dir=Path(td)), watchdog=wd,
+                sleep_fn=clock.sleep, monotonic_fn=clock.monotonic,
+            )
+            director._cached_hotspots = [
+                {"x_deg": -50.0, "y_deg": -260.0, "z_deg": -3165.0},
+                {"x_deg": -45.0, "y_deg": -240.0, "z_deg": -3160.0},
+                {"x_deg": -30.0, "y_deg": -220.0, "z_deg": -3150.0},
+            ]
+            # 1) Cycle 1 bio-plane lock at Z=-3060 (sharp=7569) must IMMEDIATELY seed offset = +100 deg!
+            director._lock_safe_bio_plane(cycle_idx=1)
+            self.assertEqual(director._map_z_offset_samples, 1)
+            self.assertAlmostEqual(director._map_z_offset_deg, 100.0, delta=1.0)
+
+            # 2) Weak lower-wall arrival (sharp=737, Z=-3204 -> obs=-44 deg) MUST NOT poison offset!
+            client.axis_pos["Z"] = -3204.0
+            client.frame_sharpness = 737.0
+            client.fine_focus = lambda: {"sharpness": 737.0}  # type: ignore[method-assign]
+            client.quick_focus = lambda span_deg=95.0, full_range=False: {"sharpness": 737.0}  # type: ignore[attr-defined]
+            director._navigate_to_habitat({"x_deg": -50.0, "y_deg": -260.0, "z_deg": -3160.0})
+            self.assertAlmostEqual(director._map_z_offset_deg, 100.0, delta=1.0, msg="Weak lower-wall lock poisoned _map_z_offset_deg!")
+
+            # 3) Cycle 2 ending in soft swim lane (sharp=59) must STILL skip 1,000-deg find_bio_plane!
+            client.quick_focus = lambda span_deg=95.0, full_range=False: {"sharpness": 59.0}  # type: ignore[attr-defined]
+            client.fine_focus = lambda: {"sharpness": 47.0}  # type: ignore[method-assign]
+            res2 = director._lock_safe_bio_plane(cycle_idx=2)
+            self.assertEqual(res2.get("method"), "local_quick_focus")
+            self.assertEqual(len(fbp_calls), 0, "Cycle 2 must NOT run 1000-deg find_bio_plane when offset is already verified!")
+
 
 if __name__ == "__main__":
     unittest.main()

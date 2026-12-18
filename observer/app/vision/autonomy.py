@@ -4363,15 +4363,21 @@ class AutonomyController:
                                 or (xy_settled_now and cur_spd_l < 7.0 and w_disp_um < 28.0)
                             )
                         )
+                        # A track that ALREADY moved >= 30 um in world coordinates over the last 1.6 s
+                        # (e.g. a 180-240 um/s ciliate making a brief hairpin turn or 1-frame occlusion!)
+                        # is mathematically NOT static dirt!
                         blur_zombie = (
-                            (init_spd_ref >= 25.0)
+                            (not rec_alive_grace)
+                            and (not camp_rec_grace)
+                            and (w_disp_um < 30.0)
+                            and (init_spd_ref >= 25.0)
                             and (acq_age_s >= 1.2)
                             and (cur_spd_l < 14.0)
                             and (locked.focus_score < 600.0)
                         )
                         is_static_dirt = (
                             proven_static_bg
-                            or ((not is_user_pin) and (not rec_alive_grace) and (xy_settled_now or xy_idle_s >= 1.3) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
+                            or ((not is_user_pin) and (not rec_alive_grace) and (w_disp_um < 30.0) and (xy_settled_now or xy_idle_s >= 1.3) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
                             or zombie_fast
                             or blur_zombie
                         )

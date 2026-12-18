@@ -1789,9 +1789,24 @@ class UnsupervisedObservatoryDirector:
                 qf_res = qf_fn(span_deg=95.0, full_range=False) or {}
                 ff_res = self.client.fine_focus() or {}
                 local_sh = max(float(qf_res.get("sharpness") or 0.0), float(ff_res.get("sharpness") or 0.0))
-                if local_sh >= 220.0:
-                    st_loc = self.client.get_stage_status()
-                    z_now = _extract_stage_xyz(st_loc).get("z_deg")
+                st_loc = self.client.get_stage_status()
+                z_now = _extract_stage_xyz(st_loc).get("z_deg")
+                # Seed running map Z-offset immediately on Cycle 1 whenever local bio-plane locks sharply
+                # so even Habitat #1 lands on the crisp upper wall (never diving 100 deg into stale bottom glass!)
+                if local_sh >= 1400.0 and z_now is not None and self._map_z_offset_samples == 0 and self._cached_hotspots:
+                    map_zs = sorted(float(h["z_deg"]) for h in self._cached_hotspots if "z_deg" in h)
+                    if map_zs:
+                        med_map_z = map_zs[len(map_zs) // 2]
+                        seed_off = max(-180.0, min(220.0, float(z_now) - med_map_z))
+                        self._map_z_offset_deg = seed_off
+                        self._map_z_offset_samples = 1
+                        logger.info(
+                            "Seeded learned map Z-offset from bio-plane lock -> %+.1f deg (Z=%.1f vs map_med=%.1f, sharp=%.0f).",
+                            seed_off, float(z_now), med_map_z, local_sh,
+                        )
+                # On Cycle >= 2 when we ALREADY have a verified map Z-offset, NEVER trigger a 1,000-deg
+                # full-range find_bio_plane() sweep just because the prior camp ended in the -20 deg swim lane!
+                if local_sh >= 220.0 or (cycle_idx > 1 and self._map_z_offset_samples >= 1):
                     logger.info(
                         "Cycle %d local bio-plane lock succeeded (Z=%.1f deg, sharp=%.0f) — skipped 1000-deg full sweep.",
                         cycle_idx, float(z_now or 0.0), local_sh,
@@ -2027,18 +2042,25 @@ class UnsupervisedObservatoryDirector:
         # Lock crisp biological focus at the new habitat (bridges lower-vs-upper wall & tilt drift!)
         xyz, landed_sh = self._ensure_habitat_razor_focus(reason="habitat arrival", span_deg=95.0)
         self._last_landed_sharpness = landed_sh
-        # Learn running map Z offset whenever we lock a genuinely sharp biological plane!
-        if ("z_deg" in spot) and landed_sh >= 250.0 and xyz.get("z_deg") is not None:
+        # Learn running map Z offset strictly from genuinely crisp upper-wall locks (sharp >= 1,400)
+        # and reject >45 deg downward lower-wall outliers so a single weak bottom-glass lock can NEVER poison Z!
+        if ("z_deg" in spot) and landed_sh >= 1400.0 and xyz.get("z_deg") is not None:
             dz_obs = max(-180.0, min(220.0, float(xyz["z_deg"]) - float(spot["z_deg"])))
-            if self._map_z_offset_samples == 0:
-                self._map_z_offset_deg = dz_obs
+            if self._map_z_offset_samples >= 1 and dz_obs < (self._map_z_offset_deg - 45.0):
+                logger.warning(
+                    "Ignoring downward lower-wall Z-offset outlier (%+.1f deg vs learned %+.1f deg, sharp=%.0f).",
+                    dz_obs, self._map_z_offset_deg, landed_sh,
+                )
             else:
-                self._map_z_offset_deg = 0.55 * self._map_z_offset_deg + 0.45 * dz_obs
-            self._map_z_offset_samples += 1
-            logger.info(
-                "Updated learned map Z-offset -> %+.1f deg (obs=%+.1f deg, sharp=%.0f, n=%d).",
-                self._map_z_offset_deg, dz_obs, landed_sh, self._map_z_offset_samples,
-            )
+                if self._map_z_offset_samples == 0:
+                    self._map_z_offset_deg = dz_obs
+                else:
+                    self._map_z_offset_deg = 0.55 * self._map_z_offset_deg + 0.45 * dz_obs
+                self._map_z_offset_samples += 1
+                logger.info(
+                    "Updated learned map Z-offset -> %+.1f deg (obs=%+.1f deg, sharp=%.0f, n=%d).",
+                    self._map_z_offset_deg, dz_obs, landed_sh, self._map_z_offset_samples,
+                )
         return xyz
 
     def _run_crossroads_camp(self, xyz: dict[str, float], dwell_s: float) -> dict:
