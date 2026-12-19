@@ -891,6 +891,80 @@ class Test40xMappingAndMacro(unittest.TestCase):
         self.assertGreaterEqual(meta["width_px"], int(uncropped_w * 0.70))
         self.assertGreaterEqual(meta["height_px"], int(uncropped_h * 0.70))
 
+    def test_40x_rotated_motor_rail_grid_bandpass_derotate_and_order(self) -> None:
+        from app.vision.stitcher import order_grid_plan_ascending_z, stitch_grid_tiles
+
+        # 1. Verify order_grid_plan_ascending_z on an X-column / Y-row 40x pure motor-rail grid
+        plane = (-0.50, 0.62, -1600.0)
+        plan = []
+        for r in range(4):
+            ty = -244.0 + r * 0.701
+            for c in range(5):
+                tx = -66.0 + c * 0.834
+                plan.append((r, c, tx, ty))
+        ordered, row_x_sign, col_y_sign = order_grid_plan_ascending_z(plan, plane)
+        self.assertEqual(len(ordered), 20)
+        # Since dZ/dX = -0.50, columns climb in reverse (-0.834 X step) -> row_x_sign MUST be -1; rows climb in Y -> col_y_sign = +1!
+        self.assertEqual(row_x_sign, -1)
+        self.assertEqual(col_y_sign, 1)
+
+        # 2. Simulate real -17.7 deg rotated 5x4 motor-rail 40x scan with +/-85 px tick jitter & 6-px static dust ring
+        mat_tile = np.array([[0.000931, -0.000298], [0.000445, 0.001391]], dtype=np.float64)
+        px_per_deg = np.linalg.inv(mat_tile)
+        rng = np.random.default_rng(303)
+        scene = np.full((3600, 6200, 3), (206, 204, 212), dtype=np.uint8)
+        for _ in range(1800):
+            px = int(rng.integers(50, 6150))
+            py = int(rng.integers(50, 3550))
+            rad = int(rng.integers(10, 34))
+            col = (int(rng.integers(178, 196)), int(rng.integers(182, 198)), int(rng.integers(186, 202)))
+            cv2.circle(scene, (px, py), rad, col, 3)
+            cv2.circle(scene, (px + 4, py - 3), max(4, rad // 2), (176, 180, 188), -1)
+        # Realistic shallow brightfield softness on wide structures (20-80 px)
+        scene = cv2.GaussianBlur(scene, (5, 5), 1.3)
+
+        tw, th = 1280, 720
+        tiles: list[dict] = []
+        base_ox, base_oy = 950.0, 1500.0
+        for r in range(4):
+            for c in range(5):
+                x_deg = c * 0.834
+                y_deg = r * 0.701
+                nom_xy = px_per_deg @ np.array([x_deg, y_deg], dtype=np.float64)
+                jit_x = int(rng.integers(-85, 86)) if (r, c) != (0, 0) else 0
+                jit_y = int(rng.integers(-75, 76)) if (r, c) != (0, 0) else 0
+                true_x = int(round(base_ox + float(nom_xy[0]) + jit_x))
+                true_y = int(round(base_oy + float(nom_xy[1]) + jit_y))
+                tile_img = scene[true_y : true_y + th, true_x : true_x + tw].copy()
+                # Fixed 6-px camera sensor dust ring at identical pixel coords on EVERY tile
+                cv2.circle(tile_img, (210, 150), 6, (38, 40, 46), 2)
+                cv2.circle(tile_img, (210, 150), 3, (122, 124, 130), -1)
+                cv2.circle(tile_img, (980, 520), 6, (42, 44, 50), 2)
+                tiles.append(
+                    {
+                        "image": tile_img,
+                        "grid_r": r,
+                        "grid_c": c,
+                        "nom_px_x": float(nom_xy[0]),
+                        "nom_px_y": float(nom_xy[1]),
+                        "x_deg": float(-66.0 + x_deg),
+                        "y_deg": float(-244.0 + y_deg),
+                        "z_deg": -1695.0,
+                        "sharpness": 850.0,
+                        "aoi_score": 45.0,
+                        "clump_pct": 6.5,
+                    }
+                )
+
+        canvas, meta = stitch_grid_tiles(
+            tiles, tw, th, overlap_frac=0.30, refine_phase=True, unidirectional=True, objective="40x"
+        )
+        self.assertGreaterEqual(abs(meta["rotation_deg"]), 14.0, msg=f"Expected ~17.7 deg de-rotation: {meta}")
+        self.assertGreaterEqual(meta["aligned_tiles"], 12, msg=f"Expected >=12 aligned tiles on rotated bandpass 40x: {meta}")
+        self.assertGreaterEqual(meta["ncc_median_peak"], 0.50, msg=f"Expected >=0.50 NCC median peak on bandpass 40x: {meta}")
+        zero_black_cnt = int((canvas.sum(axis=2) <= 6).sum())
+        self.assertEqual(zero_black_cnt, 0, msg=f"Expected 0 black border pixels after rotated crop, got {zero_black_cnt}")
+
 
 if __name__ == "__main__":
     unittest.main()

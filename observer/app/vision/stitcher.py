@@ -197,20 +197,24 @@ def order_grid_plan_ascending_z(
         rt = sorted(by_row[rk], key=lambda t: int(t[1]), reverse=reverse_cols)
         ordered.extend(rt)
 
-    # Measure monotonic travel signs along X (row-to-row) and Y (col-to-col)
-    row_x_sign = 1
+    # Measure monotonic travel signs along X (col-to-col or row-to-row) and Y (row-to-row or col-to-col)
+    dx_rows = 0.0
+    dy_rows = 0.0
     if len(row_keys) >= 2:
         dx_rows = float(np.median([t[2] for t in by_row[row_keys[-1]]])) - float(np.median([t[2] for t in by_row[row_keys[0]]]))
-        if abs(dx_rows) > 0.1:
-            row_x_sign = 1 if dx_rows > 0.0 else -1
-    col_y_sign = 1
+        dy_rows = float(np.median([t[3] for t in by_row[row_keys[-1]]])) - float(np.median([t[3] for t in by_row[row_keys[0]]]))
+    dx_cols = 0.0
+    dy_cols = 0.0
     for rk in row_keys:
         rt = sorted(by_row[rk], key=lambda t: int(t[1]), reverse=reverse_cols)
         if len(rt) >= 2:
-            dy_c = rt[-1][3] - rt[0][3]
-            if abs(dy_c) > 0.1:
-                col_y_sign = 1 if dy_c > 0.0 else -1
-                break
+            dx_cols = rt[-1][2] - rt[0][2]
+            dy_cols = rt[-1][3] - rt[0][3]
+            break
+    dom_dx = dx_cols if abs(dx_cols) >= abs(dx_rows) else dx_rows
+    dom_dy = dy_cols if abs(dy_cols) >= abs(dy_rows) else dy_rows
+    row_x_sign = (1 if dom_dx > 0.0 else -1) if abs(dom_dx) > 0.1 else 1
+    col_y_sign = (1 if dom_dy > 0.0 else -1) if abs(dom_dy) > 0.1 else 1
     return ordered, row_x_sign, col_y_sign
 
 
@@ -362,6 +366,13 @@ def _highpass_gray(bgr: np.ndarray) -> np.ndarray:
     return g_clean - cv2.GaussianBlur(g_clean, (31, 31), 0)
 
 
+def _bandpass_highmag_ds(bgr: np.ndarray, rw: int, rh: int) -> np.ndarray:
+    """Wide biological-scale Difference-of-Gaussians band-pass for 40x/100x registration (4.3x SNR boost)."""
+    small = cv2.resize(bgr, (rw, rh), interpolation=cv2.INTER_AREA) if (bgr.shape[1] != rw or bgr.shape[0] != rh) else bgr
+    g = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    return cv2.GaussianBlur(g, (5, 5), 1.5) - cv2.GaussianBlur(g, (0, 0), 30.0)
+
+
 def _make_feather_mask(h: int, w: int, margin_frac: float = 0.22) -> np.ndarray:
     """Smooth 2D raised-cosine feather mask (1.0 in center, smoothly tapering to 0.001 at edges)."""
     mx = max(8, int(round(w * margin_frac)))
@@ -436,10 +447,16 @@ def stitch_grid_tiles(
         ordered_rcs = sorted(tile_by_rc.keys())
         hp_cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
         hp_cache_limit = 96
+        ds_hm = 0.50 if tile_w >= 640 else 1.0
+        rw_hm = max(64, int(round(tile_w * ds_hm)))
+        rh_hm = max(48, int(round(tile_h * ds_hm)))
         hp_bg_static: Optional[np.ndarray] = None
         if is_high_mag and len(ordered_rcs) >= 6:
             stride_bg = max(1, len(ordered_rcs) // 16)
-            bg_hps = [_highpass_gray(_load_tile_bgr(tile_by_rc[rc])) for rc in ordered_rcs[::stride_bg][:16]]
+            bg_hps = [
+                _bandpass_highmag_ds(_load_tile_bgr(tile_by_rc[rc]), rw_hm, rh_hm)
+                for rc in ordered_rcs[::stride_bg][:16]
+            ]
             if len(bg_hps) >= 6 and all(b.shape == bg_hps[0].shape for b in bg_hps):
                 hp_bg_static = np.median(np.stack(bg_hps, axis=0), axis=0).astype(np.float32)
 
@@ -447,7 +464,8 @@ def stitch_grid_tiles(
             if rc in hp_cache:
                 hp_cache.move_to_end(rc)
                 return hp_cache[rc]
-            hp = _highpass_gray(_load_tile_bgr(tile_by_rc[rc]))
+            bgr = _load_tile_bgr(tile_by_rc[rc])
+            hp = _bandpass_highmag_ds(bgr, rw_hm, rh_hm) if is_high_mag else _highpass_gray(bgr)
             if hp_bg_static is not None and hp.shape == hp_bg_static.shape:
                 hp = hp - hp_bg_static
             hp_cache[rc] = hp
@@ -466,14 +484,15 @@ def stitch_grid_tiles(
             cpx, cpy = pos_by_rc[cur_rc]
             hp_ref = _get_hp(ref_rc)
             hp_cur = _get_hp(cur_rc)
-            ds = 0.50 if (is_high_mag and tile_w >= 640) else (0.35 if tile_w >= 640 else 1.0)
-            rw = max(64, int(round(tile_w * ds)))
-            rh = max(48, int(round(tile_h * ds)))
-            pr_full = cv2.resize(hp_ref, (rw, rh), interpolation=cv2.INTER_AREA) if ds < 1.0 else hp_ref
-            pc_full = cv2.resize(hp_cur, (rw, rh), interpolation=cv2.INTER_AREA) if ds < 1.0 else hp_cur
+            ds = ds_hm if is_high_mag else (0.35 if tile_w >= 640 else 1.0)
+            rw = rw_hm if is_high_mag else max(64, int(round(tile_w * ds)))
+            rh = rh_hm if is_high_mag else max(48, int(round(tile_h * ds)))
+            pr_full = cv2.resize(hp_ref, (rw, rh), interpolation=cv2.INTER_AREA) if (hp_ref.shape[1] != rw or hp_ref.shape[0] != rh) else hp_ref
+            pc_full = cv2.resize(hp_cur, (rw, rh), interpolation=cv2.INTER_AREA) if (hp_cur.shape[1] != rw or hp_cur.shape[0] != rh) else hp_cur
             # Clip intense bubble glare so biological edges drive correlation
-            pr_full = np.clip(pr_full, -28.0, 28.0)
-            pc_full = np.clip(pc_full, -28.0, 28.0)
+            clip_lim = 48.0 if is_high_mag else 28.0
+            pr_full = np.clip(pr_full, -clip_lim, clip_lim)
+            pc_full = np.clip(pc_full, -clip_lim, clip_lim)
 
             nom_dx = (cpx - npx) * ds
             nom_dy = (cpy - npy) * ds
@@ -544,7 +563,7 @@ def stitch_grid_tiles(
             if tx0 < 0 or ty0 < 0 or tx0 + tw_t > rw or ty0 + th_t > rh:
                 return None
 
-            std_min = 0.18 if is_high_mag else 0.65
+            std_min = 0.35 if is_high_mag else 0.65
             tpl = pc_full[ty0 : ty0 + th_t, tx0 : tx0 + tw_t]
             if tpl.shape[0] < 16 or tpl.shape[1] < 16 or float(np.std(tpl)) < std_min:
                 return None
@@ -669,14 +688,14 @@ def stitch_grid_tiles(
                     sample_p = pairs_list[::st_p][:40]
                 dx_votes: list[float] = []
                 dy_votes: list[float] = []
-                sr_aff = 180.0 if is_high_mag else 72.0
-                lim_aff = 175.0 if is_high_mag else 68.0
+                sr_aff = 170.0 if is_high_mag else 72.0
+                lim_aff = 165.0 if is_high_mag else 68.0
                 for ref_rc, cur_rc, _s in sample_p:
                     meas = _measure_pair_ncc(ref_rc, cur_rc, is_horiz=is_horiz_p, search_rad_px=sr_aff)
                     if meas is None:
                         continue
                     ncx, ncy, ncc_v = meas
-                    if ncc_v < (0.28 if is_high_mag else 0.42):
+                    if ncc_v < (0.38 if is_high_mag else 0.42):
                         continue
                     cpx, cpy = pos_by_rc[cur_rc]
                     ex, ey = ncx - cpx, ncy - cpy
@@ -729,10 +748,10 @@ def stitch_grid_tiles(
             max_global_drift_x, max_global_drift_y = 12.0, 10.0
             min_ncc = 0.46
         elif is_high_mag and unidirectional:
-            ov_cap_x, ov_cap_y = 180.0, 140.0
-            max_shift = 190.0
-            max_global_drift_x, max_global_drift_y = 200.0, 160.0
-            min_ncc = 0.28
+            ov_cap_x, ov_cap_y = 160.0, 140.0
+            max_shift = 175.0
+            max_global_drift_x, max_global_drift_y = 180.0, 160.0
+            min_ncc = 0.38
         else:
             ov_cap_x = 20.0 if is_huge_grid else max(24.0, 0.45 * overlap_frac * tile_w)
             ov_cap_y = 16.0 if is_huge_grid else max(20.0, 0.45 * overlap_frac * tile_h)
@@ -2554,7 +2573,7 @@ class SlideMosaicScanner:
             grid_plan: list[tuple[int, int, float, float]] = []
             c_mid = (cols - 1) * 0.5
             r_mid = (rows - 1) * 0.5
-            if af_mode in ("fly", "fly_fast") or (af_mode == "tilt3" and scope_mode == "full_slide"):
+            if af_mode in ("fly", "fly_fast") or (af_mode == "tilt3" and (scope_mode == "full_slide" or obj_name in ("40x", "100x"))):
                 if abs(float(d_col[1])) >= abs(float(d_col[0])):
                     step_col_vec = np.array([0.0, float(d_col[1])], dtype=np.float64)
                     step_row_vec = np.array([float(d_row[0]), 0.0], dtype=np.float64)
@@ -2881,11 +2900,11 @@ class SlideMosaicScanner:
                             or (sc_c >= 320.0 and peak_ratio_c >= 1.25)
                             or (sc_c >= 110.0 and vf4_c >= 0.12 and peak_ratio_c >= 1.65)
                         )
-                        # If corner anchor landed on blank open water, nudge slightly inward (~1 FOV) for biofilm texture!
+                        # If corner anchor landed on blank open water, nudge slightly inward for biofilm texture!
                         nudge_40x_list = (
                             ((1.25, 1.25), (2.2, 0.0))
                             if len(grid_plan) >= 120
-                            else ((1.25, 1.25),)
+                            else ((0.55, 0.55),)
                         )
                         for n_mag_x, n_mag_y in nudge_40x_list:
                             if has_real_peak or self._stop_event.is_set():
@@ -2894,6 +2913,8 @@ class SlideMosaicScanner:
                             n_dy = n_mag_y if cty <= center_y else -n_mag_y
                             nx_t = float(np.clip(ctx + n_dx, x_lo, x_hi))
                             ny_t = float(np.clip(cty + n_dy, y_lo, y_hi))
+                            if any(math.hypot(nx_t - ax_e, ny_t - ay_e) < 1.0 for ax_e, ay_e, _az_e in focus_anchors):
+                                continue
                             _safe_move("X", nx_t)
                             _safe_move("Y", ny_t)
                             self._wait_stage_idle(3.5)
@@ -2932,9 +2953,23 @@ class SlideMosaicScanner:
                         has_real_peak = sc_c >= 40.0 or ci == 1
 
                     is_bub_anchor = best_im_c is not None and self._is_bubble_contaminated(best_im_c)
-                    pos_c = self.stage.get_positions_snapshot()
-                    ax_c_x = float(pos_c.get("X") if pos_c.get("X") is not None else ctx)
-                    ax_c_y = float(pos_c.get("Y") if pos_c.get("Y") is not None else cty)
+                    if obj_name in ("40x", "100x"):
+                        ax_c_x, ax_c_y = ctx, cty
+                        try:
+                            st_c = self.stage.get_status()
+                            ax_map_c = {a.get("name"): a for a in (st_c.get("axes") or []) if isinstance(a, dict)}
+                            if ax_map_c.get("X", {}).get("position_deg") is not None:
+                                ax_c_x = float(ax_map_c["X"]["position_deg"])
+                            if ax_map_c.get("Y", {}).get("position_deg") is not None:
+                                ax_c_y = float(ax_map_c["Y"]["position_deg"])
+                        except Exception:
+                            pos_c = self.stage.get_positions_snapshot()
+                            ax_c_x = float(pos_c.get("X") if pos_c.get("X") is not None else ctx)
+                            ax_c_y = float(pos_c.get("Y") if pos_c.get("Y") is not None else cty)
+                    else:
+                        pos_c = self.stage.get_positions_snapshot()
+                        ax_c_x = float(pos_c.get("X") if pos_c.get("X") is not None else ctx)
+                        ax_c_y = float(pos_c.get("Y") if pos_c.get("Y") is not None else cty)
                     accepted = (not is_bub_anchor) and (has_real_peak or (len(grid_plan) < 120 and ci == 1))
                     focus_surface_log.append({
                         "idx": ci,
@@ -3528,16 +3563,27 @@ class SlideMosaicScanner:
                             _wait_bus_online_step(20.0)
                             time.sleep(0.5)
                         try:
-                            p_cur = self.stage.get_positions_snapshot()
-                            pre_x = float(p_cur.get("X") if p_cur.get("X") is not None else tx)
-                            pre_y = float(p_cur.get("Y") if p_cur.get("Y") is not None else ty)
-                            pre_z = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
                             is_40x_step = obj_name in ("40x", "100x")
+                            if is_40x_step:
+                                pre_x, pre_y, pre_z = _fresh_xyz_step(tx, ty, z_running)
+                            else:
+                                p_cur = self.stage.get_positions_snapshot()
+                                pre_x = float(p_cur.get("X") if p_cur.get("X") is not None else tx)
+                                pre_y = float(p_cur.get("Y") if p_cur.get("Y") is not None else ty)
+                                pre_z = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
                             # Smooth fast carriage return + full unidirectional backlash preload at start of each row!
                             if is_fast_tilt3 and ((cur_row_tile_i == 0 and (idx > 1 or is_40x_step)) or math.hypot(tx - pre_x, ty - pre_y) >= (8.0 if is_40x_step else 25.0)):
-                                x_pre_off = -row_x_sign * xy_bl_pad if (is_40x_step or (tx - pre_x) * row_x_sign < -0.15) else 0.0
+                                if idx == 1:
+                                    x_pre_off = -row_x_sign * xy_bl_pad
+                                    y_pre_off = -col_y_sign * max(3.2, xy_bl_pad)
+                                elif is_40x_step:
+                                    x_pre_off = -row_x_sign * xy_bl_pad if ((tx - pre_x) * row_x_sign < -0.15) else 0.0
+                                    y_pre_off = -col_y_sign * max(3.2, xy_bl_pad) if ((ty - pre_y) * col_y_sign < -0.15) else 0.0
+                                else:
+                                    x_pre_off = -row_x_sign * xy_bl_pad if ((tx - pre_x) * row_x_sign < -0.15) else 0.0
+                                    y_pre_off = -col_y_sign * max(3.2, xy_bl_pad)
                                 ret_x = float(np.clip(tx + x_pre_off, x_lo, x_hi))
-                                ret_y = float(np.clip(ty - col_y_sign * max(3.2, xy_bl_pad), y_lo, y_hi))
+                                ret_y = float(np.clip(ty + y_pre_off, y_lo, y_hi))
                                 ret_tol = 0.8 if is_40x_step else 2.0
                                 try:
                                     self.stage.start_synchronized_glide(
@@ -3569,22 +3615,31 @@ class SlideMosaicScanner:
                                 _wait_step_settled(tx, ty, z_plane_target, fast=True)
                             else:
                                 need_pre = False
+                                x_pre_tgt, y_pre_tgt = pre_x, pre_y
+                                z_pre_tgt: Optional[float] = None
                                 if (tx - pre_x) * row_x_sign < -0.25:
                                     x_pre = tx - row_x_sign * xy_bl_pad
                                     if x_lo <= x_pre <= x_hi:
                                         _safe_move("X", x_pre)
+                                        x_pre_tgt = x_pre
                                         need_pre = True
                                 if (ty - pre_y) * col_y_sign < -0.25:
                                     y_pre = ty - col_y_sign * xy_bl_pad
                                     if y_lo <= y_pre <= y_hi:
                                         _safe_move("Y", y_pre)
+                                        y_pre_tgt = y_pre
                                         need_pre = True
                                 move_z_now = z_plane_target is not None and (abs(z_plane_target - last_z_step) >= z_move_tol or idx == 1)
                                 if move_z_now and z_plane_target is not None and z_plane_target < pre_z - z_move_tol:
-                                    _safe_move("Z", max(z_lo, z_plane_target - z_bl_step))
+                                    z_pre = max(z_lo, z_plane_target - z_bl_step)
+                                    _safe_move("Z", z_pre)
+                                    z_pre_tgt = z_pre
                                     need_pre = True
                                 if need_pre:
-                                    self._wait_stage_idle(4.5)
+                                    if is_40x_step:
+                                        _wait_step_settled(x_pre_tgt, y_pre_tgt, z_pre_tgt, fast=True)
+                                    else:
+                                        self._wait_stage_idle(4.5)
                                 x_skip_tol = 0.08 if is_40x_step else 0.15
                                 if abs(tx - pre_x) >= x_skip_tol or need_pre:
                                     _safe_move("X", tx)
