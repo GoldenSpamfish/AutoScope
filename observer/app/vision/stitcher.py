@@ -3638,7 +3638,11 @@ class SlideMosaicScanner:
                                         _safe_move("Y", y_pre)
                                         y_pre_tgt = y_pre
                                         need_pre = True
-                                move_z_now = z_plane_target is not None and (abs(z_plane_target - last_z_step) >= z_move_tol or idx == 1)
+                                move_z_now = z_plane_target is not None and (
+                                    abs(z_plane_target - last_z_step) >= z_move_tol
+                                    or (is_40x_step and abs(z_plane_target - pre_z) >= z_move_tol)
+                                    or idx == 1
+                                )
                                 if move_z_now and z_plane_target is not None and z_plane_target < pre_z - z_move_tol:
                                     z_pre = max(z_lo, z_plane_target - z_bl_step)
                                     _safe_move("Z", z_pre)
@@ -3721,7 +3725,7 @@ class SlideMosaicScanner:
                                 elif need_soft_row_rescue or (sc0_d < drift_min_sc and cur_row_tile_i >= 1):
                                     # Gentle symmetric [-5.5, +5.5] deg rescue when 40x RANSAC plane is locked
                                     # (tracks coverslip bow without jumping +16 deg onto the opposite glass wall!)
-                                    has_locked_40x_plane = is_40x_scan and tilt_plane is not None and len(inlier_anchors) >= 4
+                                    has_locked_40x_plane = is_40x_scan and tilt_plane is not None and len(inlier_anchors) >= 3
                                     rescue_span_dn = (5.5 if has_locked_40x_plane else 18.0) if is_40x_scan else 10.0
                                     rescue_span_up = (5.5 if has_locked_40x_plane else 18.0) if is_40x_scan else 28.0
                                     try:
@@ -3750,6 +3754,8 @@ class SlideMosaicScanner:
                                         elif cur_row_tile_i >= 4:
                                             # Avoid repeating rescue on empty-water stretch; retry next soft row
                                             last_drift_check_row = r
+                                        if is_40x_scan:
+                                            last_z_step = _fresh_xyz_step(tx, ty, zr_best)[2]
                                     except Exception as rescue_exc:
                                         _wait_bus_online_step(10.0)
                                         with self._lock:
@@ -3766,10 +3772,11 @@ class SlideMosaicScanner:
                                 aoi_t, clump_t, sh_t = self._fast_tile_habitat_score(raw_frm)
                                 if sharp <= 0.0:
                                     sharp = float(sh_t)
-                                dive_aoi_min = 35.0 if is_40x_scan else 42.0
-                                dive_sh_ceil = 900.0 if is_40x_scan else 1350.0
+                                dive_clump_min = 9.0 if is_40x_scan else 0.45
+                                dive_aoi_min = 44.0 if is_40x_scan else 42.0
+                                dive_sh_ceil = 650.0 if is_40x_scan else 1350.0
                                 dive_half_span = 4.0 if is_40x_scan else 7.5
-                                if (clump_t >= 0.45 or aoi_t >= dive_aoi_min) and sh_t < dive_sh_ceil:
+                                if (clump_t >= dive_clump_min or aoi_t >= dive_aoi_min) and sh_t < dive_sh_ceil:
                                     try:
                                         dive_frm, dive_z, dive_sc = self._continuous_micro_dive_tile(
                                             z_plane_target, z_lo, z_hi, obj_name, raw_frm, sh_t, half_span_deg=dive_half_span
@@ -3780,9 +3787,9 @@ class SlideMosaicScanner:
                                             sharp = float(dive_sc)
                                             if is_40x_scan and abs(dive_z - z_plane_target) <= 4.0:
                                                 z_drift_offset = float(
-                                                    np.clip(z_drift_offset + 0.35 * (dive_z - z_plane_target), -35.0, 35.0)
+                                                    np.clip(z_drift_offset + 0.35 * (dive_z - z_plane_target), -12.0, 12.0)
                                                 )
-                                        last_z_step = dive_z
+                                        last_z_step = _fresh_xyz_step(tx, ty, dive_z)[2] if is_40x_scan else dive_z
                                     except Exception:
                                         _wait_bus_online_step(8.0)
                             if sharp > 0.0:
