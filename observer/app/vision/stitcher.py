@@ -2241,7 +2241,36 @@ class SlideMosaicScanner:
             # exact 0.00 deg skew) with 2-spot fallback so a single sparse/bubble tile NEVER poisons
             # stage_memory.json with parallelogram shear or pinwheel bubbles!
             base_skew_deg, base_iso = measure_xy_matrix_skew(mat_base)
-            if (scope_mode == "full_slide" or (cols * rows) >= 16 or base_skew_deg > 5.0 or base_iso > 1.18) and not self._stop_event.is_set():
+            if obj_name in ("40x", "100x") and not self._stop_event.is_set():
+                # Skip redundant pre-scan probe if high-mag calibration is already clean; otherwise delegate to
+                # continuous-glide run_xy_calibration() and reload the refreshed stage matrix.
+                if not (base_skew_deg <= 2.5 and base_iso <= 1.15 and bool(obj_cfg.get("calibrated", True))):
+                    if hasattr(self.autonomy, "run_xy_calibration"):
+                        try:
+                            with self._lock:
+                                self._message = f"Running continuous-glide {obj_name} XY calibration..."
+                            self.autonomy.run_xy_calibration()
+                            st_cal = self.stage.get_status()
+                            obj_cfg = st_cal["calibration"]["objectives"][obj_name]
+                            mat_base = np.array(obj_cfg.get("deg_per_px_matrix", mat_base.tolist()), dtype=np.float64)
+                            mat_tile = mat_base / res_scale_tile
+                            if abs(float(np.linalg.det(mat_tile))) >= 1e-12:
+                                px_per_deg = np.linalg.inv(mat_tile)
+                                d_col = mat_tile @ np.array([step_px_x, 0.0], dtype=np.float64)
+                                d_row = mat_tile @ np.array([0.0, step_px_y], dtype=np.float64)
+                        except Exception:
+                            pass
+                    base_skew_deg, base_iso = measure_xy_matrix_skew(mat_base)
+                    if base_skew_deg > 5.0:
+                        old_j = np.linalg.inv(mat_base)
+                        orth_fb = orthogonalize_xy_calibration(old_j[:, 0], old_j[:, 1], max_skew_deg=25.0, max_iso_ratio=1.55)
+                        if orth_fb is not None:
+                            mat_base = orth_fb["mat_deg_per_px"]
+                            mat_tile = mat_base / res_scale_tile
+                            px_per_deg = np.linalg.inv(mat_tile)
+                            d_col = mat_tile @ np.array([step_px_x, 0.0], dtype=np.float64)
+                            d_row = mat_tile @ np.array([0.0, step_px_y], dtype=np.float64)
+            elif (scope_mode == "full_slide" or (cols * rows) >= 16 or base_skew_deg > 5.0 or base_iso > 1.18) and not self._stop_event.is_set():
                 try:
                     # Step sized so rotated 1280x720 pixel displacement stays comfortably inside _shift1280 search
                     # margin (+/-358px X, +/-245px Y): on 40x/100x use warm-up + 4 monotonic steps (~1.0 deg) with

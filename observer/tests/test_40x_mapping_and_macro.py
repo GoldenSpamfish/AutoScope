@@ -647,32 +647,65 @@ class Test40xMappingAndMacro(unittest.TestCase):
                 self.start = dict(self.cur)
                 self.tgt = dict(self.cur)
                 self.move_t0 = {"X": 0.0, "Y": 0.0, "Z": 0.0}
+                self.duration = {"X": 0.35, "Y": 0.35, "Z": 0.35}
+                self.is_glide = {"X": False, "Y": False, "Z": False}
+                self.glide_called = False
+                self.restored_called = False
                 self.saved_cal = None
 
             def advance(self, dt: float) -> None:
                 self.sim_t += float(dt)
                 for ax in ("X", "Y"):
                     elapsed = self.sim_t - self.move_t0[ax]
-                    if elapsed >= 0.72:
-                        self.cur[ax] = self.tgt[ax]
-                    elif elapsed >= 0.40:
-                        # Moving flag already cleared at 0.35s, but final creeping ticks settle between 0.40..0.72s!
-                        frac = (elapsed - 0.40) / 0.32
+                    if self.is_glide[ax]:
+                        frac = min(1.0, max(0.0, elapsed / max(0.25, self.duration[ax])))
                         self.cur[ax] = round((self.start[ax] + frac * (self.tgt[ax] - self.start[ax])) / tick_deg) * tick_deg
                     else:
-                        self.cur[ax] = round((self.start[ax] + 0.35 * (self.tgt[ax] - self.start[ax])) / tick_deg) * tick_deg
+                        if elapsed >= 0.72:
+                            self.cur[ax] = self.tgt[ax]
+                        elif elapsed >= 0.40:
+                            frac = (elapsed - 0.40) / 0.32
+                            self.cur[ax] = round((self.start[ax] + frac * (self.tgt[ax] - self.start[ax])) / tick_deg) * tick_deg
+                        else:
+                            self.cur[ax] = round((self.start[ax] + 0.35 * (self.tgt[ax] - self.start[ax])) / tick_deg) * tick_deg
 
             def move_abs(self, axis: str, target_deg: float) -> None:
                 self.start[axis] = self.cur[axis]
                 self.tgt[axis] = round(float(target_deg) / tick_deg) * tick_deg
                 self.move_t0[axis] = self.sim_t
+                self.duration[axis] = 0.72
+                self.is_glide[axis] = False
+
+            def start_synchronized_glide(self, targets_deg: dict, velocities: dict, accel: int = 12) -> dict:
+                self.glide_called = True
+                out = {}
+                for ax, tgt in targets_deg.items():
+                    self.start[ax] = self.cur[ax]
+                    q_tgt = round(float(tgt) / tick_deg) * tick_deg
+                    self.tgt[ax] = q_tgt
+                    self.move_t0[ax] = self.sim_t
+                    # Real XL430 vel=1 is 1.374 deg/s and stays below Moving_Threshold (ADDR_MOVING=0)
+                    self.duration[ax] = max(0.4, abs(q_tgt - self.cur[ax]) / 1.374)
+                    self.is_glide[ax] = True
+                    out[ax] = round(q_tgt, 3)
+                return out
+
+            def restore_axis_profiles(self, axes) -> None:
+                self.restored_called = True
+                for ax in axes:
+                    if ax in self.is_glide:
+                        self.is_glide[ax] = False
 
             def get_positions_snapshot(self) -> dict:
                 # Deliberately return stale prior position right after move to prove _fresh_pos(get_status) is used!
                 return dict(self.start)
 
             def get_motion_flags(self) -> dict:
-                return {ax: (self.sim_t - self.move_t0[ax]) < 0.35 for ax in ("X", "Y", "Z")}
+                # Simulate ADDR_MOVING=0 during slow vel=1 continuous glide!
+                return {
+                    ax: (False if self.is_glide[ax] else ((self.sim_t - self.move_t0[ax]) < 0.35))
+                    for ax in ("X", "Y", "Z")
+                }
 
             def get_status(self) -> dict:
                 return {
@@ -707,31 +740,38 @@ class Test40xMappingAndMacro(unittest.TestCase):
                 dx = stage.cur["X"] - (-64.0)
                 dy = stage.cur["Y"] - (-243.0)
                 shift = dx * vx_true + dy * vy_true
-                ox = int(round(2200.0 + float(shift[0])))
-                oy = int(round(1800.0 + float(shift[1])))
+                ox = int(round(2500.0 + float(shift[0])))
+                oy = int(round(2200.0 + float(shift[1])))
                 return scene[oy : oy + 720, ox : ox + 1280].copy()
 
             def get_latest_bgr(self):
                 self._seq += 1
-                return self._seq, time.monotonic(), self._frame()
+                return self._seq, stage.sim_t, self._frame()
 
             def wait_for_bgr_frame(self, last_seq: int, timeout_s: float = 1.0):
+                if any(stage.is_glide.values()):
+                    stage.advance(0.0694)  # 14.4 FPS camera cadence (~75 px/frame)
                 self._seq = max(self._seq + 1, last_seq + 1)
-                return self._seq, time.monotonic(), self._frame()
+                return self._seq, stage.sim_t, self._frame()
 
         with tempfile.TemporaryDirectory() as tmp:
             cat = EncounterCatalog(data_dir=Path(tmp))
             auto = AutonomyController(camera=_SceneCam(), stage=stage, relay=MagicMock(), catalog=cat)
-            with patch("app.vision.autonomy.time.sleep", side_effect=stage.advance):
+            with (
+                patch("app.vision.autonomy.time.sleep", side_effect=stage.advance),
+                patch("app.vision.autonomy.time.monotonic", side_effect=lambda: stage.sim_t),
+            ):
                 res = auto.run_xy_calibration(4.0)
 
+        self.assertTrue(stage.glide_called)
+        self.assertTrue(stage.restored_called)
         self.assertIsNotNone(stage.saved_cal)
-        self.assertLessEqual(res["iso_ratio"], 1.12)
+        self.assertLessEqual(res["iso_ratio"], 1.10)
         self.assertLessEqual(res["raw_skew_deg"], 1.5)
-        self.assertGreaterEqual(res["actual_steps_deg"]["X"], 0.9)
-        self.assertGreaterEqual(res["actual_steps_deg"]["Y"], 0.9)
-        self.assertAlmostEqual(res["vx_px_per_deg"], 771.7, delta=35.0)
-        self.assertAlmostEqual(res["vy_px_per_deg"], 804.0, delta=35.0)
+        self.assertGreaterEqual(res["actual_steps_deg"]["X"], 1.25)
+        self.assertGreaterEqual(res["actual_steps_deg"]["Y"], 1.25)
+        self.assertAlmostEqual(res["vx_px_per_deg"], 771.7, delta=30.0)
+        self.assertAlmostEqual(res["vy_px_per_deg"], 804.0, delta=30.0)
 
 
 if __name__ == "__main__":
