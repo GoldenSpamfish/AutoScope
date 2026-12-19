@@ -1133,6 +1133,8 @@ class AutonomyController:
         self._patrol_channel_sep_deg: Optional[float] = None
         self._patrol_last_focus_ok: bool = True
         self._patrol_no_upper_below: bool = False
+        self._patrol_empty_lower_streak: int = 0
+        self._patrol_skip_empty_lower: bool = False
         self._patrol_sharp_pts: list[tuple[float, float]] = []
         self._patrol_upper_plane_pts: list[tuple[float, float, float]] = []
         self._patrol_lower_plane_pts: list[tuple[float, float, float]] = []
@@ -6837,6 +6839,8 @@ class AutonomyController:
         self._patrol_ceil_clipped_pts = []
         self._patrol_ceil_clip_streak = 0
         self._patrol_no_upper_below = False
+        self._patrol_empty_lower_streak = 0
+        self._patrol_skip_empty_lower = False
 
     # ------------------------------------------------------------------
     # Automated Camera-to-Stage Optical Calibration (Dust-Immune NCC)
@@ -7225,6 +7229,8 @@ class AutonomyController:
                 self._patrol_lower_plane_pts = []
                 self._patrol_ceil_clipped_pts = []
                 self._patrol_ceil_clip_streak = 0
+                self._patrol_empty_lower_streak = 0
+                self._patrol_skip_empty_lower = False
                 self._last_clip_saved_mono = now_mono
                 self.diversity.reset_for_new_sample()
                 try:
@@ -8986,6 +8992,11 @@ class AutonomyController:
         # With z_up_sign >= 0: upper coverglass is MORE NEGATIVE, lower slide floor is MORE POSITIVE
         dir_sign = (1.0 if target_surface == "lower" else -1.0) * (1.0 if z_up_sign >= 0 else -1.0)
         raw_cand = float(cur_z) + dir_sign * sep
+        # If we already proved +135 deg above upper has NO glass/bio plane (3 consecutive empty lower wide sweeps),
+        # skip futile lower flips until next pump flush so 40x stays 100% on the sharp biological plane!
+        if obj_k == "40x" and target_surface == "lower" and self._patrol_skip_empty_lower:
+            return None
+
         # On 40x, if coverglass tilt/bow puts the Lower Floor >35 deg beyond the physical Crash Guard ceiling,
         # it is physically unreachable here — return None instead of wasting ~17s sweeping empty water at the ceiling!
         if obj_k == "40x" and target_surface == "lower" and cg_ceil is not None:
@@ -9118,6 +9129,8 @@ class AutonomyController:
                             self._patrol_upper_z = zf
                         else:
                             self._patrol_lower_z = zf
+                            self._patrol_empty_lower_streak = 0
+                            self._patrol_skip_empty_lower = False
                         if self._patrol_upper_z is not None and self._patrol_lower_z is not None:
                             sep_m = abs(self._patrol_lower_z - self._patrol_upper_z)
                             sep_lo_u, sep_hi_u = (112.0, 152.0) if obj_k == "40x" else (35.0, 170.0)
@@ -9169,6 +9182,13 @@ class AutonomyController:
                                 self._patrol_lower_z = None
                                 self._patrol_active_surface = "upper"
                                 self._patrol_planes_checked_here = 1
+                            elif surface == "lower" and new_s < 15.0 and dist_cc >= 35.0:
+                                self._patrol_empty_lower_streak += 1
+                                if self._patrol_empty_lower_streak >= 3:
+                                    self._patrol_skip_empty_lower = True
+                                    self._patrol_active_surface = "upper"
+                                    self._patrol_planes_checked_here = 1
+                                    self._log("info", "40x lower plane empty across 3 stops — locking patrol onto sharp primary plane until next flush")
                             elif dist_cc <= 28.0:
                                 pos_cc = self.stage.get_positions_snapshot()
                                 cx_cc, cy_cc = pos_cc.get("X"), pos_cc.get("Y")
