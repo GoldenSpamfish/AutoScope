@@ -8965,18 +8965,21 @@ class AutonomyController:
                             if cg_u is not None
                             else 999.0
                         )
-                        # On 40x, Lower Floor sits within <=42 deg of the Crash Guard ceiling (-2181..-2139 deg),
-                        # while the tilted Upper Coverglass rises as high as -2200 deg (dist_ceil ~60 deg, Sharp >=700).
-                        # Never misclassify a crisp tilted Upper wall as "lower" (which would then subtract 135 deg
-                        # into empty -2360 deg space below the coverglass!).
-                        is_phys_lower = bool(obj_k == "40x" and cg_u is not None and dist_ceil_u <= 42.0)
-                        is_phys_upper = bool(obj_k == "40x" and cg_u is not None and dist_ceil_u > 48.0 and new_s >= 700.0)
-                        if is_phys_lower:
-                            eff_surf = "lower"
-                        elif is_phys_upper:
+                        # On 40x, Lower Floor (viewed through ~0.15 mm water) suffers spherical aberration (Sharp <= 800),
+                        # while the diffraction-limited Upper Coverglass routinely hits Sharp >= 1,200 - 11,000 even if
+                        # flexible coverglass pressure shifts it up to -2160 deg! Use BOTH optics (Sharp >= 1,200) and
+                        # geometry so a crisp Upper wall is NEVER misclassified as "lower" (subtracting 135 deg into air!).
+                        is_phys_upper = bool(
+                            obj_k == "40x"
+                            and (new_s >= 1200.0 or (cg_u is not None and dist_ceil_u > 48.0 and new_s >= 700.0))
+                        )
+                        is_phys_lower = bool((not is_phys_upper) and obj_k == "40x" and cg_u is not None and dist_ceil_u <= 42.0)
+                        if is_phys_upper:
                             eff_surf = "upper"
                             if surface == "lower":
                                 self._patrol_active_surface = "upper"
+                        elif is_phys_lower:
+                            eff_surf = "lower"
                         else:
                             eff_surf = surface
                         if eff_surf == "upper":
