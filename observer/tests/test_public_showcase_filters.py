@@ -588,6 +588,40 @@ class TestPublicShowcaseFilterEngine(unittest.TestCase):
         self.assertIn('content_disposition_type="inline"', server_src)
         self.assertIn('Cache-Control": "no-cache, must-revalidate"', server_src)
 
+    def test_giant_flyby_short_clip_passes_curated_default_while_routine_short_stays_hidden(self):
+        fixtures = _fixture_encounters() + [
+            {
+                "id": "enc_giant_flyby_short",
+                "taxon_label": "Swift Giant Holotrich Ciliate",
+                "quality_score": 74.0,
+                "uniqueness_score": 60.0,
+                "duration_s": 0.7,
+                "objective": "40x",
+                "starred": False,
+                "started_at": "2026-12-19T14:00:00",
+                "behavior_tags": ["giant_flyby", "rare_specimen", "1080p"],
+                "agent_notes": "Crisp fast giant swimmer crossing 40x FOV.",
+            }
+        ]
+        res = _run_node_eval(
+            """
+            const curatedIds = api.filterAndSortEncounters(input, api.DEFAULT_CLIPS_FILTER_STATE).map((e) => e.id);
+            const strictIds = api.filterAndSortEncounters(input, {
+              ...api.DEFAULT_CLIPS_FILTER_STATE,
+              keepRareShort: false,
+            }).map((e) => e.id);
+            const flybyFlag = api.isGiantFlybyEncounter(input.find((e) => e.id === "enc_giant_flyby_short"));
+            const routineFlybyFlag = api.isGiantFlybyEncounter(input.find((e) => e.id === "enc_flag_short_routine"));
+            console.log(JSON.stringify({ curatedIds, strictIds, flybyFlag, routineFlybyFlag }));
+            """,
+            fixtures,
+        )
+        self.assertTrue(res["flybyFlag"])
+        self.assertFalse(res["routineFlybyFlag"])
+        self.assertIn("enc_giant_flyby_short", res["curatedIds"])
+        self.assertNotIn("enc_flag_short_routine", res["curatedIds"])
+        self.assertNotIn("enc_giant_flyby_short", res["strictIds"])
+
 
 if __name__ == "__main__":
     unittest.main()

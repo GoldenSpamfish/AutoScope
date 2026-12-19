@@ -104,6 +104,7 @@ TIER_B_TAGS: dict[str, float] = {
     "filament": 0.30,
     "filamentous_algae": 0.45,
     "long_documentary": 0.42,
+    "giant_flyby": 0.42,
     "biofilm_grazing": 0.32,
     "40x_raw_wb": 0.15,
     "clockwise_loop": 0.25,
@@ -521,10 +522,11 @@ def recalibrate_encounters_corpus(
         dur = float(r.get("duration_s") or 0.0)
         org = int(r.get("max_sharp_microbes") or 1)
         smooth = float(r.get("smoothness_score") if r.get("smoothness_score") is not None else 100.0)
+        is_sharp_giant_flyby_clip = ("giant_flyby" in tags) and (rc >= 72.0)
         if dur < 2.8:
-            dur_adj = -6.0
+            dur_adj = 0.0 if is_sharp_giant_flyby_clip else -6.0
         elif dur < 4.5:
-            dur_adj = -2.2
+            dur_adj = 0.0 if is_sharp_giant_flyby_clip else -2.2
         elif dur < 7.0:
             dur_adj = (dur - 4.5) * 1.0
         elif dur <= 12.0:

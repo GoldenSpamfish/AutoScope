@@ -506,6 +506,7 @@ def cinema_polish_tripod_clip(
     max_zoom: float = 1.45,
     min_fg_area_1080p: float = 360.0,
     min_fg_sharp: float = 1800.0,
+    allow_short_giant_flyby: bool = False,
 ) -> dict:
     """Post-capture Cinema Auto-Director (v6.0) for stationary Studio Tripod 1080p recordings.
 
@@ -673,15 +674,22 @@ def cinema_polish_tripod_clip(
             is_pan_frame = False
             if prev_pan_g is not None:
                 try:
-                    (pdx, pdy), presp = cv2.phaseCorrelate(prev_pan_g, pan_g, pan_hann)
+                    (pdx, pdy), presp = cv2.phaseCorrelate(prev_pan_g.copy(), pan_g.copy(), pan_hann)
                     if presp >= 0.20 and math.hypot(pdx, pdy) >= 4.0:
                         d_pan = np.abs(pan_g - prev_pan_g) >= 12.0
                         mh, mw = pan_h // 2, pan_w // 2
+                        q_thr_px = max(36, int(mh * mw * 0.003))
                         q_hits = sum(
                             1 for q in (d_pan[:mh, :mw], d_pan[:mh, mw:], d_pan[mh:, :mw], d_pan[mh:, mw:])
-                            if int(np.count_nonzero(q)) >= 20
+                            if int(np.count_nonzero(q)) >= q_thr_px
                         )
-                        if q_hits >= 3:
+                        ys_p, xs_p = np.nonzero(d_pan)
+                        span_ok_p = (
+                            ys_p.size >= 120
+                            and int(xs_p.max() - xs_p.min() + 1) >= int(pan_w * 0.48)
+                            and int(ys_p.max() - ys_p.min() + 1) >= int(pan_h * 0.42)
+                        )
+                        if q_hits >= 3 and span_ok_p:
                             is_pan_frame = True
                             pan_jump_count += 1
                 except Exception:
@@ -696,16 +704,23 @@ def cinema_polish_tripod_clip(
                 first_pan_g = pan_g.copy()
             elif (i % 8) == 0:
                 try:
-                    (cdx, cdy), cresp = cv2.phaseCorrelate(first_pan_g, pan_g, pan_hann)
+                    (cdx, cdy), cresp = cv2.phaseCorrelate(first_pan_g.copy(), pan_g.copy(), pan_hann)
                     cdist = math.hypot(cdx, cdy)
                     if cresp >= 0.25 and cdist >= 7.5:
                         d_cum = np.abs(pan_g - first_pan_g) >= 12.0
                         mh, mw = pan_h // 2, pan_w // 2
+                        cq_thr_px = max(36, int(mh * mw * 0.003))
                         cq_hits = sum(
                             1 for q in (d_cum[:mh, :mw], d_cum[:mh, mw:], d_cum[mh:, :mw], d_cum[mh:, mw:])
-                            if int(np.count_nonzero(q)) >= 20
+                            if int(np.count_nonzero(q)) >= cq_thr_px
                         )
-                        if cq_hits >= 3:
+                        ys_c, xs_c = np.nonzero(d_cum)
+                        span_ok_c = (
+                            ys_c.size >= 120
+                            and int(xs_c.max() - xs_c.min() + 1) >= int(pan_w * 0.48)
+                            and int(ys_c.max() - ys_c.min() + 1) >= int(pan_h * 0.42)
+                        )
+                        if cq_hits >= 3 and span_ok_c:
                             max_cum_drift_320 = max(max_cum_drift_320, cdist)
                 except Exception:
                     pass
@@ -849,7 +864,11 @@ def cinema_polish_tripod_clip(
         cap_p1.release()
 
     n = len(frame_det_counts_list)
-    min_raw_frames = max(16, int(round(1.65 * fps)))
+    min_raw_frames = (
+        max(8, int(round(0.45 * fps)))
+        if allow_short_giant_flyby
+        else max(16, int(round(1.65 * fps)))
+    )
     if n < min_raw_frames:
         return {"ok": False, "reason": f"raw clip too short ({n}f < {min_raw_frames}f)"}
     frame_det_counts = np.asarray(frame_det_counts_list, dtype=np.int32)
@@ -912,14 +931,26 @@ def cinema_polish_tripod_clip(
         sub_cx = t_cx[bs : be + 1]
         sub_cy = t_cy[bs : be + 1]
         valid_idx = np.where(sub_has)[0]
-        if len(valid_idx) < 10:
+        if len(valid_idx) < 6:
             return None, "too few valid track frames"
         med_sh = float(np.median(sub_sharp[valid_idx]))
         pk_sh = float(np.max(sub_sharp[valid_idx]))
         p80_sh = float(np.percentile(sub_sharp[valid_idx], 80))
         med_pres = float(np.median(sub_pres[valid_idx]))
         med_ar_pre = float(np.median(sub_area[valid_idx]))
-        # Fast bold swimmers (75-350 um/s Large Ciliate/Rotifer) cross the 10x FOV quickly:
+        is_sharp_giant_flyby_track = bool(
+            allow_short_giant_flyby
+            and span_n_loc < min_frames
+            and (
+                (pk_sh >= 14000.0 and med_sh >= 5000.0 and med_ar_pre >= 4500.0 * (scale_lin ** 2))
+                if is_darkfield_bg
+                else (pk_sh >= 4500.0 and med_sh >= 2200.0 and med_ar_pre >= 4500.0 * (scale_lin ** 2))
+            )
+        )
+        if (not is_sharp_giant_flyby_track) and len(valid_idx) < 10:
+            return None, "too few valid track frames"
+        # Fast bold swimmers (75-350 um/s Large Ciliate/Rotifer) cross the FOV quickly:
+        # - Sharp giant flyby (>=0.45s / 8f): crisp giant specimen streaking cleanly across FOV
         # - Giant razor-sharp swimmers (pkSh>=16k, medSh>=5k, area>=1800px) pass at >=0.90s (18f)
         # - Ultra-sharp bold swimmers (pkSh>=18k, medSh>=6k, area>=600px) pass at >=1.15s (23f)
         # - Bold fast swimmers (pkSh>=7.5k, area>=1200px) pass at >=1.50s (30f)
@@ -929,20 +960,29 @@ def cinema_polish_tripod_clip(
             (pk_sh >= 7500.0 and med_sh >= 3200.0 and med_ar_pre >= 1200.0 * (scale_lin ** 2))
             or (pk_sh >= 18000.0 and med_sh >= 6500.0 and med_ar_pre >= 350.0 * (scale_lin ** 2))
         )
-        if is_giant_fast_hero:
+        if is_sharp_giant_flyby_track:
+            eff_min_frames_loc = min(min_frames, max(8, int(round(0.45 * fps))))
+            min_valid_req = max(6, int(round(eff_min_frames_loc * 0.55)))
+        elif is_giant_fast_hero:
             eff_min_frames_loc = min(min_frames, max(18, int(round(0.90 * fps))))
+            min_valid_req = max(12, int(eff_min_frames_loc * 0.50))
         elif is_ultra_fast_hero:
             eff_min_frames_loc = min(min_frames, max(23, int(round(1.15 * fps))))
+            min_valid_req = max(12, int(eff_min_frames_loc * 0.50))
         elif is_bold_fast_hero:
             eff_min_frames_loc = min(min_frames, max(30, int(round(1.50 * fps))))
+            min_valid_req = max(12, int(eff_min_frames_loc * 0.50))
         else:
             eff_min_frames_loc = min_frames
-        if len(valid_idx) < max(12, int(eff_min_frames_loc * 0.50)):
-            return None, f"too few valid track frames ({len(valid_idx)} < {max(12, int(eff_min_frames_loc * 0.50))})"
+            min_valid_req = max(12, int(eff_min_frames_loc * 0.50))
+        if len(valid_idx) < min_valid_req:
+            return None, f"too few valid track frames ({len(valid_idx)} < {min_valid_req})"
         if span_n_loc < eff_min_frames_loc:
             return None, f"span too short ({span_dur_loc:.1f}s < {eff_min_frames_loc / fps:.1f}s)"
         active_frac = float(np.mean(sub_has))
-        if pk_sh >= 12000.0 and len(valid_idx) >= max(18, int(eff_min_frames_loc * 0.55)):
+        if is_sharp_giant_flyby_track and len(valid_idx) >= 6:
+            min_occ_req = 0.65
+        elif pk_sh >= 12000.0 and len(valid_idx) >= max(18, int(eff_min_frames_loc * 0.55)):
             min_occ_req = 0.40
         elif pk_sh >= 8000.0 and len(valid_idx) >= max(22, int(eff_min_frames_loc * 0.56)):
             min_occ_req = 0.52
@@ -974,8 +1014,9 @@ def cinema_polish_tripod_clip(
                     break
             anchor_ok.append(hit)
         anchor_hits = sum(1 for ok_a in anchor_ok if ok_a)
-        min_anch_req = 4 if (is_giant_fast_hero or is_ultra_fast_hero) else 5
-        if anchor_hits < min_anch_req or (not (is_giant_fast_hero or is_ultra_fast_hero) and ((not anchor_ok[0]) or (not anchor_ok[5]))):
+        fast_anchor_exempt = bool(is_sharp_giant_flyby_track or is_giant_fast_hero or is_ultra_fast_hero)
+        min_anch_req = 3 if is_sharp_giant_flyby_track else (4 if fast_anchor_exempt else 5)
+        if anchor_hits < min_anch_req or ((not fast_anchor_exempt) and ((not anchor_ok[0]) or (not anchor_ok[5]))):
             return None, f"anchor visibility dropout ({anchor_hits}/6, F1={anchor_ok[0]}, F6={anchor_ok[5]})"
 
         # Anti-Static Real-Body Translation Gate (kills 10-35px rocking specks like t480,
@@ -1110,6 +1151,7 @@ def cinema_polish_tripod_clip(
                 "cinema_ensemble": False,
                 "close_interaction": False,
                 "min_pair_dist_px": 9999.0,
+                "is_giant_flyby": bool(is_sharp_giant_flyby_track),
             },
             "ok",
         )
@@ -1119,7 +1161,11 @@ def cinema_polish_tripod_clip(
     living_tracks_info: list[dict] = []
 
     max_track_obs = max((len(t["obs"]) for t in tracks), default=0)
-    pre_min_obs = max(14, int(min_frames * 0.34))
+    pre_min_obs = (
+        max(6, int(round(0.30 * fps)))
+        if allow_short_giant_flyby
+        else max(14, int(min_frames * 0.34))
+    )
     for t_idx_all, tr in enumerate(tracks):
         if len(tr["obs"]) < pre_min_obs:
             continue
@@ -1555,7 +1601,11 @@ def cinema_polish_tripod_clip(
         cap_p2.release()
         writer.release()
 
-    eff_write_min = min(min_frames, max(16, span_n))
+    eff_write_min = (
+        max(8, min(min_frames, span_n))
+        if win.get("is_giant_flyby")
+        else min(min_frames, max(16, span_n))
+    )
     if written_n < eff_write_min or not tmp_path.exists() or tmp_path.stat().st_size < 256:
         tmp_path.unlink(missing_ok=True)
         return {"ok": False, "reason": "cinema WebM encoding produced empty file"}
@@ -1621,6 +1671,7 @@ def cinema_polish_tripod_clip(
         "max_blobs": max(1, in_crop_tracks),
         "smoothness_after": 100.0,
         "max_step_px": 0.0,
+        "giant_flyby": bool(win.get("is_giant_flyby", False)),
     }
 
 
@@ -1740,7 +1791,7 @@ def grade_clip_video_quality(
         pg = cv2.resize(g_f, (pan_w, pan_h), interpolation=cv2.INTER_AREA).astype(np.float32)
         if prev_pg is not None:
             try:
-                (pdx, pdy), presp = cv2.phaseCorrelate(prev_pg, pg, pan_hann)
+                (pdx, pdy), presp = cv2.phaseCorrelate(prev_pg.copy(), pg.copy(), pan_hann)
                 sh_p = float(math.hypot(pdx, pdy))
                 if presp >= 0.22 and sh_p >= 10.0:
                     d_pan = np.abs(pg - prev_pg) >= 12.0

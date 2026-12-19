@@ -29,6 +29,7 @@ from app.vision.recorder import (
     EncounterCatalog,
     EncounterRecorder,
     is_rare_specimen,
+    is_sharp_giant_flyby,
 )
 from app.vision.tracker import MicrobeTracker, TrackedMicrobe, draw_tracking_overlay
 
@@ -1815,6 +1816,7 @@ class AutonomyController:
         sharp_bonus = 25.0 if cand.focus_score >= sharp_track_min else 0.0
 
         rare_ok, rare_reason = is_rare_specimen(cand, objective=objective, um_per_px=um_per_px)
+        giant_flyby_ok = is_sharp_giant_flyby(cand, objective=objective, um_per_px=um_per_px)
         rare_bonus = 0.0
         if rare_ok:
             rare_bonus = 320.0
@@ -1823,6 +1825,8 @@ class AutonomyController:
             # Never penalize an anchored telescoping/feeding rare specimen with negative motile_bonus
             if motile_bonus < 0.0:
                 motile_bonus = 60.0
+        if giant_flyby_ok:
+            rare_bonus += 250.0
 
         if m_pref == "big_fast":
             size_boost = c_diam * 4.2
@@ -7070,10 +7074,10 @@ class AutonomyController:
         try:
             obj_name = self.stage.get_calibration().get("active_objective", "10x")
             # Auto-adapt default 4.0 deg UI button to active objective's FOV scale so the
-            # optical shift stays cleanly inside the +/-30% NCC search window (~150-190 px @ 1280w).
+            # optical shift stays cleanly inside the NCC search window (~150-190 px @ 1280w).
             eff_step = float(test_step_deg)
             if abs(eff_step - 4.0) < 0.05:
-                eff_step = {"4x": 2.2, "10x": 0.90, "40x": 0.35, "100x": 0.20}.get(obj_name, 0.90)
+                eff_step = {"4x": 2.2, "10x": 0.90, "40x": 0.24, "100x": 0.12}.get(obj_name, 0.90)
 
             def _grab_bgr() -> np.ndarray:
                 seq0, _ts0, _ = self.camera.get_latest_bgr()
@@ -7106,7 +7110,7 @@ class AutonomyController:
 
             def _ncc_shift_1280(img_a: np.ndarray, img_b: np.ndarray) -> tuple[float, float, float]:
                 h, w = img_a.shape[:2]
-                sw = 420
+                sw = 480 if obj_name in ("40x", "100x") else 420
                 sc = float(sw) / float(w)
                 sh = max(64, int(round(h * sc)))
                 ga = cv2.cvtColor(cv2.resize(img_a, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
@@ -7116,7 +7120,7 @@ class AutonomyController:
                 gb = cv2.medianBlur(gb, 5).astype(np.float32)
                 ga -= cv2.GaussianBlur(ga, (31, 31), 0)
                 gb -= cv2.GaussianBlur(gb, (31, 31), 0)
-                mx, my = int(sw * 0.30), int(sh * 0.30)
+                mx, my = int(sw * 0.30), int(sh * (0.32 if obj_name in ("40x", "100x") else 0.30))
                 tpl = ga[my : sh - my, mx : sw - mx]
                 res = cv2.matchTemplate(gb, tpl, cv2.TM_CCOEFF_NORMED)
                 _minv, maxv, _minl, maxl = cv2.minMaxLoc(res)
@@ -7841,6 +7845,20 @@ class AutonomyController:
                     cands: list[TrackedMicrobe] = []
                     is_hm_acq = obj_name in ("40x", "100x")
                     for t in tracks:
+                        t_giant_flyby = (
+                            t.hits >= 3
+                            and t.misses == 0
+                            and (not getattr(t, "is_static_bg", False))
+                            and is_sharp_giant_flyby(t, objective=obj_name, um_per_px=um_per_px)
+                        )
+                        if t_giant_flyby:
+                            if not (
+                                t.bbox[0] <= rare_edge_pad or t.bbox[1] <= rare_edge_pad
+                                or (t.bbox[0] + t.bbox[2]) >= (w - rare_edge_pad)
+                                or (t.bbox[1] + t.bbox[3]) >= (h - rare_edge_pad)
+                            ):
+                                cands.append(t)
+                                continue
                         if t.hits < min_acq_hits or t.misses != 0 or getattr(t, "is_static_bg", False):
                             continue
                         if now_mono < zombie_blacklist.get(t.track_id, 0.0):
@@ -8087,7 +8105,11 @@ class AutonomyController:
 
                 # Strict Documentary Clip Gate: NEVER open a clip on static dust, tiny phantoms,
                 # border-clipped organisms, suppressed focus sweeps, frosted diffuser, or blurry ghosts!
-                if auto_record and locked is not None and locked.hits >= 5:
+                locked_is_giant_flyby = (
+                    locked is not None
+                    and is_sharp_giant_flyby(locked, objective=obj_name, um_per_px=um_per_px)
+                )
+                if auto_record and locked is not None and locked.hits >= (3 if locked_is_giant_flyby else 5):
                     t_dict = locked.to_dict(um_per_px=um_per_px)
                     bx, by, bw, bh = locked.bbox
                     # Check framing against the ACTUAL recorded clip crop viewport (not just raw 1080p edges!)
@@ -8103,7 +8125,11 @@ class AutonomyController:
                         is_border_clipped = (bx <= rx0 + pad_b) or (by <= ry0 + pad_b) or ((bx + bw) >= rx1 - pad_b) or ((by + bh) >= ry1 - pad_b)
                     else:
                         is_border_clipped = (bx <= 24) or (by <= 20) or ((bx + bw) >= (w - 24)) or ((by + bh) >= (h - 20))
-                    is_well_framed = (bx >= 55) and (by >= 40) and ((bx + bw) <= (w - 55)) and ((by + bh) <= (h - 40))
+                    is_well_framed = (
+                        (not is_border_clipped)
+                        if locked_is_giant_flyby
+                        else ((bx >= 55) and (by >= 40) and ((bx + bw) <= (w - 55)) and ((by + bh) <= (h - 40)))
+                    )
                     t_dict["border_clipped"] = is_border_clipped
                     t_dict["suppressed"] = is_suppressed
                     t_dict["chasing"] = is_chasing_now
@@ -8116,7 +8142,11 @@ class AutonomyController:
                     # Require quiet Z before starting a recording: 2.5s on tripod Habitat Camp (clean 2.2s pre-roll),
                     # and 0.65s on active Smooth Follow (`macro_40x` / `cinema_follow`) so fast 10x-class swimmers
                     # acquired right after Quick Focus begin recording immediately (pre-roll is still clamped by stage_quiet_s!).
-                    z_quiet_req = 2.5 if camp_xy_mode else 0.65
+                    z_quiet_req = (
+                        0.35
+                        if (locked_is_giant_flyby and (not xy_moving) and (not z_moving))
+                        else (2.5 if camp_xy_mode else 0.65)
+                    )
                     z_step_quiet = (now_mono - max(float(getattr(self, "_last_z_moving_mono", 0.0)), float(getattr(self, "_camp_last_z_step_mono", 0.0)))) >= z_quiet_req
                     gp_disp_min = 11.0 if is_hm_live else 26.0
                     gp_wdisp_min = 8.5 if is_hm_live else 22.0
@@ -8292,7 +8322,7 @@ class AutonomyController:
                         if is_hm_live:
                             min_macro_spd = 7.5 if strict_macro_40x else 4.5
                             min_giant_spd = 3.8 if strict_macro_40x else 2.8
-                            is_motile = rare_puls_start or (
+                            is_motile = locked_is_giant_flyby or rare_puls_start or (
                                 bool(getattr(locked, "rel_disp_valid", False))
                                 and (not getattr(locked, "is_static_bg", False))
                                 and w_disp_clip_um >= min_w_disp_um
@@ -8303,7 +8333,7 @@ class AutonomyController:
                                 )
                             )
                         else:
-                            is_motile = rare_puls_start or (
+                            is_motile = locked_is_giant_flyby or rare_puls_start or (
                                 bool(getattr(locked, "rel_disp_valid", False))
                                 and (not getattr(locked, "is_static_bg", False))
                                 and w_disp_clip_um >= min_w_disp_um
@@ -8392,8 +8422,14 @@ class AutonomyController:
                                     rare_will_xy_follow
                                     or ((not camp_xy_mode) and str(self._mission.get("preset") or "") in ("cinema_follow", "macro_40x"))
                                 )
+                                start_rare = bool(locked_is_rare or locked_is_giant_flyby)
+                                start_rare_why = (
+                                    locked_rare_reason
+                                    if locked_is_rare
+                                    else ("sharp_giant_flyby" if locked_is_giant_flyby else "")
+                                )
                                 start_budget = self.get_recording_budget(
-                                    is_rare=locked_is_rare,
+                                    is_rare=start_rare,
                                     is_cinema_tripod=use_cinema_tripod,
                                     is_cinema_follow=is_cinema_follow,
                                 )
@@ -8419,7 +8455,7 @@ class AutonomyController:
                                 # auto-trim + optimal 1.45x-2.35x subject-centered HD WebM reframing!):
                                 # Capturing full 1920x1080 eliminates premature zoomed border-clipping (2x-4x longer
                                 # unobstructed organism transit!) and guarantees 0% empty intro/tail & dead-center framing!
-                                if use_cinema_tripod or is_cinema_follow or (locked_is_rare and w >= 1600):
+                                if use_cinema_tripod or is_cinema_follow or (start_rare and w >= 1600):
                                     # Lock 1.0x full native 1080p on Cinema Tripod, Cinema Smooth Follow, and Rare Follows:
                                     # zero jarring zoom-pumping & maximum border headroom for 7-24s following shots!
                                     self._clip_locked_zoom = 1.0
@@ -8455,7 +8491,7 @@ class AutonomyController:
                                 clip_still_fn = lambda img, _lk=clip_look: self._enhance_clip_still_bgr(img, fixed_look=_lk)
                                 # CRITICAL: enhance at FULL NATIVE 1920x1080 (clip_still_fn) for Cinema Tripod,
                                 # Cinema Follow, and Rare-Specimen Follow so we NEVER downscale to 720p and upscale back to 1080p!
-                                if use_cinema_tripod or ((is_cinema_follow or locked_is_rare) and clip_z <= 1.02 and w >= 1600):
+                                if use_cinema_tripod or ((is_cinema_follow or start_rare) and clip_z <= 1.02 and w >= 1600):
                                     clip_enh_fn = clip_still_fn
                                 else:
                                     clip_enh_fn = lambda img, _z=clip_z, _cx=clip_cx, _cy=clip_cy, _lk=clip_look: self._render_clip_frame_bgr(
@@ -8477,17 +8513,17 @@ class AutonomyController:
                                     enhance_still_fn=clip_still_fn,
                                     max_encode_fps=20.0,
                                     cinema_tripod_1080p=use_cinema_tripod,
-                                    is_rare=locked_is_rare,
-                                    rare_reason=locked_rare_reason,
+                                    is_rare=start_rare,
+                                    rare_reason=start_rare_why,
                                     max_duration_s=float(start_budget["max_duration_s"]),
                                     idle_grace_s=float(start_budget["idle_grace_s"]),
                                 )
                                 self._active_clip_taxon = (locked.taxon_label, locked.taxon_confidence)
-                                self._active_clip_rare = bool(locked_is_rare)
-                                self._active_clip_rare_reason = str(locked_rare_reason or "")
+                                self._active_clip_rare = bool(start_rare)
+                                self._active_clip_rare_reason = str(start_rare_why or "")
                                 multi_note = f" [{len(sharp_live_tracks)}x IN FOCUS!]" if len(sharp_live_tracks) >= 2 else ""
                                 tx_note = f" [{locked.taxon_label}]" if locked.taxon_label else ""
-                                rare_rec_note = f" [RARE:{locked_rare_reason} max={start_budget['max_duration_s']:.0f}s]" if locked_is_rare else ""
+                                rare_rec_note = f" [RARE:{start_rare_why} max={start_budget['max_duration_s']:.0f}s]" if start_rare else ""
                                 self._log("ok", f"Recording sharp encounter {enc_id}{tx_note}{rare_rec_note} (F:{foc_now:.0f}, V:{spd_um:.0f}um/s){multi_note}")
                                 self.recorder.write_frame(
                                     bgr,

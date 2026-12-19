@@ -306,6 +306,80 @@ def is_rare_specimen(
     return False, ""
 
 
+def is_sharp_giant_flyby(
+    specimen: Any = None,
+    *,
+    objective: Optional[str] = None,
+    um_per_px: Optional[float] = None,
+) -> bool:
+    """Detect whether a track/telemetry dict represents a razor-sharp large swimming organism.
+
+    Used purely for rapid acquisition and exempting genuinely crisp fast giant transits from
+    routine short-clip deletion (`>= 0.45 s`), without ever altering objective quality math.
+    """
+    if specimen is None:
+        return False
+    is_map = isinstance(specimen, Mapping)
+
+    def _g(key: str, default: Any = None) -> Any:
+        return specimen.get(key, default) if is_map else getattr(specimen, key, default)
+
+    if bool(_g("is_static_bg", False)):
+        return False
+    tags_low = [t.lower() for t in _extract_tags_list(_g("behavior_tags", None))]
+    if any(t.startswith("audit_flagged_") for t in tags_low):
+        return False
+
+    obj_str = str(objective if objective is not None else (_g("objective", None) or "10x")).strip().lower()
+    is_hm = obj_str in ("40x", "100x")
+    if um_per_px is not None and float(um_per_px) > 0.0:
+        um_px = float(um_per_px)
+    else:
+        um_px = 0.16 if is_hm else (1.62 if obj_str == "4x" else 0.65)
+
+    diam_raw = _g("equiv_diam_um", None)
+    if diam_raw is not None and float(diam_raw) > 0.0:
+        diam_um = float(diam_raw)
+    else:
+        area_px_v = float(_g("area_px", 0.0) or 0.0)
+        diam_um = (2.0 * math.sqrt(max(1.0, area_px_v) / math.pi) * um_px) if area_px_v > 0.0 else 0.0
+
+    major_raw = _g("major_um", None)
+    if major_raw is not None and float(major_raw) > 0.0:
+        major_um = float(major_raw)
+    else:
+        bbox_v = _g("bbox", None)
+        major_um = (max(float(bbox_v[2]), float(bbox_v[3])) * um_px) if (isinstance(bbox_v, (list, tuple)) and len(bbox_v) >= 4) else 0.0
+
+    foc = float(_g("focus_score", None) or _g("peak_focus", 0.0) or 0.0)
+    spd_raw = _g("speed_um_s", None)
+    if spd_raw is None:
+        spd_raw = _g("avg_speed_um_s", None)
+    if spd_raw is None and _g("speed_px_s", None) is not None:
+        spd_raw = float(_g("speed_px_s")) * um_px
+    spd_um = float(spd_raw or 0.0)
+
+    disp_raw = _g("net_disp_um", None)
+    if disp_raw is None and _g("net_disp_px", None) is not None:
+        disp_raw = float(_g("net_disp_px")) * um_px
+    disp_um = float(disp_raw or 0.0)
+
+    trav_raw = _g("total_travel_um", None)
+    if trav_raw is None and _g("total_travel_px", None) is not None:
+        trav_raw = float(_g("total_travel_px")) * um_px
+    trav_um = float(trav_raw or 0.0)
+
+    if is_hm:
+        size_ok = (diam_um >= 14.0) or (major_um >= 22.0)
+        focus_ok = foc >= 1200.0
+        motion_ok = (spd_um >= 12.0) or (disp_um >= 12.0) or (trav_um >= 16.0)
+    else:
+        size_ok = (diam_um >= 30.0) or (major_um >= 46.0)
+        focus_ok = foc >= 2200.0
+        motion_ok = (spd_um >= 20.0) or (disp_um >= 22.0) or (trav_um >= 28.0)
+    return bool(size_ok and focus_ok and motion_ok)
+
+
 def apply_short_clip_penalty(
     quality_score: float,
     encounter: Mapping[str, Any],
@@ -1499,6 +1573,7 @@ class EncounterRecorder:
         self._idle_grace_s: float = STANDARD_IDLE_GRACE_S
         self._rare_followed_xy: bool = False
         self._pulsating_frames: int = 0
+        self._giant_flyby_frames: int = 0
 
     @property
     def is_recording(self) -> bool:
@@ -1786,6 +1861,7 @@ class EncounterRecorder:
                 )
             self._rare_followed_xy = False
             self._pulsating_frames = 0
+            self._giant_flyby_frames = 0
 
             self.catalog.create_encounter(
                 enc_id=enc_id,
@@ -1938,6 +2014,10 @@ class EncounterRecorder:
                 ext_puls_f = float(track_dict.get("extent_pulsation_ratio", 0.0) or 0.0) if track_dict else 0.0
                 if area_puls_f >= 0.22 or ext_puls_f >= 0.18:
                     self._pulsating_frames += 1
+                if track_dict is not None and is_sharp_giant_flyby(track_dict, objective=self._objective):
+                    self._giant_flyby_frames += 1
+                    if not self._is_rare_specimen:
+                        self.promote_to_rare(reason="sharp_giant_flyby")
                 if (not self._is_rare_specimen) and track_dict is not None:
                     tr_rare, tr_rare_reason = is_rare_specimen(track_dict, objective=self._objective)
                     if tr_rare:
@@ -2155,6 +2235,26 @@ class EncounterRecorder:
                 (sharp_pts + motil_pts + dur_pts + chase_pts + multi_pts + interact_pts + dramatic_pts + habitat_pts)
                 * min(1.0, valid_ratio / 0.55),
             )
+            is_hm_obj = obj_local in ("40x", "100x")
+            giant_diam_req = 14.0 if is_hm_obj else 30.0
+            giant_peak_f_req = max(min_peak_focus * 1.10, 1350.0 if is_hm_obj else 2400.0)
+            giant_med_f_req = max(eff_med_min, 950.0 if is_hm_obj else 1450.0)
+            giant_disp_req = 10.0 if is_hm_obj else 20.0
+            giant_spd_req = 12.0 if is_hm_obj else 20.0
+            has_sharp_giant_flyby = bool(
+                (not macro_reveal_local)
+                and (
+                    self._giant_flyby_frames >= 3
+                    or (self._peak_diam_um >= giant_diam_req and self._sharp_frames >= 4)
+                )
+                and duration_s >= 0.45
+                and self._valid_frames >= 4
+                and self._sharp_frames >= 3
+                and peak_focus_val >= giant_peak_f_req
+                and med_focus >= giant_med_f_req
+                and (max_net_disp_val >= giant_disp_req or avg_speed >= giant_spd_req)
+                and (self._static_bg_frames / live_n) < 0.35
+            )
             dramatic_frames_val = int(self._dramatic_frames)
             peak_sc_pct_val = float(self._peak_scene_change_pct)
 
@@ -2164,7 +2264,7 @@ class EncounterRecorder:
                 if peak_focus_val < min_peak_focus or med_focus < eff_med_min or sharp_ratio_valid < 0.45:
                     if not (dramatic_frames_val >= 8 and peak_sc_pct_val >= 1.8 and peak_focus_val >= min_peak_focus * 0.55):
                         q = min(q, 28.0)
-                if active_frames_val < 10 and max_net_disp_val < 22.0 and dramatic_frames_val < 6:
+                if active_frames_val < 10 and max_net_disp_val < 22.0 and dramatic_frames_val < 6 and (not has_sharp_giant_flyby):
                     q = min(q, 22.0)
                 return q
 
@@ -2182,11 +2282,20 @@ class EncounterRecorder:
                         # directly via p15 foreground segmentation & auto-trimming — do NOT pre-discard razor-sharp
                         # high-displacement swimmers (e.g. F=13,980, disp=240um) just because half their transit
                         # occurred inside the 2.2s pre-roll before trigger!
-                        too_short = duration_s < min_duration_s or self._valid_frames < 4
+                        too_short = (
+                            (duration_s < 0.45 or self._valid_frames < 4)
+                            if has_sharp_giant_flyby
+                            else (duration_s < min_duration_s or self._valid_frames < 4)
+                        )
                         too_empty = False
-                        too_blurry = peak_focus_val < min_peak_focus and self._dramatic_frames < 4
-                        is_hm_obj = obj_local in ("40x", "100x")
-                        if is_hm_obj:
+                        too_blurry = (
+                            (peak_focus_val < giant_peak_f_req or med_focus < giant_med_f_req or self._sharp_frames < 3)
+                            if has_sharp_giant_flyby
+                            else (peak_focus_val < min_peak_focus and self._dramatic_frames < 4)
+                        )
+                        if has_sharp_giant_flyby:
+                            tiny_phantom = False
+                        elif is_hm_obj:
                             tiny_phantom = avg_diam < 5.0 and self._peak_diam_um < 6.5
                         elif peak_focus_val >= 12000.0:
                             tiny_phantom = avg_diam < 11.8 and self._peak_diam_um < 14.5
@@ -2202,29 +2311,45 @@ class EncounterRecorder:
                         tripod_disp_floor = 10.5 if is_hm_obj else 24.0
                         tripod_disp_cap = 36.0 if is_hm_obj else 65.0
                         too_static = (
-                            self._max_net_disp_um < max(tripod_disp_floor, min(tripod_disp_cap, avg_diam * 1.10))
-                            and self._stage_travel_deg < 1.2
-                            and self._dramatic_frames < 2
-                            and (not has_pulsating_rare)
+                            False
+                            if has_sharp_giant_flyby
+                            else (
+                                self._max_net_disp_um < max(tripod_disp_floor, min(tripod_disp_cap, avg_diam * 1.10))
+                                and self._stage_travel_deg < 1.2
+                                and self._dramatic_frames < 2
+                                and (not has_pulsating_rare)
+                            )
                         )
                     else:
-                        too_short = duration_s < min_duration_s or self._valid_frames < 14
+                        too_short = (
+                            (duration_s < 0.45 or self._valid_frames < 4)
+                            if has_sharp_giant_flyby
+                            else (duration_s < min_duration_s or self._valid_frames < 14)
+                        )
                         # Require organism visibly tracked across >=48% of live frames (or >=48 valid frames = 2.4s+
                         # with >=30% ratio so real 5s+ clips with a quiet outro aren't trashed before trimming!)
                         min_valid_ratio = (
-                            0.30 if self._valid_frames >= 48
-                            else (0.44 if (self._habitat_camp_frames >= 14 and self._valid_frames >= 22) else 0.50)
+                            0.20 if has_sharp_giant_flyby
+                            else (
+                                0.30 if self._valid_frames >= 48
+                                else (0.44 if (self._habitat_camp_frames >= 14 and self._valid_frames >= 22) else 0.50)
+                            )
                         )
                         too_empty = valid_ratio < min_valid_ratio
                         too_blurry = (
-                            peak_focus_val < min_peak_focus
-                            or med_focus < eff_med_min
-                            or self._sharp_frames < 14
-                            or sharp_ratio_valid < 0.45
+                            (peak_focus_val < giant_peak_f_req or med_focus < giant_med_f_req or self._sharp_frames < 3)
+                            if has_sharp_giant_flyby
+                            else (
+                                peak_focus_val < min_peak_focus
+                                or med_focus < eff_med_min
+                                or self._sharp_frames < 14
+                                or sharp_ratio_valid < 0.45
+                            )
                         )
                         # Kill sub-resolution pinpoint specks scaled to active objective magnification!
-                        is_hm_obj = obj_local in ("40x", "100x")
-                        if is_hm_obj:
+                        if has_sharp_giant_flyby:
+                            tiny_phantom = False
+                        elif is_hm_obj:
                             tiny_phantom = avg_diam < 5.0 and self._peak_diam_um < 6.5
                         else:
                             tiny_phantom = (
@@ -2286,7 +2411,11 @@ class EncounterRecorder:
                             and (not has_pulsating_rare)
                             and self._multi_frames < 14
                         )
-                        too_static = too_static_hijack or too_idle or (not (has_swim_motion or has_grazing_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival or has_pulsating_rare))
+                        too_static = (
+                            False
+                            if has_sharp_giant_flyby
+                            else (too_static_hijack or too_idle or (not (has_swim_motion or has_grazing_motion or has_amoeba_motion or has_multi_scene or has_dramatic_arrival or has_pulsating_rare)))
+                        )
                     if too_short or too_empty or too_blurry or tiny_phantom or too_static:
                         if too_short:
                             discard_reason = f"too short ({duration_s:.1f}s, valid={self._valid_frames}f)"
@@ -2320,9 +2449,12 @@ class EncounterRecorder:
                     auto_tags.append("dramatic_arrival")
                 if self._habitat_camp_frames >= 14 and self._stage_travel_deg < 0.35:
                     auto_tags.append("habitat_camp")
-                if is_rare_local:
+                if is_rare_local or has_sharp_giant_flyby:
                     if "rare_specimen" not in auto_tags:
                         auto_tags.append("rare_specimen")
+                if has_sharp_giant_flyby and "giant_flyby" not in auto_tags:
+                    auto_tags.append("giant_flyby")
+                if is_rare_local:
                     if (rare_followed_local or self._stage_travel_deg >= 0.35) and "rare_follow" not in auto_tags:
                         auto_tags.append("rare_follow")
                     if duration_s >= RARE_LONG_FOLLOW_THRESHOLD_S and "rare_long_follow" not in auto_tags:
@@ -2348,6 +2480,7 @@ class EncounterRecorder:
             self._idle_grace_s = STANDARD_IDLE_GRACE_S
             self._rare_followed_xy = False
             self._pulsating_frames = 0
+            self._giant_flyby_frames = 0
             if self._telemetry_fp is not None:
                 try:
                     self._telemetry_fp.flush()
@@ -2431,6 +2564,7 @@ class EncounterRecorder:
                             out_size=(1920, 1080),
                             min_active_s=max(2.0, min_duration_s),
                             max_zoom=(1.25 if obj_local in ("40x", "100x") else 1.45),
+                            allow_short_giant_flyby=has_sharp_giant_flyby,
                         )
                     finally:
                         try:
@@ -2484,6 +2618,11 @@ class EncounterRecorder:
                         final_interact = max(1, final_interact)
                         if "close_interaction" not in final_tags:
                             final_tags.append("close_interaction")
+                    if c_res.get("giant_flyby"):
+                        if "giant_flyby" not in final_tags:
+                            final_tags.append("giant_flyby")
+                        if "rare_specimen" not in final_tags:
+                            final_tags.append("rare_specimen")
 
                 # Pixel-level pre-save rigid-alignment check on ALL stationary/habitat clips (>=1.5s, including cinema_done!):
                 # rejects static darkfield debris / faint filament clips (e.g. ncc=0.95, blob=8px) before saving!

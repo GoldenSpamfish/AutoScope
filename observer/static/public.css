@@ -966,6 +966,12 @@ a {
   border: 1px solid rgba(165, 243, 252, 0.32);
 }
 
+.badge-flyby {
+  color: #fed7aa;
+  background: rgba(217, 90, 17, 0.18);
+  border: 1px solid rgba(242, 108, 29, 0.45);
+}
+
 .badge-neutral {
   color: var(--text-secondary);
   background: var(--bg-card-elevated);

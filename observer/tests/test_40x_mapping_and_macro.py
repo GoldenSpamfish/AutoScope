@@ -395,6 +395,163 @@ class Test40xMappingAndMacro(unittest.TestCase):
         diam_px = 2.0 * math.sqrt(tracks2[0].area_px / math.pi)
         self.assertGreater(diam_px, 105.0, f"Expected convex-hull filled body (~140px), got {diam_px:.1f}px")
 
+    def test_stitch_grid_tiles_40x_sharp_brightfield_and_rect_crop(self) -> None:
+        from app.vision.stitcher import stitch_grid_tiles
+
+        # Textured pearl-white brightfield landscape larger than 4x4 grid so real tile shifts overlap cleanly
+        rng = np.random.default_rng(7)
+        scene = np.full((1800, 3200, 3), (208, 202, 214), dtype=np.uint8)
+        for _ in range(260):
+            px = int(rng.integers(30, 3170))
+            py = int(rng.integers(30, 1770))
+            rad = int(rng.integers(6, 22))
+            col = (int(rng.integers(30, 85)), int(rng.integers(55, 110)), int(rng.integers(30, 80)))
+            cv2.circle(scene, (px, py), rad, col, 2)
+            cv2.line(scene, (px - rad, py), (px + rad, py), col, 1)
+
+        tw, th = 640, 360
+        step_x = int(round(tw * 0.70))  # 448
+        step_y = int(round(th * 0.70))  # 252
+        tiles: list[dict] = []
+        # Inject coherent sub-step + minor jagged XY jitter (rotation_deg=0) to verify Pass 1.5/2 + outer rect crop
+        true_shifts_x = {c: c * 22 for c in range(4)}
+        true_shifts_y = {r: r * -14 for r in range(4)}
+        for r in range(4):
+            for c in range(4):
+                tx0 = 80 + c * step_x + true_shifts_x[c]
+                ty0 = 120 + r * step_y + true_shifts_y[r]
+                tile_img = scene[ty0 : ty0 + th, tx0 : tx0 + tw].copy()
+                # Reported nominal coordinates omit the drift & add jagged outer notch on edge col 0/3
+                jit_y = (18 if (r == 0 and c == 0) else 0)
+                tiles.append(
+                    {
+                        "image": tile_img,
+                        "grid_r": r,
+                        "grid_c": c,
+                        "nom_px_x": float(c * step_x),
+                        "nom_px_y": float(r * step_y + jit_y),
+                        "x_deg": float(c * 0.5),
+                        "y_deg": float(r * 0.5),
+                        "z_deg": -1905.0,
+                        "sharpness": 12400.0,  # >9000 brightfield diatom reef sharpness MUST NOT be skipped!
+                        "aoi_score": 58.0,
+                        "clump_pct": 12.0,
+                    }
+                )
+
+        canvas, meta = stitch_grid_tiles(
+            tiles, tw, th, overlap_frac=0.30, refine_phase=True, unidirectional=True, objective="40x"
+        )
+        self.assertGreater(meta["aligned_tiles"], 4, f"Expected strong 40x NCC locks even with sharpness=12400: {meta}")
+        # Rectangular auto-crop must eliminate jagged black corner notches even at rotation_deg=0.0!
+        self.assertGreater(int(canvas[0, 0].sum()), 30, "Top-left corner should be cropped solid, not black stair-step")
+        self.assertGreater(int(canvas[-1, -1].sum()), 30, "Bottom-right corner should be cropped solid, not black")
+        self.assertEqual(len(meta["tiles"]), 16)
+
+    def test_short_sharp_giant_flyby_recorder_cinema_and_ranker(self) -> None:
+        from app.vision.quality_ranker import recalibrate_encounters_corpus
+        from app.vision.recorder import EncounterCatalog, EncounterRecorder, is_sharp_giant_flyby
+        from app.vision.stabilizer import cinema_polish_tripod_clip
+
+        # 1. Classifier unit checks
+        giant_ok = {"equiv_diam_um": 17.5, "focus_score": 1900.0, "speed_um_s": 28.0, "net_disp_um": 18.0}
+        giant_blur = {"equiv_diam_um": 17.5, "focus_score": 600.0, "speed_um_s": 28.0, "net_disp_um": 18.0}
+        tiny_fast = {"equiv_diam_um": 6.0, "focus_score": 2500.0, "speed_um_s": 40.0, "net_disp_um": 24.0}
+        giant_static = {"equiv_diam_um": 17.5, "focus_score": 2500.0, "speed_um_s": 30.0, "is_static_bg": True}
+        self.assertTrue(is_sharp_giant_flyby(giant_ok, objective="40x"))
+        self.assertFalse(is_sharp_giant_flyby(giant_blur, objective="40x"))
+        self.assertFalse(is_sharp_giant_flyby(tiny_fast, objective="40x"))
+        self.assertFalse(is_sharp_giant_flyby(giant_static, objective="40x"))
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            cat = EncounterCatalog(data_dir=root)
+            rec = EncounterRecorder(cat)
+            bg = np.full((360, 640, 3), (205, 200, 208), dtype=np.uint8)
+            for idx_b, (dx, dy) in enumerate(((60, 60), (560, 60), (80, 300), (550, 290))):
+                cv2.circle(bg, (dx, dy), 5, (90, 95, 90), -1)
+
+            # A. Sharp 0.65s giant flyby MUST be kept & tagged ["giant_flyby", "rare_specimen"]
+            rec.start(frame_shape=(360, 640), fps=20.0, objective="40x", track_id=99, sharp_frame_thresh=600.0)
+            for k in range(12):
+                fr = bg.copy()
+                cv2.circle(fr, (140 + k * 28, 180), 48, (35, 55, 38), -1)
+                td = {
+                    "focus_score": 1950.0,
+                    "speed_um_s": 32.0,
+                    "equiv_diam_um": 17.5,
+                    "major_um": 19.0,
+                    "net_disp_um": 18.0 + k * 1.5,
+                    "total_travel_um": 18.0 + k * 1.5,
+                    "misses": 0,
+                }
+                rec.write_frame(fr, td, {"X": -65.0, "Y": -242.0, "Z": -1904.0})
+                time.sleep(0.052)
+            res_keep = rec.stop(discard_if_poor=True, min_duration_s=3.2, min_peak_focus=1150.0, min_med_focus=750.0)
+            self.assertIsNotNone(res_keep)
+            self.assertFalse(res_keep.get("discarded"), msg=f"Sharp giant flyby wrongly discarded: {res_keep}")
+            self.assertIn("giant_flyby", res_keep.get("behavior_tags", []))
+            self.assertIn("rare_specimen", res_keep.get("behavior_tags", []))
+
+            # B. Short 0.65s blurry giant MUST still be discarded
+            rec.start(frame_shape=(360, 640), fps=20.0, objective="40x", track_id=100, sharp_frame_thresh=600.0)
+            for k in range(12):
+                td_b = {
+                    "focus_score": 520.0,
+                    "speed_um_s": 30.0,
+                    "equiv_diam_um": 17.5,
+                    "net_disp_um": 20.0,
+                    "total_travel_um": 20.0,
+                    "misses": 0,
+                }
+                rec.write_frame(bg, td_b, {"X": -65.0, "Y": -242.0, "Z": -1904.0})
+                time.sleep(0.052)
+            res_blur = rec.stop(discard_if_poor=True, min_duration_s=3.2, min_peak_focus=1150.0, min_med_focus=750.0)
+            self.assertTrue(res_blur.get("discarded"), msg="Blurry short clip must remain discarded")
+
+            # C. cinema_polish_tripod_clip with allow_short_giant_flyby=True preserves 0.70s crisp 110px oval swimmer
+            avi_fast = root / "giant_fast.avi"
+            vw = cv2.VideoWriter(str(avi_fast), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1280, 720))
+            bf_bg = np.full((720, 1280, 3), (205, 200, 208), dtype=np.uint8)
+            for k in range(14):
+                fr_c = bf_bg.copy()
+                cx_c = 180 + k * 66
+                cv2.ellipse(fr_c, (cx_c, 360), (68, 46), 0, 0, 360, (32, 48, 35), -1)
+                cv2.circle(fr_c, (cx_c - 15, 355), 14, (220, 225, 215), 2)
+                cv2.circle(fr_c, (cx_c + 18, 365), 12, (220, 225, 215), 2)
+                vw.write(fr_c)
+            vw.release()
+            out_fast = root / "giant_fast.webm"
+            c_res = cinema_polish_tripod_clip(
+                avi_fast, out_fast, out_size=(1280, 720), min_active_s=2.6, allow_short_giant_flyby=True
+            )
+            self.assertTrue(c_res.get("ok"), msg=f"Cinema short giant flyby rejected: {c_res}")
+            self.assertTrue(c_res.get("giant_flyby"))
+
+            # Static 0.70s giant blob must still be rejected by anti-static check
+            avi_stat = root / "giant_static.avi"
+            vw_s = cv2.VideoWriter(str(avi_stat), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1280, 720))
+            fr_s = bf_bg.copy()
+            cv2.ellipse(fr_s, (640, 360), (68, 46), 0, 0, 360, (32, 48, 35), -1)
+            for _ in range(14):
+                vw_s.write(fr_s)
+            vw_s.release()
+            c_stat = cinema_polish_tripod_clip(
+                avi_stat, root / "giant_stat.webm", out_size=(1280, 720), min_active_s=2.6, allow_short_giant_flyby=True
+            )
+            self.assertFalse(c_stat.get("ok"), msg="Static 0.7s giant blob must be rejected")
+
+        # D. quality_ranker honors giant_flyby short exemption ONLY when raw_craft_score >= 72 (no low-craft boost!)
+        corpus = [
+            {"id": "flyby_crisp", "taxon_label": "Holotrich Ciliate", "quality_score": 82.0, "raw_craft_score": 82.0, "duration_s": 0.75, "equiv_diam_um": 20.0, "avg_speed_um_s": 35.0, "started_at": "2026-12-19T10:00:00", "behavior_tags": ["giant_flyby", "1080p"]},
+            {"id": "routine_short", "taxon_label": "Ciliate", "quality_score": 82.0, "raw_craft_score": 82.0, "duration_s": 0.75, "equiv_diam_um": 12.0, "avg_speed_um_s": 15.0, "started_at": "2026-12-19T10:05:00", "behavior_tags": ["1080p"]},
+            {"id": "flyby_lowcraft", "taxon_label": "Holotrich Ciliate", "quality_score": 55.0, "raw_craft_score": 55.0, "duration_s": 0.75, "equiv_diam_um": 20.0, "avg_speed_um_s": 35.0, "started_at": "2026-12-19T10:10:00", "behavior_tags": ["giant_flyby"]},
+            {"id": "long_ref", "taxon_label": "Ciliate", "quality_score": 82.0, "raw_craft_score": 82.0, "duration_s": 10.0, "equiv_diam_um": 12.0, "avg_speed_um_s": 15.0, "started_at": "2026-12-19T10:15:00", "behavior_tags": ["1080p"]},
+        ]
+        ranked = recalibrate_encounters_corpus(corpus, extract_missing_sigs=False)
+        self.assertGreater(ranked["flyby_crisp"]["quality_score"], ranked["routine_short"]["quality_score"])
+        self.assertLess(ranked["flyby_lowcraft"]["quality_score"], ranked["routine_short"]["quality_score"])
+
 
 if __name__ == "__main__":
     unittest.main()

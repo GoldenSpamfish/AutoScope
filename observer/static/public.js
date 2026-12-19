@@ -235,6 +235,8 @@
 
   const RARE_BEHAVIOR_TAGS = new Set([
     "macro_reveal",
+    "giant_flyby",
+    "rare_specimen",
     "rotifer",
     "rotifer_present",
     "predation",
@@ -321,6 +323,15 @@
     }
     const label = String(enc.taxon_label || "").toLowerCase();
     return label.indexOf("macro reveal") !== -1;
+  }
+
+  function isGiantFlybyEncounter(enc) {
+    if (!enc || isArtifactEncounter(enc)) return false;
+    const tags = parseBehaviorTags(enc.behavior_tags);
+    for (let i = 0; i < tags.length; i++) {
+      if (tags[i].toLowerCase() === "giant_flyby") return true;
+    }
+    return false;
   }
 
   function isArtifactEncounter(enc) {
@@ -486,8 +497,9 @@
     if (minQ > 0 && q < minQ) return false;
 
     if (minDur > 0 && dur < minDur) {
+      const giantFlybyPass = keepRare && isGiantFlybyEncounter(enc) && q >= minQ;
       const rarePass = keepRare && isRareEncounter(enc) && q >= Math.max(minQ, RARE_SHORT_MIN_QUALITY);
-      if (!rarePass) return false;
+      if (!giantFlybyPass && !rarePass) return false;
     }
 
     if (!options.ignoreObjective && objFilter) {
@@ -564,7 +576,7 @@
     const clean = (Array.isArray(encounters) ? encounters : []).filter((e) => !isArtifactEncounter(e));
     if (!clean.length) return [];
     const preferred = clean
-      .filter((e) => Number(e.duration_s || 0) >= SHORT_CLIP_THRESHOLD_S || isRareEncounter(e))
+      .filter((e) => Number(e.duration_s || 0) >= SHORT_CLIP_THRESHOLD_S || isRareEncounter(e) || isGiantFlybyEncounter(e))
       .sort(compareCuratedDesc);
     if (preferred.length >= limit) return preferred.slice(0, limit);
     const seen = new Set(preferred.map((e) => e.id));
@@ -624,6 +636,7 @@
     normalizeObjective,
     parseBehaviorTags,
     hasMacroRevealTag,
+    isGiantFlybyEncounter,
     isArtifactEncounter,
     isRareEncounter,
     classifyOrganismTypes,
@@ -1614,6 +1627,7 @@
       const tripod = hasTripodTag(enc);
       const rare = isRareEncounter(enc);
       const macro = hasMacroRevealTag(enc);
+      const flyby = isGiantFlybyEncounter(enc);
       const thumbUrl = `/api/encounters/${encodeURIComponent(enc.id)}/thumbnail?kind=crop`;
 
       btn.innerHTML = `
@@ -1622,9 +1636,10 @@
           <div class="thumb-overlay-tl">
             <span class="badge-pill badge-quality mono">Q:${qual}</span>
             ${enc.starred ? `<span class="badge-pill badge-star" aria-label="Featured">&#9733;</span>` : ""}
+            ${flyby ? `<span class="badge-pill badge-flyby">FLYBY</span>` : ""}
             ${macro ? `<span class="badge-pill badge-macro">MACRO</span>` : ""}
-            ${rare && !macro ? `<span class="badge-pill badge-rare">RARE</span>` : ""}
-            ${tripod && !rare && !macro ? `<span class="badge-pill badge-tripod">TRIPOD</span>` : ""}
+            ${rare && !macro && !flyby ? `<span class="badge-pill badge-rare">RARE</span>` : ""}
+            ${tripod && !rare && !macro && !flyby ? `<span class="badge-pill badge-tripod">TRIPOD</span>` : ""}
           </div>
           <div class="thumb-overlay-br">
             <span class="badge-pill badge-duration mono">${escapeHtml(dur)}</span>
@@ -1658,11 +1673,15 @@
         clipsFilters.minQuality = Math.floor(Math.max(0, q) / 5) * 5;
       }
       if (clipsFilters.minDuration > dur) {
+        const giantFlybyPass =
+          clipsFilters.keepRareShort &&
+          isGiantFlybyEncounter(enc) &&
+          q >= clipsFilters.minQuality;
         const rarePass =
           clipsFilters.keepRareShort &&
           isRareEncounter(enc) &&
           q >= Math.max(clipsFilters.minQuality, RARE_SHORT_MIN_QUALITY);
-        if (!rarePass) {
+        if (!giantFlybyPass && !rarePass) {
           clipsFilters.minDuration = 0;
         }
       }
@@ -1752,6 +1771,7 @@
       const tripod = hasTripodTag(enc);
       const rare = isRareEncounter(enc);
       const macro = hasMacroRevealTag(enc);
+      const flyby = isGiantFlybyEncounter(enc);
       const note = String(enc.agent_notes || "").trim();
       const thumbUrl = `/api/encounters/${encodeURIComponent(enc.id)}/thumbnail?kind=crop`;
 
@@ -1770,6 +1790,7 @@
             ${uniq != null ? `<span class="badge-pill badge-neutral mono" title="Corpus Uniqueness & Rarity (0-100)">U:${uniq}</span>` : ""}
             <span class="badge-pill badge-neutral mono">${escapeHtml(obj)}</span>
             ${enc.starred ? `<span class="badge-pill badge-star" title="Featured showcase clip">&#9733;</span>` : ""}
+            ${flyby ? `<span class="badge-pill badge-flyby" title="Sharp giant swimmer flyby">FLYBY</span>` : ""}
             ${rare ? `<span class="badge-pill badge-rare" title="Rare organism or notable behavior">RARE</span>` : ""}
             ${macro ? `<span class="badge-pill badge-macro" title="40x Macro Reveal sequence">MACRO</span>` : ""}
             ${tripod ? `<span class="badge-pill badge-tripod">TRIPOD</span>` : ""}
@@ -1949,6 +1970,7 @@
     const tripod = hasTripodTag(enc);
     const rare = isRareEncounter(enc);
     const macro = hasMacroRevealTag(enc);
+    const flyby = isGiantFlybyEncounter(enc);
     const diam = Number(enc.equiv_diam_um);
     const speed = Number(enc.avg_speed_um_s);
     const maxSharp = Number(enc.max_sharp_microbes);
@@ -1962,6 +1984,7 @@
       el.clipBadges.innerHTML = [
         `<span class="badge-pill badge-quality mono">Q:${qual}</span>`,
         enc.starred ? `<span class="badge-pill badge-star">&#9733; Featured</span>` : "",
+        flyby ? `<span class="badge-pill badge-flyby">FLYBY</span>` : "",
         rare ? `<span class="badge-pill badge-rare">RARE</span>` : "",
         macro ? `<span class="badge-pill badge-macro">MACRO</span>` : "",
         tripod ? `<span class="badge-pill badge-tripod">TRIPOD</span>` : "",
