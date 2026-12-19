@@ -439,6 +439,57 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertEqual(seen[0], (-60.0, -240.0))
             self.assertEqual(len(set(seen)), 4, f"Expected 4 distinct multi-lap FOVs, got {seen}")
 
+    def test_opposite_surface_never_plunges_into_empty_air_on_unfocused_or_upper_band(self):
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x()
+            st.z = -2160.1
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._patrol_upper_z = -2150.3
+            # Regression for Audit #79: cur_focus_ok=False with learned Upper Z already nearby MUST return None
+            # instead of falling through and subtracting 135 deg into empty air (-2295 deg)!
+            self.assertIsNone(
+                ac._compute_opposite_surface_z(-2160.1, "upper", "40x", cur_focus_ok=False)
+            )
+            # Even if cur_focus_ok=True, if cur_z is already within 35 deg of _patrol_upper_z, NEVER subtract 135 deg!
+            self.assertIsNone(
+                ac._compute_opposite_surface_z(-2174.5, "upper", "40x", cur_focus_ok=True)
+            )
+            # Unfocused with NO learned anchor on 40x must also return None instead of blind +/-135 deg plunge!
+            ac._patrol_upper_z = None
+            ac._patrol_lower_z = None
+            self.assertIsNone(
+                ac._compute_opposite_surface_z(-2160.0, "upper", "40x", cur_focus_ok=False)
+            )
+
+    def test_dynamic_ceiling_clipped_xy_quarantine_skips_tilted_dead_zone(self):
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x()
+            st.z = -2155.0
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._mode = "autonomous"
+            ac._mission = {"camp_xy": True, "z_strategy": "habitat_planes", "search_pace": "balanced"}
+            ac._patrol_upper_z = -2152.0
+            ac._patrol_active_surface = "upper"
+            ac._patrol_xy_bounds = (-100.8, -22.4, -345.2, -138.2)
+            # Simulate verified sharp left-half points vs ceiling-clipped right-half failures
+            ac._patrol_sharp_pts = [(-95.0, -175.0), (-92.0, -180.0), (-86.0, -190.0)]
+            ac._patrol_ceil_clipped_pts = [(-56.2, -243.3), (-51.3, -273.4)]
+            self.assertTrue(ac._is_xy_ceiling_clipped(-50.0, -200.0))
+            self.assertTrue(ac._is_xy_ceiling_clipped(-30.0, -150.0))
+            self.assertFalse(ac._is_xy_ceiling_clipped(-95.0, -310.0))
+            self.assertFalse(ac._is_xy_ceiling_clipped(-85.0, -150.0))
+            # Step 5 must skip clipped right-half waypoints and pick the reachable left-half waypoint!
+            ac._patrol_waypoints = [(-45.0, -210.0), (-30.0, -190.0), (-92.0, -260.0)]
+            ac._patrol_idx = 0
+            ac._patrol_focus_pulled_here = True
+            ac._patrol_planes_checked_here = 1
+            ac._patrol_surface_arrived_mono = 0.0
+            ac._last_patrol_step_mono = 0.0
+            ac._aoi_info = {"score": 0.0, "is_rich": False, "active_n": 0}
+            cmd = ac._step_autonomous_patrol_locked(now_mono=100.0, frame_sharpness=600.0)
+            self.assertIsNotNone(cmd)
+            self.assertEqual((cmd[0], cmd[1]), (-92.0, -260.0))
+
 
 if __name__ == "__main__":
     unittest.main()

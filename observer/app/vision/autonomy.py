@@ -1132,6 +1132,9 @@ class AutonomyController:
         self._patrol_lower_z: Optional[float] = None
         self._patrol_channel_sep_deg: Optional[float] = None
         self._patrol_last_focus_ok: bool = True
+        self._patrol_sharp_pts: list[tuple[float, float]] = []
+        self._patrol_ceil_clipped_pts: list[tuple[float, float]] = []
+        self._patrol_ceil_clip_streak: int = 0
         self._patrol_current_hint_z10: Optional[float] = None
         self._patrol_hint_z_bias_upper: Optional[float] = None
         self._patrol_hint_z_bias_lower: Optional[float] = None
@@ -6708,6 +6711,14 @@ class AutonomyController:
                 tx = float(np.clip(cx_a + ox * hop_x, safe_x_lo, safe_x_hi)) if (cx_a is not None and safe_x_lo is not None and safe_x_hi is not None) else None
                 ty = float(np.clip(cy_a + oy * hop_y, safe_y_lo, safe_y_hi)) if (cy_a is not None and safe_y_lo is not None and safe_y_hi is not None) else None
                 _append_unique(tx, ty, min_sep=min(hop_x, hop_y) * 0.45)
+            # Also sweep the full reachable Y band around cx_a before crossing to potentially ceiling-clipped X!
+            if cx_a is not None and safe_x_lo is not None and safe_x_hi is not None and safe_y_lo is not None and safe_y_hi is not None:
+                band_xs = sorted({round(float(np.clip(cx_a + dx, safe_x_lo, safe_x_hi)), 2) for dx in (-6.0, -2.0, 2.0, 6.0)})
+                band_ys = [round(float(v), 2) for v in np.linspace(safe_y_lo, safe_y_hi, 8)]
+                for r_i, yv in enumerate(band_ys):
+                    row_bxs = band_xs if (r_i % 2 == 0) else band_xs[::-1]
+                    for xv in row_bxs:
+                        _append_unique(xv, yv, min_sep=min(hop_x, hop_y) * 0.75)
 
         try:
             scans_root = Path(self.catalog.encounters_dir).parent / "scans"
@@ -6792,6 +6803,9 @@ class AutonomyController:
         self._patrol_waypoint_z_hints = z_hints
         self._patrol_xy_bounds = (safe_x_lo, safe_x_hi, safe_y_lo, safe_y_hi)
         self._patrol_idx = 0
+        self._patrol_sharp_pts = []
+        self._patrol_ceil_clipped_pts = []
+        self._patrol_ceil_clip_streak = 0
 
     # ------------------------------------------------------------------
     # Automated Camera-to-Stage Optical Calibration (Dust-Immune NCC)
@@ -8887,13 +8901,21 @@ class AutonomyController:
 
         sep_lo, sep_hi = (112.0, 152.0) if obj_k == "40x" else (35.0, 170.0)
         learned_target = self._patrol_lower_z if target_surface == "lower" else self._patrol_upper_z
-        # If current surface failed to lock a real glass wall (e.g. mid-column haze), do NOT step +/-sep
-        # off a bogus mid-column Z — return cleanly to the last visually verified opposite wall anchor
-        # (as long as it lies within plausible channel depth of cur_z, never a stale far-corner >170 deg jump)!
-        if (not cur_focus_ok) and learned_target is not None:
-            cand_fb = max(safe_lo, min(safe_hi, float(learned_target)))
-            if 16.0 <= abs(cand_fb - float(cur_z)) <= (sep_hi + 18.0):
-                return round(cand_fb, 1)
+        # If current surface failed to lock a real glass wall (e.g. mid-column haze or ceiling-clipped tilt),
+        # NEVER step +/-135 deg off bogus unfocused haze into empty air (-2295 deg)!
+        if not cur_focus_ok:
+            if learned_target is not None:
+                cand_fb = max(safe_lo, min(safe_hi, float(learned_target)))
+                if 16.0 <= abs(cand_fb - float(cur_z)) <= (sep_hi + 18.0):
+                    return round(cand_fb, 1)
+            if obj_k == "40x" or learned_target is not None:
+                return None
+
+        # On 40x, if we are ALREADY within 35 deg of the learned Upper Coverglass Z, NEVER flip to "upper"
+        # by subtracting 135 deg into empty air above the coverglass!
+        if obj_k == "40x" and target_surface == "upper" and self._patrol_upper_z is not None:
+            if abs(float(cur_z) - float(self._patrol_upper_z)) <= 35.0:
+                return None
 
         # Step cleanly across the local water channel thickness from the current locally-focused wall
         # (channel depth ~135-137 deg on 40x stays nearly constant even when the slide tilts 75 deg corner-to-corner!).
@@ -9026,16 +9048,40 @@ class AutonomyController:
                                     obs_bias if prev_b is None else (0.65 * obs_bias + 0.35 * prev_b)
                                 )
                         self._high_mag_peak_scene_sharp = max(self._high_mag_peak_scene_sharp, new_s)
+                        pos_fp = self.stage.get_positions_snapshot()
+                        fx_p = pos_fp.get("X")
+                        fy_p = pos_fp.get("Y")
+                        if fx_p is not None and fy_p is not None:
+                            self._patrol_sharp_pts.append((float(fx_p), float(fy_p)))
+                            if len(self._patrol_sharp_pts) > 20:
+                                self._patrol_sharp_pts = self._patrol_sharp_pts[-20:]
+                            self._patrol_ceil_clip_streak = 0
                         if obj_k in ("40x", "100x") and new_s >= 1800.0:
-                            pos_fp = self.stage.get_positions_snapshot()
                             self._pending_hotspot_snap = {
                                 "surface": eff_surf,
                                 "aoi": float((self._aoi_info or {}).get("score", 0.0)),
                                 "sharp": float(new_s),
-                                "x": float(pos_fp.get("X") or 0.0),
-                                "y": float(pos_fp.get("Y") or 0.0),
+                                "x": float(fx_p or 0.0),
+                                "y": float(fy_p or 0.0),
                                 "z": zf,
                             }
+                    elif obj_k == "40x" and new_s < 40.0 and new_z is not None:
+                        cal_cc = self.stage.get_calibration()
+                        z_up_cc = int(cal_cc.get("z_up_sign", 1))
+                        cg_cc = getattr(self.stage, "z_crash_ceiling_deg", None) or cal_cc.get("objectives", {}).get(obj_k, {}).get("z_ceiling_deg")
+                        if cg_cc is not None:
+                            dist_cc = (float(cg_cc) - float(new_z)) * (1.0 if z_up_cc >= 0 else -1.0)
+                            if dist_cc <= 28.0:
+                                pos_cc = self.stage.get_positions_snapshot()
+                                cx_cc, cy_cc = pos_cc.get("X"), pos_cc.get("Y")
+                                if cx_cc is not None and cy_cc is not None:
+                                    self._patrol_ceil_clipped_pts.append((float(cx_cc), float(cy_cc)))
+                                    if len(self._patrol_ceil_clipped_pts) > 24:
+                                        self._patrol_ceil_clipped_pts = self._patrol_ceil_clipped_pts[-24:]
+                                    self._patrol_ceil_clip_streak += 1
+                                # If Upper Coverglass is already clipped above ceiling, Lower Floor (+135 deg) is unreachable too!
+                                if surface == "upper" and dist_cc <= 22.0:
+                                    self._patrol_planes_checked_here = 1
                     self.tracker.reset()
                 self._log(
                     "ok" if new_s >= min_anchor_sharp else "info",
@@ -9053,6 +9099,50 @@ class AutonomyController:
                     self._patrol_pull_inflight = False
 
         threading.Thread(target=_worker_pull, name=f"autoscope-patrol-focus-{surface}", daemon=True).start()
+
+    def _is_xy_ceiling_clipped(self, tx: Optional[float], ty: Optional[float]) -> bool:
+        """Dynamically identify tilted XY quadrants where 40x Upper Coverglass sits past z_crash_ceiling_deg.
+
+        Learns a scale-normalized 2D separating hyperplane online from verified sharp XY locks
+        (`_patrol_sharp_pts`) vs ceiling-pinned bokeh failures (`_patrol_ceil_clipped_pts`), handling
+        X-tilted, Y-tilted, and diagonally tilted slides without hardcoding tilt direction.
+        """
+        if tx is None or ty is None:
+            return False
+        if len(self._patrol_ceil_clipped_pts) < 2 or len(self._patrol_sharp_pts) < 1:
+            return False
+        sx_lo, sx_hi, sy_lo, sy_hi = getattr(self, "_patrol_xy_bounds", (None, None, None, None))
+        x_span = max(20.0, float(sx_hi - sx_lo)) if (sx_lo is not None and sx_hi is not None and sx_hi > sx_lo) else 80.0
+        y_span = max(20.0, float(sy_hi - sy_lo)) if (sy_lo is not None and sy_hi is not None and sy_hi > sy_lo) else 80.0
+
+        sharp_n = [(p[0] / x_span, p[1] / y_span) for p in self._patrol_sharp_pts]
+        clip_n = [(p[0] / x_span, p[1] / y_span) for p in self._patrol_ceil_clipped_pts]
+        sx = sum(p[0] for p in sharp_n) / float(len(sharp_n))
+        sy = sum(p[1] for p in sharp_n) / float(len(sharp_n))
+        cx = sum(p[0] for p in clip_n) / float(len(clip_n))
+        cy = sum(p[1] for p in clip_n) / float(len(clip_n))
+        vx, vy = cx - sx, cy - sy
+        vn = math.hypot(vx, vy)
+        if vn < 0.05:
+            return False
+
+        # Compute clean normalized gap along each axis so an asymmetric Y sample doesn't skew an X-tilted slide
+        x_gap = (min(p[0] for p in clip_n) - max(p[0] for p in sharp_n)) if vx >= 0 else (min(p[0] for p in sharp_n) - max(p[0] for p in clip_n))
+        y_gap = (min(p[1] for p in clip_n) - max(p[1] for p in sharp_n)) if vy >= 0 else (min(p[1] for p in sharp_n) - max(p[1] for p in clip_n))
+        if x_gap > 0.08 and x_gap >= max(0.0, y_gap) * 1.30:
+            ux, uy = (1.0 if vx >= 0 else -1.0), 0.0
+        elif y_gap > 0.08 and y_gap >= max(0.0, x_gap) * 1.30:
+            ux, uy = 0.0, (1.0 if vy >= 0 else -1.0)
+        else:
+            ux, uy = vx / vn, vy / vn
+
+        max_sharp_p = max(p[0] * ux + p[1] * uy for p in sharp_n)
+        min_clip_p = min(p[0] * ux + p[1] * uy for p in clip_n)
+        if min_clip_p > max_sharp_p:
+            boundary = 0.5 * (max_sharp_p + min_clip_p)
+        else:
+            boundary = max(max_sharp_p + 0.04, min_clip_p)
+        return ((float(tx) / x_span) * ux + (float(ty) / y_span) * uy) >= boundary
 
     def _step_autonomous_patrol_locked(
         self,
@@ -9129,7 +9219,14 @@ class AutonomyController:
                 self._patrol_last_focus_ok = True
                 self._patrol_surface_arrived_mono = now_mono
                 self._last_patrol_step_mono = now_mono
-                z_cur_s = self.stage.get_positions_snapshot().get("Z")
+                pos_zs = self.stage.get_positions_snapshot()
+                z_cur_s = pos_zs.get("Z")
+                x_cur_s, y_cur_s = pos_zs.get("X"), pos_zs.get("Y")
+                if x_cur_s is not None and y_cur_s is not None:
+                    self._patrol_sharp_pts.append((float(x_cur_s), float(y_cur_s)))
+                    if len(self._patrol_sharp_pts) > 20:
+                        self._patrol_sharp_pts = self._patrol_sharp_pts[-20:]
+                    self._patrol_ceil_clip_streak = 0
                 if z_cur_s is not None:
                     self._patrol_anchor_z = float(z_cur_s)
                     if self._patrol_active_surface == "upper":
@@ -9285,28 +9382,52 @@ class AutonomyController:
         self._camp_started_mono = 0.0
         self._camp_plane_idx = 0
         n_wp = len(self._patrol_waypoints)
-        step_i = self._patrol_idx
-        lap_num = step_i // max(1, n_wp)
-        tx_raw, ty_raw = self._patrol_waypoints[step_i % n_wp]
-        tx, ty = tx_raw, ty_raw
-        # On 40x/100x, apply deterministic Golden-Angle multi-lap offset on lap >= 1 (strictly clamped
-        # inside the 15%-inset safe XY bounds) so overnight runs explore 1,000+ fresh 40x fields of view
-        # instead of repeating the exact same 60 static glass windows every lap!
-        if lap_num >= 1 and obj_name in ("40x", "100x") and tx is not None and ty is not None:
-            sx_lo, sx_hi, sy_lo, sy_hi = getattr(self, "_patrol_xy_bounds", (None, None, None, None))
-            ang = float(lap_num) * 2.399963229728653  # Golden angle (~137.508 deg)
-            rad_x = min(14.0, 2.8 * math.sqrt(float(lap_num)))
-            rad_y = min(22.0, 4.2 * math.sqrt(float(lap_num)))
-            ox = round(rad_x * math.cos(ang), 2)
-            oy = round(rad_y * math.sin(ang), 2)
-            cand_x = float(tx) + ox
-            cand_y = float(ty) + oy
-            if sx_lo is not None and sx_hi is not None:
-                cand_x = max(float(sx_lo), min(float(sx_hi), cand_x))
-            if sy_lo is not None and sy_hi is not None:
-                cand_y = max(float(sy_lo), min(float(sy_hi), cand_y))
-            tx, ty = round(cand_x, 2), round(cand_y, 2)
-        self._patrol_idx += 1
+        sx_lo, sx_hi, sy_lo, sy_hi = getattr(self, "_patrol_xy_bounds", (None, None, None, None))
+        chosen = None
+        for _probe_k in range(max(1, n_wp)):
+            step_i = self._patrol_idx
+            lap_num = step_i // max(1, n_wp)
+            tx_raw, ty_raw = self._patrol_waypoints[step_i % n_wp]
+            tx, ty = tx_raw, ty_raw
+            # On 40x/100x, apply deterministic Golden-Angle multi-lap offset on lap >= 1 (strictly clamped
+            # inside the 15%-inset safe XY bounds) so overnight runs explore 1,000+ fresh 40x fields of view
+            # instead of repeating the exact same 60 static glass windows every lap!
+            if lap_num >= 1 and obj_name in ("40x", "100x") and tx is not None and ty is not None:
+                ang = float(lap_num) * 2.399963229728653  # Golden angle (~137.508 deg)
+                rad_x = min(14.0, 2.8 * math.sqrt(float(lap_num)))
+                rad_y = min(22.0, 4.2 * math.sqrt(float(lap_num)))
+                ox = round(rad_x * math.cos(ang), 2)
+                oy = round(rad_y * math.sin(ang), 2)
+                cand_x = float(tx) + ox
+                cand_y = float(ty) + oy
+                if sx_lo is not None and sx_hi is not None:
+                    cand_x = max(float(sx_lo), min(float(sx_hi), cand_x))
+                if sy_lo is not None and sy_hi is not None:
+                    cand_y = max(float(sy_lo), min(float(sy_hi), cand_y))
+                tx, ty = round(cand_x, 2), round(cand_y, 2)
+            self._patrol_idx += 1
+            if obj_name == "40x" and self._is_xy_ceiling_clipped(tx, ty):
+                continue
+            chosen = (step_i, tx_raw, ty_raw, tx, ty)
+            break
+        if chosen is None:
+            step_i = self._patrol_idx - 1
+            tx_raw, ty_raw = self._patrol_waypoints[step_i % n_wp]
+            if self._patrol_sharp_pts:
+                sx_c = sum(p[0] for p in self._patrol_sharp_pts) / float(len(self._patrol_sharp_pts))
+                sy_c = sum(p[1] for p in self._patrol_sharp_pts) / float(len(self._patrol_sharp_pts))
+                ang_fb = float(step_i) * 2.399963229728653
+                cand_x = sx_c + 4.0 * math.cos(ang_fb)
+                cand_y = sy_c + 6.0 * math.sin(ang_fb)
+                if sx_lo is not None and sx_hi is not None:
+                    cand_x = max(float(sx_lo), min(float(sx_hi), cand_x))
+                if sy_lo is not None and sy_hi is not None:
+                    cand_y = max(float(sy_lo), min(float(sy_hi), cand_y))
+                tx, ty = round(cand_x, 2), round(cand_y, 2)
+            else:
+                tx, ty = tx_raw, ty_raw
+        else:
+            step_i, tx_raw, ty_raw, tx, ty = chosen
 
         # Keep Z right on our current surface anchor (upper or lower) so serpentine XY hops arrive close to focus
         tz: Optional[float] = None
