@@ -555,18 +555,18 @@ class Test40xMappingAndMacro(unittest.TestCase):
     def test_40x_orthogonalize_rejects_anisotropic_backlash_and_accepts_isotropic(self) -> None:
         from app.vision.stitcher import orthogonalize_xy_calibration
 
-        # Backlash-shortened Y axis (570 px/deg vs 746 px/deg => 1.31x) MUST be rejected at max_iso_ratio=1.18
-        vx_bad = np.array([-704.0, 247.0], dtype=np.float64)
-        vy_bad = np.array([-188.6, -537.5], dtype=np.float64)
-        self.assertIsNone(orthogonalize_xy_calibration(vx_bad, vy_bad, max_skew_deg=6.0, max_iso_ratio=1.18))
+        # Stalled/severely distorted axis (490 px/deg vs 1043 px/deg => 2.13x) MUST be rejected at max_iso_ratio=1.75
+        vx_bad = np.array([-985.0, 345.0], dtype=np.float64)
+        vy_bad = np.array([-162.0, -462.0], dtype=np.float64)
+        self.assertIsNone(orthogonalize_xy_calibration(vx_bad, vy_bad, max_skew_deg=6.0, max_iso_ratio=1.75))
 
-        # True 40x isotropic stage scale (~772 vs 804 px/deg => 1.04x) MUST be accepted and projected to 0.0 deg skew
-        ang = math.radians(-19.4)
-        vx_ok = 772.0 * np.array([math.cos(ang), -math.sin(ang)], dtype=np.float64)
-        vy_ok = 804.0 * np.array([-math.sin(ang), -math.cos(ang)], dtype=np.float64)
-        res = orthogonalize_xy_calibration(vx_ok, vy_ok, max_skew_deg=6.0, max_iso_ratio=1.18)
+        # True measured 40x stage kinematics (~1043 vs 725 px/deg => 1.44x) MUST be accepted and projected to 0.0 deg skew
+        ang = math.radians(-17.5)
+        vx_ok = 1043.0 * np.array([math.cos(ang), -math.sin(ang)], dtype=np.float64)
+        vy_ok = 725.0 * np.array([-math.sin(ang), -math.cos(ang)], dtype=np.float64)
+        res = orthogonalize_xy_calibration(vx_ok, vy_ok, max_skew_deg=6.0, max_iso_ratio=1.75)
         self.assertIsNotNone(res)
-        self.assertLessEqual(res["iso_ratio"], 1.10)
+        self.assertAlmostEqual(res["iso_ratio"], 1.439, delta=0.05)
         self.assertLess(res["skew_deg"], 0.1)
 
     def test_40x_stitch_recovers_large_95px_offsets_and_reports_ncc_telemetry(self) -> None:

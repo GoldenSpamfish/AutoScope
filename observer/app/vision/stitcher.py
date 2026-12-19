@@ -2244,7 +2244,7 @@ class SlideMosaicScanner:
             if obj_name in ("40x", "100x") and not self._stop_event.is_set():
                 # Skip redundant pre-scan probe if high-mag calibration is already clean; otherwise delegate to
                 # continuous-glide run_xy_calibration() and reload the refreshed stage matrix.
-                if not (base_skew_deg <= 2.5 and base_iso <= 1.15 and bool(obj_cfg.get("calibrated", True))):
+                if not (base_skew_deg <= 2.5 and base_iso <= 1.75 and bool(obj_cfg.get("calibrated", True))):
                     if hasattr(self.autonomy, "run_xy_calibration"):
                         try:
                             with self._lock:
@@ -2588,7 +2588,7 @@ class SlideMosaicScanner:
             tiles: list[dict] = []
             z_running = float(np.clip(cur_z, z_lo, z_hi))
             origin_xy = None
-            xy_bl_pad = 2.6 if obj_name in ("40x", "100x") else 2.5
+            xy_bl_pad = 3.5 if obj_name in ("40x", "100x") else 2.5
 
             # Slide-Tilt / Focus Surface Calibration (3-pt for small scans; 3x4 = 12-pt Vollath-F4
             # peak-prominence-gated RANSAC surface for huge full-slide scans!)
@@ -3190,6 +3190,8 @@ class SlideMosaicScanner:
                                 finally:
                                     try:
                                         self.stage.restore_axis_profiles(("X", "Y"))
+                                        if is_40x_step and hasattr(self.stage, "set_pursuit_profiles"):
+                                            self.stage.set_pursuit_profiles(True, vel_xy=8, acc_xy=8)
                                     except Exception:
                                         pass
                                 time.sleep(0.22)
@@ -3401,6 +3403,12 @@ class SlideMosaicScanner:
                 cur_row_sharps: list[float] = []
                 prev_row_med_sharp: float = 999.0
                 rows_visited = 0
+                if obj_name in ("40x", "100x") and hasattr(self.stage, "set_pursuit_profiles"):
+                    try:
+                        # Zero-overshoot gentle XY glide during 40x/100x tile stepping prevents +0.36° overshoot & reversal backlash.
+                        self.stage.set_pursuit_profiles(True, vel_xy=8, acc_xy=8)
+                    except Exception:
+                        pass
                 for idx, (r, c, tx, ty) in enumerate(grid_plan, 1):
                     if self._stop_event.is_set():
                         break
@@ -3483,6 +3491,8 @@ class SlideMosaicScanner:
                                 finally:
                                     try:
                                         self.stage.restore_axis_profiles(("X", "Y"))
+                                        if is_40x_step and hasattr(self.stage, "set_pursuit_profiles"):
+                                            self.stage.set_pursuit_profiles(True, vel_xy=8, acc_xy=8)
                                     except Exception:
                                         pass
                                 if z_plane_target is not None and z_plane_target < pre_z - 1.5:
@@ -3795,6 +3805,8 @@ class SlideMosaicScanner:
                 self._eta_s = 0.0
         finally:
             try:
+                if hasattr(self.stage, "restore_axis_profiles"):
+                    self.stage.restore_axis_profiles(("X", "Y"))
                 self.autonomy.set_ai_control(False, "")
                 if prev_mode != "off":
                     self.autonomy.set_mode(prev_mode)

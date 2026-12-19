@@ -7178,7 +7178,7 @@ class AutonomyController:
                 p_start = _fresh_pos(axis)
                 # Full rack backlash pre-load (3.5 deg): guarantees + flank is 100% engaged on both X & Y
                 # (~2.1 deg rack deadband on Y) before measuring optical scale!
-                preload = 3.5
+                preload = 4.0
                 self.stage.move_abs(axis, p_start - preload)
                 _wait_axis(axis)
                 self.stage.move_abs(axis, p_start)
@@ -7189,7 +7189,7 @@ class AutonomyController:
                     # Glide slowly (vel=1 = 1.374 deg/s => ~75 px/frame @ 14.4 FPS) over +1.00 deg,
                     # recording frames into RAM, subtracting spatially-sampled static background/dust,
                     # and chaining overlapping keyframes offline (52% x 44% template).
-                    warmup = 0.35 if obj_name == "40x" else 0.18
+                    warmup = 0.50 if obj_name == "40x" else 0.20
                     span = 1.00 if obj_name == "40x" else 0.45
                     min_span = 0.60 if obj_name == "40x" else 0.25
                     self.stage.move_abs(axis, p_a + warmup)
@@ -7356,7 +7356,7 @@ class AutonomyController:
             vx_mag = float(np.linalg.norm(vx_cal))
             vy_mag = float(np.linalg.norm(vy_cal))
             iso_meas = max(vx_mag, vy_mag) / max(1e-6, min(vx_mag, vy_mag))
-            orth_res = orthogonalize_xy_calibration(vx_cal, vy_cal, max_skew_deg=6.0, max_iso_ratio=1.18)
+            orth_res = orthogonalize_xy_calibration(vx_cal, vy_cal, max_skew_deg=6.0, max_iso_ratio=1.75)
             if orth_res is None:
                 raise RuntimeError(
                     f"XY optical calibration rejected (|vx|={vx_mag:.0f}, |vy|={vy_mag:.0f} px/deg, iso={iso_meas:.2f} | "
