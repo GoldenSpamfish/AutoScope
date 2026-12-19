@@ -4429,7 +4429,7 @@ class AutonomyController:
                 else (25.0 if obj_name == "40x" else (12.0 if obj_name == "100x" else 80.0))
             )
             if span_deg is not None and span_deg > 10.0:
-                local_radius = min(float(span_deg) * 0.5, local_radius * 2.5)
+                local_radius = min(float(span_deg) * 0.5, local_radius * 3.0)
 
             # Resolve objective Z limits + physical Crash Guard ceiling
             limits_stale = False
@@ -8889,7 +8889,14 @@ class AutonomyController:
         )
         # With z_up_sign >= 0: upper coverglass is MORE NEGATIVE, lower slide floor is MORE POSITIVE
         dir_sign = (1.0 if target_surface == "lower" else -1.0) * (1.0 if z_up_sign >= 0 else -1.0)
-        cand = max(safe_lo, min(safe_hi, float(cur_z) + dir_sign * sep))
+        raw_cand = float(cur_z) + dir_sign * sep
+        # On 40x, if coverglass tilt/bow puts the Lower Floor >35 deg beyond the physical Crash Guard ceiling,
+        # it is physically unreachable here — return None instead of wasting ~17s sweeping empty water at the ceiling!
+        if obj_k == "40x" and target_surface == "lower" and cg_ceil is not None:
+            overshoot_ceil = (raw_cand - float(cg_ceil)) * (1.0 if z_up_sign >= 0 else -1.0)
+            if overshoot_ceil > 35.0:
+                return None
+        cand = max(safe_lo, min(safe_hi, raw_cand))
         # Only refine toward the cached scalar anchor if it agrees closely (<=22 deg) with the local channel wall
         if learned_target is not None:
             cand_l = max(safe_lo, min(safe_hi, float(learned_target)))
@@ -8929,8 +8936,8 @@ class AutonomyController:
                     if cg_c is not None and ((float(cg_c) - float(new_z)) * (1.0 if z_up_c >= 0 else -1.0)) <= 24.0:
                         lower_pinned_ceil = True
                 if obj_k == "40x" and (not pump_now_busy) and (not lower_pinned_ceil) and (res.get("found") is False or new_s < 40.0) and self._mode == "autonomous":
-                    self._log("info", f"Patrol focus [{surface}]: widening visual search (+/-55 deg) to re-acquire bowed glass plane")
-                    res_w = self.quick_focus(span_deg=110.0, full_range=False)
+                    self._log("info", f"Patrol focus [{surface}]: widening visual search (+/-70 deg) to re-acquire bowed glass plane")
+                    res_w = self.quick_focus(span_deg=140.0, full_range=False)
                     if float(res_w.get("sharpness") or 0.0) > new_s:
                         res = res_w
                         new_z = res.get("z_deg")
