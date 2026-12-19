@@ -4608,6 +4608,7 @@ class AutonomyController:
                     used_stage = ""
             elif probed_pos and probed_neg and (
                 s0 >= max((180.0 if is_high_mag else 30.0), max(sa, sb) * (1.15 if is_high_mag else 1.06))
+                or (is_high_mag and s0 >= 55.0 and s0 >= max(sa, sb) * 1.35)
                 or (s0 >= (600.0 if is_high_mag else 45.0) and s0 >= max(sa, sb) * 0.92)
             ):
                 # Already right on top of a real focal peak/plateau -> polish right in place!
@@ -4615,7 +4616,7 @@ class AutonomyController:
                 best_z, best_s = self._fine_polish_z(z0, obj_name, bubble_lo, bubble_hi)
                 peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
                 sample_count += 4
-                if best_s < (180.0 if is_high_mag else 30.0):
+                if best_s < (50.0 if is_high_mag else 30.0):
                     used_stage = ""
                     peaks = []
 
@@ -4664,10 +4665,20 @@ class AutonomyController:
                         self._z_profile = self._downsample_z_profile(all_samples)
                 peaks = extract_focus_peaks(all_samples, min_sep_deg=min_sep, max_peaks=6)
                 peak_threshold = max(25.0, s0 * 1.08, s0 + 10.0)
+                bg_floor = float(np.percentile([s for _, s in all_samples], 25)) if len(all_samples) >= 8 else 0.0
+                # If we arrived ALREADY near a sharp clean-glass peak (e.g. s0=65 on freshly flushed water where
+                # bokeh bg_floor=4.5 -> 14x contrast!), NEVER reject peaks[0]=65 just because 65 < s0+10!
+                clean_glass_peak = bool(
+                    peaks
+                    and len(all_samples) >= 8
+                    and peaks[0]["sharpness"] >= max(35.0, bg_floor * 3.2)
+                    and peaks[0]["sharpness"] >= s0 * 0.85
+                )
                 has_real_peak = bool(
                     peaks
                     and (
                         peaks[0]["sharpness"] >= peak_threshold
+                        or clean_glass_peak
                         or (peaks[0]["sharpness"] >= (200.0 if is_high_mag else 50.0) and peaks[0]["sharpness"] >= s0 * 0.92)
                     )
                 )
@@ -8958,7 +8969,7 @@ class AutonomyController:
 
         obj_k = str(obj_name or "10x").strip().lower()
         span_q = {"4x": 160.0, "10x": 75.0, "40x": 52.0, "100x": 28.0}.get(obj_k, 60.0)
-        min_anchor_sharp = 260.0 if obj_k in ("40x", "100x") else 55.0
+        min_anchor_sharp = 95.0 if obj_k in ("40x", "100x") else 55.0
 
         def _worker_pull() -> None:
             try:
@@ -8966,11 +8977,13 @@ class AutonomyController:
                 new_z = res.get("z_deg")
                 new_s = float(res.get("sharpness") or 0.0)
                 # Active visual recovery: if coverglass bow or tilt pushed the glass wall outside the local bubble,
-                # automatically widen ONCE to +/-55 deg (strictly ceiling-clamped) so we always find the true glass plane!
-                # Never widen into turbulent water if the slide pump started running mid-pull, and NEVER widen downward
-                # into empty mid-column when Lower Floor is already pinned against the Crash Guard ceiling!
+                # automatically widen ONCE to +/-70 deg (strictly ceiling-clamped) so we always find the true glass plane!
+                # Never widen into turbulent water if the slide pump started running mid-pull, NEVER widen downward
+                # when pinned against the Crash Guard ceiling, and NEVER waste 17s widening on crystal-clear freshly-flushed
+                # glass when our local bubble ALREADY bracketed a verified surface anchor within +/-14 deg!
                 pump_now_busy = bool(self.relay.get_status().get("running")) or (time.monotonic() < self._post_pump_settle_until)
                 pinned_ceil = False
+                already_bracketed_known_wall = False
                 if obj_k == "40x" and new_z is not None:
                     cal_c = self.stage.get_calibration()
                     z_up_c = int(cal_c.get("z_up_sign", 1))
@@ -8979,7 +8992,17 @@ class AutonomyController:
                         dist_c = (float(cg_c) - float(new_z)) * (1.0 if z_up_c >= 0 else -1.0)
                         if (surface == "lower" and dist_c <= 24.0) or (surface == "upper" and dist_c <= 18.0 and new_s <= 15.0):
                             pinned_ceil = True
-                if obj_k == "40x" and (not pump_now_busy) and (not pinned_ceil) and (res.get("found") is False or new_s < 40.0) and self._mode == "autonomous":
+                    known_w = self._patrol_upper_z if surface == "upper" else self._patrol_lower_z
+                    if known_w is not None and abs(float(new_z) - float(known_w)) <= 14.0:
+                        already_bracketed_known_wall = True
+                if (
+                    obj_k == "40x"
+                    and (not pump_now_busy)
+                    and (not pinned_ceil)
+                    and (not already_bracketed_known_wall)
+                    and (res.get("found") is False or new_s < 40.0)
+                    and self._mode == "autonomous"
+                ):
                     self._log("info", f"Patrol focus [{surface}]: widening visual search (+/-70 deg) to re-acquire bowed glass plane")
                     res_w = self.quick_focus(span_deg=140.0, full_range=False)
                     if float(res_w.get("sharpness") or 0.0) > new_s:

@@ -490,6 +490,45 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertIsNotNone(cmd)
             self.assertEqual((cmd[0], cmd[1]), (-92.0, -260.0))
 
+    def test_quick_focus_clean_glass_peak_already_in_focus_not_rejected(self):
+        import math
+        # Regression for Audit #80: arriving ALREADY on top of a crisp clean-glass peak (s0=70.5 vs
+        # bokeh floor 4.5 -> 15x contrast!) must lock via Stage 1 peak-lock or Stage 2 clean_glass_peak
+        # instead of failing `peak >= s0 + 10` (68 < 78 -> false "no sharp plane")!
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x(z_pos=-2169.0)
+            st.read_axis_live = lambda ax: (st.z_pos, False, False)
+            st.move_axis_and_wait = lambda ax, tgt, **kw: setattr(st, "z_pos", float(tgt)) or float(tgt)
+            st.record_focus_sample = lambda *a, **kw: None
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+
+            def _sharp_at(z_deg):
+                return 4.5 + 66.0 * math.exp(-((float(z_deg) - (-2169.0)) / 3.2) ** 2)
+
+            def _fake_measure(target_z, _roi, vel=24, last_seq=0):
+                st.z_pos = float(target_z)
+                return float(target_z), _sharp_at(target_z), last_seq + 1
+
+            def _fake_polish(z_est, _obj, blo, bhi):
+                return -2169.0, 70.5
+
+            def _fake_glide(z_from, z_to, blo, bhi, obj_name, vel, **kw):
+                n_s = 25
+                samples = []
+                for k in range(n_s):
+                    zk = float(z_from) + (float(z_to) - float(z_from)) * (k / float(n_s - 1))
+                    samples.append((zk, _sharp_at(zk)))
+                st.z_pos = float(z_to)
+                return samples, False
+
+            ac._measure_settled_sharpness = _fake_measure
+            ac._fine_polish_z = _fake_polish
+            ac._watched_z_glide = _fake_glide
+            res = ac.quick_focus(span_deg=52.0, full_range=False)
+            self.assertTrue(res.get("found"), f"Expected clean-glass peak at s0=70.5 to lock, got {res}")
+            self.assertAlmostEqual(float(res["z_deg"]), -2169.0, delta=1.0)
+            self.assertGreaterEqual(float(res["sharpness"]), 65.0)
+
 
 if __name__ == "__main__":
     unittest.main()
