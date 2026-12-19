@@ -2203,9 +2203,11 @@
       el.mapLookPillsWrap.classList.toggle("hidden", !canSwitchLooks);
     }
 
-    const defaultLook = sc.look_mode && sc.look_mode !== "raw" && LOOK_LABELS[String(sc.look_mode).toLowerCase()]
-      ? String(sc.look_mode).toLowerCase()
-      : "darkfield";
+    const scLook = sc.look_mode ? String(sc.look_mode).toLowerCase() : "";
+    const scObj = sc.objective ? String(sc.objective).toLowerCase() : "";
+    const defaultLook = scLook && scLook !== "raw" && LOOK_LABELS[scLook]
+      ? scLook
+      : (scObj === "40x" || scObj === "100x" ? "raw_wb" : "darkfield");
 
     const ts = formatTimestamp(sc.completed_at || sc.created_at, false) || sc.id;
     const obj = formatObjective(sc.objective);

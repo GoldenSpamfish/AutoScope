@@ -2430,6 +2430,7 @@ class EncounterRecorder:
                             best_crop_path=best_crop_local,
                             out_size=(1920, 1080),
                             min_active_s=max(2.0, min_duration_s),
+                            max_zoom=(1.25 if obj_local in ("40x", "100x") else 1.45),
                         )
                     finally:
                         try:

@@ -368,7 +368,7 @@ class VisionUserRoiLabelRequest(BaseModel):
 
 
 class VisionMissionRequest(BaseModel):
-    preset: Optional[Literal["habitat", "balanced", "macro_hunter", "group_action", "species_hunter", "z_layer_patrol", "cinema_follow"]] = None
+    preset: Optional[Literal["habitat", "balanced", "macro_hunter", "group_action", "species_hunter", "z_layer_patrol", "cinema_follow", "macro_40x"]] = None
     target_pref: Optional[Literal["balanced", "big_fast", "groups", "diversity"]] = None
     z_strategy: Optional[Literal["hold_plane", "dive_oof", "cycle_planes", "full_band", "habitat_planes"]] = None
     search_pace: Optional[Literal["linger", "balanced", "rapid"]] = None
@@ -2117,7 +2117,10 @@ async def public_stream_events() -> StreamingResponse:
 
 @public_app.get("/api/encounters")
 async def public_list_encounters(limit: int = Query(default=100, ge=1, le=500)) -> dict:
-    encs = autonomy.catalog.list_encounters(limit=limit)
+    encs = [
+        e for e in autonomy.catalog.list_encounters(limit=limit)
+        if float(e.get("duration_s") or 0.0) > 0.0 or bool(e.get("ended_at"))
+    ]
     return {"encounters": [_sanitize_encounter_public(e) for e in encs]}
 
 

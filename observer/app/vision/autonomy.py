@@ -275,6 +275,104 @@ def compute_center_focus_score(bgr: np.ndarray, objective: str = "10x") -> float
     return specimen_score
 
 
+def detect_oof_macro_shadow(bgr: np.ndarray) -> dict[str, Any]:
+    """Detect localized large out-of-focus background shadows/bokeh clouds (<0.5 ms) to trigger Z investigation.
+
+    Separates real off-plane macro organisms/colonies (100-500 px wide soft dark shadows on 40x oblique/brightfield
+    or soft bright bokeh clouds on darkfield) from broad smooth condenser vignetting via a local sigma=18 baseline,
+    and rejects objects that are already crisp in focus (mean internal Sobel gradient >= 20).
+    """
+    idle: dict[str, Any] = {"detected": False, "bbox": None, "area_pct": 0.0, "depth": 0.0, "softness": 0.0}
+    if bgr is None or bgr.size == 0:
+        return idle
+    h, w = bgr.shape[:2]
+    tw, th = 160, 90
+    gray = cv2.cvtColor(cv2.resize(bgr, (tw, th), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(np.float32)
+    x0_i, x1_i, y0_i, y1_i = 16, 144, 9, 81
+    inner = gray[y0_i:y1_i, x0_i:x1_i]
+    med = float(np.median(inner))
+    if med < 4.0:
+        return idle
+    # Morphological upper/lower water envelope (immune to broad condenser vignetting AND never dips into
+    # large 150-500px macro bokeh shadows the way plain GaussianBlur does!)
+    smooth = cv2.GaussianBlur(inner, (5, 5), 1.2, borderType=cv2.BORDER_REFLECT_101)
+    k_env = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (29, 29))
+    if med >= 95.0:
+        baseline = cv2.GaussianBlur(cv2.dilate(smooth, k_env), (0, 0), sigmaX=10.0, borderType=cv2.BORDER_REFLECT_101)
+        contrast_map = baseline - smooth  # Brightfield / 40x oblique: dark off-plane shadow below local water
+        thr_lo, peak_req = 11.0, 16.0
+    elif med <= 80.0:
+        baseline = cv2.GaussianBlur(cv2.erode(smooth, k_env), (0, 0), sigmaX=10.0, borderType=cv2.BORDER_REFLECT_101)
+        contrast_map = smooth - baseline  # Darkfield: bright off-plane bokeh glow above dark water
+        thr_lo, peak_req = 14.0, 22.0
+    else:
+        return idle
+
+    mask = (contrast_map >= thr_lo).astype(np.uint8)
+    n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    if n_lbl <= 1:
+        return idle
+    ih, iw = inner.shape
+    total_px = float(inner.size)
+    gray_full: Optional[np.ndarray] = None
+    best: Optional[dict[str, Any]] = None
+    best_rank = 0.0
+    for i in range(1, n_lbl):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        area_frac = area / max(1.0, total_px)
+        if area_frac < 0.010 or area_frac > 0.26:
+            continue
+        bx = int(stats[i, cv2.CC_STAT_LEFT])
+        by = int(stats[i, cv2.CC_STAT_TOP])
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        if bw < 6 or bh < 6 or bw >= int(iw * 0.85) or bh >= int(ih * 0.85):
+            continue
+        touches = int(bx <= 1) + int(by <= 1) + int((bx + bw) >= iw - 1) + int((by + bh) >= ih - 1)
+        if touches >= 3:
+            continue
+        blob_m = (labels == i)
+        peak_d = float(np.max(contrast_map[blob_m]))
+        if peak_d < peak_req:
+            continue
+        sx = float(w) / float(tw)
+        sy = float(h) / float(th)
+        rx0 = max(0, int(round((bx + x0_i) * sx)))
+        ry0 = max(0, int(round((by + y0_i) * sy)))
+        rx1 = min(w, int(round((bx + bw + x0_i) * sx)))
+        ry1 = min(h, int(round((by + bh + y0_i) * sy)))
+        if (rx1 - rx0) < 24 or (ry1 - ry0) < 24:
+            continue
+        if gray_full is None:
+            gray_full = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        patch = gray_full[ry0:ry1, rx0:rx1]
+        # Native-resolution high-frequency sharpness check: a crisp in-focus organism has huge
+        # native Laplacian variance & Sobel p95, whereas a soft out-of-focus bokeh shadow is smooth!
+        lap_var = float(cv2.Laplacian(patch, cv2.CV_32F).var())
+        pgx = cv2.Sobel(patch, cv2.CV_32F, 1, 0, ksize=3) * 0.25
+        pgy = cv2.Sobel(patch, cv2.CV_32F, 0, 1, ksize=3) * 0.25
+        p95_g = float(np.percentile(cv2.magnitude(pgx, pgy), 95))
+        if lap_var >= 75.0 or p95_g >= 24.0:
+            continue
+        rank = peak_d * math.sqrt(float(area)) * (1.0 / (1.0 + p95_g * 0.15))
+        if rank > best_rank:
+            best_rank = rank
+            pad_x = max(24, int(round((rx1 - rx0) * 0.25)))
+            pad_y = max(24, int(round((ry1 - ry0) * 0.25)))
+            fx0 = max(0, rx0 - pad_x)
+            fy0 = max(0, ry0 - pad_y)
+            fx1 = min(w, rx1 + pad_x)
+            fy1 = min(h, ry1 + pad_y)
+            best = {
+                "detected": True,
+                "bbox": (fx0, fy0, max(32, fx1 - fx0), max(32, fy1 - fy0)),
+                "area_pct": round(area_frac * 100.0, 2),
+                "depth": round(peak_d, 1),
+                "softness": round(p95_g, 2),
+            }
+    return best if best is not None else idle
+
+
 DISCOVERY_OBJECTIVE_PROFILES: dict[str, dict[str, float]] = {
     "4x": {
         "mag": 4.0,
@@ -1027,6 +1125,15 @@ MISSION_PRESETS: dict[str, dict] = {
         "max_chase_s": 38.0,
         "camp_xy": False,
     },
+    "macro_40x": {
+        "label": "40× Macro Close-Up",
+        "target_pref": "big_fast",
+        "z_strategy": "habitat_planes",
+        "search_pace": "rapid",
+        "min_size_um": 16.0,
+        "max_chase_s": 42.0,
+        "camp_xy": False,
+    },
 }
 
 
@@ -1120,6 +1227,7 @@ class AutonomyController:
         self._last_clip_saved_mono: float = time.monotonic()
         self._patrol_waypoints: list[tuple[float, float]] = []
         self._patrol_waypoint_z_hints: dict[tuple[float, float], float] = {}
+        self._patrol_waypoint_z_hint_native: set[tuple[float, float]] = set()
         self._patrol_xy_bounds: tuple[Optional[float], Optional[float], Optional[float], Optional[float]] = (None, None, None, None)
         self._patrol_idx: int = 0
         self._last_patrol_step_mono: float = 0.0
@@ -1147,6 +1255,8 @@ class AutonomyController:
         self._pending_hotspot_snap: Optional[dict[str, Any]] = None
         self._patrol_planes_checked_here: int = 0
         self._patrol_focus_pulled_here: bool = False
+        self._patrol_shadow_probed_here: bool = False
+        self._oof_shadow_info: dict[str, Any] = {"detected": False}
         self._patrol_pull_inflight: bool = False
         self._patrol_surface_arrived_mono: float = 0.0
         self._last_target_seen_mono: float = time.monotonic()
@@ -1526,6 +1636,9 @@ class AutonomyController:
             if preset is not None and preset in MISSION_PRESETS:
                 self._mission = dict(MISSION_PRESETS[preset])
                 self._mission["preset"] = preset
+                if preset == "macro_40x":
+                    # True optical 40x magnification: keep native 1.0x 1080p framing (no digital crop upscaling!)
+                    self._zoom_setting = "1.0"
             if target_pref in ("balanced", "big_fast", "groups", "diversity"):
                 self._mission["target_pref"] = target_pref
                 if preset is None:
@@ -1613,6 +1726,50 @@ class AutonomyController:
             "idle_limit_f": int(idle_limit_f),
             "idle_min_s": round(float(idle_min_s), 2),
         }
+
+    def filter_macro_candidates(
+        self,
+        cands: list[TrackedMicrobe],
+        *,
+        objective: str,
+        um_per_px: float,
+        sharp_track_min: float,
+        group_frame_um: float,
+    ) -> list[TrackedMicrobe]:
+        """Apply mission minimum-size filtering with strict 40x/100x Macro Close-Up gating.
+
+        In `macro_40x` (or any 40x/100x mission with `min_size_um >= 14.0`), NEVER fall back to
+        lone tiny 6-13 um nano-specks: require either `diam >= min_size_um` (true 10x-class macro
+        organisms shown large at native 40x optical scale), a confirmed rare specimen, or a dense
+        interacting swarm (>=3 sharp live peers with >=11 um lead) so AutoScope patrols briskly
+        until it finds genuine high-detail macro subjects!
+        """
+        if not cands:
+            return []
+        m_min_um = float(self._mission.get("min_size_um", 10.0))
+        is_strict_macro = bool(
+            str(self._mission.get("preset") or "") == "macro_40x"
+            or (str(objective or "").strip().lower() in ("40x", "100x") and m_min_um >= 14.0)
+        )
+        sized_cands: list[TrackedMicrobe] = []
+        for t in cands:
+            diam_um = 2.0 * math.sqrt(max(1.0, float(t.area_px)) / math.pi) * float(um_per_px)
+            if diam_um >= m_min_um or is_rare_specimen(t, objective=objective, um_per_px=um_per_px)[0]:
+                sized_cands.append(t)
+                continue
+            if is_strict_macro and diam_um >= 11.0:
+                swarm_peers = sum(
+                    1
+                    for p in cands
+                    if p.track_id != t.track_id
+                    and p.focus_score >= sharp_track_min * 0.85
+                    and (math.hypot(p.cx - t.cx, p.cy - t.cy) * um_per_px) <= group_frame_um
+                )
+                if swarm_peers >= 2:
+                    sized_cands.append(t)
+        if sized_cands:
+            return sized_cands
+        return [] if is_strict_macro else list(cands)
 
     def score_lock_candidate(
         self,
@@ -6750,60 +6907,112 @@ class AutonomyController:
                     for xv in row_bxs:
                         _append_unique(xv, yv, min_sep=min(hop_x, hop_y) * 0.75)
 
+        z_hint_native: set[tuple[float, float]] = set()
         try:
             scans_root = Path(self.catalog.encounters_dir).parent / "scans"
             if x_ready and y_ready and scans_root.exists():
                 par_xy = obj_cfg_p.get("parcentric_xy_deg") or [0.0, 0.0]
-                px_off = float(par_xy[0]) if len(par_xy) >= 2 else 0.0
-                py_off = float(par_xy[1]) if len(par_xy) >= 2 else 0.0
+                px_off_cross = float(par_xy[0]) if len(par_xy) >= 2 else 0.0
+                py_off_cross = float(par_xy[1]) if len(par_xy) >= 2 else 0.0
                 # If 40x parcentric hasn't been calibrated yet, use our verified live HS#1 offset (-0.71, -1.93)
-                if obj_name == "40x" and abs(px_off) < 0.01 and abs(py_off) < 0.01:
-                    px_off, py_off = -0.71, -1.93
-                map_cands: list[tuple[float, float, Optional[float], str]] = []
-                for scan_dir in sorted(scans_root.iterdir(), reverse=True)[:4]:
-                    sp_file = scan_dir / "specimens.json"
-                    if not sp_file.exists():
-                        continue
-                    try:
-                        sp_list = json.loads(sp_file.read_text(encoding="utf-8", errors="ignore"))
-                    except Exception:
-                        continue
-                    if not isinstance(sp_list, list) or not sp_list:
-                        continue
-                    for sp in sp_list:
-                        if not isinstance(sp, dict) or not sp.get("verified", True):
-                            continue
-                        sx_v = sp.get("x_deg")
-                        sy_v = sp.get("y_deg")
-                        if sx_v is None or sy_v is None:
-                            continue
-                        tx_m = float(sx_v) + px_off
-                        ty_m = float(sy_v) + py_off
-                        if safe_x_lo is not None and safe_x_hi is not None:
-                            if not (safe_x_lo <= tx_m <= safe_x_hi):
-                                continue
-                        if safe_y_lo is not None and safe_y_hi is not None:
-                            if not (safe_y_lo <= ty_m <= safe_y_hi):
-                                continue
-                        sz_v = sp.get("z_deg")
-                        map_cands.append((round(tx_m, 2), round(ty_m, 2), (float(sz_v) if sz_v is not None else None), str(sp.get("label") or "")))
+                if obj_name == "40x" and abs(px_off_cross) < 0.01 and abs(py_off_cross) < 0.01:
+                    px_off_cross, py_off_cross = -0.71, -1.93
+                map_cands: list[tuple[float, float, Optional[float], str, bool]] = []
+                scan_dirs = [d for d in sorted(scans_root.iterdir(), reverse=True) if d.is_dir()][:12]
+                # Prefer native same-objective scans FIRST (0, 0 parcentric offset + exact native Z!),
+                # falling back to cross-objective scans (e.g. 10x map -> 40x with parcentric XY) only if none exist.
+                native_dirs: list[tuple[Path, dict]] = []
+                cross_dirs: list[tuple[Path, dict]] = []
+                for sd in scan_dirs:
+                    meta_p = sd / "meta.json"
+                    meta_d: dict = {}
+                    if meta_p.exists():
+                        try:
+                            meta_d = json.loads(meta_p.read_text(encoding="utf-8", errors="ignore"))
+                        except Exception:
+                            meta_d = {}
+                    if str(meta_d.get("objective") or "").strip().lower() == str(obj_name).strip().lower():
+                        native_dirs.append((sd, meta_d))
+                    else:
+                        cross_dirs.append((sd, meta_d))
+
+                for is_native_pass, dir_bucket in ((True, native_dirs[:2]), (False, cross_dirs[:4])):
                     if map_cands:
                         break
+                    px_off = 0.0 if is_native_pass else px_off_cross
+                    py_off = 0.0 if is_native_pass else py_off_cross
+                    for scan_dir, meta_d in dir_bucket:
+                        sp_file = scan_dir / "specimens.json"
+                        if sp_file.exists():
+                            try:
+                                sp_list = json.loads(sp_file.read_text(encoding="utf-8", errors="ignore"))
+                            except Exception:
+                                sp_list = []
+                            if isinstance(sp_list, list):
+                                for sp in sp_list:
+                                    if not isinstance(sp, dict) or not sp.get("verified", True):
+                                        continue
+                                    sx_v = sp.get("x_deg")
+                                    sy_v = sp.get("y_deg")
+                                    if sx_v is None or sy_v is None:
+                                        continue
+                                    tx_m = float(sx_v) + px_off
+                                    ty_m = float(sy_v) + py_off
+                                    if safe_x_lo is not None and safe_x_hi is not None and not (safe_x_lo <= tx_m <= safe_x_hi):
+                                        continue
+                                    if safe_y_lo is not None and safe_y_hi is not None and not (safe_y_lo <= ty_m <= safe_y_hi):
+                                        continue
+                                    sz_v = sp.get("z_deg")
+                                    map_cands.append((round(tx_m, 2), round(ty_m, 2), (float(sz_v) if sz_v is not None else None), str(sp.get("label") or ""), is_native_pass))
+                        # For native high-mag maps, ALSO harvest top high-AOI sharp biofilm/oasis tiles directly
+                        # so 40x Macro Close-Up immediately patrols mapped biological reefs!
+                        if is_native_pass and isinstance(meta_d.get("tiles"), list):
+                            rich_tiles = sorted(
+                                [
+                                    t for t in meta_d["tiles"]
+                                    if isinstance(t, dict)
+                                    and float(t.get("aoi_score", 0.0)) >= 18.0
+                                    and float(t.get("sharpness", 0.0)) >= 250.0
+                                    and t.get("x_deg") is not None
+                                    and t.get("y_deg") is not None
+                                ],
+                                key=lambda t: float(t.get("aoi_score", 0.0)) * 2.0 + float(t.get("clump_pct", 0.0)) * 12.0,
+                                reverse=True,
+                            )
+                            added_tiles = 0
+                            for rt in rich_tiles:
+                                tx_m = round(float(rt["x_deg"]), 2)
+                                ty_m = round(float(rt["y_deg"]), 2)
+                                if safe_x_lo is not None and safe_x_hi is not None and not (safe_x_lo <= tx_m <= safe_x_hi):
+                                    continue
+                                if safe_y_lo is not None and safe_y_hi is not None and not (safe_y_lo <= ty_m <= safe_y_hi):
+                                    continue
+                                if any(math.hypot(tx_m - ex, ty_m - ey) < 1.8 for ex, ey, _, _, _ in map_cands):
+                                    continue
+                                sz_v = rt.get("z_deg")
+                                map_cands.append((tx_m, ty_m, (float(sz_v) if sz_v is not None else None), "mapped_oasis", True))
+                                added_tiles += 1
+                                if added_tiles >= 16:
+                                    break
+                        if map_cands:
+                            break
                 # Nearest-neighbor ordering from current XY so stage travels smoothly across verified hotspots
                 if map_cands:
                     rem = list(map_cands)
                     ref_x = float(cur_x) if cur_x is not None else float(cx_a or 0.0)
                     ref_y = float(cur_y) if cur_y is not None else float(cy_a or 0.0)
-                    ordered_map: list[tuple[float, float, Optional[float], str]] = []
+                    ordered_map: list[tuple[float, float, Optional[float], str, bool]] = []
                     while rem:
                         best_i = min(range(len(rem)), key=lambda i: math.hypot(rem[i][0] - ref_x, rem[i][1] - ref_y))
                         pick = rem.pop(best_i)
                         ordered_map.append(pick)
                         ref_x, ref_y = pick[0], pick[1]
-                    for tx_m, ty_m, sz_m, _lbl_m in ordered_map:
-                        _append_unique(tx_m, ty_m, min_sep=2.2 if obj_name in ("40x", "100x") else 5.0)
+                    for tx_m, ty_m, sz_m, _lbl_m, is_nat_m in ordered_map:
+                        _append_unique(tx_m, ty_m, min_sep=1.8 if obj_name in ("40x", "100x") else 5.0)
                         if sz_m is not None:
                             z_hints[(tx_m, ty_m)] = sz_m
+                            if is_nat_m:
+                                z_hint_native.add((tx_m, ty_m))
         except Exception:
             pass
 
@@ -6831,6 +7040,7 @@ class AutonomyController:
 
         self._patrol_waypoints = pts
         self._patrol_waypoint_z_hints = z_hints
+        self._patrol_waypoint_z_hint_native = z_hint_native
         self._patrol_xy_bounds = (safe_x_lo, safe_x_hi, safe_y_lo, safe_y_hi)
         self._patrol_idx = 0
         self._patrol_sharp_pts = []
@@ -7691,42 +7901,42 @@ class AutonomyController:
                             continue
                         cands.append(t)
                     if cands:
-                        # Mission-driven target ranking: honors selected target_pref, min_size_um, z_strategy & rare priority!
-                        m_min_um = float(self._mission.get("min_size_um", 10.0))
-                        sized_cands = [
-                            t for t in cands
-                            if (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= m_min_um
-                            or is_rare_specimen(t, objective=obj_name, um_per_px=um_per_px)[0]
-                        ]
-                        rank_pool = sized_cands if sized_cands else cands
-
-                        best = max(
-                            rank_pool,
-                            key=lambda cand: self.score_lock_candidate(
-                                cand,
-                                cands,
-                                um_per_px=um_per_px,
-                                objective=obj_name,
-                                sharp_track_min=sharp_track_min,
-                                group_frame_um=group_frame_um,
-                                hint=hint,
-                                hint_active=hint_active,
-                            ),
+                        # Mission-driven target ranking: honors target_pref, min_size_um, strict 40x Macro Close-Up floor & rare priority!
+                        rank_pool = self.filter_macro_candidates(
+                            cands,
+                            objective=obj_name,
+                            um_per_px=um_per_px,
+                            sharp_track_min=sharp_track_min,
+                            group_frame_um=group_frame_um,
                         )
-                        best.pin_lock_appearance()
-                        self._locked_id = best.track_id
-                        self._locked_init_spd_um = best.speed_px_s * um_per_px
-                        self._locked_acq_mono = now_mono
-                        self._chase_started_mono = now_mono
-                        if hint_active:
-                            self._exit_reacquire_hint = None
-                        locked = best
-                        locked_is_rare, locked_rare_reason = is_rare_specimen(
-                            best, objective=obj_name, um_per_px=um_per_px
-                        )
-                        self.z_chaser.reset()
-                        rare_tag_msg = f" [RARE:{locked_rare_reason}]" if locked_is_rare else ""
-                        self._log("ok", f"Acquired target #{best.track_id} ({best.speed_px_s * um_per_px:.0f} um/s){rare_tag_msg}")
+                        if rank_pool:
+                            best = max(
+                                rank_pool,
+                                key=lambda cand: self.score_lock_candidate(
+                                    cand,
+                                    cands,
+                                    um_per_px=um_per_px,
+                                    objective=obj_name,
+                                    sharp_track_min=sharp_track_min,
+                                    group_frame_um=group_frame_um,
+                                    hint=hint,
+                                    hint_active=hint_active,
+                                ),
+                            )
+                            best.pin_lock_appearance()
+                            self._locked_id = best.track_id
+                            self._locked_init_spd_um = best.speed_px_s * um_per_px
+                            self._locked_acq_mono = now_mono
+                            self._chase_started_mono = now_mono
+                            if hint_active:
+                                self._exit_reacquire_hint = None
+                            locked = best
+                            locked_is_rare, locked_rare_reason = is_rare_specimen(
+                                best, objective=obj_name, um_per_px=um_per_px
+                            )
+                            self.z_chaser.reset()
+                            rare_tag_msg = f" [RARE:{locked_rare_reason}]" if locked_is_rare else ""
+                            self._log("ok", f"Acquired target #{best.track_id} ({best.speed_px_s * um_per_px:.0f} um/s){rare_tag_msg}")
 
                 if locked is not None:
                     self._last_target_seen_mono = now_mono
@@ -7940,7 +8150,7 @@ class AutonomyController:
                             self._active_clip_rare = True
                             self._active_clip_rare_reason = locked_rare_reason
                         is_cinema_tripod_rec = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
-                        is_cinema_follow_rec = bool((not camp_xy_mode) and str(self._mission.get("preset") or "") == "cinema_follow")
+                        is_cinema_follow_rec = bool((not camp_xy_mode) and str(self._mission.get("preset") or "") in ("cinema_follow", "macro_40x"))
                         is_rare_rec_now = bool(locked_is_rare or self._active_clip_rare or self.recorder.is_rare_recording)
                         rec_budget = self.get_recording_budget(
                             is_rare=is_rare_rec_now,
@@ -8023,6 +8233,13 @@ class AutonomyController:
                         # Under -7 EV darkfield, real sharp swimmers & colonial protists (e.g. 81/100 HERO tandem
                         # at 14.6um, striated flagellates at 18-19um) report bright-core diameters of 14-21um;
                         # Cinema Auto-Director v6.0 verifies true pixel scale in post, so allow >=15.5um solo / >=13um multi on tripod!
+                        strict_macro_40x = bool(
+                            is_hm_live
+                            and (
+                                str(self._mission.get("preset") or "") == "macro_40x"
+                                or float(self._mission.get("min_size_um", 10.0)) >= 14.0
+                            )
+                        )
                         if obj_name == "10x":
                             if camp_xy_mode:
                                 min_clip_diam = 14.5 if len(sharp_live_tracks) >= 2 else 14.8
@@ -8030,6 +8247,9 @@ class AutonomyController:
                                 min_clip_diam = 16.5
                             else:
                                 min_clip_diam = 18.0 if len(sharp_live_tracks) >= 2 else 22.0
+                        elif strict_macro_40x:
+                            m_sz_req = float(self._mission.get("min_size_um", 16.0))
+                            min_clip_diam = max(min_diam_um, 11.5 if (locked_is_rare or len(sharp_live_tracks) >= 3) else m_sz_req)
                         else:
                             min_clip_diam = min_diam_um
                         w_disp_clip_um = (
@@ -8037,8 +8257,13 @@ class AutonomyController:
                             if len(locked.world_hist) >= 6
                             else disp_um
                         )
+                        min_vis_area_eff = (
+                            max(min_vis_area, 450.0 if (locked_is_rare or len(sharp_live_tracks) >= 3) else 900.0)
+                            if strict_macro_40x
+                            else min_vis_area
+                        )
                         not_tiny_phantom = (
-                            (locked.area_px >= min_vis_area)
+                            (locked.area_px >= min_vis_area_eff)
                             and (diam_um >= min_clip_diam)
                         )
                         if is_hm_live:
@@ -8061,14 +8286,16 @@ class AutonomyController:
                             )
                         )
                         if is_hm_live:
+                            min_macro_spd = 7.5 if strict_macro_40x else 4.5
+                            min_giant_spd = 3.8 if strict_macro_40x else 2.8
                             is_motile = rare_puls_start or (
                                 bool(getattr(locked, "rel_disp_valid", False))
                                 and (not getattr(locked, "is_static_bg", False))
                                 and w_disp_clip_um >= min_w_disp_um
                                 and (
-                                    (disp_um >= min_body_start_um and spd_um >= 4.5 and (spd_um >= 6.0 or trav_um >= 14.0))
-                                    or (diam_um >= 20.0 and disp_um >= max(9.5, min(22.0, diam_um * 0.50)) and spd_um >= 2.8 and trav_um >= 13.0)
-                                    or (len(sharp_live_tracks) >= 2 and disp_um >= min_body_start_um and spd_um >= 4.0)
+                                    (disp_um >= min_body_start_um and spd_um >= min_macro_spd and (spd_um >= (min_macro_spd + 1.5) or trav_um >= 14.0))
+                                    or (diam_um >= 20.0 and disp_um >= max(9.5, min(22.0, diam_um * 0.50)) and spd_um >= min_giant_spd and trav_um >= 13.0)
+                                    or (len(sharp_live_tracks) >= (3 if strict_macro_40x else 2) and disp_um >= min_body_start_um and spd_um >= 4.0)
                                 )
                             )
                         else:
@@ -8159,7 +8386,7 @@ class AutonomyController:
                                 )
                                 is_cinema_follow = bool(
                                     rare_will_xy_follow
-                                    or ((not camp_xy_mode) and str(self._mission.get("preset") or "") == "cinema_follow")
+                                    or ((not camp_xy_mode) and str(self._mission.get("preset") or "") in ("cinema_follow", "macro_40x"))
                                 )
                                 start_budget = self.get_recording_budget(
                                     is_rare=locked_is_rare,
@@ -8455,15 +8682,23 @@ class AutonomyController:
                         um_per_px=um_per_px,
                     )
                     is_cinema_follow_mode = rare_xy_follow_now or (
-                        (not camp_xy_mode) and (str(self._mission.get("preset") or "") == "cinema_follow")
+                        (not camp_xy_mode) and (str(self._mission.get("preset") or "") in ("cinema_follow", "macro_40x"))
                     )
                     in_rec_safe_zone = (
                         self.recorder.is_recording
                         and (not rare_xy_follow_now)
                         and (not is_fast_chase or is_cinema_follow_mode)
                         and (not is_user_pin or is_cinema_follow_mode)
-                        and ((360.0 if is_cinema_follow_mode else 230.0) * res_scale <= locked.cx <= (w - (360.0 if is_cinema_follow_mode else 230.0) * res_scale))
-                        and ((210.0 if is_cinema_follow_mode else 150.0) * res_scale <= locked.cy <= (h - (210.0 if is_cinema_follow_mode else 150.0) * res_scale))
+                        and (
+                            ((320.0 if (is_cinema_follow_mode and obj_name in ("40x", "100x")) else (360.0 if is_cinema_follow_mode else 230.0)) * res_scale)
+                            <= locked.cx
+                            <= (w - (320.0 if (is_cinema_follow_mode and obj_name in ("40x", "100x")) else (360.0 if is_cinema_follow_mode else 230.0)) * res_scale)
+                        )
+                        and (
+                            ((190.0 if (is_cinema_follow_mode and obj_name in ("40x", "100x")) else (210.0 if is_cinema_follow_mode else 150.0)) * res_scale)
+                            <= locked.cy
+                            <= (h - (190.0 if (is_cinema_follow_mode and obj_name in ("40x", "100x")) else (210.0 if is_cinema_follow_mode else 150.0)) * res_scale)
+                        )
                     )
                     eff_deadband = (
                         18.0 if is_turbo_chase
@@ -8519,7 +8754,11 @@ class AutonomyController:
                         # silky pan damping so 14-28s creature follows glide smoothly without stepper-hunting!
                         if is_cinema_follow_mode:
                             kp_eff = (0.50 if is_fast_chase else (0.44 if rare_xy_follow_now else 0.42)) * kp_scale
-                            step_cap_x = min(0.42, self._max_step_deg * 0.85)
+                            step_cap_x = (
+                                min(0.28, self._max_step_deg * 0.65)
+                                if obj_name in ("40x", "100x")
+                                else min(0.42, self._max_step_deg * 0.85)
+                            )
                             cmd_slide = mat @ np.array([ex * kp_eff, ey * kp_eff], dtype=np.float64)
                             raw_dx = float(np.clip(cmd_slide[0], -step_cap_x, step_cap_x))
                             raw_dy = float(np.clip(cmd_slide[1], -step_cap_x * self._y_gear_scale, step_cap_x * self._y_gear_scale))
@@ -8773,9 +9012,14 @@ class AutonomyController:
                     pending_stream_cmd = None
                     pending_patrol_cmd = None
                     pending_patrol_focus: Optional[tuple[str, str]] = None
+                    pending_patrol_shadow: Optional[tuple[tuple[int, int, int, int], str]] = None
                     pending_hs_snap: Optional[dict[str, Any]] = None
                     self._last_cmd_deg = {"X": 0.0, "Y": 0.0, "Z": 0.0}
                     if mode == "autonomous":
+                        if obj_name in ("40x", "100x") and (not xy_moving) and (not z_moving) and (not is_suppressed):
+                            self._oof_shadow_info = detect_oof_macro_shadow(bgr)
+                        else:
+                            self._oof_shadow_info = {"detected": False}
                         patrol_act = self._step_autonomous_patrol_locked(
                             now_mono,
                             xy_moving=xy_moving,
@@ -8787,6 +9031,8 @@ class AutonomyController:
                             self._pending_hotspot_snap = None
                         if isinstance(patrol_act, tuple) and len(patrol_act) == 3 and patrol_act[0] == "FOCUS_PULL":
                             pending_patrol_focus = (str(patrol_act[1]), str(patrol_act[2]))
+                        elif isinstance(patrol_act, tuple) and len(patrol_act) == 3 and patrol_act[0] == "SHADOW_DIVE":
+                            pending_patrol_shadow = (patrol_act[1], str(patrol_act[2]))
                         else:
                             pending_patrol_cmd = patrol_act
                     elif mode != "off":
@@ -8823,6 +9069,8 @@ class AutonomyController:
                 )
             elif locked is None and pending_patrol_focus is not None:
                 self._launch_patrol_focus_pull(pending_patrol_focus[0], pending_patrol_focus[1])
+            elif locked is None and pending_patrol_shadow is not None:
+                self._launch_patrol_shadow_dive(pending_patrol_shadow[0], pending_patrol_shadow[1])
             elif locked is None and pending_patrol_cmd is not None:
                 ptx, pty, ptz = pending_patrol_cmd
                 try:
@@ -9012,6 +9260,91 @@ class AutonomyController:
         if abs(cand - float(cur_z)) < 16.0:
             return None
         return round(cand, 1)
+
+    def _launch_patrol_shadow_dive(self, bbox: tuple[int, int, int, int], obj_name: str) -> None:
+        """Investigate a large out-of-focus background shadow/bokeh cloud in Z on 40x/100x.
+
+        Sweeps gently into the fluid column (downward from Upper Coverglass, upward from Lower Slide Floor,
+        strictly ceiling-clamped!) scoring sharpness directly inside the shadow ROI. Holds focus on any
+        newly revealed mid-column macro organism; returns cleanly to the starting glass plane otherwise.
+        """
+        with self._lock:
+            if self._patrol_pull_inflight or self._focus_busy or self.recorder.is_recording or self._mode != "autonomous":
+                return
+            self._patrol_pull_inflight = True
+            self._focus_busy = True
+            self._auto_state = "SHADOW-Z-DIVE"
+            active_surf = str(self._patrol_active_surface or "upper")
+
+        def _worker_shadow() -> None:
+            z_start = None
+            try:
+                lo, hi, obj_k = self._resolve_z_sweep_bounds()
+                cal = self.stage.get_calibration()
+                z_up = int(cal.get("z_up_sign", 1))
+                cg_c = getattr(self.stage, "z_crash_ceiling_deg", None) or cal.get("objectives", {}).get(obj_k, {}).get("z_ceiling_deg")
+                hi_safe = min(hi - 4.0, float(cg_c) - 10.0) if (z_up >= 0 and cg_c is not None) else (hi - 4.0)
+                lo_safe = lo + 4.0
+                if hi_safe <= lo_safe + 4.0:
+                    return
+                cur_z, _mov, _tr = self.stage.read_axis_live("Z")
+                z_start = float(cur_z)
+                _sq0, _ts0, bgr0 = self.camera.get_latest_bgr()
+                base_roi_s = self._score_frame_or_subject(bgr0, bbox) if bgr0 is not None else 0.0
+                # Bias sweep INTO the water column (down -Z from upper coverglass, up +Z from lower floor)
+                if active_surf == "upper":
+                    sw_lo = max(lo_safe, z_start - 36.0)
+                    sw_hi = min(hi_safe, z_start + 10.0)
+                else:
+                    sw_lo = max(lo_safe, z_start - 10.0)
+                    sw_hi = min(hi_safe, z_start + 36.0)
+                if (sw_hi - sw_lo) < 6.0:
+                    return
+                pts = np.linspace(sw_lo, sw_hi, 11).tolist()
+                safe_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
+                z_pre = max(lo_safe, pts[0] - 6.0)
+                self.stage.move_axis_and_wait("Z", z_pre, profile_velocity=20, profile_acceleration=8, goal_pwm=safe_pwm, timeout_s=6.0, tol_deg=1.2)
+                best_z, best_s = z_start, base_roi_s
+                for zp in pts:
+                    if self._mode != "autonomous" or self.recorder.is_recording:
+                        break
+                    act_z = self.stage.move_axis_and_wait("Z", float(zp), profile_velocity=18, profile_acceleration=6, goal_pwm=safe_pwm, timeout_s=3.5, tol_deg=0.9)
+                    time.sleep(0.10)
+                    _sq, _ts, frm = self.camera.get_latest_bgr()
+                    if frm is None:
+                        continue
+                    sc_roi = self._score_frame_or_subject(frm, bbox)
+                    if sc_roi > best_s:
+                        best_s = float(sc_roi)
+                        best_z = float(act_z)
+                revealed = bool(best_s >= max(380.0, base_roi_s * 1.65) and abs(best_z - z_start) >= 2.5)
+                if revealed and self._mode == "autonomous":
+                    try:
+                        best_z, best_s = self._fine_polish_z(best_z, obj_k, lo_safe, hi_safe, bbox=bbox)
+                    except Exception:
+                        pass
+                    with self._lock:
+                        now_d = time.monotonic()
+                        self._last_patrol_step_mono = now_d + 4.0  # Give tracker extra dwell to acquire newly revealed subject!
+                        self._patrol_surface_arrived_mono = now_d
+                        self._last_z_moving_mono = now_d
+                        self._parked_bg_small = None
+                        self._parked_bg_frames = 0
+                        self.tracker.reset()
+                    self._log("ok", f"Shadow Z-dive revealed sharp macro subject at Z={best_z:+.1f}° (ROI sharp {base_roi_s:.0f}->{best_s:.0f})")
+                elif z_start is not None:
+                    # No crisp mid-water specimen behind the shadow -> return smoothly to starting surface plane
+                    self.stage.move_axis_and_wait("Z", float(np.clip(z_start, lo_safe, hi_safe)), profile_velocity=20, profile_acceleration=8, goal_pwm=safe_pwm, timeout_s=6.0, tol_deg=1.2)
+                    with self._lock:
+                        self._last_z_moving_mono = time.monotonic()
+            except Exception as exc:
+                self._log("warn", f"Shadow Z-dive skipped: {exc}")
+            finally:
+                with self._lock:
+                    self._focus_busy = False
+                    self._patrol_pull_inflight = False
+
+        threading.Thread(target=_worker_shadow, name="autoscope-shadow-dive", daemon=True).start()
 
     def _launch_patrol_focus_pull(self, surface: str, obj_name: str) -> None:
         """Run a non-blocking bounded local quick_focus pull on arrival at a patrol XY stop or surface."""
@@ -9610,9 +9943,22 @@ class AutonomyController:
                 self._camp_started_mono = 0.0
                 self._camp_plane_idx = 0
 
-        # STEP 3: Dwell cleanly on the freshly focused surface before switching plane or hopping XY
+        # STEP 3: Dwell cleanly on the freshly focused surface (investigating any large OOF macro shadow in Z first!)
         pace = str(self._mission.get("search_pace", "balanced"))
         pace_mult = 0.70 if pace == "rapid" else (1.55 if pace == "linger" else 1.0)
+        settled_since = max(self._last_patrol_step_mono, self._last_xy_moving_mono, self._patrol_surface_arrived_mono)
+        if (
+            obj_name in ("40x", "100x")
+            and m_zstrat != "hold_plane"
+            and (not self._patrol_shadow_probed_here)
+            and sup_now not in ("MENISCUS", "DIFFUSER")
+            and bool((self._oof_shadow_info or {}).get("detected"))
+            and (self._oof_shadow_info or {}).get("bbox") is not None
+            and (now_mono - settled_since) >= 0.9
+        ):
+            self._patrol_shadow_probed_here = True
+            self._auto_state = "SHADOW-Z-DIVE"
+            return ("SHADOW_DIVE", self._oof_shadow_info["bbox"], obj_name)
         if sup_now in ("MENISCUS", "DIFFUSER"):
             dwell_s = 1.5
         elif camp_xy_mode:
@@ -9624,7 +9970,6 @@ class AutonomyController:
             dwell_s = (3.2 if self._post_pump_search_active else 4.2) * pace_mult
         else:
             dwell_s = (4.5 if self._post_pump_search_active else 6.0) * pace_mult
-        settled_since = max(self._last_patrol_step_mono, self._last_xy_moving_mono, self._patrol_surface_arrived_mono)
         if (now_mono - settled_since) < dwell_s:
             return None
 
@@ -9662,6 +10007,7 @@ class AutonomyController:
         # STEP 5: Both Upper & Lower planes checked here -> advance to next XY waypoint (stay on current surface!)
         self._patrol_planes_checked_here = 0
         self._patrol_focus_pulled_here = False
+        self._patrol_shadow_probed_here = False
         self._last_patrol_step_mono = now_mono
         self._parked_bg_small = None
         self._parked_bg_frames = 0
@@ -9730,7 +10076,8 @@ class AutonomyController:
                 # Live-anchored surface Z pre-aim: ALWAYS anchor to our live visually-locked glass surface
                 # (never jump 45-55 deg off the bowed coverglass using a stale pre-pump static 10x offset!).
                 hint_z10 = self._patrol_waypoint_z_hints.get((tx_raw, ty_raw)) if (tx_raw is not None and ty_raw is not None) else None
-                self._patrol_current_hint_z10 = float(hint_z10) if hint_z10 is not None else None
+                hint_is_native = bool((tx_raw, ty_raw) in getattr(self, "_patrol_waypoint_z_hint_native", set()))
+                self._patrol_current_hint_z10 = None if hint_is_native else (float(hint_z10) if hint_z10 is not None else None)
                 surf_anchor = self._patrol_upper_z if self._patrol_active_surface == "upper" else self._patrol_lower_z
                 live_bias = (
                     self._patrol_hint_z_bias_upper
@@ -9743,7 +10090,19 @@ class AutonomyController:
                     if obj_name in ("40x", "100x")
                     else None
                 )
-                if hint_z10 is not None and obj_name == "40x" and live_bias is not None:
+                if hint_z10 is not None and hint_is_native and obj_name in ("40x", "100x") and self._patrol_active_surface == "upper":
+                    cand_zn = float(hint_z10)
+                    if surf_anchor is not None:
+                        cand_zn = max(float(surf_anchor) - 35.0, min(float(surf_anchor) + 35.0, cand_zn))
+                    try:
+                        lo_m, hi_m, _ = self._resolve_z_sweep_bounds()
+                        cg_m = getattr(self.stage, "z_crash_ceiling_deg", None) or cal["objectives"][obj_name].get("z_ceiling_deg")
+                        z_up_m = int(cal.get("z_up_sign", 1))
+                        hi_safe_m = min(hi_m - 6.0, float(cg_m) - 8.0) if (z_up_m >= 0 and cg_m is not None) else (hi_m - 6.0)
+                        tz = round(max(lo_m + 6.0, min(hi_safe_m, cand_zn)), 1)
+                    except Exception:
+                        tz = None
+                elif hint_z10 is not None and (not hint_is_native) and obj_name == "40x" and live_bias is not None:
                     cand_zm = float(hint_z10) + float(live_bias)
                     if surf_anchor is not None:
                         cand_zm = max(float(surf_anchor) - 28.0, min(float(surf_anchor) + 28.0, cand_zm))

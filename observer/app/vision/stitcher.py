@@ -58,10 +58,13 @@ def compute_vollath_f4_bio(bgr: np.ndarray) -> float:
         return 0.0
     med = float(np.median(valid))
     # Replace clipped bubble glare and pitch-black bubble refraction voids with median so
-    # out-of-focus air bubbles NEVER create false focus peaks!
-    mask_bad = inner > 190.0
-    if med >= 20.0:
-        mask_bad |= inner < (med - 12.0)
+    # out-of-focus air bubbles NEVER create false focus peaks (keep brightfield/40x water & dark cells intact!)
+    if med < 105.0:
+        mask_bad = inner > 190.0
+        if med >= 20.0:
+            mask_bad |= inner < (med - 12.0)
+    else:
+        mask_bad = (inner >= 252.0) | (inner <= 18.0)
     if np.any(mask_bad):
         inner[mask_bad] = med
     f4_x = float(np.mean(inner[:, :-2] * (inner[:, 1:-1] - inner[:, 2:])))
@@ -231,14 +234,17 @@ def fit_ransac_focus_surface(
     best_inliers: list[int] = []
     best_key: tuple[int, float] = (-1, -1e18)
 
+    span_area = max(1e-3, float(np.max(xs) - np.min(xs)) * float(np.max(ys) - np.min(ys)))
+    min_area2 = min(240.0, max(1.0, span_area * 0.15))
+
     for i in range(n - 2):
         for j in range(i + 1, n - 1):
             for k in range(j + 1, n):
-                # Reject near-collinear anchor triplets (triangle area < 120 deg^2)
+                # Reject near-collinear anchor triplets (scaled cleanly for both 10x full-slide and 40x regions!)
                 area2 = abs(
                     (xs[j] - xs[i]) * (ys[k] - ys[i]) - (xs[k] - xs[i]) * (ys[j] - ys[i])
                 )
-                if area2 < 240.0:
+                if area2 < min_area2:
                     continue
                 plane = fit_slide_tilt_plane([anchors[i], anchors[j], anchors[k]])
                 if plane is None:
@@ -896,7 +902,7 @@ def stitch_grid_tiles(
             if dark_void_frac < 0.025 and bright_glare_frac < 0.015 and float(np.mean(clean_mask)) >= 0.55:
                 clean_px = sub[clean_mask]
                 tile_med = np.median(clean_px, axis=0).astype(np.float32)
-                max_bg_step = 5.0 if is_huge_grid else 12.0
+                max_bg_step = 5.0 if is_huge_grid else (18.0 if global_bg_luma >= 90.0 else 12.0)
                 bg_shift = np.clip(global_bg_bgr - tile_med, -max_bg_step, max_bg_step)
                 img_f = img_f + bg_shift[None, None, :]
         img_f = np.clip(img_f, 0.0, 255.0)
@@ -972,7 +978,7 @@ def stitch_grid_tiles(
                     ang_samples.append(math.degrees(math.atan2(vy_r, vx_r)))
         if ang_samples:
             yaw_deg = float(np.median(ang_samples))
-            if 2.0 <= abs(yaw_deg) <= 46.0:
+            if 2.0 <= abs(yaw_deg) <= 65.0:
                 rotation_deg = round(yaw_deg, 3)
                 # OpenCV getRotationMatrix2D positive angle rotates CCW; rotating by +yaw_deg flattens vector (cos y, sin y) -> (1, 0)!
                 M = cv2.getRotationMatrix2D((out_w * 0.5, out_h * 0.5), yaw_deg, 1.0)
@@ -1148,7 +1154,7 @@ class SlideMosaicScanner:
         d = (self.scans_dir / scan_id).resolve()
         if d.parent != self.scans_dir.resolve() or not d.exists():
             return None
-        valid_looks = ("raw", "brightfield", "darkfield", "dic", "rheinberg")
+        valid_looks = ("raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg")
         req_look = (look or "").strip().lower()
         if req_look not in valid_looks:
             if preview and (d / "preview.jpg").exists():
@@ -1777,6 +1783,12 @@ class SlideMosaicScanner:
         if med < 20.0:
             # Already post-darkfield jet-black background: detect thick chrome ring arcs (>195)
             return float(np.mean(inner > 195)) >= 0.005
+        if med >= 105.0:
+            # Brightfield / 40x oblique illuminated water (med ~130-225): normal dark organisms occupy
+            # 1-15% of frame; real air bubbles produce a massive pitch-black meniscus wall/void!
+            deep_black = float(np.mean(inner < min(45.0, med - 95.0)))
+            wide_dark = float(np.mean(inner < (med - 65.0)))
+            return bool(deep_black >= 0.12 or wide_dark >= 0.24)
         dark_void = float(np.mean(inner < (med - 12.0)))
         chrome_glare = float(np.mean(inner > 160))
         severe_glare = float(np.percentile(inner, 99.6)) >= 185.0
@@ -1938,7 +1950,7 @@ class SlideMosaicScanner:
             if step_override_deg is not None
             else (3.2 if obj_name == "40x" else (float(prof.get("med_step_deg", 14.0)) * (0.75 if obj_name == "10x" else 0.85)))
         )
-        z_bl = 11.5  # Measured ~8.0 deg Z fine-focus gear backlash + 3.5 deg margin for crisp +Z flank loading
+        z_bl = 6.0 if obj_name in ("40x", "100x") else 11.5  # Preload +Z gear flank cleanly without excess travel on 40x/100x
 
         def _style(raw_bgr: np.ndarray) -> np.ndarray:
             if look_mode == "raw":
@@ -2013,24 +2025,32 @@ class SlideMosaicScanner:
         `z_center + span_up` with span-scaled timeout (never truncating wide +/-20..+28 deg rescues!),
         picks the sharpest frame (or mini-EDF for local tiles), and restores normal Z profile.
         """
+        is_high_mag = obj_name in ("40x", "100x")
         s_dn = float(half_span_deg if span_down_deg is None else span_down_deg)
         s_up = float(half_span_deg if span_up_deg is None else span_up_deg)
         z_start = float(np.clip(z_center - s_dn, z_lo, z_hi))
         z_end = float(np.clip(z_center + s_up, z_lo, z_hi))
-        if (z_end - z_start) < 4.0:
+        if (z_end - z_start) < (2.5 if is_high_mag else 4.0):
             return initial_raw, z_center, initial_sharp
 
-        z_pre = float(np.clip(z_start - 9.0, z_lo, z_hi))
+        z_pre_pad = 6.0 if is_high_mag else 9.0
+        z_pre = float(np.clip(z_start - z_pre_pad, z_lo, z_hi))
         self.stage.move_abs("Z", z_pre)
         self._wait_stage_idle(2.2)
         self.stage.move_abs("Z", z_start)
         self._wait_stage_idle(1.8)
 
-        # Span-scaled glide timeout: ~1.4s for +/-7.5 deg micro-dive, ~2.8-3.4s for wide [-10,+28] rescue!
-        glide_timeout_s = max(1.45, ((z_end - z_start) / 20.0) + 1.15)
+        # Span-scaled glide timeout + gentle low-torque velocity on 40x/100x so shallow DOF & coupler never slip!
+        z_glide_vel = 18 if is_high_mag else 62
+        z_glide_acc = 6 if is_high_mag else 28
+        glide_timeout_s = (
+            max(1.80, ((z_end - z_start) / 9.0) + 1.20)
+            if is_high_mag
+            else max(1.45, ((z_end - z_start) / 20.0) + 1.15)
+        )
         samples: list[tuple[float, float, np.ndarray]] = [(z_center, float(initial_sharp), initial_raw)]
         try:
-            self.stage.start_synchronized_glide({"Z": z_end}, {"Z": 62}, accel=28)
+            self.stage.start_synchronized_glide({"Z": z_end}, {"Z": z_glide_vel}, accel=z_glide_acc)
             t0 = time.monotonic()
             last_seq = -1
             while (time.monotonic() - t0) < glide_timeout_s and not self._stop_event.is_set():
@@ -2057,9 +2077,10 @@ class SlideMosaicScanner:
         # If a second distinct Z plane (>=3.0 deg away) is also strong (>=0.72x peak) on thick 3D debris,
         # fuse top-2 planes via mini-EDF (while still returning true peak best_z for accurate drift tracking!).
         if fuse_edf:
+            min_edf_sep = 1.5 if is_high_mag else 3.0
             second_cands = [
                 item for item in samples
-                if abs(item[0] - best_z) >= 3.0 and item[1] >= max(160.0, best_sc * 0.72)
+                if abs(item[0] - best_z) >= min_edf_sep and item[1] >= max(160.0, best_sc * 0.72)
             ]
             if second_cands and best_sc >= max(160.0, initial_sharp * 1.08):
                 sec_z, _sec_sc, sec_frm = max(second_cands, key=lambda item: item[1])
@@ -2082,10 +2103,10 @@ class SlideMosaicScanner:
         prev_vision = self.autonomy.get_status()
         prev_mode = prev_vision.get("mode", "observe")
         prev_hold = bool((prev_vision.get("focus") or {}).get("hold_enabled"))
-        # Always capture & stitch tiles in RAW so ANY optical filter (Raw, Darkfield, Clean BF, DIC 3D, Rheinberg)
+        # Always capture & stitch tiles in RAW so ANY optical filter (Raw, Natural Raw WB, Darkfield, Clean BF, DIC 3D, Rheinberg)
         # can be applied non-destructively AFTER stitching without re-scanning!
         default_post_look = (look_mode_arg or prev_vision.get("look_mode") or "raw").strip().lower()
-        if default_post_look not in ("raw", "brightfield", "darkfield", "dic", "rheinberg"):
+        if default_post_look not in ("raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"):
             default_post_look = "raw"
         look_mode = "raw"
         scan_dir = self.scans_dir / scan_id
@@ -2149,8 +2170,10 @@ class SlideMosaicScanner:
             base_skew_deg, _base_iso = measure_xy_matrix_skew(mat_base)
             if (scope_mode == "full_slide" or (cols * rows) >= 16 or base_skew_deg > 5.0) and not self._stop_event.is_set():
                 try:
-                    probe_step = {"4x": 1.8, "10x": 0.85, "40x": 0.35, "100x": 0.20}.get(obj_name, 0.85)
-                    pre_pad = 3.0 if obj_name in ("4x", "10x") else 1.8
+                    # Step sized so rotated 1280x720 pixel displacement stays comfortably inside _shift1280 search
+                    # margin (+/-358px X, +/-223px Y): at 40x (~787 px/deg), 0.22 deg ~= 173 px total (~102..140 px/axis).
+                    probe_step = {"4x": 1.8, "10x": 0.85, "40x": 0.22, "100x": 0.12}.get(obj_name, 0.85)
+                    pre_pad = 3.0 if obj_name in ("4x", "10x") else 1.2
                     if (x_hi - x_lo) >= 10.0 and (y_hi - y_lo) >= 10.0:
                         with self._lock:
                             self._message = "Verifying live optical XY yaw & scale (orthogonalized)..."
@@ -2281,14 +2304,31 @@ class SlideMosaicScanner:
                                 d_row = mat_tile @ np.array([0.0, step_px_y], dtype=np.float64)
                 except Exception:
                     pass
-            z_mn = ax_map["Z"].get("min_deg")
-            z_mx = ax_map["Z"].get("max_deg")
+            # Enforce effective Z limits + objective coverslip ceiling + crash-guard ceiling (safety margin!)
+            z_mn = ax_map["Z"].get("effective_min_deg") if ax_map["Z"].get("effective_min_deg") is not None else ax_map["Z"].get("min_deg")
+            z_mx = ax_map["Z"].get("effective_max_deg") if ax_map["Z"].get("effective_max_deg") is not None else ax_map["Z"].get("max_deg")
+            z_ceil_obj = obj_cfg.get("z_ceiling_deg")
+            z_up_sign_s = int(cal.get("z_up_sign", 1))
+            if z_ceil_obj is not None:
+                if z_up_sign_s >= 0:
+                    z_mx = min(float(z_mx), float(z_ceil_obj)) if z_mx is not None else float(z_ceil_obj)
+                else:
+                    z_mn = max(float(z_mn), float(z_ceil_obj)) if z_mn is not None else float(z_ceil_obj)
+            cg_ceil_s = getattr(self.stage, "z_crash_ceiling_deg", None)
+            if cg_ceil_s is not None:
+                if z_up_sign_s >= 0:
+                    z_mx = min(float(z_mx), float(cg_ceil_s)) if z_mx is not None else float(cg_ceil_s)
+                else:
+                    z_mn = max(float(z_mn), float(cg_ceil_s)) if z_mn is not None else float(cg_ceil_s)
+            z_margin = 4.0 if obj_name in ("40x", "100x") else 1.5
+            z_lo = (float(z_mn) + z_margin) if z_mn is not None else (cur_z - 120.0)
+            z_hi = (float(z_mx) - z_margin) if z_mx is not None else (cur_z + 120.0)
             band = obj_cfg.get("focus_band_deg")
-            z_lo = (float(z_mn) + 1.5) if z_mn is not None else (cur_z - 120.0)
-            z_hi = (float(z_mx) - 1.5) if z_mx is not None else (cur_z + 120.0)
             if isinstance(band, list) and len(band) == 2 and band[1] > band[0] + 10.0:
-                b_lo = max(z_lo, float(band[0]) - 25.0)
-                b_hi = min(z_hi, float(band[1]) + 25.0)
+                band_lo_pad = 65.0 if obj_name in ("40x", "100x") else 25.0
+                band_hi_pad = 95.0 if obj_name in ("40x", "100x") else 25.0
+                b_lo = max(z_lo, float(band[0]) - band_lo_pad)
+                b_hi = min(z_hi, float(band[1]) + band_hi_pad)
                 if b_hi > b_lo + 10.0:
                     z_lo, z_hi = b_lo, b_hi
 
@@ -2402,12 +2442,83 @@ class SlideMosaicScanner:
                     # edge/corner anchor starts seeded from its nearest locked interior neighbor!
                     anchor_targets.sort(key=lambda pt: math.hypot(pt[0] - cur_x, pt[1] - cur_y))
                     cal_label = "12-Pt Vollath-F4 Focus Surface"
+                elif obj_name in ("40x", "100x") and len(grid_plan) >= 16:
+                    plan_by_rc = {(r, c): (tx, ty) for (r, c, tx, ty) in grid_plan}
+                    cand_rcs = (
+                        (rows // 2, cols // 2),
+                        (0, 0),
+                        (0, cols - 1),
+                        (rows - 1, 0),
+                        (rows - 1, cols - 1),
+                    )
+                    anchor_targets = []
+                    for crc in cand_rcs:
+                        if crc in plan_by_rc and plan_by_rc[crc] not in anchor_targets:
+                            anchor_targets.append(plan_by_rc[crc])
+                    anchor_targets.sort(key=lambda pt: math.hypot(pt[0] - cur_x, pt[1] - cur_y))
+                    cal_label = f"5-Pt {obj_name} Focus Surface"
                 else:
                     plan_by_rc = {(r, c): (tx, ty) for (r, c, tx, ty) in grid_plan}
                     anchor_targets = [
                         plan_by_rc[crc] for crc in ((0, 0), (0, cols - 1), (rows - 1, cols // 2)) if crc in plan_by_rc
                     ]
                     cal_label = "3-Pt Tilt Cal"
+
+                def _sweep_anchor_40x(
+                    z_center_sw: float,
+                    s_lo: float,
+                    s_hi: float,
+                    ref_anchor_z: Optional[float] = None,
+                ) -> tuple[float, float, float, float, Optional[np.ndarray]]:
+                    """Unidirectional 11-step low-torque Z-sweep tuned for 40x/100x shallow DOF.
+
+                    Locks onto the same glass surface as `ref_anchor_z` (clamped within +/-42 deg
+                    to prevent Upper Coverglass <-> Lower Slide Floor mixing across a tilted slide)
+                    and returns quadratic sub-degree peak Z.
+                    """
+                    eff_lo, eff_hi = float(s_lo), float(s_hi)
+                    if ref_anchor_z is not None:
+                        eff_lo = max(eff_lo, float(ref_anchor_z) - 42.0)
+                        eff_hi = min(eff_hi, float(ref_anchor_z) + 42.0)
+                        if eff_hi <= eff_lo + 4.0:
+                            eff_lo, eff_hi = float(s_lo), float(s_hi)
+                    z_center_sw = float(np.clip(z_center_sw, eff_lo, eff_hi))
+                    sw_lo = float(np.clip(z_center_sw - 18.0, eff_lo, eff_hi))
+                    sw_hi = float(np.clip(z_center_sw + 18.0, eff_lo, eff_hi))
+                    sw_pts = np.linspace(sw_lo, sw_hi, 11).tolist() if (sw_hi > sw_lo + 3.0) else [z_center_sw]
+                    _safe_move("Z", float(np.clip(sw_pts[0] - 6.0, z_lo, z_hi)))
+                    self._wait_stage_idle(3.0)
+                    sw_records: list[tuple[float, float, float, float, np.ndarray]] = []
+                    for zp_s in sw_pts:
+                        if self._stop_event.is_set():
+                            break
+                        _safe_move("Z", float(zp_s))
+                        self._wait_stage_idle(2.0)
+                        raw_s = self._grab_clean_frame(0.14)
+                        sc_s, _t4s, _bgs = compute_focus_metrics(raw_s, objective=obj_name)
+                        vf4_s = compute_vollath_f4_bio(raw_s)
+                        if self._is_bubble_contaminated(raw_s):
+                            sc_s *= 0.03
+                            vf4_s *= 0.03
+                        comb_s = float(sc_s) * (1.0 + 0.55 * min(6.0, vf4_s))
+                        sw_records.append((float(zp_s), float(sc_s), float(vf4_s), comb_s, raw_s))
+                    if not sw_records:
+                        return z_center_sw, 0.0, 0.0, 1.0, None
+                    best_idx = max(range(len(sw_records)), key=lambda i: sw_records[i][3])
+                    best_rec = sw_records[best_idx]
+                    best_z_fit = best_rec[0]
+                    if 0 < best_idx < len(sw_records) - 1:
+                        y_m = sw_records[best_idx - 1][3]
+                        y_0 = sw_records[best_idx][3]
+                        y_p = sw_records[best_idx + 1][3]
+                        denom_q = y_m - 2.0 * y_0 + y_p
+                        if denom_q < -1e-6:
+                            step_q = 0.5 * (sw_records[best_idx + 1][0] - sw_records[best_idx - 1][0])
+                            frac_q = float(np.clip(0.5 * (y_m - y_p) / denom_q, -0.45, 0.45))
+                            best_z_fit = float(np.clip(best_rec[0] + frac_q * step_q, eff_lo, eff_hi))
+                    med_comb = float(np.median([rec[3] for rec in sw_records]))
+                    peak_ratio = float(best_rec[3]) / max(1.0, med_comb)
+                    return best_z_fit, best_rec[1], best_rec[2], peak_ratio, best_rec[4]
 
                 def _sweep_anchor_10x(z_center_sw: float, s_lo: float, s_hi: float) -> tuple[float, float, float, float, Optional[np.ndarray]]:
                     """Unidirectional 14-step Z-sweep scored by Vollath F4 + compute_focus_metrics.
@@ -2488,11 +2599,11 @@ class SlideMosaicScanner:
                         z_seed_c = min(focus_anchors, key=lambda p: math.hypot(ctx - p[0], cty - p[1]))[2]
                     else:
                         z_seed_c = z_running
-                    # Asymmetric biological focus-surface clamp on 10x: allow -62 deg downward and +36 deg
-                    # upward around the visually locked biological center plane (tracks full tilted slide &
-                    # pumped coverslip flex without jumping 100+ deg to distant bubbles/glass!).
-                    surf_lo_pad = 70.0 if obj_name == "4x" else (16.0 if obj_name in ("40x", "100x") else 62.0)
-                    surf_hi_pad = 70.0 if obj_name == "4x" else (14.0 if obj_name in ("40x", "100x") else 36.0)
+                    # Biological focus-surface clamp: 10x tracks full tilted slide (-62/+36 deg);
+                    # 40x/100x allows +/-55 deg (clamped inside safe [z_lo, z_hi]) for real slide tilt while
+                    # _sweep_anchor_40x locks strictly to the initial glass surface (+/-42 deg anti-mix guard).
+                    surf_lo_pad = 70.0 if obj_name == "4x" else (55.0 if obj_name in ("40x", "100x") else 62.0)
+                    surf_hi_pad = 70.0 if obj_name == "4x" else (55.0 if obj_name in ("40x", "100x") else 36.0)
                     surf_lo = max(z_lo, cur_z - surf_lo_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_lo
                     surf_hi = min(z_hi, cur_z + surf_hi_pad) if af_mode in ("fly", "fly_fast", "tilt3") else z_hi
                     z_seed_c = float(np.clip(z_seed_c, surf_lo, surf_hi))
@@ -2553,6 +2664,45 @@ class SlideMosaicScanner:
                                 f_vf4 = compute_vollath_f4_bio(_im_f)
                                 if (f_sc * (1.0 + 0.65 * min(6.0, f_vf4))) >= (sc_c * (1.0 + 0.65 * min(6.0, vf4_c))):
                                     best_zc, sc_c, vf4_c, best_im_c = f_z, f_sc, f_vf4, _im_f
+                    elif obj_name in ("40x", "100x") and len(grid_plan) >= 16:
+                        ref_z_40 = focus_anchors[0][2] if focus_anchors else None
+                        best_zc, sc_c, vf4_c, peak_ratio_c, best_im_c = _sweep_anchor_40x(
+                            best_zc, surf_lo, surf_hi, ref_anchor_z=ref_z_40
+                        )
+                        has_real_peak = (
+                            (sc_c >= 160.0 and peak_ratio_c >= 1.45)
+                            or (sc_c >= 320.0 and peak_ratio_c >= 1.25)
+                            or (sc_c >= 110.0 and vf4_c >= 0.12 and peak_ratio_c >= 1.65)
+                        )
+                        # If corner anchor landed on blank open water, nudge slightly inward (~1 FOV) once for biofilm texture!
+                        if (not has_real_peak) and not self._stop_event.is_set():
+                            n_dx = 1.25 if ctx <= center_x else -1.25
+                            n_dy = 1.25 if cty <= center_y else -1.25
+                            nx_t = float(np.clip(ctx + n_dx, x_lo, x_hi))
+                            ny_t = float(np.clip(cty + n_dy, y_lo, y_hi))
+                            _safe_move("X", nx_t)
+                            _safe_move("Y", ny_t)
+                            self._wait_stage_idle(3.5)
+                            z2, sc2, vf4_2, pr2, im2 = _sweep_anchor_40x(
+                                z_seed_c, surf_lo, surf_hi, ref_anchor_z=ref_z_40
+                            )
+                            if (sc2 * (1.0 + 0.55 * min(6.0, vf4_2))) > (sc_c * (1.0 + 0.55 * min(6.0, vf4_c))):
+                                ctx, cty = nx_t, ny_t
+                                best_zc, sc_c, vf4_c, peak_ratio_c, best_im_c = z2, sc2, vf4_2, pr2, im2
+                                has_real_peak = (
+                                    (sc_c >= 160.0 and peak_ratio_c >= 1.45)
+                                    or (sc_c >= 320.0 and peak_ratio_c >= 1.25)
+                                    or (sc_c >= 110.0 and vf4_c >= 0.12 and peak_ratio_c >= 1.65)
+                                )
+                        # Two-stage sub-degree 40x DOF polish (+/-2.0 deg then +/-0.9 deg)
+                        if (has_real_peak or ci == 1) and not self._stop_event.is_set():
+                            for fine_step_40 in (2.0, 0.9):
+                                _im_f, f_z, f_sc = self._micro_focus_tile(
+                                    best_zc, surf_lo, surf_hi, obj_name, "fast", look_mode, step_override_deg=fine_step_40
+                                )
+                                f_vf4 = compute_vollath_f4_bio(_im_f)
+                                if (f_sc * (1.0 + 0.55 * min(6.0, f_vf4))) >= (sc_c * (1.0 + 0.55 * min(6.0, vf4_c))):
+                                    best_zc, sc_c, vf4_c, best_im_c = f_z, f_sc, f_vf4, _im_f
                     else:
                         for _af_try in range(4 if len(grid_plan) >= 120 else 1):
                             prev_zc = best_zc
@@ -2604,12 +2754,12 @@ class SlideMosaicScanner:
                             break
 
                 if len(focus_anchors) >= 3:
-                    # Physically bounded slide-mount slope on huge 10x full-slide scans prevents sparse bottom
-                    # anchors from over-steepening dZ/dX and defocusing rows 26-33!
-                    sx_lim = 0.62 if (len(grid_plan) >= 120 and obj_name == "10x") else 1.6
-                    sy_lim = 0.30 if (len(grid_plan) >= 120 and obj_name == "10x") else 0.85
+                    # Physically bounded slide-mount slope prevents sparse anchors from over-steepening dZ/dX!
+                    sx_lim = 0.62 if (len(grid_plan) >= 120 and obj_name == "10x") else (1.4 if obj_name in ("40x", "100x") else 1.6)
+                    sy_lim = 0.30 if (len(grid_plan) >= 120 and obj_name == "10x") else (0.9 if obj_name in ("40x", "100x") else 0.85)
+                    ransac_tol = 5.5 if obj_name in ("40x", "100x") else 9.0
                     tilt_plane, inlier_idx = fit_ransac_focus_surface(
-                        focus_anchors, inlier_tol_deg=9.0, max_slope_x=sx_lim, max_slope_y=sy_lim
+                        focus_anchors, inlier_tol_deg=ransac_tol, max_slope_x=sx_lim, max_slope_y=sy_lim
                     )
                     inlier_anchors = [focus_anchors[i] for i in inlier_idx]
                     inlier_set = set(inlier_idx)
@@ -3024,7 +3174,12 @@ class SlideMosaicScanner:
                             return
                         time.sleep(0.05)
 
-                is_fast_tilt3 = (af_mode == "tilt3" and len(grid_plan) >= 80)
+                is_fast_tilt3 = (
+                    af_mode == "tilt3"
+                    and (len(grid_plan) >= 80 or (obj_name in ("40x", "100x") and len(grid_plan) >= 16))
+                )
+                z_bl_step = 6.0 if obj_name in ("40x", "100x") else 11.5
+                z_move_tol = 0.35 if obj_name in ("40x", "100x") else 0.70
                 row_x_sign, col_y_sign = 1, 1
                 if is_fast_tilt3 and tilt_plane is not None:
                     grid_plan, row_x_sign, col_y_sign = order_grid_plan_ascending_z(grid_plan, tilt_plane)
@@ -3096,7 +3251,7 @@ class SlideMosaicScanner:
                                     except Exception:
                                         pass
                                 if z_plane_target is not None and z_plane_target < pre_z - 1.5:
-                                    _safe_move("Z", max(z_lo, z_plane_target - 11.5))
+                                    _safe_move("Z", max(z_lo, z_plane_target - z_bl_step))
                                     self._wait_stage_idle(3.0)
                                 _safe_move("X", tx)
                                 _safe_move("Y", ty)
@@ -3116,9 +3271,9 @@ class SlideMosaicScanner:
                                     if y_lo <= y_pre <= y_hi:
                                         _safe_move("Y", y_pre)
                                         need_pre = True
-                                move_z_now = z_plane_target is not None and (abs(z_plane_target - last_z_step) >= 0.70 or idx == 1)
-                                if move_z_now and z_plane_target is not None and z_plane_target < pre_z - 0.70:
-                                    _safe_move("Z", max(z_lo, z_plane_target - 11.5))
+                                move_z_now = z_plane_target is not None and (abs(z_plane_target - last_z_step) >= z_move_tol or idx == 1)
+                                if move_z_now and z_plane_target is not None and z_plane_target < pre_z - z_move_tol:
+                                    _safe_move("Z", max(z_lo, z_plane_target - z_bl_step))
                                     need_pre = True
                                 if need_pre:
                                     self._wait_stage_idle(4.5)
@@ -3147,14 +3302,17 @@ class SlideMosaicScanner:
                             best_z = z_plane_target if z_plane_target is not None else z_running
                             sharp = 0.0
                             # 1) Non-saturating closed-loop Z-drift & Wide Upward-Biased Soft-Row Rescue
-                            #    strictly near ROW START (every 3 rows OR immediately if previous row <220)
-                            #    — catches +0.7 deg/min thermal/gravity Z drift across 40-min scans!
-                            need_soft_row_rescue = (rows_visited >= 2 and prev_row_med_sharp < 220.0)
-                            max_drift_col_i = 18 if need_soft_row_rescue else 4
+                            #    strictly near ROW START (every 3 rows on 10x / every 2 rows on 40x, OR if previous row softens)
+                            #    — catches thermal/gravity Z drift & local coverslip bow across scans!
+                            is_40x_scan = obj_name in ("40x", "100x")
+                            soft_row_thr = 280.0 if is_40x_scan else 220.0
+                            need_soft_row_rescue = (rows_visited >= 2 and prev_row_med_sharp < soft_row_thr)
+                            max_drift_col_i = (8 if is_40x_scan else 18) if need_soft_row_rescue else 4
+                            row_drift_cadence = (rows_visited % 2 == 1) if is_40x_scan else (rows_visited % 3 == 2)
                             if (
-                                obj_name == "10x"
+                                obj_name in ("10x", "40x", "100x")
                                 and z_plane_target is not None
-                                and ((rows_visited % 3 == 2) or need_soft_row_rescue)
+                                and (row_drift_cadence or need_soft_row_rescue)
                                 and (r != last_drift_check_row)
                                 and (cur_row_tile_i <= max_drift_col_i)
                                 and (not self._is_bubble_contaminated(raw_frm))
@@ -3162,19 +3320,23 @@ class SlideMosaicScanner:
                             ):
                                 sc0_d, _, _ = compute_focus_metrics(raw_frm, objective=obj_name)
                                 sharp = float(sc0_d)
-                                if sc0_d >= 110.0 and not need_soft_row_rescue:
+                                drift_min_sc = 130.0 if is_40x_scan else 110.0
+                                drift_step_deg = 1.4 if is_40x_scan else 2.5
+                                drift_max_dz = 4.5 if is_40x_scan else 7.0
+                                drift_lim = 35.0 if is_40x_scan else 65.0
+                                if sc0_d >= drift_min_sc and not need_soft_row_rescue:
                                     last_drift_check_row = r
                                     try:
                                         im_d, zd_best, sc_d_best = self._micro_focus_tile(
-                                            z_plane_target, z_lo, z_hi, obj_name, "fast", "raw", step_override_deg=2.5
+                                            z_plane_target, z_lo, z_hi, obj_name, "fast", "raw", step_override_deg=drift_step_deg
                                         )
                                         if (
                                             not self._is_bubble_contaminated(im_d)
                                             and sc_d_best >= max(160.0, sc0_d * 1.12)
-                                            and abs(zd_best - z_plane_target) <= 7.5
+                                            and abs(zd_best - z_plane_target) <= (drift_max_dz + 0.5)
                                         ):
-                                            dz_meas = float(np.clip(zd_best - z_plane_target, -7.0, 7.0))
-                                            z_drift_offset = float(np.clip(z_drift_offset + 0.70 * dz_meas, -65.0, 65.0))
+                                            dz_meas = float(np.clip(zd_best - z_plane_target, -drift_max_dz, drift_max_dz))
+                                            z_drift_offset = float(np.clip(z_drift_offset + 0.70 * dz_meas, -drift_lim, drift_lim))
                                             raw_frm = im_d
                                             best_z = zd_best
                                             last_z_step = zd_best
@@ -3183,9 +3345,8 @@ class SlideMosaicScanner:
                                         _wait_bus_online_step(10.0)
                                         with self._lock:
                                             self._message = f"Skipped R{r + 1} drift check ({drift_exc}) — continuing scan"
-                                elif need_soft_row_rescue or (sc0_d < 110.0 and cur_row_tile_i >= 1):
-                                    # Upward-biased [-10, +28] deg continuous rescue with dynamic ~3s timeout
-                                    # (thermal/gravity Z drift is +0.7 deg/min upward -> locks straight back on peak!)
+                                elif need_soft_row_rescue or (sc0_d < drift_min_sc and cur_row_tile_i >= 1):
+                                    # Gentle upward-biased continuous rescue (40x: [-6, +14] deg; 10x: [-10, +28] deg)
                                     try:
                                         im_r, zr_best, sc_r_best = self._continuous_micro_dive_tile(
                                             z_plane_target,
@@ -3194,17 +3355,17 @@ class SlideMosaicScanner:
                                             obj_name,
                                             raw_frm,
                                             sc0_d,
-                                            span_down_deg=10.0,
-                                            span_up_deg=28.0,
+                                            span_down_deg=6.0 if is_40x_scan else 10.0,
+                                            span_up_deg=14.0 if is_40x_scan else 28.0,
                                             fuse_edf=False,
                                         )
                                         if (
                                             not self._is_bubble_contaminated(im_r)
-                                            and sc_r_best >= max(240.0, sc0_d * 1.30)
+                                            and sc_r_best >= max(240.0, sc0_d * 1.25)
                                         ):
                                             last_drift_check_row = r
                                             dz_r = float(zr_best - z_plane_target)
-                                            z_drift_offset = float(np.clip(z_drift_offset + 0.90 * dz_r, -65.0, 65.0))
+                                            z_drift_offset = float(np.clip(z_drift_offset + (0.75 if is_40x_scan else 0.90) * dz_r, -drift_lim, drift_lim))
                                             raw_frm = im_r
                                             best_z = zr_best
                                             last_z_step = zr_best
@@ -3217,10 +3378,10 @@ class SlideMosaicScanner:
                                         with self._lock:
                                             self._message = f"Skipped R{r + 1} soft-row rescue ({rescue_exc})"
 
-                            # 2) Adaptive On-the-Fly Continuous Z Micro-Dive (~0.45 s) ONLY on textured/occupied
+                            # 2) Adaptive On-the-Fly Continuous Z Micro-Dive ONLY on textured/occupied
                             #    non-bubble tiles that look softer than crisp peak (0.0 s overhead on empty water!):
                             if (
-                                obj_name == "10x"
+                                obj_name in ("10x", "40x", "100x")
                                 and z_plane_target is not None
                                 and (not self._is_bubble_contaminated(raw_frm))
                                 and (not self._stop_event.is_set())
@@ -3228,15 +3389,22 @@ class SlideMosaicScanner:
                                 aoi_t, clump_t, sh_t = self._fast_tile_habitat_score(raw_frm)
                                 if sharp <= 0.0:
                                     sharp = float(sh_t)
-                                if (clump_t >= 0.45 or aoi_t >= 42.0) and sh_t < 1350.0:
+                                dive_aoi_min = 35.0 if is_40x_scan else 42.0
+                                dive_sh_ceil = 900.0 if is_40x_scan else 1350.0
+                                dive_half_span = 4.0 if is_40x_scan else 7.5
+                                if (clump_t >= 0.45 or aoi_t >= dive_aoi_min) and sh_t < dive_sh_ceil:
                                     try:
                                         dive_frm, dive_z, dive_sc = self._continuous_micro_dive_tile(
-                                            z_plane_target, z_lo, z_hi, obj_name, raw_frm, sh_t, half_span_deg=7.5
+                                            z_plane_target, z_lo, z_hi, obj_name, raw_frm, sh_t, half_span_deg=dive_half_span
                                         )
                                         if dive_sc > sh_t * 1.06:
                                             raw_frm = dive_frm
                                             best_z = dive_z
                                             sharp = float(dive_sc)
+                                            if is_40x_scan and abs(dive_z - z_plane_target) <= 4.0:
+                                                z_drift_offset = float(
+                                                    np.clip(z_drift_offset + 0.35 * (dive_z - z_plane_target), -35.0, 35.0)
+                                                )
                                         last_z_step = dive_z
                                     except Exception:
                                         _wait_bus_online_step(8.0)

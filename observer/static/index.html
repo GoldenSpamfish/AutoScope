@@ -284,6 +284,7 @@
             <button type="button" class="ml-btn mission-preset-btn" data-mission-preset="group_action" title="Hunt dense multi-microbe clusters &amp; feeding interactions, framing group centroids">Group Action</button>
             <button type="button" class="ml-btn mission-preset-btn" data-mission-preset="species_hunter" title="Rapidly hunt rare/unfilmed morphotypes across XY and discovered bio planes">Species Hunter</button>
             <button type="button" class="ml-btn mission-preset-btn" data-mission-preset="z_layer_patrol" title="Step cleanly through every discovered biological Z depth plane at each XY stop">Z-Layer Patrol</button>
+            <button type="button" class="ml-btn mission-preset-btn" data-mission-preset="macro_40x" title="40x Macro Close-Up: filter out tiny nano-specks (&lt;16 um), patrol briskly across rich 40x map oases, and smoothly follow large 10x-class organisms at native 1.0x 1080p optical detail">40&times; Macro Close-Up</button>
           </div>
           <div class="mission-config-grid">
             <label class="mission-field">
@@ -943,6 +944,7 @@
                 <span>Default Look (Always Captures Raw)</span>
                 <select id="scan-look-select" class="ml-select">
                   <option value="raw" selected>Raw (Filter After)</option>
+                  <option value="raw_wb">Natural Raw (WB)</option>
                   <option value="darkfield">Darkfield</option>
                   <option value="brightfield">Brightfield</option>
                   <option value="dic">DIC 3D</option>
@@ -1009,6 +1011,7 @@
             <span class="scan-filter-label">POST-FILTER (NON-DESTRUCTIVE):</span>
             <div class="scan-filter-pills" role="group" aria-label="Slide Map Post-Filter">
               <button type="button" class="chip-btn scan-look-pill active" data-look="raw" disabled>Raw</button>
+              <button type="button" class="chip-btn scan-look-pill" data-look="raw_wb" disabled>Natural Raw</button>
               <button type="button" class="chip-btn scan-look-pill" data-look="darkfield" disabled>Darkfield</button>
               <button type="button" class="chip-btn scan-look-pill" data-look="brightfield" disabled>Brightfield</button>
               <button type="button" class="chip-btn scan-look-pill" data-look="dic" disabled>DIC 3D</button>
