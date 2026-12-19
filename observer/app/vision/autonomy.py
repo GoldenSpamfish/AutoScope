@@ -9097,11 +9097,19 @@ class AutonomyController:
                             else 999.0
                         )
                         # On 40x, Lower Floor (viewed through ~0.15 mm water) suffers spherical aberration (Sharp <= 800),
-                        # while the diffraction-limited Upper Coverglass routinely hits Sharp >= 850-11,000 even if
-                        # flexible coverglass pressure / Z drift shifts it to -2160 deg! Also if we ALREADY proved
-                        # there is pure empty air 135 deg below (`_patrol_no_upper_below`), NEVER misclassify as "lower"!
+                        # while the diffraction-limited Upper Coverglass routinely hits Sharp >= 850-11,000.
+                        # NEVER overwrite "lower" -> "upper" when we ALREADY know a verified Upper Coverglass sits
+                        # >= 75 deg below zf (otherwise high headroom + a crisp Lower Floor diatom tricks Step 4 into
+                        # adding +135 deg into solid slide glass!).
+                        dir_up_u = 1.0 if z_up_u >= 0 else -1.0
+                        known_above_upper = bool(
+                            surface == "lower"
+                            and self._patrol_upper_z is not None
+                            and ((zf - float(self._patrol_upper_z)) * dir_up_u) >= 75.0
+                        )
                         is_phys_upper = bool(
                             obj_k == "40x"
+                            and (not known_above_upper)
                             and (
                                 self._patrol_no_upper_below
                                 or new_s >= 850.0
@@ -9184,7 +9192,27 @@ class AutonomyController:
                                 self._patrol_planes_checked_here = 1
                             elif surface == "lower" and new_s < 15.0 and dist_cc >= 35.0:
                                 self._patrol_empty_lower_streak += 1
-                                if self._patrol_empty_lower_streak >= 3:
+                                # If +135 deg above our assumed "upper" wall is solid glass/empty (sharp < 15 across
+                                # +/-70 deg) AND we haven't ruled out a wall below yet, our assumed "upper" wall is
+                                # actually the LOWER SLIDE FLOOR! Demote it to _patrol_lower_z and probe -125 deg
+                                # below for the true diffraction-limited Upper Coverglass immediately!
+                                if (
+                                    self._patrol_upper_z is not None
+                                    and (not self._patrol_no_upper_below)
+                                    and self._patrol_empty_lower_streak == 1
+                                ):
+                                    dir_up_d = 1.0 if z_up_cc >= 0 else -1.0
+                                    self._patrol_lower_z = float(self._patrol_upper_z)
+                                    self._patrol_upper_z = round(self._patrol_lower_z - dir_up_d * 125.0, 1)
+                                    self._patrol_active_surface = "lower"
+                                    self._patrol_planes_checked_here = 0
+                                    self._patrol_last_focus_ok = False
+                                    self._patrol_anchor_z = self._patrol_lower_z
+                                    self._log(
+                                        "info",
+                                        f"40x +135° probe empty (sharp={new_s:.0f}) — demoting Z={self._patrol_lower_z:+.1f}° to Lower Floor & searching {self._patrol_upper_z:+.1f}° for diffraction-limited Upper Coverglass!",
+                                    )
+                                elif self._patrol_empty_lower_streak >= 3:
                                     self._patrol_skip_empty_lower = True
                                     self._patrol_active_surface = "upper"
                                     self._patrol_planes_checked_here = 1
@@ -9605,6 +9633,8 @@ class AutonomyController:
         if m_zstrat != "hold_plane" and self._patrol_planes_checked_here == 0:
             cur_z_now = self.stage.get_positions_snapshot().get("Z")
             next_surface = "lower" if self._patrol_active_surface == "upper" else "upper"
+            if (not self._patrol_last_focus_ok) and self._patrol_active_surface == "lower" and self._patrol_lower_z is not None:
+                cur_z_now = float(self._patrol_lower_z)
             if cur_z_now is not None:
                 tz_opp = self._compute_opposite_surface_z(
                     float(cur_z_now),
