@@ -1135,6 +1135,7 @@ class AutonomyController:
         self._patrol_hint_z_bias_upper: Optional[float] = None
         self._patrol_hint_z_bias_lower: Optional[float] = None
         self._patrol_active_surface: str = "upper"
+        self._pending_hotspot_snap: Optional[dict[str, Any]] = None
         self._patrol_planes_checked_here: int = 0
         self._patrol_focus_pulled_here: bool = False
         self._patrol_pull_inflight: bool = False
@@ -1312,9 +1313,22 @@ class AutonomyController:
                 if pos_snap.get("Z") is not None:
                     z_start_f = float(pos_snap["Z"])
                     self._patrol_anchor_z = z_start_f
+                    cal_st = self.stage.get_calibration()
+                    obj_st = str(cal_st.get("active_objective", "10x")).strip().lower()
+                    z_up_st = int(cal_st.get("z_up_sign", 1))
+                    cg_st = getattr(self.stage, "z_crash_ceiling_deg", None) or cal_st.get("objectives", {}).get(obj_st, {}).get("z_ceiling_deg")
+                    near_lower_floor = bool(
+                        obj_st == "40x"
+                        and cg_st is not None
+                        and ((float(cg_st) - z_start_f) * (1.0 if z_up_st >= 0 else -1.0)) <= 70.0
+                    )
                     if self._patrol_upper_z is None and self._patrol_lower_z is None:
-                        self._patrol_active_surface = "upper"
-                        self._patrol_upper_z = z_start_f
+                        if near_lower_floor:
+                            self._patrol_active_surface = "lower"
+                            self._patrol_lower_z = z_start_f
+                        else:
+                            self._patrol_active_surface = "upper"
+                            self._patrol_upper_z = z_start_f
                     elif self._patrol_upper_z is not None and self._patrol_lower_z is not None:
                         self._patrol_active_surface = (
                             "upper"
@@ -4589,7 +4603,7 @@ class AutonomyController:
                     chosen_dir = 0
                     used_stage = ""
             elif probed_pos and probed_neg and (
-                s0 >= max(30.0, max(sa, sb) * (1.15 if is_high_mag else 1.06))
+                s0 >= max((180.0 if is_high_mag else 30.0), max(sa, sb) * (1.15 if is_high_mag else 1.06))
                 or (s0 >= (600.0 if is_high_mag else 45.0) and s0 >= max(sa, sb) * 0.92)
             ):
                 # Already right on top of a real focal peak/plateau -> polish right in place!
@@ -4597,6 +4611,9 @@ class AutonomyController:
                 best_z, best_s = self._fine_polish_z(z0, obj_name, bubble_lo, bubble_hi)
                 peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
                 sample_count += 4
+                if best_s < (180.0 if is_high_mag else 30.0):
+                    used_stage = ""
+                    peaks = []
 
             if not used_stage:
                 # ==================================================================
@@ -8652,6 +8669,7 @@ class AutonomyController:
                     pending_stream_cmd = None
                     pending_patrol_cmd = None
                     pending_patrol_focus: Optional[tuple[str, str]] = None
+                    pending_hs_snap: Optional[dict[str, Any]] = None
                     self._last_cmd_deg = {"X": 0.0, "Y": 0.0, "Z": 0.0}
                     if mode == "autonomous":
                         patrol_act = self._step_autonomous_patrol_locked(
@@ -8660,12 +8678,36 @@ class AutonomyController:
                             z_moving=z_moving,
                             frame_sharpness=float(_fm.get("specimen_score", 0.0)),
                         )
+                        if self._pending_hotspot_snap is not None:
+                            pending_hs_snap = self._pending_hotspot_snap
+                            self._pending_hotspot_snap = None
                         if isinstance(patrol_act, tuple) and len(patrol_act) == 3 and patrol_act[0] == "FOCUS_PULL":
                             pending_patrol_focus = (str(patrol_act[1]), str(patrol_act[2]))
                         else:
                             pending_patrol_cmd = patrol_act
                     elif mode != "off":
                         self._auto_state = "OBSERVE"
+
+            # Save compact rolling visual hotspot snapshot OUTSIDE lock (zero FPS/HTTP impact, max 24 files)
+            if locked is None and pending_hs_snap is not None:
+                try:
+                    hs_dir = Path(self.catalog.encounters_dir).parent / "tmp_hotspots"
+                    hs_dir.mkdir(parents=True, exist_ok=True)
+                    hs_img = cv2.resize(bgr, (960, 540), interpolation=cv2.INTER_AREA) if bgr.shape[1] > 960 else bgr
+                    ts_hs = datetime.now().strftime("%Y%m%d_%H%M%S")
+                    hs_name = (
+                        f"hs_{ts_hs}_{pending_hs_snap['surface']}_aoi{int(pending_hs_snap['aoi'])}"
+                        f"_s{int(pending_hs_snap['sharp'])}_X{pending_hs_snap['x']:+.1f}_Y{pending_hs_snap['y']:+.1f}_Z{pending_hs_snap['z']:+.1f}.jpg"
+                    )
+                    cv2.imwrite(str(hs_dir / hs_name), hs_img, [int(cv2.IMWRITE_JPEG_QUALITY), 86])
+                    old_hs = sorted(hs_dir.glob("hs_*.jpg"))
+                    for stale_p in old_hs[:-24]:
+                        try:
+                            stale_p.unlink()
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
 
             # Dispatch Dynamixel commands OUTSIDE autonomy._lock so HTTP/MJPEG threads NEVER block!
             if pending_stream_cmd is not None:
@@ -8888,7 +8930,16 @@ class AutonomyController:
                     if focus_locked:
                         zf = float(new_z)
                         self._patrol_anchor_z = zf
-                        if surface == "upper":
+                        cal_u = self.stage.get_calibration()
+                        z_up_u = int(cal_u.get("z_up_sign", 1))
+                        cg_u = getattr(self.stage, "z_crash_ceiling_deg", None) or cal_u.get("objectives", {}).get(obj_k, {}).get("z_ceiling_deg")
+                        is_phys_lower = bool(
+                            obj_k == "40x"
+                            and cg_u is not None
+                            and ((float(cg_u) - zf) * (1.0 if z_up_u >= 0 else -1.0)) <= 70.0
+                        )
+                        eff_surf = "lower" if is_phys_lower else surface
+                        if eff_surf == "upper":
                             self._patrol_upper_z = zf
                         else:
                             self._patrol_lower_z = zf
@@ -8901,7 +8952,7 @@ class AutonomyController:
                         # so flexible coverglass bow after pumping never drags XY hops 45-55 deg off focus!
                         if obj_k == "40x" and self._patrol_current_hint_z10 is not None:
                             obs_bias = zf - float(self._patrol_current_hint_z10)
-                            if surface == "upper":
+                            if eff_surf == "upper":
                                 prev_b = self._patrol_hint_z_bias_upper
                                 self._patrol_hint_z_bias_upper = (
                                     obs_bias if prev_b is None else (0.65 * obs_bias + 0.35 * prev_b)
@@ -9024,9 +9075,22 @@ class AutonomyController:
                     self._camp_last_z_step_mono = now_mono
                     self._camp_last_activity_mono = now_mono
                     self._camp_plane_idx = 0
+                    pos_hc = self.stage.get_positions_snapshot()
+                    hx = float(pos_hc.get("X") or 0.0)
+                    hy = float(pos_hc.get("Y") or 0.0)
+                    hz = float(pos_hc.get("Z") or 0.0)
+                    if obj_name in ("40x", "100x") and (float(aoi.get("score", 0.0)) >= 20.0 or int(aoi.get("active_n", 0)) >= 1):
+                        self._pending_hotspot_snap = {
+                            "surface": self._patrol_active_surface,
+                            "aoi": float(aoi.get("score", 0.0)),
+                            "sharp": float(frame_sharpness),
+                            "x": hx,
+                            "y": hy,
+                            "z": hz,
+                        }
                     self._log(
                         "ok",
-                        f"Habitat Camp [{self._patrol_active_surface}] locked (AOI={aoi.get('score',0):.0f}, sharp={frame_sharpness:.0f}, active={aoi.get('active_n',0)})",
+                        f"Habitat Camp [{self._patrol_active_surface}] locked (AOI={aoi.get('score',0):.0f}, sharp={frame_sharpness:.0f}, active={aoi.get('active_n',0)}, X={hx:+.1f}, Y={hy:+.1f}, Z={hz:+.1f})",
                     )
                 camp_age = now_mono - self._camp_started_mono
                 quiet_age = now_mono - max(self._camp_started_mono, self._camp_last_activity_mono)
