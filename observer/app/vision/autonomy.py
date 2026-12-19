@@ -7158,6 +7158,16 @@ class AutonomyController:
                 self._patrol_hint_z_bias_lower = None
                 self._last_clip_saved_mono = now_mono
                 self.diversity.reset_for_new_sample()
+                try:
+                    hs_dir_clr = Path(self.catalog.encounters_dir).parent / "tmp_hotspots"
+                    if hs_dir_clr.exists():
+                        for old_f in hs_dir_clr.glob("hs_*.jpg"):
+                            try:
+                                old_f.unlink()
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
                 self._log("ok", "Slide pump complete -> settling 15.0s & clearing stale Z anchors for active visual refocus")
             self._prev_pump_running = pump_running
             if pump_running or now_mono < self._post_pump_settle_until:
@@ -8908,9 +8918,17 @@ class AutonomyController:
                 new_s = float(res.get("sharpness") or 0.0)
                 # Active visual recovery: if coverglass bow or tilt pushed the glass wall outside the local bubble,
                 # automatically widen ONCE to +/-55 deg (strictly ceiling-clamped) so we always find the true glass plane!
-                # Never widen into turbulent water if the slide pump started running mid-pull.
+                # Never widen into turbulent water if the slide pump started running mid-pull, and NEVER widen downward
+                # into empty mid-column when Lower Floor is already pinned against the Crash Guard ceiling!
                 pump_now_busy = bool(self.relay.get_status().get("running")) or (time.monotonic() < self._post_pump_settle_until)
-                if obj_k == "40x" and (not pump_now_busy) and (res.get("found") is False or new_s < 40.0) and self._mode == "autonomous":
+                lower_pinned_ceil = False
+                if surface == "lower" and obj_k == "40x" and new_z is not None:
+                    cal_c = self.stage.get_calibration()
+                    z_up_c = int(cal_c.get("z_up_sign", 1))
+                    cg_c = getattr(self.stage, "z_crash_ceiling_deg", None) or cal_c.get("objectives", {}).get(obj_k, {}).get("z_ceiling_deg")
+                    if cg_c is not None and ((float(cg_c) - float(new_z)) * (1.0 if z_up_c >= 0 else -1.0)) <= 24.0:
+                        lower_pinned_ceil = True
+                if obj_k == "40x" and (not pump_now_busy) and (not lower_pinned_ceil) and (res.get("found") is False or new_s < 40.0) and self._mode == "autonomous":
                     self._log("info", f"Patrol focus [{surface}]: widening visual search (+/-55 deg) to re-acquire bowed glass plane")
                     res_w = self.quick_focus(span_deg=110.0, full_range=False)
                     if float(res_w.get("sharpness") or 0.0) > new_s:
@@ -8963,6 +8981,16 @@ class AutonomyController:
                                     obs_bias if prev_b is None else (0.65 * obs_bias + 0.35 * prev_b)
                                 )
                         self._high_mag_peak_scene_sharp = max(self._high_mag_peak_scene_sharp, new_s)
+                        if obj_k in ("40x", "100x") and new_s >= 1800.0:
+                            pos_fp = self.stage.get_positions_snapshot()
+                            self._pending_hotspot_snap = {
+                                "surface": eff_surf,
+                                "aoi": float((self._aoi_info or {}).get("score", 0.0)),
+                                "sharp": float(new_s),
+                                "x": float(pos_fp.get("X") or 0.0),
+                                "y": float(pos_fp.get("Y") or 0.0),
+                                "z": zf,
+                            }
                     self.tracker.reset()
                 self._log(
                     "ok" if new_s >= min_anchor_sharp else "info",
@@ -9079,7 +9107,11 @@ class AutonomyController:
                     hx = float(pos_hc.get("X") or 0.0)
                     hy = float(pos_hc.get("Y") or 0.0)
                     hz = float(pos_hc.get("Z") or 0.0)
-                    if obj_name in ("40x", "100x") and (float(aoi.get("score", 0.0)) >= 20.0 or int(aoi.get("active_n", 0)) >= 1):
+                    if obj_name in ("40x", "100x") and (
+                        (float(aoi.get("score", 0.0)) >= 18.0 and float(frame_sharpness) >= 700.0)
+                        or float(frame_sharpness) >= 2200.0
+                        or int(aoi.get("active_n", 0)) >= 1
+                    ):
                         self._pending_hotspot_snap = {
                             "surface": self._patrol_active_surface,
                             "aoi": float(aoi.get("score", 0.0)),
