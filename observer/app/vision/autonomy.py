@@ -7487,6 +7487,7 @@ class AutonomyController:
                         else 0.0
                     )
                     cands: list[TrackedMicrobe] = []
+                    is_hm_acq = obj_name in ("40x", "100x")
                     for t in tracks:
                         if t.hits < min_acq_hits or t.misses != 0 or getattr(t, "is_static_bg", False):
                             continue
@@ -7506,31 +7507,39 @@ class AutonomyController:
                                 continue
                         if t_diam < min_acq_diam_um:
                             continue
+                        # Scale physical micron motility gates cleanly for 40x/100x (0.25 um/px -> 10 um = 40 px!)
+                        # so grazing 40x ciliates, flagellates, rotifers & Stentor (3-12 um/s, 10-22 um) acquire cleanly!
                         motile_acq = (
-                            (t_spd >= 20.0 and t_disp >= 28.0)
+                            (t_spd >= (9.0 if is_hm_acq else 20.0) and t_disp >= (12.0 if is_hm_acq else 28.0))
                             or (
                                 mode in ("track_live", "autonomous")
                                 and t.hits >= 10
                                 and t.focus_score >= sharp_track_min
-                                and t_spd >= 12.0
-                                and t_disp >= 24.0
+                                and t_spd >= (5.5 if is_hm_acq else 12.0)
+                                and t_disp >= (10.0 if is_hm_acq else 24.0)
                             )
                             or (
                                 # Large sharp grazing rotifers / paramecia / hypotrichs / amoebae moving steadily
                                 mode in ("track_live", "autonomous")
-                                and t.hits >= 12
+                                and t.hits >= (10 if is_hm_acq else 12)
                                 and bool(getattr(t, "rel_disp_valid", False))
-                                and t.focus_score >= (sharp_track_min * 1.15)
-                                and t_diam >= 32.0
-                                and t_spd >= 6.0
-                                and t_disp >= max(24.0, t_diam * 0.90)
+                                and t.focus_score >= (sharp_track_min if is_hm_acq else (sharp_track_min * 1.15))
+                                and t_diam >= (20.0 if is_hm_acq else 32.0)
+                                and t_spd >= (3.0 if is_hm_acq else 6.0)
+                                and t_disp >= (
+                                    max(9.0, min(22.0, t_diam * 0.45))
+                                    if is_hm_acq
+                                    else max(24.0, t_diam * 0.90)
+                                )
                             )
                         )
                         if not motile_acq:
                             continue
-                        if not (len(t.world_hist) < 6 or (t.world_net_disp_window_px(ts, window_s=1.5) * um_per_px) >= 20.0):
+                        min_w_acq_um = 8.5 if is_hm_acq else 20.0
+                        if not (len(t.world_hist) < 6 or (t.world_net_disp_window_px(ts, window_s=1.5) * um_per_px) >= min_w_acq_um):
                             continue
-                        if t_diam >= 42.0 and t.focus_score < 2200.0:
+                        giant_foc_floor = 650.0 if is_hm_acq else 2200.0
+                        if t_diam >= 42.0 and t.focus_score < giant_foc_floor:
                             continue
                         if (
                             t.bbox[0] <= edge_pad or t.bbox[1] <= edge_pad
@@ -7636,20 +7645,26 @@ class AutonomyController:
                 sup_raw_str = str(metrics.get("suppressed") or "")
                 is_suppressed = bool(sup_raw_str) and (sup_raw_str != "XY-CHASE")
                 is_chasing_now = (sup_raw_str == "XY-CHASE")
+                is_hm_live = obj_name in ("40x", "100x")
                 min_vis_area = 95.0 if obj_name == "4x" else 110.0
-                min_multi_diam = 12.5 if obj_name == "10x" else 8.0
+                min_multi_diam = 12.5 if obj_name == "10x" else 6.5
+                ml_min_disp = 11.0 if is_hm_live else 28.0
+                ml_min_wdisp = 8.5 if is_hm_live else 22.0
+                ml_min_spd = 4.5 if is_hm_live else 11.0
+                ml_rel_px_floor = 12.0 * res_scale if is_hm_live else 20.0 * res_scale
+                ml_rel_diam_frac = 0.35 if is_hm_live else 0.80
                 motile_live = [
                     t for t in tracks
-                    if t.hits >= 12
+                    if t.hits >= (10 if is_hm_live else 12)
                     and t.misses == 0
                     and bool(getattr(t, "rel_disp_valid", False))
                     and (not getattr(t, "is_static_bg", False))
                     and t.area_px >= min_vis_area
                     and (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi) * um_per_px) >= min_multi_diam
-                    and (t.net_disp_px * um_per_px) >= 28.0
-                    and (len(t.world_hist) >= 6 and (t.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= 22.0)
-                    and (getattr(t, "rel_disp_1s_px", 0.0) >= max(20.0 * res_scale, 0.80 * (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi))))
-                    and (t.speed_px_s * um_per_px) >= 11.0
+                    and (t.net_disp_px * um_per_px) >= ml_min_disp
+                    and (len(t.world_hist) >= 6 and (t.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= ml_min_wdisp)
+                    and (getattr(t, "rel_disp_1s_px", 0.0) >= max(ml_rel_px_floor, ml_rel_diam_frac * (2.0 * math.sqrt(max(1.0, t.area_px) / math.pi))))
+                    and (t.speed_px_s * um_per_px) >= ml_min_spd
                 ]
                 sharp_live_tracks = [
                     t for t in motile_live
@@ -7747,15 +7762,18 @@ class AutonomyController:
                     # to feed on a debris floc is genuine grazing behavior — NOT a stage-pan static debris hijack!
                     # HOWEVER, NEVER apply this override within 2.5s of ANY Z move or Habitat Z-step!
                     z_step_quiet = (now_mono - max(float(getattr(self, "_last_z_moving_mono", 0.0)), float(getattr(self, "_camp_last_z_step_mono", 0.0)))) >= 2.5
+                    gp_disp_min = 11.0 if is_hm_live else 26.0
+                    gp_wdisp_min = 8.5 if is_hm_live else 22.0
+                    gp_rec_disp_min = 13.0 if is_hm_live else 30.0
                     if camp_xy_mode and (not xy_moving) and z_step_quiet and (
                         (
-                            float(t_dict.get("net_disp_um", 0.0)) >= 26.0
-                            and (locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= 22.0
+                            float(t_dict.get("net_disp_um", 0.0)) >= gp_disp_min
+                            and (locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= gp_wdisp_min
                         )
                         or (
                             self.recorder.is_recording
-                            and float(t_dict.get("net_disp_um", 0.0)) >= 30.0
-                            and (now_mono - self._rec_last_motile_mono) <= (8.0 if float(t_dict.get("net_disp_um", 0.0)) >= 55.0 else 4.5)
+                            and float(t_dict.get("net_disp_um", 0.0)) >= gp_rec_disp_min
+                            and (now_mono - self._rec_last_motile_mono) <= (8.0 if float(t_dict.get("net_disp_um", 0.0)) >= (25.0 if is_hm_live else 55.0) else 4.5)
                         )
                     ):
                         t_dict["is_static_bg"] = False
@@ -7881,10 +7899,17 @@ class AutonomyController:
                             (locked.area_px >= min_vis_area)
                             and (diam_um >= min_clip_diam)
                         )
-                        min_body_start_um = max(20.0, min(58.0, diam_um * 1.15))
-                        # Slow-gliding giants (>=30um rotifers, Gonium, Frontonia, grazing ciliates) move
-                        # 6-18 um/s — requiring 40-58um in a 2.0s window previously blocked EVERY slow giant!
-                        min_w_disp_um = 12.0 if diam_um >= 30.0 else max(14.0, min_body_start_um * 0.70)
+                        if is_hm_live:
+                            # At 40x (0.25 um/px, 320x180 um FOV), 10 um = 40 px! Scale displacement gates
+                            # cleanly to high-mag FOV so orbiting ciliates & slow-grazing giant rotifers/Stentor
+                            # trigger full native 1080p recording without needing 180-230 px (> screen height!) travel.
+                            min_body_start_um = max(9.5, min(24.0, diam_um * 0.65))
+                            min_w_disp_um = 6.5 if diam_um >= 20.0 else max(7.0, min_body_start_um * 0.65)
+                        else:
+                            min_body_start_um = max(20.0, min(58.0, diam_um * 1.15))
+                            # Slow-gliding giants (>=30um rotifers, Gonium, Frontonia, grazing ciliates) move
+                            # 6-18 um/s — requiring 40-58um in a 2.0s window previously blocked EVERY slow giant!
+                            min_w_disp_um = 12.0 if diam_um >= 30.0 else max(14.0, min_body_start_um * 0.70)
                         rare_puls_start = (
                             locked_is_rare
                             and (not getattr(locked, "is_static_bg", False))
@@ -7893,16 +7918,28 @@ class AutonomyController:
                                 or float(getattr(locked, "extent_pulsation_ratio", 0.0)) >= 0.24
                             )
                         )
-                        is_motile = rare_puls_start or (
-                            bool(getattr(locked, "rel_disp_valid", False))
-                            and (not getattr(locked, "is_static_bg", False))
-                            and w_disp_clip_um >= min_w_disp_um
-                            and (
-                                (disp_um >= min_body_start_um and spd_um >= 8.0 and (spd_um >= 10.0 or trav_um >= 28.0))
-                                or (diam_um >= 30.0 and disp_um >= max(24.0, min(54.0, diam_um * 0.95)) and spd_um >= 5.0 and trav_um >= 26.0)
-                                or (len(sharp_live_tracks) >= 2 and disp_um >= max(20.0, min(58.0, diam_um * 1.15)) and spd_um >= 8.0)
+                        if is_hm_live:
+                            is_motile = rare_puls_start or (
+                                bool(getattr(locked, "rel_disp_valid", False))
+                                and (not getattr(locked, "is_static_bg", False))
+                                and w_disp_clip_um >= min_w_disp_um
+                                and (
+                                    (disp_um >= min_body_start_um and spd_um >= 4.5 and (spd_um >= 6.0 or trav_um >= 14.0))
+                                    or (diam_um >= 20.0 and disp_um >= max(9.5, min(22.0, diam_um * 0.50)) and spd_um >= 2.8 and trav_um >= 13.0)
+                                    or (len(sharp_live_tracks) >= 2 and disp_um >= min_body_start_um and spd_um >= 4.0)
+                                )
                             )
-                        )
+                        else:
+                            is_motile = rare_puls_start or (
+                                bool(getattr(locked, "rel_disp_valid", False))
+                                and (not getattr(locked, "is_static_bg", False))
+                                and w_disp_clip_um >= min_w_disp_um
+                                and (
+                                    (disp_um >= min_body_start_um and spd_um >= 8.0 and (spd_um >= 10.0 or trav_um >= 28.0))
+                                    or (diam_um >= 30.0 and disp_um >= max(24.0, min(54.0, diam_um * 0.95)) and spd_um >= 5.0 and trav_um >= 26.0)
+                                    or (len(sharp_live_tracks) >= 2 and disp_um >= max(20.0, min(58.0, diam_um * 1.15)) and spd_um >= 8.0)
+                                )
+                            )
                         # Objective-calibrated foreground sharpness start gate!
                         # Require z_step_quiet (>= 2.5s since last Z-step) so the 2.0s pre-roll NEVER
                         # captures a Z-parallax frame jump!
@@ -8808,7 +8845,9 @@ class AutonomyController:
                 new_s = float(res.get("sharpness") or 0.0)
                 # Active visual recovery: if coverglass bow or tilt pushed the glass wall outside the local bubble,
                 # automatically widen ONCE to +/-55 deg (strictly ceiling-clamped) so we always find the true glass plane!
-                if obj_k == "40x" and (res.get("found") is False or new_s < 40.0) and self._mode == "autonomous":
+                # Never widen into turbulent water if the slide pump started running mid-pull.
+                pump_now_busy = bool(self.relay.get_status().get("running")) or (time.monotonic() < self._post_pump_settle_until)
+                if obj_k == "40x" and (not pump_now_busy) and (res.get("found") is False or new_s < 40.0) and self._mode == "autonomous":
                     self._log("info", f"Patrol focus [{surface}]: widening visual search (+/-55 deg) to re-acquire bowed glass plane")
                     res_w = self.quick_focus(span_deg=110.0, full_range=False)
                     if float(res_w.get("sharpness") or 0.0) > new_s:
