@@ -7153,7 +7153,7 @@ class AutonomyController:
                 sh, sw = ha.shape[:2]
                 mx, my = int(sw * mx_frac), int(sh * my_frac)
                 tpl = ha[my : sh - my, mx : sw - mx]
-                if float(np.std(tpl)) < 0.75 or float(np.std(hb)) < 0.75:
+                if float(np.std(tpl)) < 0.20 or float(np.std(hb)) < 0.20:
                     return 0.0, 0.0, 0.0
                 res = cv2.matchTemplate(hb, tpl, cv2.TM_CCOEFF_NORMED)
                 _minv, maxv, _minl, maxl = cv2.minMaxLoc(res)
@@ -7185,16 +7185,18 @@ class AutonomyController:
                 p_a = _wait_axis(axis)
 
                 if obj_name in ("40x", "100x"):
-                    # Continuous-Glide Optical Odometry (zero stop-start stiction!):
-                    # Glide slowly (vel=1 = 1.374 deg/s => ~75 px/frame @ 14.4 FPS) over +1.40 deg,
-                    # recording frames into RAM and chaining overlapping keyframes offline (52% x 44% template).
-                    warmup = 0.50 if obj_name == "40x" else 0.20
-                    span = 1.40 if obj_name == "40x" else 0.55
-                    min_span = 0.65 if obj_name == "40x" else 0.25
+                    # Continuous-Glide Optical Odometry (zero stop-start stiction + static sensor-dust cancellation):
+                    # Glide slowly (vel=1 = 1.374 deg/s => ~75 px/frame @ 14.4 FPS) over +1.00 deg,
+                    # recording frames into RAM, subtracting spatially-sampled static background/dust,
+                    # and chaining overlapping keyframes offline (52% x 44% template).
+                    warmup = 0.35 if obj_name == "40x" else 0.18
+                    span = 1.00 if obj_name == "40x" else 0.45
+                    min_span = 0.60 if obj_name == "40x" else 0.25
                     self.stage.move_abs(axis, p_a + warmup)
                     p_0, f_0 = _grab_settled(axis)
 
                     frames_hp: list[np.ndarray] = [_hp_480(f_0)]
+                    frame_positions: list[float] = [p_0]
                     target_end = p_0 + span
                     seq_cur, _ts0, _ = self.camera.get_latest_bgr()
                     try:
@@ -7206,12 +7208,13 @@ class AutonomyController:
                         t_glide0 = time.monotonic()
                         last_pos = p_0
                         still_start: Optional[float] = None
-                        while (time.monotonic() - t_glide0) < 4.8:
+                        while (time.monotonic() - t_glide0) < 4.5:
                             seq_n, _ts_n, fr = self.camera.wait_for_bgr_frame(seq_cur, timeout_s=0.14)
+                            pos = _fresh_pos(axis)
                             if fr is not None and seq_n != seq_cur:
                                 seq_cur = seq_n
                                 frames_hp.append(_hp_480(fr))
-                            pos = _fresh_pos(axis)
+                                frame_positions.append(pos)
                             now = time.monotonic()
                             if abs(pos - last_pos) < 0.04:
                                 if still_start is None:
@@ -7227,7 +7230,7 @@ class AutonomyController:
                                 and (
                                     abs(pos - target_end) <= 0.30
                                     or abs(pos - p_0) >= 0.50 * span
-                                    or elapsed >= 2.6
+                                    or elapsed >= 2.2
                                 )
                             ):
                                 break
@@ -7237,6 +7240,7 @@ class AutonomyController:
 
                     p_end, f_final = _grab_settled(axis)
                     frames_hp.append(_hp_480(f_final))
+                    frame_positions.append(p_end)
                     self.stage.move_abs(axis, p_start)
                     _wait_axis(axis)
 
@@ -7247,6 +7251,19 @@ class AutonomyController:
                             "Check limits or servo connection."
                         )
 
+                    # Spatially-uniform static-pattern cancellation: sample distinct stage positions so tail pause
+                    # frames cannot bias the pixelwise median, then erase static sensor dust & vignette shading!
+                    min_bg_step = 0.09 if obj_name == "40x" else 0.04
+                    bg_samples: list[np.ndarray] = []
+                    last_bg_p: Optional[float] = None
+                    for fh, fp in zip(frames_hp, frame_positions):
+                        if last_bg_p is None or abs(fp - last_bg_p) >= min_bg_step:
+                            bg_samples.append(fh)
+                            last_bg_p = fp
+                    if len(bg_samples) >= 5:
+                        bg_static = np.median(np.stack(bg_samples, axis=0), axis=0).astype(np.float32)
+                        frames_hp = [f - bg_static for f in frames_hp]
+
                     # Offline keyframe-chained NCC across captured glide frames (mx=0.24, my=0.28 => +/-307x +/-202y margin)
                     M = len(frames_hp) - 1
                     anchor = 0
@@ -7255,10 +7272,12 @@ class AutonomyController:
                     last_good: tuple[float, float, float, int] = (0.0, 0.0, 1.0, 0)
                     hops_used = 0
                     min_r = 1.0
+                    r_min = 0.28
 
-                    for i in range(1, M + 1):
+                    i = 1
+                    while i <= M:
                         dx, dy, r = _ncc_hp_1280(frames_hp[anchor], frames_hp[i], mx_frac=0.24, my_frac=0.28)
-                        if r >= 0.35 and abs(dx) <= 275.0 and abs(dy) <= 178.0:
+                        if r >= r_min and abs(dx) <= 275.0 and abs(dy) <= 178.0:
                             last_good = (dx, dy, r, i)
                             if math.hypot(dx, dy) >= 85.0 or i == M:
                                 sum_dx += dx
@@ -7267,40 +7286,30 @@ class AutonomyController:
                                 min_r = min(min_r, r)
                                 anchor = i
                                 last_good = (0.0, 0.0, 1.0, i)
-                        elif last_good[3] > anchor:
+                            i += 1
+                            continue
+                        if last_good[3] > anchor:
                             sum_dx += last_good[0]
                             sum_dy += last_good[1]
                             hops_used += 1
                             min_r = min(min_r, last_good[2])
                             anchor = last_good[3]
                             last_good = (0.0, 0.0, 1.0, anchor)
-                            dx2, dy2, r2 = _ncc_hp_1280(frames_hp[anchor], frames_hp[i], mx_frac=0.24, my_frac=0.28)
-                            if r2 >= 0.35 and abs(dx2) <= 275.0 and abs(dy2) <= 178.0:
-                                if math.hypot(dx2, dy2) >= 85.0 or i == M:
-                                    sum_dx += dx2
-                                    sum_dy += dy2
-                                    hops_used += 1
-                                    min_r = min(min_r, r2)
-                                    anchor = i
-                                    last_good = (0.0, 0.0, 1.0, i)
-                                else:
-                                    last_good = (dx2, dy2, r2, i)
-                            else:
-                                raise RuntimeError(
-                                    f"Could not chain glide NCC for {axis} at frame {i}/{M} "
-                                    f"(r2={r2:.2f}, dx2={dx2:+.0f}, dy2={dy2:+.0f}, hops={hops_used}, d={d_act:+.2f}°). "
-                                    "Move onto textured biofilm away from bubbles and retry."
-                                )
-                        else:
-                            raise RuntimeError(
-                                f"Could not track glide NCC for {axis} at frame {i}/{M} "
-                                f"(r={r:.2f}, dx={dx:+.0f}, dy={dy:+.0f}, hops={hops_used}, d={d_act:+.2f}°). "
-                                "Move onto textured biofilm in focus and retry."
-                            )
+                            continue
+                        if (i + 1) <= M:
+                            dx_s, dy_s, r_s = _ncc_hp_1280(frames_hp[anchor], frames_hp[i + 1], mx_frac=0.24, my_frac=0.28)
+                            if r_s >= 0.40 and abs(dx_s) <= 275.0 and abs(dy_s) <= 178.0:
+                                i += 1
+                                continue
+                        raise RuntimeError(
+                            f"Could not track glide NCC for {axis} at frame {i}/{M} "
+                            f"(r={r:.2f}, dx={dx:+.0f}, dy={dy:+.0f}, hops={hops_used}, d={d_act:+.2f}°). "
+                            "Move onto textured biofilm in focus and retry."
+                        )
 
                     if anchor < M:
                         dx_f, dy_f, r_f = _ncc_hp_1280(frames_hp[anchor], frames_hp[M], mx_frac=0.24, my_frac=0.28)
-                        if r_f < 0.35 or abs(dx_f) > 275.0 or abs(dy_f) > 178.0:
+                        if r_f < r_min or abs(dx_f) > 275.0 or abs(dy_f) > 178.0:
                             raise RuntimeError(
                                 f"Could not close final glide hop for {axis} ({anchor}->{M}, r={r_f:.2f}, d={d_act:+.2f}°)."
                             )

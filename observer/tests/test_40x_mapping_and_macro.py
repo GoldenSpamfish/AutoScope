@@ -742,7 +742,11 @@ class Test40xMappingAndMacro(unittest.TestCase):
                 shift = dx * vx_true + dy * vy_true
                 ox = int(round(2500.0 + float(shift[0])))
                 oy = int(round(2200.0 + float(shift[1])))
-                return scene[oy : oy + 720, ox : ox + 1280].copy()
+                img = scene[oy : oy + 720, ox : ox + 1280].copy()
+                # Fixed static sensor dust specks & vignette that stay motionless on every frame
+                for dx_s, dy_s in ((520, 310), (690, 410), (610, 260), (760, 380)):
+                    cv2.circle(img, (dx_s, dy_s), 5, (30, 30, 30), -1)
+                return img
 
             def get_latest_bgr(self):
                 self._seq += 1
@@ -768,8 +772,8 @@ class Test40xMappingAndMacro(unittest.TestCase):
         self.assertIsNotNone(stage.saved_cal)
         self.assertLessEqual(res["iso_ratio"], 1.10)
         self.assertLessEqual(res["raw_skew_deg"], 1.5)
-        self.assertGreaterEqual(res["actual_steps_deg"]["X"], 1.25)
-        self.assertGreaterEqual(res["actual_steps_deg"]["Y"], 1.25)
+        self.assertGreaterEqual(res["actual_steps_deg"]["X"], 0.85)
+        self.assertGreaterEqual(res["actual_steps_deg"]["Y"], 0.85)
         self.assertAlmostEqual(res["vx_px_per_deg"], 771.7, delta=30.0)
         self.assertAlmostEqual(res["vy_px_per_deg"], 804.0, delta=30.0)
 
