@@ -8930,14 +8930,16 @@ class AutonomyController:
                 # Never widen into turbulent water if the slide pump started running mid-pull, and NEVER widen downward
                 # into empty mid-column when Lower Floor is already pinned against the Crash Guard ceiling!
                 pump_now_busy = bool(self.relay.get_status().get("running")) or (time.monotonic() < self._post_pump_settle_until)
-                lower_pinned_ceil = False
-                if surface == "lower" and obj_k == "40x" and new_z is not None:
+                pinned_ceil = False
+                if obj_k == "40x" and new_z is not None:
                     cal_c = self.stage.get_calibration()
                     z_up_c = int(cal_c.get("z_up_sign", 1))
                     cg_c = getattr(self.stage, "z_crash_ceiling_deg", None) or cal_c.get("objectives", {}).get(obj_k, {}).get("z_ceiling_deg")
-                    if cg_c is not None and ((float(cg_c) - float(new_z)) * (1.0 if z_up_c >= 0 else -1.0)) <= 24.0:
-                        lower_pinned_ceil = True
-                if obj_k == "40x" and (not pump_now_busy) and (not lower_pinned_ceil) and (res.get("found") is False or new_s < 40.0) and self._mode == "autonomous":
+                    if cg_c is not None:
+                        dist_c = (float(cg_c) - float(new_z)) * (1.0 if z_up_c >= 0 else -1.0)
+                        if (surface == "lower" and dist_c <= 24.0) or (surface == "upper" and dist_c <= 18.0 and new_s <= 15.0):
+                            pinned_ceil = True
+                if obj_k == "40x" and (not pump_now_busy) and (not pinned_ceil) and (res.get("found") is False or new_s < 40.0) and self._mode == "autonomous":
                     self._log("info", f"Patrol focus [{surface}]: widening visual search (+/-70 deg) to re-acquire bowed glass plane")
                     res_w = self.quick_focus(span_deg=140.0, full_range=False)
                     if float(res_w.get("sharpness") or 0.0) > new_s:
@@ -8971,7 +8973,7 @@ class AutonomyController:
                         # geometry so a crisp Upper wall is NEVER misclassified as "lower" (subtracting 135 deg into air!).
                         is_phys_upper = bool(
                             obj_k == "40x"
-                            and (new_s >= 1200.0 or (cg_u is not None and dist_ceil_u > 48.0 and new_s >= 700.0))
+                            and (new_s >= 850.0 or (cg_u is not None and dist_ceil_u > 48.0 and new_s >= 700.0))
                         )
                         is_phys_lower = bool((not is_phys_upper) and obj_k == "40x" and cg_u is not None and dist_ceil_u <= 42.0)
                         if is_phys_upper:
