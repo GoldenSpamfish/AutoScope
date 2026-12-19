@@ -413,6 +413,32 @@ class Test40xFineFocusController(unittest.TestCase):
         is_r2, why2 = is_rare_specimen(crawler, objective="40x", um_per_px=0.25)
         self.assertTrue(is_r2, f"Genuinely crawling amoeba should trigger RARE: {why2}")
 
+    def test_patrol_golden_angle_multi_lap_40x_explores_fresh_fovs_within_bounds(self):
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x()
+            st.z = -2260.0
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._mode = "autonomous"
+            ac._mission = {"camp_xy": True, "z_strategy": "habitat_planes", "search_pace": "balanced"}
+            ac._patrol_waypoints = [(-60.0, -240.0)]
+            ac._patrol_xy_bounds = (-100.0, -20.0, -340.0, -140.0)
+            ac._patrol_upper_z = -2260.0
+            ac._patrol_active_surface = "upper"
+            ac._aoi_info = {"score": 0.0, "is_rich": False, "active_n": 0}
+            seen = []
+            for lap in range(4):
+                ac._patrol_focus_pulled_here = True
+                ac._patrol_planes_checked_here = 1
+                ac._patrol_surface_arrived_mono = 0.0
+                ac._last_patrol_step_mono = 0.0
+                cmd = ac._step_autonomous_patrol_locked(now_mono=100.0 + lap * 50.0, frame_sharpness=600.0)
+                self.assertIsNotNone(cmd)
+                self.assertTrue(-100.0 <= cmd[0] <= -20.0 and -340.0 <= cmd[1] <= -140.0)
+                seen.append((cmd[0], cmd[1]))
+            # Lap 0 is exact (-60, -240); laps 1..3 must all visit distinct fresh coordinates!
+            self.assertEqual(seen[0], (-60.0, -240.0))
+            self.assertEqual(len(set(seen)), 4, f"Expected 4 distinct multi-lap FOVs, got {seen}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1120,6 +1120,7 @@ class AutonomyController:
         self._last_clip_saved_mono: float = time.monotonic()
         self._patrol_waypoints: list[tuple[float, float]] = []
         self._patrol_waypoint_z_hints: dict[tuple[float, float], float] = {}
+        self._patrol_xy_bounds: tuple[Optional[float], Optional[float], Optional[float], Optional[float]] = (None, None, None, None)
         self._patrol_idx: int = 0
         self._last_patrol_step_mono: float = 0.0
         self._patrol_anchor_z: Optional[float] = None
@@ -6771,6 +6772,7 @@ class AutonomyController:
 
         self._patrol_waypoints = pts
         self._patrol_waypoint_z_hints = z_hints
+        self._patrol_xy_bounds = (safe_x_lo, safe_x_hi, safe_y_lo, safe_y_hi)
         self._patrol_idx = 0
 
     # ------------------------------------------------------------------
@@ -9243,8 +9245,28 @@ class AutonomyController:
         self._parked_bg_frames = 0
         self._camp_started_mono = 0.0
         self._camp_plane_idx = 0
-        tx, ty = self._patrol_waypoints[self._patrol_idx % len(self._patrol_waypoints)]
+        n_wp = len(self._patrol_waypoints)
         step_i = self._patrol_idx
+        lap_num = step_i // max(1, n_wp)
+        tx_raw, ty_raw = self._patrol_waypoints[step_i % n_wp]
+        tx, ty = tx_raw, ty_raw
+        # On 40x/100x, apply deterministic Golden-Angle multi-lap offset on lap >= 1 (strictly clamped
+        # inside the 15%-inset safe XY bounds) so overnight runs explore 1,000+ fresh 40x fields of view
+        # instead of repeating the exact same 60 static glass windows every lap!
+        if lap_num >= 1 and obj_name in ("40x", "100x") and tx is not None and ty is not None:
+            sx_lo, sx_hi, sy_lo, sy_hi = getattr(self, "_patrol_xy_bounds", (None, None, None, None))
+            ang = float(lap_num) * 2.399963229728653  # Golden angle (~137.508 deg)
+            rad_x = min(14.0, 2.8 * math.sqrt(float(lap_num)))
+            rad_y = min(22.0, 4.2 * math.sqrt(float(lap_num)))
+            ox = round(rad_x * math.cos(ang), 2)
+            oy = round(rad_y * math.sin(ang), 2)
+            cand_x = float(tx) + ox
+            cand_y = float(ty) + oy
+            if sx_lo is not None and sx_hi is not None:
+                cand_x = max(float(sx_lo), min(float(sx_hi), cand_x))
+            if sy_lo is not None and sy_hi is not None:
+                cand_y = max(float(sy_lo), min(float(sy_hi), cand_y))
+            tx, ty = round(cand_x, 2), round(cand_y, 2)
         self._patrol_idx += 1
 
         # Keep Z right on our current surface anchor (upper or lower) so serpentine XY hops arrive close to focus
@@ -9261,7 +9283,7 @@ class AutonomyController:
             elif m_zstrat != "hold_plane":
                 # Live-anchored surface Z pre-aim: ALWAYS anchor to our live visually-locked glass surface
                 # (never jump 45-55 deg off the bowed coverglass using a stale pre-pump static 10x offset!).
-                hint_z10 = self._patrol_waypoint_z_hints.get((tx, ty)) if (tx is not None and ty is not None) else None
+                hint_z10 = self._patrol_waypoint_z_hints.get((tx_raw, ty_raw)) if (tx_raw is not None and ty_raw is not None) else None
                 self._patrol_current_hint_z10 = float(hint_z10) if hint_z10 is not None else None
                 surf_anchor = self._patrol_upper_z if self._patrol_active_surface == "upper" else self._patrol_lower_z
                 live_bias = (
