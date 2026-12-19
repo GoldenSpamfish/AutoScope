@@ -1116,7 +1116,7 @@ class AutonomyController:
         # Patrol / post-pump rapid re-search / replenish settings
         self._max_chase_s: float = 90.0
         self._idle_flush_timeout_s: float = 1320.0  # 22 min without saved clip -> auto fresh lake-water pulse (<=3/hr cap)
-        self._flush_duration_s: float = 9.0
+        self._flush_duration_s: float = 7.5
         self._last_clip_saved_mono: float = time.monotonic()
         self._patrol_waypoints: list[tuple[float, float]] = []
         self._patrol_waypoint_z_hints: dict[tuple[float, float], float] = {}
@@ -6686,6 +6686,29 @@ class AutonomyController:
         # 0) Map-Seeded Biological Hotspot Queue (for 40x/100x and 10x!):
         # Prioritize verified giant organisms & rich biofilm oases from the newest full-slide map
         # (transformed by parcentric XY + tilt Z hints) BEFORE falling back to blind geometric rings!
+        # 0) If 40x has tight ceiling headroom (<=40 deg below z_crash_ceiling_deg after multi-hour Z drift),
+        # explore the local 2-ring spiral around the CURRENT verified sharp reachable (X, Y) FIRST so AutoScope
+        # harvests crisp reachable water immediately instead of flying straight to ceiling-clipped right-half map points!
+        cg_b = getattr(self.stage, "z_crash_ceiling_deg", None) or obj_cfg_p.get("z_ceiling_deg")
+        z_up_b = int(cal_all.get("z_up_sign", 1))
+        cur_z_b = self.stage.get_positions_snapshot().get("Z")
+        tight_ceil_40x = bool(
+            obj_name == "40x"
+            and cg_b is not None
+            and cur_z_b is not None
+            and ((float(cg_b) - float(cur_z_b)) * (1.0 if z_up_b >= 0 else -1.0)) <= 40.0
+        )
+        spiral_offsets = (
+            (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1),
+            (2, 0), (2, 1), (1, 2), (0, 2), (-1, 2), (-2, 1), (-2, 0), (-2, -1),
+            (-1, -2), (0, -2), (1, -2), (2, -1), (0, 0),
+        )
+        if tight_ceil_40x:
+            for ox, oy in spiral_offsets:
+                tx = float(np.clip(cx_a + ox * hop_x, safe_x_lo, safe_x_hi)) if (cx_a is not None and safe_x_lo is not None and safe_x_hi is not None) else None
+                ty = float(np.clip(cy_a + oy * hop_y, safe_y_lo, safe_y_hi)) if (cy_a is not None and safe_y_lo is not None and safe_y_hi is not None) else None
+                _append_unique(tx, ty, min_sep=min(hop_x, hop_y) * 0.45)
+
         try:
             scans_root = Path(self.catalog.encounters_dir).parent / "scans"
             if x_ready and y_ready and scans_root.exists():
@@ -6744,11 +6767,6 @@ class AutonomyController:
             pass
 
         # 1) Local 2-ring spiral centered on the current sharp biological FOV (~2 FOV per hop!)
-        spiral_offsets = (
-            (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1),
-            (2, 0), (2, 1), (1, 2), (0, 2), (-1, 2), (-2, 1), (-2, 0), (-2, -1),
-            (-1, -2), (0, -2), (1, -2), (2, -1), (0, 0),
-        )
         for ox, oy in spiral_offsets:
             tx = float(np.clip(cx_a + ox * hop_x, safe_x_lo, safe_x_hi)) if (cx_a is not None and safe_x_lo is not None and safe_x_hi is not None) else None
             ty = float(np.clip(cy_a + oy * hop_y, safe_y_lo, safe_y_hi)) if (cy_a is not None and safe_y_lo is not None and safe_y_hi is not None) else None
@@ -9097,14 +9115,30 @@ class AutonomyController:
         obj_name = str(cal.get("active_objective", "10x")).strip().lower()
         m_zstrat = str(self._mission.get("z_strategy", "dive_oof"))
 
-        # STEP 1: Pull sharp local focus right after settling on a new XY stop or opposite channel surface!
+        # STEP 1: Actively visually assess scene sharpness right after settling on a new XY stop or opposite surface!
+        # If 40x/100x arrived ALREADY razor-sharp (frame_sharpness >= 650 on same surface), accept directly without
+        # running a redundant -Z/+Z backlash preload reversal (eliminates cumulative Z-coupler slip & live bokeh flash!).
+        # Whenever soft (<650) or after flipping Upper <-> Lower, ALWAYS pull active visual quick_focus!
         if (not self._patrol_focus_pulled_here) and (m_zstrat != "hold_plane"):
             settled_for_pull = max(self._last_patrol_step_mono, self._last_xy_moving_mono, self._last_z_moving_mono)
             if (now_mono - settled_for_pull) < 0.35:
                 self._auto_state = f"SETTLE-{self._patrol_active_surface.upper()}"
                 return None
-            self._auto_state = f"FOCUS-{self._patrol_active_surface.upper()}"
-            return ("FOCUS_PULL", self._patrol_active_surface, obj_name)
+            if obj_name in ("40x", "100x") and self._patrol_planes_checked_here == 0 and frame_sharpness >= 650.0:
+                self._patrol_focus_pulled_here = True
+                self._patrol_last_focus_ok = True
+                self._patrol_surface_arrived_mono = now_mono
+                self._last_patrol_step_mono = now_mono
+                z_cur_s = self.stage.get_positions_snapshot().get("Z")
+                if z_cur_s is not None:
+                    self._patrol_anchor_z = float(z_cur_s)
+                    if self._patrol_active_surface == "upper":
+                        self._patrol_upper_z = float(z_cur_s)
+                    else:
+                        self._patrol_lower_z = float(z_cur_s)
+            else:
+                self._auto_state = f"FOCUS-{self._patrol_active_surface.upper()}"
+                return ("FOCUS_PULL", self._patrol_active_surface, obj_name)
 
         # STEP 2: HABITAT WATCH / AOI CAMP MODE (`camp_xy=True`):
         # Lock XY dead-still on a genuinely FOCUSED rich habitat (never camp on a blurry bokeh shadow!).
