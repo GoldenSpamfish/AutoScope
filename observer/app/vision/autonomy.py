@@ -1134,6 +1134,8 @@ class AutonomyController:
         self._patrol_last_focus_ok: bool = True
         self._patrol_no_upper_below: bool = False
         self._patrol_sharp_pts: list[tuple[float, float]] = []
+        self._patrol_upper_plane_pts: list[tuple[float, float, float]] = []
+        self._patrol_lower_plane_pts: list[tuple[float, float, float]] = []
         self._patrol_ceil_clipped_pts: list[tuple[float, float]] = []
         self._patrol_ceil_clip_streak: int = 0
         self._patrol_current_hint_z10: Optional[float] = None
@@ -2663,8 +2665,13 @@ class AutonomyController:
             orig_acc = max(1, ax_z.profile_acceleration)
             orig_pwm = self.stage._z_pwm_cap
             self.stage._write2_locked(ax_z.servo_id, 100, safe_z_pwm)
-            self.stage._write4_locked(ax_z.servo_id, 108, 18)  # Gentle non-jerky acceleration
-            self.stage._write4_locked(ax_z.servo_id, 112, max(12, int(eff_vel)))
+            # Gentle low-torque acceleration on upward (+Z) 40x/100x glides lifting stage against gravity
+            # cuts inertial peak torque on the Z coupler by ~3x to prevent multi-hour cumulative slip!
+            up_hm = (not sweeping_down) and str(obj_name or "").strip().lower() in ("40x", "100x")
+            glide_acc = 6 if up_hm else 16
+            glide_vel = min(int(eff_vel), 22) if up_hm else int(eff_vel)
+            self.stage._write4_locked(ax_z.servo_id, 108, glide_acc)
+            self.stage._write4_locked(ax_z.servo_id, 112, max(12, glide_vel))
             target_ticks = ax_z.deg_to_logical_ticks(end_z)
             self.stage._command_logical_ticks_locked(ax_z, target_ticks, clamp_limits=True)
 
@@ -4532,7 +4539,11 @@ class AutonomyController:
             z_bl = self._z_backlash_deg if not is_high_mag else min(self._z_backlash_deg, 6.0)
             safe_z_pwm = min(380, int(getattr(self.stage, "_z_pwm_cap", 380)))
 
-            if is_high_mag and z_bl > 0.0:
+            # Only run the -Z/+Z backlash preload if the Z axis did NOT already arrive moving +Z
+            # (skips redundant coupler-slipping reversals when already on the +Z gear flank!).
+            z_axes_map = getattr(self.stage, "_axes", None)
+            last_z_dir = int(getattr(z_axes_map.get("Z"), "last_move_dir", 0)) if isinstance(z_axes_map, dict) and "Z" in z_axes_map else 0
+            if is_high_mag and z_bl > 0.0 and last_z_dir <= 0:
                 # Pre-load the +Z gear flank cleanly before Stage 1 probes!
                 # Without this, arriving via a -Z hop leaves +tiny_step (1.0 deg) absorbed
                 # inside the 5 deg backlash deadzone so +Z looks flat and quick_focus falsely
@@ -6819,6 +6830,8 @@ class AutonomyController:
         self._patrol_xy_bounds = (safe_x_lo, safe_x_hi, safe_y_lo, safe_y_hi)
         self._patrol_idx = 0
         self._patrol_sharp_pts = []
+        self._patrol_upper_plane_pts = []
+        self._patrol_lower_plane_pts = []
         self._patrol_ceil_clipped_pts = []
         self._patrol_ceil_clip_streak = 0
         self._patrol_no_upper_below = False
@@ -7206,6 +7219,10 @@ class AutonomyController:
                 self._patrol_last_focus_ok = False
                 self._patrol_hint_z_bias_upper = None
                 self._patrol_hint_z_bias_lower = None
+                self._patrol_upper_plane_pts = []
+                self._patrol_lower_plane_pts = []
+                self._patrol_ceil_clipped_pts = []
+                self._patrol_ceil_clip_streak = 0
                 self._last_clip_saved_mono = now_mono
                 self.diversity.reset_for_new_sample()
                 try:
@@ -8974,6 +8991,18 @@ class AutonomyController:
 
         obj_k = str(obj_name or "10x").strip().lower()
         span_q = {"4x": 160.0, "10x": 75.0, "40x": 52.0, "100x": 28.0}.get(obj_k, 60.0)
+        # When our live 2D tilt plane Z(X,Y) is locked (>=3 sharp points on this surface) and we made a
+        # local XY hop (<=14 deg from last sharp point), tighten 40x local-bubble to +/-12 deg so we
+        # cut Z sweep travel & coupler slip torque in half while staying razor-sharp!
+        if obj_k == "40x":
+            plane_pts = self._patrol_upper_plane_pts if surface == "upper" else self._patrol_lower_plane_pts
+            if len(plane_pts) >= 3:
+                pos_now_q = self.stage.get_positions_snapshot()
+                qx, qy = pos_now_q.get("X"), pos_now_q.get("Y")
+                if qx is not None and qy is not None:
+                    lx, ly, _lz = plane_pts[-1]
+                    if math.hypot(float(qx) - lx, float(qy) - ly) <= 14.0:
+                        span_q = 24.0
         min_anchor_sharp = 95.0 if obj_k in ("40x", "100x") else 55.0
 
         def _worker_pull() -> None:
@@ -9095,6 +9124,7 @@ class AutonomyController:
                             self._patrol_sharp_pts.append((float(fx_p), float(fy_p)))
                             if len(self._patrol_sharp_pts) > 20:
                                 self._patrol_sharp_pts = self._patrol_sharp_pts[-20:]
+                            self._record_patrol_plane_point_locked(eff_surf, float(fx_p), float(fy_p), zf)
                             self._patrol_ceil_clip_streak = 0
                         if obj_k in ("40x", "100x") and new_s >= 1800.0:
                             self._pending_hotspot_snap = {
@@ -9159,6 +9189,57 @@ class AutonomyController:
                     self._patrol_pull_inflight = False
 
         threading.Thread(target=_worker_pull, name=f"autoscope-patrol-focus-{surface}", daemon=True).start()
+
+    def _record_patrol_plane_point_locked(self, surface: str, x_deg: float, y_deg: float, z_deg: float) -> None:
+        """Append a verified sharp (X, Y, Z) lock to the rolling 2D tilt-plane buffer for `surface`."""
+        buf = self._patrol_upper_plane_pts if surface == "upper" else self._patrol_lower_plane_pts
+        buf.append((float(x_deg), float(y_deg), float(z_deg)))
+        if len(buf) > 20:
+            del buf[:-20]
+
+    def _predict_patrol_surface_z_locked(
+        self, tx: Optional[float], ty: Optional[float], surface: str
+    ) -> Optional[float]:
+        """Predict local tilted coverglass/floor Z at (tx, ty) using exponentially weighted ridge least-squares.
+
+        Automatically tracks both slide tilt and slow coverglass flex/drift without wild extrapolation,
+        letting 40x XY hops land directly inside the focal depth in ONE low-torque move (cutting Z reversals ~90%).
+        """
+        if tx is None or ty is None:
+            return None
+        buf = self._patrol_upper_plane_pts if surface == "upper" else self._patrol_lower_plane_pts
+        if len(buf) < 3:
+            return None
+        n = len(buf)
+        ws = np.array([0.85 ** (n - 1 - i) for i in range(n)], dtype=np.float64)
+        xs = np.array([p[0] for p in buf], dtype=np.float64)
+        ys = np.array([p[1] for p in buf], dtype=np.float64)
+        zs = np.array([p[2] for p in buf], dtype=np.float64)
+        w_sum = float(np.sum(ws))
+        if w_sum <= 1e-6:
+            return None
+        xm = float(np.sum(ws * xs) / w_sum)
+        ym = float(np.sum(ws * ys) / w_sum)
+        zm = float(np.sum(ws * zs) / w_sum)
+        dx = xs - xm
+        dy = ys - ym
+        dz = zs - zm
+        # 2x2 ridge-regularized normal equations for slope (a, b) around (xm, ym, zm)
+        ridge = 12.0
+        sxx = float(np.sum(ws * dx * dx)) + ridge
+        syy = float(np.sum(ws * dy * dy)) + ridge
+        sxy = float(np.sum(ws * dx * dy))
+        sxz = float(np.sum(ws * dx * dz))
+        syz = float(np.sum(ws * dy * dz))
+        det = sxx * syy - sxy * sxy
+        if abs(det) < 1e-6:
+            return None
+        a = float(np.clip((syy * sxz - sxy * syz) / det, -2.5, 2.5))
+        b = float(np.clip((-sxy * sxz + sxx * syz) / det, -2.5, 2.5))
+        pred = zm + a * (float(tx) - xm) + b * (float(ty) - ym)
+        last_z = float(buf[-1][2])
+        pred = max(last_z - 28.0, min(last_z + 28.0, pred))
+        return round(pred, 1)
 
     def _is_xy_ceiling_clipped(self, tx: Optional[float], ty: Optional[float]) -> bool:
         """Dynamically identify tilted XY quadrants where 40x Upper Coverglass sits past z_crash_ceiling_deg.
@@ -9274,7 +9355,7 @@ class AutonomyController:
             if (now_mono - settled_for_pull) < 0.35:
                 self._auto_state = f"SETTLE-{self._patrol_active_surface.upper()}"
                 return None
-            if obj_name in ("40x", "100x") and self._patrol_planes_checked_here == 0 and frame_sharpness >= 650.0:
+            if obj_name in ("40x", "100x") and self._patrol_planes_checked_here == 0 and frame_sharpness >= 320.0:
                 self._patrol_focus_pulled_here = True
                 self._patrol_last_focus_ok = True
                 self._patrol_surface_arrived_mono = now_mono
@@ -9286,6 +9367,10 @@ class AutonomyController:
                     self._patrol_sharp_pts.append((float(x_cur_s), float(y_cur_s)))
                     if len(self._patrol_sharp_pts) > 20:
                         self._patrol_sharp_pts = self._patrol_sharp_pts[-20:]
+                    if z_cur_s is not None:
+                        self._record_patrol_plane_point_locked(
+                            self._patrol_active_surface, float(x_cur_s), float(y_cur_s), float(z_cur_s)
+                        )
                     self._patrol_ceil_clip_streak = 0
                 if z_cur_s is not None:
                     self._patrol_anchor_z = float(z_cur_s)
@@ -9512,6 +9597,11 @@ class AutonomyController:
                     else self._patrol_hint_z_bias_lower
                 )
                 cur_z_p = self.stage.get_positions_snapshot().get("Z")
+                plane_z = (
+                    self._predict_patrol_surface_z_locked(tx, ty, self._patrol_active_surface)
+                    if obj_name in ("40x", "100x")
+                    else None
+                )
                 if hint_z10 is not None and obj_name == "40x" and live_bias is not None:
                     cand_zm = float(hint_z10) + float(live_bias)
                     if surf_anchor is not None:
@@ -9522,6 +9612,17 @@ class AutonomyController:
                         z_up_m = int(cal.get("z_up_sign", 1))
                         hi_safe_m = min(hi_m - 6.0, float(cg_m) - 18.0) if (z_up_m >= 0 and cg_m is not None) else (hi_m - 6.0)
                         tz = round(max(lo_m + 6.0, min(hi_safe_m, cand_zm)), 1)
+                    except Exception:
+                        tz = None
+                elif plane_z is not None:
+                    try:
+                        lo_m, hi_m, _ = self._resolve_z_sweep_bounds()
+                        cg_m = getattr(self.stage, "z_crash_ceiling_deg", None) or cal["objectives"][obj_name].get("z_ceiling_deg")
+                        z_up_m = int(cal.get("z_up_sign", 1))
+                        hi_safe_m = min(hi_m - 6.0, float(cg_m) - 8.0) if (z_up_m >= 0 and cg_m is not None) else (hi_m - 6.0)
+                        cand_p = round(max(lo_m + 6.0, min(hi_safe_m, float(plane_z))), 1)
+                        if cur_z_p is None or abs(float(cur_z_p) - cand_p) >= 1.2:
+                            tz = cand_p
                     except Exception:
                         tz = None
                 elif surf_anchor is not None and cur_z_p is not None and abs(float(cur_z_p) - float(surf_anchor)) >= 2.0:

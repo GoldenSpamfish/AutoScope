@@ -2087,6 +2087,9 @@ class DynamixelStageController:
                 if ax.name == "Z":
                     obj = self._calibration["objectives"][self._calibration["active_objective"]]
                     obj["z_min_deg"] = z_val
+                    if int(self._calibration.get("z_up_sign", 1)) < 0:
+                        obj["z_ceiling_deg"] = z_val
+                        self._z_crash_ceiling_deg = None
                 self._log("ok", f"{ax.name} soft MIN set to {z_val:+.2f}° ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
             elif bound == "max":
                 if ax.min_pos_ticks is not None and cur < ax.min_pos_ticks:
@@ -2100,6 +2103,8 @@ class DynamixelStageController:
                 if ax.name == "Z":
                     obj = self._calibration["objectives"][self._calibration["active_objective"]]
                     obj["z_max_deg"] = z_val
+                    if int(self._calibration.get("z_up_sign", 1)) >= 0:
+                        obj["z_ceiling_deg"] = z_val
                     self._z_crash_ceiling_deg = None
                 self._log("ok", f"{ax.name} soft MAX set to {z_val:+.2f}° ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
             elif bound == "clear_min":
@@ -2107,12 +2112,17 @@ class DynamixelStageController:
                 if ax.name == "Z":
                     obj = self._calibration["objectives"][self._calibration["active_objective"]]
                     obj["z_min_deg"] = None
+                    if int(self._calibration.get("z_up_sign", 1)) < 0:
+                        obj["z_ceiling_deg"] = None
+                        self._z_crash_ceiling_deg = None
                 self._log("info", f"{ax.name} soft MIN cleared ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
             elif bound == "clear_max":
                 ax.max_pos_ticks = None
                 if ax.name == "Z":
                     obj = self._calibration["objectives"][self._calibration["active_objective"]]
                     obj["z_max_deg"] = None
+                    if int(self._calibration.get("z_up_sign", 1)) >= 0:
+                        obj["z_ceiling_deg"] = None
                     self._z_crash_ceiling_deg = None
                 self._log("info", f"{ax.name} soft MAX cleared ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
             elif bound == "clear":
@@ -2122,6 +2132,8 @@ class DynamixelStageController:
                     obj = self._calibration["objectives"][self._calibration["active_objective"]]
                     obj["z_min_deg"] = None
                     obj["z_max_deg"] = None
+                    obj["z_ceiling_deg"] = None
+                    obj["z_floor_deg"] = None
                     self._z_crash_ceiling_deg = None
                 self._log("info", f"{ax.name} soft limits cleared")
             else:

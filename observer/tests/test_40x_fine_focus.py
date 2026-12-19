@@ -566,6 +566,51 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertTrue(res.get("found"))
             self.assertTrue(up_accels and max(up_accels) <= 8, f"Expected gentle upward accel <= 8, got {up_accels}")
 
+    def test_live_2d_tilt_plane_prediction_and_clear_max_clears_objective_ceiling(self):
+        # 1) Live 2D tilt plane Z(X,Y) accurately predicts a +0.9 deg/deg X-tilted slide
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x(z_pos=-2160.0)
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            pts = [
+                (-100.0, -180.0, -2175.0),
+                (-90.0, -180.0, -2166.0),
+                (-100.0, -240.0, -2174.0),
+                (-85.0, -210.0, -2161.5),
+            ]
+            for x, y, z in pts:
+                ac._record_patrol_plane_point_locked("upper", x, y, z)
+            pred = ac._predict_patrol_surface_z_locked(-80.0, -200.0, "upper")
+            self.assertIsNotNone(pred)
+            self.assertAlmostEqual(float(pred), -2157.0, delta=2.5)
+
+        # 2) Removing Z Max via set_limit("Z", "clear_max") MUST also clear active objective z_ceiling_deg!
+        from app.hardware.dynamixel import DynamixelStageController
+
+        with tempfile.TemporaryDirectory() as td:
+            ctrl = DynamixelStageController(memory_path=Path(td) / "stage_mem.json")
+            ctrl._calibration["active_objective"] = "40x"
+            ctrl._calibration["z_up_sign"] = 1
+            ctrl._calibration["objectives"]["40x"]["z_ceiling_deg"] = -2139.32
+            ax_z = ctrl._axes["Z"]
+            ax_z.online = True
+            ax_z.zero_raw = 0
+            ax_z.session_raw_offset = 0
+            ax_z.raw_position = ax_z.deg_to_logical_ticks(-2150.0)
+            ax_z.max_pos_ticks = ax_z.deg_to_logical_ticks(-2139.26)
+            ctrl._require_axis_online_locked = lambda name: ctrl._axes[name]
+            ctrl._read_axis_telemetry_locked = lambda ax: None
+            ctrl.set_limit("Z", "clear_max")
+            self.assertIsNone(ax_z.max_pos_ticks)
+            self.assertIsNone(ctrl._calibration["objectives"]["40x"]["z_ceiling_deg"])
+            z_stat = [a for a in ctrl.get_status()["axes"] if a["name"] == "Z"][0]
+            self.assertIsNone(z_stat["effective_max_deg"], "Expected effective_max_deg to be None after clear_max!")
+            # And setting Z Max MUST update z_ceiling_deg cleanly to the new position!
+            ax_z.raw_position = ax_z.deg_to_logical_ticks(-2050.0)
+            ctrl.set_limit("Z", "max")
+            self.assertAlmostEqual(float(ctrl._calibration["objectives"]["40x"]["z_ceiling_deg"]), -2050.0, delta=0.2)
+            z_stat2 = [a for a in ctrl.get_status()["axes"] if a["name"] == "Z"][0]
+            self.assertAlmostEqual(float(z_stat2["effective_max_deg"]), -2050.0, delta=0.2)
+
 
 if __name__ == "__main__":
     unittest.main()
