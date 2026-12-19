@@ -622,6 +622,117 @@ class Test40xMappingAndMacro(unittest.TestCase):
         for cy_c, cx_c in ((0, 0), (0, -1), (-1, 0), (-1, -1)):
             self.assertGreater(int(canvas[cy_c, cx_c].sum()), 100, msg=f"Corner ({cy_c},{cx_c}) is not solid!")
 
+    def test_40x_xy_calibration_fresh_readback_with_tick_quantization_and_creep_lag(self) -> None:
+        from unittest.mock import patch
+        from app.vision.recorder import EncounterCatalog
+
+        rng = np.random.default_rng(77)
+        scene = np.full((4000, 5000, 3), (208, 204, 214), dtype=np.uint8)
+        for _ in range(1800):
+            px = int(rng.integers(30, 4970))
+            py = int(rng.integers(30, 3970))
+            rad = int(rng.integers(8, 26))
+            col = (int(rng.integers(25, 75)), int(rng.integers(45, 95)), int(rng.integers(30, 75)))
+            cv2.circle(scene, (px, py), rad, col, 2)
+            cv2.line(scene, (px - rad, py), (px + rad, py), col, 1)
+
+        tick_deg = 360.0 / 4096.0  # 0.08789 deg XL430 encoder quantum
+        vx_true = np.array([-728.0, 256.0], dtype=np.float64)   # |vx| = 771.7 px/deg
+        vy_true = np.array([-266.7, -758.5], dtype=np.float64)  # |vy| = 804.0 px/deg (iso = 1.042, skew = 0.0)
+
+        class _QuantizedLagStage:
+            def __init__(self) -> None:
+                self.sim_t = 10.0
+                self.cur = {"X": -64.0, "Y": -243.0, "Z": -1695.0}
+                self.start = dict(self.cur)
+                self.tgt = dict(self.cur)
+                self.move_t0 = {"X": 0.0, "Y": 0.0, "Z": 0.0}
+                self.saved_cal = None
+
+            def advance(self, dt: float) -> None:
+                self.sim_t += float(dt)
+                for ax in ("X", "Y"):
+                    elapsed = self.sim_t - self.move_t0[ax]
+                    if elapsed >= 0.72:
+                        self.cur[ax] = self.tgt[ax]
+                    elif elapsed >= 0.40:
+                        # Moving flag already cleared at 0.35s, but final creeping ticks settle between 0.40..0.72s!
+                        frac = (elapsed - 0.40) / 0.32
+                        self.cur[ax] = round((self.start[ax] + frac * (self.tgt[ax] - self.start[ax])) / tick_deg) * tick_deg
+                    else:
+                        self.cur[ax] = round((self.start[ax] + 0.35 * (self.tgt[ax] - self.start[ax])) / tick_deg) * tick_deg
+
+            def move_abs(self, axis: str, target_deg: float) -> None:
+                self.start[axis] = self.cur[axis]
+                self.tgt[axis] = round(float(target_deg) / tick_deg) * tick_deg
+                self.move_t0[axis] = self.sim_t
+
+            def get_positions_snapshot(self) -> dict:
+                # Deliberately return stale prior position right after move to prove _fresh_pos(get_status) is used!
+                return dict(self.start)
+
+            def get_motion_flags(self) -> dict:
+                return {ax: (self.sim_t - self.move_t0[ax]) < 0.35 for ax in ("X", "Y", "Z")}
+
+            def get_status(self) -> dict:
+                return {
+                    "connected": True,
+                    "axes": [
+                        {"name": ax, "online": True, "position_deg": round(self.cur[ax], 3)}
+                        for ax in ("X", "Y", "Z")
+                    ],
+                    "calibration": self.get_calibration(),
+                }
+
+            def get_calibration(self) -> dict:
+                return {"active_objective": "40x", "objectives": {"40x": {"um_per_px": 0.16}}}
+
+            def update_calibration(self, **kwargs) -> dict:
+                self.saved_cal = kwargs
+                return kwargs
+
+        stage = _QuantizedLagStage()
+
+        class _SceneCam:
+            def __init__(self) -> None:
+                self._seq = 1
+
+            def set_overlay_renderer(self, _fn) -> None:
+                pass
+
+            def get_status(self) -> dict:
+                return {"streaming": True}
+
+            def _frame(self) -> np.ndarray:
+                dx = stage.cur["X"] - (-64.0)
+                dy = stage.cur["Y"] - (-243.0)
+                shift = dx * vx_true + dy * vy_true
+                ox = int(round(2200.0 + float(shift[0])))
+                oy = int(round(1800.0 + float(shift[1])))
+                return scene[oy : oy + 720, ox : ox + 1280].copy()
+
+            def get_latest_bgr(self):
+                self._seq += 1
+                return self._seq, time.monotonic(), self._frame()
+
+            def wait_for_bgr_frame(self, last_seq: int, timeout_s: float = 1.0):
+                self._seq = max(self._seq + 1, last_seq + 1)
+                return self._seq, time.monotonic(), self._frame()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cat = EncounterCatalog(data_dir=Path(tmp))
+            auto = AutonomyController(camera=_SceneCam(), stage=stage, relay=MagicMock(), catalog=cat)
+            with patch("app.vision.autonomy.time.sleep", side_effect=stage.advance):
+                res = auto.run_xy_calibration(4.0)
+
+        self.assertIsNotNone(stage.saved_cal)
+        self.assertLessEqual(res["iso_ratio"], 1.12)
+        self.assertLessEqual(res["raw_skew_deg"], 1.5)
+        self.assertGreaterEqual(res["actual_steps_deg"]["X"], 0.9)
+        self.assertGreaterEqual(res["actual_steps_deg"]["Y"], 0.9)
+        self.assertAlmostEqual(res["vx_px_per_deg"], 771.7, delta=35.0)
+        self.assertAlmostEqual(res["vy_px_per_deg"], 804.0, delta=35.0)
+
 
 if __name__ == "__main__":
     unittest.main()

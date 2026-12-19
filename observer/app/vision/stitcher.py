@@ -2244,16 +2244,32 @@ class SlideMosaicScanner:
             if (scope_mode == "full_slide" or (cols * rows) >= 16 or base_skew_deg > 5.0 or base_iso > 1.18) and not self._stop_event.is_set():
                 try:
                     # Step sized so rotated 1280x720 pixel displacement stays comfortably inside _shift1280 search
-                    # margin (+/-358px X, +/-245px Y): on 40x/100x take a warm-up + 2 consecutive +step moves to
-                    # clear rack backlash and halve XL430 tick quantization noise.
-                    probe_step = {"4x": 1.8, "10x": 0.85, "40x": 0.24, "100x": 0.10}.get(obj_name, 0.85)
+                    # margin (+/-358px X, +/-245px Y): on 40x/100x use warm-up + 4 monotonic steps (~1.0 deg) with
+                    # blocking fresh post-settle encoder readback to defeat XL430 tick quantization.
+                    probe_step = {"4x": 1.8, "10x": 0.85, "40x": 0.25, "100x": 0.11}.get(obj_name, 0.85)
                     pre_pad = 3.5
-                    use_sliding_2step = obj_name in ("40x", "100x")
-                    warmup_deg = 0.30 if obj_name == "40x" else (0.15 if obj_name == "100x" else 0.0)
-                    probe_span = (warmup_deg + 2.0 * probe_step) if use_sliding_2step else probe_step
+                    use_sliding_multistep = obj_name in ("40x", "100x")
+                    warmup_deg = 0.50 if obj_name == "40x" else (0.20 if obj_name == "100x" else 0.0)
+                    n_probe_steps = 4 if use_sliding_multistep else 1
+                    probe_span = (warmup_deg + n_probe_steps * probe_step) if use_sliding_multistep else probe_step
                     if (x_hi - x_lo) >= 10.0 and (y_hi - y_lo) >= 10.0:
                         with self._lock:
                             self._message = "Verifying live optical XY yaw & scale (orthogonalized)..."
+
+                        def _fresh_xy(fb_x: float, fb_y: float) -> tuple[float, float]:
+                            try:
+                                st_now = self.stage.get_status()
+                                ax_now = {a.get("name"): a for a in (st_now.get("axes") or []) if isinstance(a, dict)}
+                                if (
+                                    "X" in ax_now and "Y" in ax_now
+                                    and ax_now["X"].get("position_deg") is not None
+                                    and ax_now["Y"].get("position_deg") is not None
+                                ):
+                                    return float(ax_now["X"]["position_deg"]), float(ax_now["Y"]["position_deg"])
+                            except Exception:
+                                pass
+                            snap = self.stage.get_positions_snapshot()
+                            return float(snap.get("X", fb_x) or fb_x), float(snap.get("Y", fb_y) or fb_y)
 
                         def _hp1280(im: np.ndarray) -> np.ndarray:
                             im_s = cv2.resize(im, (1280, 720), interpolation=cv2.INTER_AREA) if (im.shape[1] != 1280 or im.shape[0] != 720) else im
@@ -2301,76 +2317,90 @@ class SlideMosaicScanner:
                             self.stage.move_abs("X", px_start)
                             self.stage.move_abs("Y", py_start)
                             self._wait_stage_idle(4.5)
-                            if use_sliding_2step:
+                            if use_sliding_multistep:
                                 self.stage.move_abs("X", px_start + warmup_deg)
                                 self.stage.move_abs("Y", py_start + warmup_deg)
                                 self._wait_stage_idle(4.5)
-                            p_ref = self.stage.get_positions_snapshot()
-                            f_ref = self._grab_clean_frame(0.20)
+                            f_ref = self._grab_clean_frame(0.24)
+                            rx0, ry0 = _fresh_xy(px_start + warmup_deg, py_start + warmup_deg)
                             if self._is_bubble_contaminated(f_ref):
                                 continue
                             hp_ref = _hp1280(f_ref)
-                            rx0 = float(p_ref.get("X", px_start + warmup_deg))
-                            ry0 = float(p_ref.get("Y", py_start + warmup_deg))
 
-                            if use_sliding_2step:
-                                self.stage.move_abs("Y", ry0 + probe_step)
-                                self._wait_stage_idle(3.5)
-                                p_y1 = self.stage.get_positions_snapshot()
-                                f_y1 = self._grab_clean_frame(0.20)
-                                hp_y1 = _hp1280(f_y1)
-                                fx_y1, fy_y1, ncc_y1 = _shift1280(hp_ref, hp_y1)
+                            if use_sliding_multistep:
+                                min_span_p = 0.65 if obj_name == "40x" else 0.25
+                                hp_prev = hp_ref
+                                fx_y, fy_y, ncc_y, steps_y_ok, ry_last = 0.0, 0.0, 1.0, 0, ry0
+                                for k_p in range(1, n_probe_steps + 1):
+                                    self.stage.move_abs("Y", ry0 + k_p * probe_step)
+                                    self._wait_stage_idle(3.5)
+                                    f_yk = self._grab_clean_frame(0.24)
+                                    _, ry_k = _fresh_xy(rx0, ry0 + k_p * probe_step)
+                                    hp_yk = _hp1280(f_yk)
+                                    sx_k, sy_k, ncc_k = _shift1280(hp_prev, hp_yk)
+                                    if ncc_k >= 0.55 and math.hypot(sx_k, sy_k) >= 20.0:
+                                        fx_y += sx_k
+                                        fy_y += sy_k
+                                        ncc_y = min(ncc_y, ncc_k)
+                                        ry_last = ry_k
+                                        hp_prev = hp_yk
+                                        steps_y_ok += 1
+                                    else:
+                                        if not (steps_y_ok >= 3 and abs(ry_last - ry0) >= min_span_p):
+                                            steps_y_ok = 0
+                                        break
+                                dy_m = ry_last - ry0
 
-                                ry1 = float(p_y1.get("Y", ry0 + probe_step))
-                                self.stage.move_abs("Y", ry1 + probe_step)
-                                self._wait_stage_idle(3.5)
-                                p_y2 = self.stage.get_positions_snapshot()
-                                f_y2 = self._grab_clean_frame(0.20)
-                                hp_y2 = _hp1280(f_y2)
-                                fx_y2, fy_y2, ncc_y2 = _shift1280(hp_y1, hp_y2)
-                                dy_m = float(p_y2.get("Y", ry0 + 2.0 * probe_step)) - ry0
-                                fx_y, fy_y = fx_y1 + fx_y2, fy_y1 + fy_y2
-                                ncc_y = min(ncc_y1, ncc_y2)
-
-                                rx1_0 = float(p_y2.get("X", rx0))
-                                self.stage.move_abs("X", rx1_0 + probe_step)
-                                self._wait_stage_idle(3.5)
-                                p_x1 = self.stage.get_positions_snapshot()
-                                f_x1 = self._grab_clean_frame(0.20)
-                                hp_x1 = _hp1280(f_x1)
-                                fx_x1, fy_x1, ncc_x1 = _shift1280(hp_y2, hp_x1)
-
-                                rx1 = float(p_x1.get("X", rx1_0 + probe_step))
-                                self.stage.move_abs("X", rx1 + probe_step)
-                                self._wait_stage_idle(3.5)
-                                p_x2 = self.stage.get_positions_snapshot()
-                                f_x2 = self._grab_clean_frame(0.20)
-                                hp_x2 = _hp1280(f_x2)
-                                fx_x2, fy_x2, ncc_x2 = _shift1280(hp_x1, hp_x2)
-                                dx_m = float(p_x2.get("X", rx1_0 + 2.0 * probe_step)) - rx1_0
-                                fx_x, fy_x = fx_x1 + fx_x2, fy_x1 + fy_x2
-                                ncc_x = min(ncc_x1, ncc_x2)
+                                rx1_0, _ = _fresh_xy(rx0, ry_last)
+                                fx_x, fy_x, ncc_x, steps_x_ok, rx_last = 0.0, 0.0, 1.0, 0, rx1_0
+                                if steps_y_ok >= 3 and abs(dy_m) >= min_span_p:
+                                    for k_p in range(1, n_probe_steps + 1):
+                                        self.stage.move_abs("X", rx1_0 + k_p * probe_step)
+                                        self._wait_stage_idle(3.5)
+                                        f_xk = self._grab_clean_frame(0.24)
+                                        rx_k, _ = _fresh_xy(rx1_0 + k_p * probe_step, ry_last)
+                                        hp_xk = _hp1280(f_xk)
+                                        sx_k, sy_k, ncc_k = _shift1280(hp_prev, hp_xk)
+                                        if ncc_k >= 0.55 and math.hypot(sx_k, sy_k) >= 20.0:
+                                            fx_x += sx_k
+                                            fy_x += sy_k
+                                            ncc_x = min(ncc_x, ncc_k)
+                                            rx_last = rx_k
+                                            hp_prev = hp_xk
+                                            steps_x_ok += 1
+                                        else:
+                                            if not (steps_x_ok >= 3 and abs(rx_last - rx1_0) >= min_span_p):
+                                                steps_x_ok = 0
+                                            break
+                                dx_m = rx_last - rx1_0
+                                probe_valid = (
+                                    steps_y_ok >= 3 and steps_x_ok >= 3
+                                    and ncc_x >= 0.55 and ncc_y >= 0.55
+                                    and abs(dx_m) >= min_span_p and abs(dy_m) >= min_span_p
+                                    and math.hypot(fx_x, fy_x) >= 35.0 and math.hypot(fx_y, fy_y) >= 35.0
+                                )
                             else:
                                 self.stage.move_abs("Y", ry0 + probe_step)
                                 self._wait_stage_idle(3.5)
-                                p_y = self.stage.get_positions_snapshot()
-                                f_y = self._grab_clean_frame(0.20)
-                                dy_m = float(p_y.get("Y", ry0 + probe_step)) - ry0
+                                f_y = self._grab_clean_frame(0.24)
+                                rx_after_y, ry_after_y = _fresh_xy(rx0, ry0 + probe_step)
+                                dy_m = ry_after_y - ry0
                                 hp_y = _hp1280(f_y)
                                 fx_y, fy_y, ncc_y = _shift1280(hp_ref, hp_y)
 
-                                self.stage.move_abs("X", float(p_y.get("X", rx0)) + probe_step)
+                                self.stage.move_abs("X", rx_after_y + probe_step)
                                 self._wait_stage_idle(3.5)
-                                p_x = self.stage.get_positions_snapshot()
-                                f_x = self._grab_clean_frame(0.20)
-                                dx_m = float(p_x.get("X", rx0 + probe_step)) - float(p_y.get("X", rx0))
+                                f_x = self._grab_clean_frame(0.24)
+                                rx_after_x, _ = _fresh_xy(rx_after_y + probe_step, ry_after_y)
+                                dx_m = rx_after_x - rx_after_y
                                 fx_x, fy_x, ncc_x = _shift1280(hp_y, _hp1280(f_x))
+                                probe_valid = (
+                                    ncc_x >= 0.65 and ncc_y >= 0.65
+                                    and abs(dx_m) >= 0.15 and abs(dy_m) >= 0.15
+                                    and math.hypot(fx_x, fy_x) >= 35.0 and math.hypot(fx_y, fy_y) >= 35.0
+                                )
 
-                            if (
-                                ncc_x >= 0.65 and ncc_y >= 0.65
-                                and abs(dx_m) >= 0.15 and abs(dy_m) >= 0.15
-                                and math.hypot(fx_x, fy_x) >= 35.0 and math.hypot(fx_y, fy_y) >= 35.0
-                            ):
+                            if probe_valid:
                                 vx_m = np.array([-fx_x / dx_m, -fy_x / dx_m], dtype=np.float64)
                                 vy_m = np.array([-fx_y / dy_m, -fy_y / dy_m], dtype=np.float64)
                                 orth = orthogonalize_xy_calibration(vx_m, vy_m, max_skew_deg=5.0, max_iso_ratio=1.18)
@@ -2385,8 +2415,12 @@ class SlideMosaicScanner:
                                         ang_new = float(orth["yaw_y_deg"])
                                         ang_diff = abs((ang_new - ang_old + 180.0) % 360.0 - 180.0)
                                         scale_diff = abs(new_n - old_n) / max(1e-9, old_n)
-                                        # Update if yaw/scale/iso drifted OR if stored matrix had >5 deg skew
-                                        if base_skew_deg > 5.0 or base_iso > 1.18 or ang_diff >= 1.8 or scale_diff >= 0.05:
+                                        # Guard against single-tick probe churn if stored high-mag matrix is already clean
+                                        if base_skew_deg <= 2.0 and base_iso <= 1.12 and obj_name in ("40x", "100x"):
+                                            should_update = ang_diff >= 2.5 or scale_diff >= 0.08
+                                        else:
+                                            should_update = base_skew_deg > 5.0 or base_iso > 1.18 or ang_diff >= 1.8 or scale_diff >= 0.05
+                                        if should_update:
                                             mat_base = mat_meas
                                             mat_tile = mat_base / res_scale_tile
                                             px_per_deg = np.linalg.inv(mat_tile)

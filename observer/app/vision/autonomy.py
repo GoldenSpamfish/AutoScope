@@ -7077,7 +7077,7 @@ class AutonomyController:
             # optical shift stays cleanly inside the NCC search window (~150-190 px @ 1280w).
             eff_step = float(test_step_deg)
             if abs(eff_step - 4.0) < 0.05:
-                eff_step = {"4x": 2.2, "10x": 0.90, "40x": 0.24, "100x": 0.10}.get(obj_name, 0.90)
+                eff_step = {"4x": 2.2, "10x": 0.90, "40x": 0.25, "100x": 0.11}.get(obj_name, 0.90)
 
             def _grab_bgr() -> np.ndarray:
                 seq0, _ts0, _ = self.camera.get_latest_bgr()
@@ -7088,25 +7088,53 @@ class AutonomyController:
                     raise RuntimeError("No camera frame available.")
                 return frame.copy()
 
-            def _wait_axis(axis: str, timeout: float = 4.5) -> float:
+            def _fresh_pos(axis: str) -> float:
+                """Blocking fresh axis position from stage.get_status()['axes'] (never stale try-lock snapshot)."""
+                try:
+                    st_full = self.stage.get_status()
+                    for ax_d in (st_full.get("axes") or []):
+                        if isinstance(ax_d, dict) and ax_d.get("name") == axis and ax_d.get("position_deg") is not None:
+                            return float(ax_d["position_deg"])
+                except Exception:
+                    pass
+                pos_fb = self.stage.get_positions_snapshot().get(axis)
+                return float(pos_fb if pos_fb is not None else 0.0)
+
+            def _wait_axis(axis: str, timeout: float = 5.0) -> float:
                 time.sleep(0.35)
                 t0 = time.monotonic()
                 last = None
                 still = 0
                 while (time.monotonic() - t0) < timeout:
-                    pos = float(self.stage.get_positions_snapshot().get(axis) or 0.0)
+                    pos = _fresh_pos(axis)
                     mov = self.stage.get_motion_flags().get(axis, False)
                     if not mov and last is not None and abs(pos - last) < 0.04:
                         still += 1
                         if still >= 3:
-                            time.sleep(0.18)
-                            return pos
+                            time.sleep(0.24)
+                            pos_after = _fresh_pos(axis)
+                            if abs(pos_after - pos) < 0.04:
+                                return pos_after
+                            last = pos_after
+                            still = 0
+                            continue
                     else:
                         still = 0
                     last = pos
-                    time.sleep(0.08)
-                pos = self.stage.get_positions_snapshot().get(axis)
-                return float(pos if pos is not None else 0.0)
+                    time.sleep(0.10)
+                return _fresh_pos(axis)
+
+            def _grab_settled(axis: str) -> tuple[float, np.ndarray]:
+                """Ensure encoder reading & captured frame correspond to the same settled mechanical position."""
+                p_pre = _wait_axis(axis)
+                img = _grab_bgr()
+                p_post = _fresh_pos(axis)
+                if abs(p_post - p_pre) > 0.04:
+                    time.sleep(0.25)
+                    p_pre = _wait_axis(axis)
+                    img = _grab_bgr()
+                    p_post = _fresh_pos(axis)
+                return 0.5 * (p_pre + p_post), img
 
             def _ncc_shift_1280(img_a: np.ndarray, img_b: np.ndarray) -> tuple[float, float, float]:
                 h, w = img_a.shape[:2]
@@ -7140,7 +7168,7 @@ class AutonomyController:
                 return float((px - mx) * to_1280), float((py - my) * to_1280), float(maxv)
 
             def _measure_shift(axis: str, step: float) -> tuple[float, float, float]:
-                p_start = float(self.stage.get_positions_snapshot().get(axis) or 0.0)
+                p_start = _fresh_pos(axis)
                 # Full rack backlash pre-load (3.5 deg): guarantees + flank is 100% engaged on both X & Y
                 # (~2.1 deg rack deadband on Y) before measuring optical scale!
                 preload = 3.5
@@ -7150,39 +7178,48 @@ class AutonomyController:
                 p_a = _wait_axis(axis)
 
                 if obj_name in ("40x", "100x"):
-                    # Two-step sliding-equilibrium probe on high-mag: warm-up step settles initial
-                    # stiction/flex, then two consecutive +step transitions halve XL430 tick quantization.
-                    warmup = 0.30 if obj_name == "40x" else 0.15
+                    # 5-step sliding-equilibrium chain (~1.25 deg / ~14 XL430 ticks @ 40x): monotonic
+                    # absolute targets prevent quantization drift while settled pos/frame pairing
+                    # eliminates async encoder readback skew.
+                    warmup = 0.50 if obj_name == "40x" else 0.20
+                    min_span = 0.65 if obj_name == "40x" else 0.25
                     self.stage.move_abs(axis, p_a + warmup)
-                    p_1 = _wait_axis(axis)
-                    img_1 = _grab_bgr()
-                    self.stage.move_abs(axis, p_1 + step)
-                    p_2 = _wait_axis(axis)
-                    img_2 = _grab_bgr()
-                    self.stage.move_abs(axis, p_2 + step)
-                    p_3 = _wait_axis(axis)
-                    img_3 = _grab_bgr()
+                    p_0, img_prev = _grab_settled(axis)
+                    sum_dx, sum_dy = 0.0, 0.0
+                    p_last = p_0
+                    steps_ok = 0
+                    step_logs: list[str] = []
+                    for k_step in range(1, 6):
+                        self.stage.move_abs(axis, p_0 + k_step * step)
+                        p_k, img_k = _grab_settled(axis)
+                        dx_k, dy_k, r_k = _ncc_shift_1280(img_prev, img_k)
+                        dp_k = p_k - p_last
+                        step_logs.append(f"s{k_step}:{dp_k:+.3f}°->({dx_k:+.0f},{dy_k:+.0f})px r={r_k:.2f}")
+                        if r_k >= 0.25 and math.hypot(dx_k, dy_k) >= 20.0:
+                            sum_dx += dx_k
+                            sum_dy += dy_k
+                            p_last = p_k
+                            img_prev = img_k
+                            steps_ok += 1
+                        else:
+                            if steps_ok >= 3 and abs(p_last - p_0) >= min_span:
+                                break
+                            self.stage.move_abs(axis, p_start)
+                            _wait_axis(axis)
+                            raise RuntimeError(
+                                f"Could not detect optical shift for {axis} ({' | '.join(step_logs)}). "
+                                "Make sure a textured slide/specimen is in focus!"
+                            )
+
                     self.stage.move_abs(axis, p_start)
                     _wait_axis(axis)
-
-                    d_act = p_3 - p_1
-                    if abs(d_act) < 0.16:
+                    d_act = p_last - p_0
+                    if steps_ok < 3 or abs(d_act) < min_span:
                         raise RuntimeError(
-                            f"Axis {axis} barely moved ({d_act:+.2f}°). Check limits or increase test_step_deg."
+                            f"Axis {axis} insufficient calibration baseline ({d_act:+.2f}°, {steps_ok} steps | "
+                            f"{' | '.join(step_logs)}). Check limits or move onto textured biofilm."
                         )
-                    dx12, dy12, r12 = _ncc_shift_1280(img_1, img_2)
-                    dx23, dy23, r23 = _ncc_shift_1280(img_2, img_3)
-                    dx_px = dx12 + dx23
-                    dy_px = dy12 + dy23
-                    resp = min(r12, r23)
-                    if resp < 0.25 or math.hypot(dx12, dy12) < 20.0 or math.hypot(dx23, dy23) < 20.0:
-                        raise RuntimeError(
-                            f"Could not detect optical shift for {axis} "
-                            f"(step1={dx12:+.1f},{dy12:+.1f}px r1={r12:.2f} | "
-                            f"step2={dx23:+.1f},{dy23:+.1f}px r2={r23:.2f}). "
-                            "Make sure a textured slide/specimen is in focus!"
-                        )
-                    return float(dx_px), float(dy_px), float(d_act)
+                    return float(sum_dx), float(sum_dy), float(d_act)
 
                 before = _grab_bgr()
                 self.stage.move_abs(axis, p_a + step)
@@ -7212,10 +7249,13 @@ class AutonomyController:
 
             vx_cal = np.array([-dx_x / dact_x, -dy_x / dact_x], dtype=np.float64)
             vy_cal = np.array([-dx_y / dact_y, -dy_y / dact_y], dtype=np.float64)
+            vx_mag = float(np.linalg.norm(vx_cal))
+            vy_mag = float(np.linalg.norm(vy_cal))
+            iso_meas = max(vx_mag, vy_mag) / max(1e-6, min(vx_mag, vy_mag))
             orth_res = orthogonalize_xy_calibration(vx_cal, vy_cal, max_skew_deg=6.0, max_iso_ratio=1.18)
             if orth_res is None:
                 raise RuntimeError(
-                    f"XY optical calibration rejected (non-orthogonal or distorted shifts: "
+                    f"XY optical calibration rejected (|vx|={vx_mag:.0f}, |vy|={vy_mag:.0f} px/deg, iso={iso_meas:.2f} | "
                     f"X:{dx_x:+.0f},{dy_x:+.0f}px/{dact_x:.2f}° | Y:{dx_y:+.0f},{dy_y:+.0f}px/{dact_y:.2f}°). "
                     "Move onto static in-focus debris away from bubbles and retry."
                 )
@@ -7224,16 +7264,18 @@ class AutonomyController:
                       [round(float(inv_J[1, 0]), 6), round(float(inv_J[1, 1]), 6)]]
 
             cal = self.stage.update_calibration(deg_per_px_matrix=matrix, calibrated=True)
-            iso_r = float(orth_res.get("iso_ratio", 1.0))
+            iso_r = float(orth_res.get("iso_ratio", iso_meas))
             self._log(
                 "ok",
-                f"{obj_name} XY cal OK (raw skew={orth_res['skew_deg']:.1f}°->0.0° iso={iso_r:.3f} | "
+                f"{obj_name} XY cal OK (raw skew={orth_res['skew_deg']:.1f}°->0.0° |vx|={vx_mag:.0f} |vy|={vy_mag:.0f} iso={iso_r:.3f} | "
                 f"X:{dact_x:+.2f}°→{dx_x:+.0f},{dy_x:+.0f}px | Y:{dact_y:+.2f}°→{dx_y:+.0f},{dy_y:+.0f}px)",
             )
             return {
                 "calibration": cal,
                 "raw_skew_deg": round(float(orth_res["skew_deg"]), 2),
                 "iso_ratio": round(iso_r, 3),
+                "vx_px_per_deg": round(vx_mag, 1),
+                "vy_px_per_deg": round(vy_mag, 1),
                 "measured_shifts_px": {"X": [round(dx_x, 1), round(dy_x, 1)], "Y": [round(dx_y, 1), round(dy_y, 1)]},
                 "actual_steps_deg": {"X": round(dact_x, 3), "Y": round(dact_y, 3)},
             }
