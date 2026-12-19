@@ -869,6 +869,32 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertIsNotNone(cmd2[2])
             self.assertAlmostEqual(float(cmd2[2]), -1689.0, delta=0.5)
 
+    def test_brightfield_40x_aoi_separates_focused_reef_from_vignetted_empty_water(self):
+        import numpy as np
+
+        self.assertEqual(float(OBJECTIVE_VISION_PROFILES["40x"]["clip_start_solo"]), 540.0)
+        with tempfile.TemporaryDirectory() as td:
+            ac = AutonomyController(_StubCam(), _StubStage40x(), _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            h, w = 360, 640
+            yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+            r2 = ((xx - w * 0.52) / (w * 0.48)) ** 2 + ((yy - h * 0.48) / (h * 0.52)) ** 2
+            vignette = np.clip(218.0 - 43.0 * r2, 175.0, 218.0)
+            empty_bf = np.repeat(vignette[:, :, None], 3, axis=2).astype(np.uint8)
+            aoi_empty = ac._score_area_of_interest(empty_bf, [], [], 0.16, "")
+            self.assertFalse(aoi_empty["is_rich"], f"Vignetted empty brightfield water must NOT trigger is_rich: {aoi_empty}")
+            self.assertEqual(float(aoi_empty["score"]), 0.0)
+
+            reef_bf = empty_bf.copy()
+            # Realistic focused ~90x70 px brightfield biofilm/algal reef cluster with textured internal edges
+            reef_bf[135:210, 260:355] = (128, 138, 122)
+            for ry in range(140, 206, 8):
+                reef_bf[ry : ry + 3, 266:350] = (92, 108, 88)
+            for rx in range(268, 350, 10):
+                reef_bf[142:204, rx : rx + 3] = (165, 174, 158)
+            aoi_reef = ac._score_area_of_interest(reef_bf, [], [], 0.16, "")
+            self.assertTrue(aoi_reef["is_rich"], f"Focused brightfield reef MUST trigger is_rich: {aoi_reef}")
+            self.assertGreaterEqual(float(aoi_reef["score"]), 20.0)
+
 
 if __name__ == "__main__":
     unittest.main()

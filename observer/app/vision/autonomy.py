@@ -123,10 +123,10 @@ OBJECTIVE_VISION_PROFILES: dict[str, dict[str, float | int]] = {
         "bg_clean_ceil": 75.0,
         "frosted_bg_med": 85.0,
         "sharp_track_min": 520.0,
-        "clip_start_solo": 680.0,
+        "clip_start_solo": 540.0,
         "clip_start_multi": 540.0,
-        "clip_keep_peak": 750.0,
-        "clip_keep_med": 460.0,
+        "clip_keep_peak": 660.0,
+        "clip_keep_med": 400.0,
         "close_encounter_um": 65.0,
         "group_frame_um": 120.0,
         "min_diam_um": 5.5,
@@ -9603,8 +9603,11 @@ class AutonomyController:
                 qx, qy = pos_now_q.get("X"), pos_now_q.get("Y")
                 if qx is not None and qy is not None:
                     lx, ly, _lz = plane_pts[-1]
-                    if math.hypot(float(qx) - lx, float(qy) - ly) <= 14.0:
+                    hop_xy_d = math.hypot(float(qx) - lx, float(qy) - ly)
+                    if hop_xy_d <= 14.0:
                         span_q = 24.0
+                    elif hop_xy_d <= 28.0:
+                        span_q = 28.0
         min_anchor_sharp = 95.0 if obj_k in ("40x", "100x") else 55.0
 
         def _worker_pull() -> None:
@@ -10422,8 +10425,14 @@ class AutonomyController:
         # Inspect central 84% of FOV so edge vignetting/vignette rings never masquerade as debris habitats
         inner = gray_s[7:83, 12:148]
         med = float(np.median(inner))
-        dev = np.abs(inner.astype(np.float32) - med)
-        mask = (dev >= 18.0).astype(np.uint8)
+        if med >= 100.0:
+            inner_f = inner.astype(np.float32)
+            bg_bf = cv2.GaussianBlur(inner_f, (25, 25), 0)
+            dev = np.abs(inner_f - bg_bf)
+            mask = (dev >= 12.0).astype(np.uint8)
+        else:
+            dev = np.abs(inner.astype(np.float32) - med)
+            mask = (dev >= 18.0).astype(np.uint8)
         n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
         total_px = float(inner.size)
         largest_area = 0
