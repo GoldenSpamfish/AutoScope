@@ -8113,7 +8113,11 @@ class AutonomyController:
                     # On a parked tripod Habitat Camp, an organism that ALREADY moved >=26um net and pauses (<=4.5s)
                     # to feed on a debris floc is genuine grazing behavior — NOT a stage-pan static debris hijack!
                     # HOWEVER, NEVER apply this override within 2.5s of ANY Z move or Habitat Z-step!
-                    z_step_quiet = (now_mono - max(float(getattr(self, "_last_z_moving_mono", 0.0)), float(getattr(self, "_camp_last_z_step_mono", 0.0)))) >= 2.5
+                    # Require quiet Z before starting a recording: 2.5s on tripod Habitat Camp (clean 2.2s pre-roll),
+                    # and 0.65s on active Smooth Follow (`macro_40x` / `cinema_follow`) so fast 10x-class swimmers
+                    # acquired right after Quick Focus begin recording immediately (pre-roll is still clamped by stage_quiet_s!).
+                    z_quiet_req = 2.5 if camp_xy_mode else 0.65
+                    z_step_quiet = (now_mono - max(float(getattr(self, "_last_z_moving_mono", 0.0)), float(getattr(self, "_camp_last_z_step_mono", 0.0)))) >= z_quiet_req
                     gp_disp_min = 11.0 if is_hm_live else 26.0
                     gp_wdisp_min = 8.5 if is_hm_live else 22.0
                     gp_rec_disp_min = 13.0 if is_hm_live else 30.0
@@ -8792,8 +8796,20 @@ class AutonomyController:
                         or (z_init_ref >= 30.0 and z_acq_age >= 1.6 and len(locked.world_hist) >= 6 and z_wdisp_um < 14.0)
                     )
                     # On high-mag (40x/100x) in Habitat Camp (`camp_xy_mode`), keep Z locked to the habitat
-                    # focal plane instead of letting single passing flagellates pull Z off the oasis!
-                    high_mag_camp_lock = bool(camp_xy_mode and obj_name in ("40x", "100x") and (not is_user_pin))
+                    # focal plane; in `macro_40x` pre-record acquisition, also avoid micro-dithering Z when
+                    # the target is already sharp enough to trigger recording (prevents resetting z_step_quiet!).
+                    high_mag_camp_lock = bool(
+                        obj_name in ("40x", "100x")
+                        and (not is_user_pin)
+                        and (
+                            camp_xy_mode
+                            or (
+                                (not self.recorder.is_recording)
+                                and str(self._mission.get("preset") or "") == "macro_40x"
+                                and locked.focus_score >= (clip_start_solo * 0.80)
+                            )
+                        )
+                    )
                     if z_chase and (not high_mag_camp_lock) and (not target_stalled_for_z) and locked.misses == 0:
                         xy_settled_for_z = (not xy_moving) and ((now_mono - self._last_xy_moving_mono) >= 0.28)
                         sh_mag_now = float(metrics.get("shift_mag_px") or 0.0)

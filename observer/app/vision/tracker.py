@@ -506,6 +506,7 @@ class MicrobeTracker:
         self._last_ts: Optional[float] = None
         self._last_shift_px: tuple[float, float] = (0.0, 0.0)
         self._last_frame_sharpness: float = 0.0
+        self._last_quad_sharp: Optional[tuple[float, float, float, float]] = None
         self._last_mean_luma: float = 0.0
         self._z_suppress_until: float = 0.0
         self._xy_settle_until: float = 0.0
@@ -523,6 +524,7 @@ class MicrobeTracker:
             self._tracks.clear()
             self._last_ts = None
             self._last_shift_px = (0.0, 0.0)
+            self._last_quad_sharp = None
             self._z_suppress_until = 0.0
             self._xy_settle_until = 0.0
             self._settled_frames_streak = 10
@@ -778,6 +780,18 @@ class MicrobeTracker:
             small = gray_full
 
         small_blur = cv2.GaussianBlur(small, (5, 5), 0)
+        # Fast (<0.08 ms) 4-quadrant sharpness lets us tell a genuine whole-frame manual Z focus turn
+        # (>=3 quadrants jumping simultaneously) from a giant sharp 40x organism swimming into 1 quadrant!
+        prev_quad_sharp = self._last_quad_sharp
+        lap_q = cv2.Laplacian(small[::2, ::2], cv2.CV_32F)
+        qh, qw = lap_q.shape[0] // 2, lap_q.shape[1] // 2
+        cur_quad_sharp = (
+            float(lap_q[:qh, :qw].var()),
+            float(lap_q[:qh, qw:].var()),
+            float(lap_q[qh:, :qw].var()),
+            float(lap_q[qh:, qw:].var()),
+        )
+        self._last_quad_sharp = cur_quad_sharp
         dt = 0.05 if self._last_ts is None else max(0.01, min(0.5, timestamp - self._last_ts))
         self._last_ts = timestamp
 
@@ -836,7 +850,19 @@ class MicrobeTracker:
         if z_moving:
             self._z_suppress_until = max(self._z_suppress_until, timestamp + (0.14 if chase_active else 0.30))
         elif (not xy_active_now) and (not chase_active) and rel_sharp_jump > 0.42:
-            self._z_suppress_until = max(self._z_suppress_until, timestamp + 0.18)
+            # Require >=3 of 4 image quadrants to jump sharpness simultaneously (true whole-frame manual focus
+            # turn) so a giant sharp 40x rotifer/ciliate entering one quadrant NEVER triggers FOCUS/ZOOM blindness!
+            q_jumps = (
+                sum(
+                    1
+                    for a, b in zip(cur_quad_sharp, prev_quad_sharp)
+                    if abs(a - b) / max(b, 15.0) > 0.35
+                )
+                if prev_quad_sharp is not None
+                else 4
+            )
+            if q_jumps >= 3:
+                self._z_suppress_until = max(self._z_suppress_until, timestamp + 0.18)
 
         # If XY is actively moving or settling during a concurrent XY+Z chase, skip the stationary Z-only
         # branch so the ego-motion-compensated XY-CHASE branch handles stage panning cleanly at 28-30 FPS!
@@ -944,7 +970,25 @@ class MicrobeTracker:
         if xy_moving or self._settled_frames_streak < 2:
             optical_pan = shift_mag_s >= 1.2 and shift_resp >= 0.30
         else:
-            optical_pan = shift_mag_s >= 3.0 and shift_resp >= 0.45
+            # When the XY motors are parked (`not xy_moving`), a giant 40x swimmer crossing clean water
+            # can dominate the central template and report high NCC shift. Require genuine multi-quadrant
+            # pixel motion (>=3 of 4 quadrants changing) before declaring an uncommanded manual XY-JOG!
+            if shift_mag_s >= 3.0 and shift_resp >= 0.45:
+                d_pan_q = cv2.absdiff(small_blur, self._prev_small) >= 8
+                mh_p, mw_p = small_blur.shape[0] // 2, small_blur.shape[1] // 2
+                q_pan_hits = sum(
+                    1
+                    for q in (
+                        d_pan_q[:mh_p, :mw_p],
+                        d_pan_q[:mh_p, mw_p:],
+                        d_pan_q[mh_p:, :mw_p],
+                        d_pan_q[mh_p:, mw_p:],
+                    )
+                    if int(np.count_nonzero(q)) >= 15
+                )
+                optical_pan = q_pan_hits >= 3
+            else:
+                optical_pan = False
         panning = xy_moving or optical_pan
         if panning:
             self._settled_frames_streak = 0
@@ -1241,8 +1285,9 @@ class MicrobeTracker:
             # while suppressing high-gain darkfield CMOS / MJPEG blotches!
             coarse_thr = max(3.2, 9.2 * coarse_sigma)
             coarse_mask = (coarse_diff >= coarse_thr).astype(np.uint8) * 255
-            # Guard against whole-frame LED/AGC flicker (only accept localized swimmers < 8% of FOV)
-            if (float(np.count_nonzero(coarse_mask)) / float(coarse_mask.size)) < 0.08:
+            # Guard against whole-frame LED/AGC flicker (allow giant 40x rotifers/Stentor up to 18% of brightfield FOV)
+            max_coarse_frac = 0.18 if self._last_mean_luma >= 95.0 else 0.08
+            if (float(np.count_nonzero(coarse_mask)) / float(coarse_mask.size)) < max_coarse_frac:
                 mask = cv2.bitwise_or(mask, coarse_mask)
 
         # Fast 16x-faster illumination background via 1/4-scale GaussianBlur (mathematically equivalent to 51x51!)
@@ -1260,9 +1305,10 @@ class MicrobeTracker:
             blurry_objs = [c for c in dog_cnts if cv2.contourArea(c) >= 6.0]
             dog_contrast = float(np.max(dog_roi * (dog_open > 0))) if blurry_objs else 0.0
 
-        # Reject sudden global illumination / bump / unlogged zoom changes (>16% of whole frame moving at once)
+        # Reject sudden global illumination / bump / unlogged zoom changes (allow giant 40x organisms up to 28% in BF)
         changed_frac = float(np.count_nonzero(mask)) / float(mask.size)
-        if changed_frac > 0.16:
+        max_changed_frac = 0.28 if self._last_mean_luma >= 95.0 else 0.16
+        if changed_frac > max_changed_frac:
             self._bg_small = small_blur.astype(np.float32)
             active_list = [t for t in self._tracks.values() if t.hits >= 2]
             active_list.sort(key=lambda t: t.interest_score, reverse=True)
@@ -1301,15 +1347,29 @@ class MicrobeTracker:
                     + (1 if (lx + lw) >= (sw - 2) else 0)
                     + (1 if (ly + lh) >= (sh - 2) else 0)
                 )
-                if borders >= 2 or lw > int(sw * 0.32) or lh > int(sh * 0.32) or la > int(dark_bin.size * 0.04):
+                # On brightfield/40x oblique (mean_luma >= 95), an interior 5-18% dark body is a giant organism
+                # (Cosmarium, Stentor, rotifer) or rich biofilm reef — NEVER suppress it as a meniscus!
+                # Real optical menisci/walls touch >=2 image borders or span >58% of frame width/height.
+                is_bf_frame = self._last_mean_luma >= 95.0
+                if is_bf_frame:
+                    is_boundary_wall = (
+                        borders >= 2
+                        or (borders >= 1 and (lw > int(sw * 0.58) or lh > int(sh * 0.58)))
+                        or (la > int(dark_bin.size * 0.24))
+                    )
+                else:
+                    is_boundary_wall = (
+                        borders >= 2 or lw > int(sw * 0.32) or lh > int(sh * 0.32) or la > int(dark_bin.size * 0.04)
+                    )
+                if is_boundary_wall:
                     excl[labels == lbl] = 255
                     has_meniscus = True
                     meniscus_area_px += la
             if has_meniscus:
                 # Hard whole-frame meniscus / evaporating-edge guard: if a pitch-dark air-water
-                # meniscus wall covers >4.5% of the FOV, suppress the whole frame & clear tracks so
-                # drying puddle rims / static condensation droplets NEVER spoof fake "5x in focus" clips!
-                if (meniscus_area_px / float(dark_bin.size)) > 0.045:
+                # meniscus wall covers >4.5% (darkfield) or >18% (40x brightfield) of the FOV, suppress!
+                meniscus_frac_cut = 0.18 if self._last_mean_luma >= 95.0 else 0.045
+                if (meniscus_area_px / float(dark_bin.size)) > meniscus_frac_cut:
                     self._bg_small = small_blur.astype(np.float32)
                     self._tracks.clear()
                     return [], {
@@ -1401,7 +1461,15 @@ class MicrobeTracker:
                     else:
                         body_cx_s = x_s + w_s * 0.5
                         body_cy_s = y_s + h_s * 0.5
-                    eff_area_s = max(min_area_s, float(len(core_pts)))
+                    # On brightfield/40x oblique, translucent organisms light up mainly along their dark
+                    # cell-membrane rim while their clear cytoplasm matches water -> convex hull fills
+                    # the true body interior (without wake bloat since core_pts already trimmed wakes!).
+                    raw_core_area = float(len(core_pts))
+                    if self._last_mean_luma >= 95.0 and len(core_pts) >= 8:
+                        hull_pts = cv2.convexHull(core_pts[:, ::-1].astype(np.int32))
+                        hull_area = float(cv2.contourArea(hull_pts))
+                        raw_core_area = max(raw_core_area, min(hull_area, float(w_s * h_s) * 0.85))
+                    eff_area_s = max(min_area_s, raw_core_area)
 
             x = int(round(x_s * inv_scale))
             y = int(round(y_s * inv_scale))

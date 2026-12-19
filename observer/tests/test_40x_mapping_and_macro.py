@@ -363,6 +363,38 @@ class Test40xMappingAndMacro(unittest.TestCase):
         self.assertLessEqual(abs(plane[0]), 1.4)
         self.assertLessEqual(abs(plane[1]), 0.9)
 
+    def test_40x_brightfield_tracker_does_not_meniscus_kill_giant_and_fills_translucent_ring(self) -> None:
+        from app.vision.tracker import MicrobeTracker
+
+        tr = MicrobeTracker(min_area_px_full=110.0, max_area_px_full=420000.0)
+        bg = np.full((720, 1280, 3), (205, 200, 208), dtype=np.uint8)
+        # Static background diatoms anchor ego-motion estimation at (0, 0) like real slide water
+        for dx_i, dy_i in ((120, 110), (1120, 130), (160, 610), (1080, 590), (640, 100), (640, 630)):
+            cv2.circle(bg, (dx_i, dy_i), 10, (90, 105, 92), -1)
+        # Warm up background
+        t0 = 100.0
+        for k in range(5):
+            tr.process(bg, timestamp=t0 + k * 0.05)
+
+        # 1. Giant interior dark organism (~7% of FOV, 240x240 dark body) MUST NOT trigger MENISCUS!
+        f_giant = bg.copy()
+        cv2.circle(f_giant, (640, 360), 120, (30, 38, 32), -1)
+        _tracks, metrics = tr.process(f_giant, timestamp=t0 + 0.30)
+        self.assertNotEqual(metrics.get("suppressed"), "MENISCUS")
+
+        # 2. Hollow translucent ciliate ring (140 px outer diameter, bright water interior) MUST report filled body area!
+        tr2 = MicrobeTracker(min_area_px_full=110.0, max_area_px_full=420000.0)
+        for k in range(5):
+            tr2.process(bg, timestamp=t0 + k * 0.05)
+        for k in range(4):
+            fr = bg.copy()
+            cx = 400 + k * 35
+            cv2.circle(fr, (cx, 360), 70, (70, 80, 75), 6)  # Thin hollow rim on brightfield water
+            tracks2, _m2 = tr2.process(fr, timestamp=t0 + 0.30 + k * 0.05)
+        self.assertTrue(tracks2, "Expected hollow brightfield ciliate to be tracked")
+        diam_px = 2.0 * math.sqrt(tracks2[0].area_px / math.pi)
+        self.assertGreater(diam_px, 105.0, f"Expected convex-hull filled body (~140px), got {diam_px:.1f}px")
+
 
 if __name__ == "__main__":
     unittest.main()
