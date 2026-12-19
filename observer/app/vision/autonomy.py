@@ -7077,7 +7077,7 @@ class AutonomyController:
             # optical shift stays cleanly inside the NCC search window (~150-190 px @ 1280w).
             eff_step = float(test_step_deg)
             if abs(eff_step - 4.0) < 0.05:
-                eff_step = {"4x": 2.2, "10x": 0.90, "40x": 0.24, "100x": 0.12}.get(obj_name, 0.90)
+                eff_step = {"4x": 2.2, "10x": 0.90, "40x": 0.24, "100x": 0.10}.get(obj_name, 0.90)
 
             def _grab_bgr() -> np.ndarray:
                 seq0, _ts0, _ = self.camera.get_latest_bgr()
@@ -7120,7 +7120,7 @@ class AutonomyController:
                 gb = cv2.medianBlur(gb, 5).astype(np.float32)
                 ga -= cv2.GaussianBlur(ga, (31, 31), 0)
                 gb -= cv2.GaussianBlur(gb, (31, 31), 0)
-                mx, my = int(sw * 0.30), int(sh * (0.32 if obj_name in ("40x", "100x") else 0.30))
+                mx, my = int(sw * 0.30), int(sh * (0.35 if obj_name in ("40x", "100x") else 0.30))
                 tpl = ga[my : sh - my, mx : sw - mx]
                 res = cv2.matchTemplate(gb, tpl, cv2.TM_CCOEFF_NORMED)
                 _minv, maxv, _minl, maxl = cv2.minMaxLoc(res)
@@ -7141,13 +7141,49 @@ class AutonomyController:
 
             def _measure_shift(axis: str, step: float) -> tuple[float, float, float]:
                 p_start = float(self.stage.get_positions_snapshot().get(axis) or 0.0)
-                # Full rack backlash pre-load (3.0 deg on 4x/10x): guarantees + flank is 100% engaged
-                # before capturing `before` so X/Y rack deadband never halves the measured optical scale!
-                preload = 3.0 if obj_name in ("4x", "10x") else 1.8
+                # Full rack backlash pre-load (3.5 deg): guarantees + flank is 100% engaged on both X & Y
+                # (~2.1 deg rack deadband on Y) before measuring optical scale!
+                preload = 3.5
                 self.stage.move_abs(axis, p_start - preload)
                 _wait_axis(axis)
                 self.stage.move_abs(axis, p_start)
                 p_a = _wait_axis(axis)
+
+                if obj_name in ("40x", "100x"):
+                    # Two-step sliding-equilibrium probe on high-mag: warm-up step settles initial
+                    # stiction/flex, then two consecutive +step transitions halve XL430 tick quantization.
+                    warmup = 0.30 if obj_name == "40x" else 0.15
+                    self.stage.move_abs(axis, p_a + warmup)
+                    p_1 = _wait_axis(axis)
+                    img_1 = _grab_bgr()
+                    self.stage.move_abs(axis, p_1 + step)
+                    p_2 = _wait_axis(axis)
+                    img_2 = _grab_bgr()
+                    self.stage.move_abs(axis, p_2 + step)
+                    p_3 = _wait_axis(axis)
+                    img_3 = _grab_bgr()
+                    self.stage.move_abs(axis, p_start)
+                    _wait_axis(axis)
+
+                    d_act = p_3 - p_1
+                    if abs(d_act) < 0.16:
+                        raise RuntimeError(
+                            f"Axis {axis} barely moved ({d_act:+.2f}°). Check limits or increase test_step_deg."
+                        )
+                    dx12, dy12, r12 = _ncc_shift_1280(img_1, img_2)
+                    dx23, dy23, r23 = _ncc_shift_1280(img_2, img_3)
+                    dx_px = dx12 + dx23
+                    dy_px = dy12 + dy23
+                    resp = min(r12, r23)
+                    if resp < 0.25 or math.hypot(dx12, dy12) < 20.0 or math.hypot(dx23, dy23) < 20.0:
+                        raise RuntimeError(
+                            f"Could not detect optical shift for {axis} "
+                            f"(step1={dx12:+.1f},{dy12:+.1f}px r1={r12:.2f} | "
+                            f"step2={dx23:+.1f},{dy23:+.1f}px r2={r23:.2f}). "
+                            "Make sure a textured slide/specimen is in focus!"
+                        )
+                    return float(dx_px), float(dy_px), float(d_act)
+
                 before = _grab_bgr()
                 self.stage.move_abs(axis, p_a + step)
                 p_b = _wait_axis(axis)
@@ -7176,11 +7212,11 @@ class AutonomyController:
 
             vx_cal = np.array([-dx_x / dact_x, -dy_x / dact_x], dtype=np.float64)
             vy_cal = np.array([-dx_y / dact_y, -dy_y / dact_y], dtype=np.float64)
-            orth_res = orthogonalize_xy_calibration(vx_cal, vy_cal, max_skew_deg=8.0, max_iso_ratio=1.40)
+            orth_res = orthogonalize_xy_calibration(vx_cal, vy_cal, max_skew_deg=6.0, max_iso_ratio=1.18)
             if orth_res is None:
                 raise RuntimeError(
                     f"XY optical calibration rejected (non-orthogonal or distorted shifts: "
-                    f"X:{dx_x:+.0f},{dy_x:+.0f}px | Y:{dx_y:+.0f},{dy_y:+.0f}px). "
+                    f"X:{dx_x:+.0f},{dy_x:+.0f}px/{dact_x:.2f}° | Y:{dx_y:+.0f},{dy_y:+.0f}px/{dact_y:.2f}°). "
                     "Move onto static in-focus debris away from bubbles and retry."
                 )
             inv_J = orth_res["mat_deg_per_px"]
@@ -7188,13 +7224,16 @@ class AutonomyController:
                       [round(float(inv_J[1, 0]), 6), round(float(inv_J[1, 1]), 6)]]
 
             cal = self.stage.update_calibration(deg_per_px_matrix=matrix, calibrated=True)
+            iso_r = float(orth_res.get("iso_ratio", 1.0))
             self._log(
                 "ok",
-                f"{obj_name} XY cal OK (raw skew={orth_res['skew_deg']:.1f}°->0.0° | X:{dact_x:+.2f}°→{dx_x:+.0f},{dy_x:+.0f}px | Y:{dact_y:+.2f}°→{dx_y:+.0f},{dy_y:+.0f}px)",
+                f"{obj_name} XY cal OK (raw skew={orth_res['skew_deg']:.1f}°->0.0° iso={iso_r:.3f} | "
+                f"X:{dact_x:+.2f}°→{dx_x:+.0f},{dy_x:+.0f}px | Y:{dact_y:+.2f}°→{dx_y:+.0f},{dy_y:+.0f}px)",
             )
             return {
                 "calibration": cal,
                 "raw_skew_deg": round(float(orth_res["skew_deg"]), 2),
+                "iso_ratio": round(iso_r, 3),
                 "measured_shifts_px": {"X": [round(dx_x, 1), round(dy_x, 1)], "Y": [round(dx_y, 1), round(dy_y, 1)]},
                 "actual_steps_deg": {"X": round(dact_x, 3), "Y": round(dact_y, 3)},
             }

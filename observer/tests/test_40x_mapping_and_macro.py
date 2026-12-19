@@ -552,6 +552,76 @@ class Test40xMappingAndMacro(unittest.TestCase):
         self.assertGreater(ranked["flyby_crisp"]["quality_score"], ranked["routine_short"]["quality_score"])
         self.assertLess(ranked["flyby_lowcraft"]["quality_score"], ranked["routine_short"]["quality_score"])
 
+    def test_40x_orthogonalize_rejects_anisotropic_backlash_and_accepts_isotropic(self) -> None:
+        from app.vision.stitcher import orthogonalize_xy_calibration
+
+        # Backlash-shortened Y axis (570 px/deg vs 746 px/deg => 1.31x) MUST be rejected at max_iso_ratio=1.18
+        vx_bad = np.array([-704.0, 247.0], dtype=np.float64)
+        vy_bad = np.array([-188.6, -537.5], dtype=np.float64)
+        self.assertIsNone(orthogonalize_xy_calibration(vx_bad, vy_bad, max_skew_deg=6.0, max_iso_ratio=1.18))
+
+        # True 40x isotropic stage scale (~772 vs 804 px/deg => 1.04x) MUST be accepted and projected to 0.0 deg skew
+        ang = math.radians(-19.4)
+        vx_ok = 772.0 * np.array([math.cos(ang), -math.sin(ang)], dtype=np.float64)
+        vy_ok = 804.0 * np.array([-math.sin(ang), -math.cos(ang)], dtype=np.float64)
+        res = orthogonalize_xy_calibration(vx_ok, vy_ok, max_skew_deg=6.0, max_iso_ratio=1.18)
+        self.assertIsNotNone(res)
+        self.assertLessEqual(res["iso_ratio"], 1.10)
+        self.assertLess(res["skew_deg"], 0.1)
+
+    def test_40x_stitch_recovers_large_95px_offsets_and_reports_ncc_telemetry(self) -> None:
+        from app.vision.stitcher import stitch_grid_tiles
+
+        # Build a rich brightfield 1280x720 3x4 (12-tile) mosaic where real tile offsets exceed old 64px / 74px caps
+        rng = np.random.default_rng(19)
+        scene = np.full((2600, 4800, 3), (210, 204, 215), dtype=np.uint8)
+        for _ in range(900):
+            px = int(rng.integers(40, 4760))
+            py = int(rng.integers(40, 2560))
+            rad = int(rng.integers(10, 34))
+            col = (int(rng.integers(25, 80)), int(rng.integers(45, 105)), int(rng.integers(30, 80)))
+            cv2.circle(scene, (px, py), rad, col, 2)
+            cv2.line(scene, (px - rad, py - rad // 2), (px + rad, py + rad // 2), col, 1)
+
+        tw, th = 1280, 720
+        step_x = int(round(tw * 0.70))  # 896
+        step_y = int(round(th * 0.70))  # 504
+        tiles: list[dict] = []
+        # Inject coherent rigid rotation + scale error (+82px/row Y beyond old 64px cap) plus +/-14px XL430 jitter
+        for r in range(3):
+            for c in range(4):
+                jit_x = 12 if ((r + c) % 2 == 1) else -10
+                jit_y = -14 if (r == 1 and c in (1, 2)) else 8
+                true_x = 240 + c * (step_x + 45) - r * 35 + jit_x
+                true_y = 140 + r * (step_y + 82) + c * 55 + jit_y
+                tile_img = scene[true_y : true_y + th, true_x : true_x + tw].copy()
+                tiles.append(
+                    {
+                        "image": tile_img,
+                        "grid_r": r,
+                        "grid_c": c,
+                        "nom_px_x": float(c * step_x),
+                        "nom_px_y": float(r * step_y),
+                        "x_deg": float(c * 0.8),
+                        "y_deg": float(r * 0.6),
+                        "z_deg": -1695.0,
+                        "sharpness": 3200.0,
+                        "aoi_score": 65.0,
+                        "clump_pct": 10.0,
+                    }
+                )
+
+        canvas, meta = stitch_grid_tiles(
+            tiles, tw, th, overlap_frac=0.30, refine_phase=True, unidirectional=True, objective="40x"
+        )
+        self.assertGreaterEqual(meta["aligned_tiles"], 8, msg=f"Expected >=8 aligned tiles with widened caps: {meta}")
+        self.assertGreaterEqual(meta["ncc_pairs_tested"], 10)
+        self.assertGreaterEqual(meta["ncc_median_peak"], 0.45)
+        zero_black_frac = float(np.mean(canvas.sum(axis=2) == 0))
+        self.assertEqual(zero_black_frac, 0.0, msg=f"Expected 0 unfilled black pixels after solid crop, got {zero_black_frac}")
+        for cy_c, cx_c in ((0, 0), (0, -1), (-1, 0), (-1, -1)):
+            self.assertGreater(int(canvas[cy_c, cx_c].sum()), 100, msg=f"Corner ({cy_c},{cx_c}) is not solid!")
+
 
 if __name__ == "__main__":
     unittest.main()

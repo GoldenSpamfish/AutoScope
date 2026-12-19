@@ -425,6 +425,8 @@ def stitch_grid_tiles(
     tile_by_rc: dict[tuple[int, int], dict] = {(int(t["grid_r"]), int(t["grid_c"])): t for t in tiles}
 
     aligned_pairs = 0
+    ncc_pairs_tested = 0
+    ncc_peaks: list[float] = []
     serpentine_parity_px = [0.0, 0.0]
     is_huge_grid = len(tiles) > 120
     is_high_mag = str(objective or "10x").strip().lower() in ("40x", "100x")
@@ -471,8 +473,10 @@ def stitch_grid_tiles(
             x_ov_hi = min(rw - 2, int(math.floor(min(float(rw), float(rw) - nom_dx))))
             y_ov_lo = max(2, int(math.ceil(max(0.0, -nom_dy))))
             y_ov_hi = min(rh - 2, int(math.floor(min(float(rh), float(rh) - nom_dy))))
+            neg_ov_padded = False
             if is_high_mag:
                 if is_horiz and (x_ov_hi - x_ov_lo) < 28 and abs(nom_dx) <= (rw * 1.12):
+                    neg_ov_padded = True
                     if nom_dx < 0:
                         x_ov_lo = max(2, min(x_ov_lo, rw - 44))
                         x_ov_hi = rw - 2
@@ -480,6 +484,7 @@ def stitch_grid_tiles(
                         x_ov_lo = 2
                         x_ov_hi = min(rw - 2, max(x_ov_hi, 44))
                 elif (not is_horiz) and (y_ov_hi - y_ov_lo) < 28 and abs(nom_dy) <= (rh * 1.12):
+                    neg_ov_padded = True
                     if nom_dy < 0:
                         y_ov_lo = max(2, min(y_ov_lo, rh - 44))
                         y_ov_hi = rh - 2
@@ -488,16 +493,23 @@ def stitch_grid_tiles(
                         y_ov_hi = min(rh - 2, max(y_ov_hi, 44))
             ov_w = x_ov_hi - x_ov_lo
             ov_h = y_ov_hi - y_ov_lo
-            neg_ov_padded = False
-            if is_high_mag and ((is_horiz and ov_w < 28) or ((not is_horiz) and ov_h < 28)):
-                neg_ov_padded = True
             if is_horiz:
                 if ov_w < 18 or ov_h < 24:
                     return None
-                tx0 = x_ov_lo + max(2, int(round(ov_w * 0.10)))
-                tw_t = max(16, min(int(round(rw * 0.22)), int(round(ov_w * 0.72))))
-                ty0 = y_ov_lo + max(4, int(round(ov_h * 0.10)))
-                th_t = max(20, int(round(ov_h * 0.80)))
+                if (is_high_mag or search_rad_px > 60.0) and ov_w >= 80:
+                    # Anchor template near the guaranteed-overlapping seam so up to ~200px overlap shrinkage
+                    # never pushes tpl outside pr_full[sx0:sx1].
+                    tx0 = x_ov_lo + max(2, int(round(ov_w * 0.04)))
+                    tw_t = max(16, min(int(round(rw * 0.14)), int(round(ov_w * 0.42))))
+                else:
+                    tx0 = x_ov_lo + max(2, int(round(ov_w * 0.10)))
+                    tw_t = max(16, min(int(round(rw * 0.22)), int(round(ov_w * 0.72))))
+                if search_rad_px > 60.0:
+                    ty0 = y_ov_lo + max(4, int(round(ov_h * 0.20)))
+                    th_t = max(20, int(round(ov_h * 0.60)))
+                else:
+                    ty0 = y_ov_lo + max(4, int(round(ov_h * 0.10)))
+                    th_t = max(20, int(round(ov_h * 0.80)))
             else:
                 if ov_w < 24 or ov_h < 18:
                     return None
@@ -509,8 +521,12 @@ def stitch_grid_tiles(
                 else:
                     tx0 = x_ov_lo + max(4, int(round(ov_w * 0.10)))
                     tw_t = max(20, int(round(ov_w * 0.80)))
-                ty0 = y_ov_lo + max(2, int(round(ov_h * 0.10)))
-                th_t = max(16, min(int(round(rh * 0.22)), int(round(ov_h * 0.72))))
+                if (is_high_mag or search_rad_px > 60.0) and ov_h >= 60:
+                    ty0 = y_ov_lo + max(2, int(round(ov_h * 0.04)))
+                    th_t = max(16, min(int(round(rh * 0.14)), int(round(ov_h * 0.42))))
+                else:
+                    ty0 = y_ov_lo + max(2, int(round(ov_h * 0.10)))
+                    th_t = max(16, min(int(round(rh * 0.22)), int(round(ov_h * 0.72))))
             if tx0 + tw_t > rw or ty0 + th_t > rh:
                 return None
 
@@ -638,14 +654,14 @@ def stitch_grid_tiles(
                     sample_p = pairs_list[::st_p][:40]
                 dx_votes: list[float] = []
                 dy_votes: list[float] = []
-                sr_aff = 96.0 if is_high_mag else 72.0
-                lim_aff = 88.0 if is_high_mag else 68.0
+                sr_aff = 140.0 if is_high_mag else 72.0
+                lim_aff = 135.0 if is_high_mag else 68.0
                 for ref_rc, cur_rc, _s in sample_p:
                     meas = _measure_pair_ncc(ref_rc, cur_rc, is_horiz=is_horiz_p, search_rad_px=sr_aff)
                     if meas is None:
                         continue
                     ncx, ncy, ncc_v = meas
-                    if ncc_v < (0.38 if is_high_mag else 0.42):
+                    if ncc_v < (0.34 if is_high_mag else 0.42):
                         continue
                     cpx, cpy = pos_by_rc[cur_rc]
                     ex, ey = ncx - cpx, ncy - cpy
@@ -658,7 +674,7 @@ def stitch_grid_tiles(
                 mdy = float(np.median(dy_votes))
                 mad_x = float(np.median(np.abs(np.array(dx_votes) - mdx)))
                 mad_y = float(np.median(np.abs(np.array(dy_votes) - mdy)))
-                mad_lim = 18.0 if is_high_mag else 10.0
+                mad_lim = 24.0 if is_high_mag else 10.0
                 if mad_x <= mad_lim and mad_y <= mad_lim and math.hypot(mdx, mdy) >= 2.0:
                     return mdx, mdy
                 return 0.0, 0.0
@@ -698,10 +714,10 @@ def stitch_grid_tiles(
             max_global_drift_x, max_global_drift_y = 12.0, 10.0
             min_ncc = 0.46
         elif is_high_mag and unidirectional:
-            ov_cap_x, ov_cap_y = 56.0, 48.0
-            max_shift = 64.0
-            max_global_drift_x, max_global_drift_y = 64.0, 56.0
-            min_ncc = 0.38
+            ov_cap_x, ov_cap_y = 120.0, 96.0
+            max_shift = 128.0
+            max_global_drift_x, max_global_drift_y = 140.0, 110.0
+            min_ncc = 0.34
         else:
             ov_cap_x = 20.0 if is_huge_grid else max(24.0, 0.45 * overlap_frac * tile_w)
             ov_cap_y = 16.0 if is_huge_grid else max(20.0, 0.45 * overlap_frac * tile_h)
@@ -733,6 +749,8 @@ def stitch_grid_tiles(
                 if meas is None:
                     continue
                 new_cx, new_cy, maxv = meas
+                ncc_pairs_tested += 1
+                ncc_peaks.append(float(maxv))
                 if maxv >= min_ncc and abs(new_cx - cur_px) <= ov_cap_x and abs(new_cy - cur_py) <= ov_cap_y:
                     estimates.append((new_cx, new_cy, maxv))
             if estimates:
@@ -1044,16 +1062,16 @@ def stitch_grid_tiles(
                 M[1, 2] -= ry0
                 canvas = cv2.warpAffine(canvas, M, (new_w, new_h), flags=cv2.INTER_CUBIC, borderValue=(0, 0, 0))
                 valid_warp = cv2.warpAffine(
-                    (valid.astype(np.uint8) * 255), M, (new_w, new_h), flags=cv2.INTER_NEAREST, borderValue=0
+                    (valid.astype(np.uint8) * 255), M, (new_w, new_h), flags=cv2.INTER_LINEAR, borderValue=0
                 )
-                v_bin = (valid_warp > 200)
+                v_bin = (valid_warp >= 252)
                 out_w, out_h = new_w, new_h
                 for i_pt, pt in enumerate(placed_tiles):
                     pt["cx_px"] = round(float(rot_xy[i_pt, 0] - rx0), 1)
                     pt["cy_px"] = round(float(rot_xy[i_pt, 1] - ry0), 1)
 
         # Cleanly auto-crop outer staircase notches & crenellations (both rotated and axis-aligned!)
-        # to the largest >=99.5%-solid rectangular atlas while shifting every tile (cx_px, cy_px) identically!
+        # to the largest 100%-solid rectangular atlas while shifting every tile (cx_px, cy_px) identically!
         if out_w >= 256 and out_h >= 256:
             row_cov = v_bin.mean(axis=1)
             col_cov = v_bin.mean(axis=0)
@@ -1065,13 +1083,13 @@ def stitch_grid_tiles(
                 # Refine until all 4 borders are 100.0% valid (0 black corner notches)
                 for _trim_pass in range(2):
                     sub_col = v_bin[cy0:cy1, cx0:cx1].mean(axis=0)
-                    gx2 = np.where(sub_col >= 0.9999)[0]
+                    gx2 = np.where(sub_col >= 0.999999)[0]
                     if gx2.size >= 64:
                         cx0_n = cx0 + int(gx2[0])
                         cx1_n = cx0 + int(gx2[-1]) + 1
                         cx0, cx1 = cx0_n, cx1_n
                     sub_row = v_bin[cy0:cy1, cx0:cx1].mean(axis=1)
-                    gy2 = np.where(sub_row >= 0.9999)[0]
+                    gy2 = np.where(sub_row >= 0.999999)[0]
                     if gy2.size >= 64:
                         cy0_n = cy0 + int(gy2[0])
                         cy1_n = cy0 + int(gy2[-1]) + 1
@@ -1093,6 +1111,8 @@ def stitch_grid_tiles(
         "tile_h_px": tile_h,
         "origin_px": [int(min_x), int(min_y)],
         "aligned_tiles": aligned_pairs,
+        "ncc_pairs_tested": int(ncc_pairs_tested),
+        "ncc_median_peak": round(float(np.median(ncc_peaks)), 4) if ncc_peaks else 0.0,
         "tile_count": len(placed_tiles),
         "tiles": placed_tiles,
     }
@@ -2220,13 +2240,17 @@ class SlideMosaicScanner:
             # Strict orthogonalized 2-axis NCC probe (<=5 deg raw skew, NCC >=0.65, polar-projected to
             # exact 0.00 deg skew) with 2-spot fallback so a single sparse/bubble tile NEVER poisons
             # stage_memory.json with parallelogram shear or pinwheel bubbles!
-            base_skew_deg, _base_iso = measure_xy_matrix_skew(mat_base)
-            if (scope_mode == "full_slide" or (cols * rows) >= 16 or base_skew_deg > 5.0) and not self._stop_event.is_set():
+            base_skew_deg, base_iso = measure_xy_matrix_skew(mat_base)
+            if (scope_mode == "full_slide" or (cols * rows) >= 16 or base_skew_deg > 5.0 or base_iso > 1.18) and not self._stop_event.is_set():
                 try:
                     # Step sized so rotated 1280x720 pixel displacement stays comfortably inside _shift1280 search
-                    # margin (+/-358px X, +/-223px Y): at 40x (~787 px/deg), 0.22 deg ~= 173 px total (~102..140 px/axis).
-                    probe_step = {"4x": 1.8, "10x": 0.85, "40x": 0.28, "100x": 0.14}.get(obj_name, 0.85)
-                    pre_pad = 3.0 if obj_name in ("4x", "10x") else 1.2
+                    # margin (+/-358px X, +/-245px Y): on 40x/100x take a warm-up + 2 consecutive +step moves to
+                    # clear rack backlash and halve XL430 tick quantization noise.
+                    probe_step = {"4x": 1.8, "10x": 0.85, "40x": 0.24, "100x": 0.10}.get(obj_name, 0.85)
+                    pre_pad = 3.5
+                    use_sliding_2step = obj_name in ("40x", "100x")
+                    warmup_deg = 0.30 if obj_name == "40x" else (0.15 if obj_name == "100x" else 0.0)
+                    probe_span = (warmup_deg + 2.0 * probe_step) if use_sliding_2step else probe_step
                     if (x_hi - x_lo) >= 10.0 and (y_hi - y_lo) >= 10.0:
                         with self._lock:
                             self._message = "Verifying live optical XY yaw & scale (orthogonalized)..."
@@ -2238,7 +2262,7 @@ class SlideMosaicScanner:
 
                         def _shift1280(h0: np.ndarray, h1: np.ndarray) -> tuple[float, float, float]:
                             hh, ww = h0.shape
-                            mx, my = int(ww * 0.28), int(hh * 0.31)
+                            mx, my = int(ww * 0.28), int(hh * (0.34 if obj_name in ("40x", "100x") else 0.31))
                             tpl = h0[my : hh - my, mx : ww - mx]
                             if float(np.std(tpl)) < 0.85:
                                 return 0.0, 0.0, 0.0
@@ -2259,12 +2283,12 @@ class SlideMosaicScanner:
                         cy_mid = 0.5 * (y_lo + y_hi)
                         probe_spots = [
                             (
-                                float(np.clip(cur_x, x_lo + pre_pad + 0.5, x_hi - probe_step - 1.5)),
-                                float(np.clip(cur_y, y_lo + pre_pad + 0.5, y_hi - probe_step - 1.5)),
+                                float(np.clip(cur_x, x_lo + pre_pad + 0.5, x_hi - probe_span - 1.5)),
+                                float(np.clip(cur_y, y_lo + pre_pad + 0.5, y_hi - probe_span - 1.5)),
                             ),
                             (
-                                float(np.clip(cx_mid, x_lo + pre_pad + 0.5, x_hi - probe_step - 1.5)),
-                                float(np.clip(cy_mid, y_lo + pre_pad + 0.5, y_hi - probe_step - 1.5)),
+                                float(np.clip(cx_mid, x_lo + pre_pad + 0.5, x_hi - probe_span - 1.5)),
+                                float(np.clip(cy_mid, y_lo + pre_pad + 0.5, y_hi - probe_span - 1.5)),
                             ),
                         ]
                         probe_accepted = False
@@ -2277,28 +2301,70 @@ class SlideMosaicScanner:
                             self.stage.move_abs("X", px_start)
                             self.stage.move_abs("Y", py_start)
                             self._wait_stage_idle(4.5)
+                            if use_sliding_2step:
+                                self.stage.move_abs("X", px_start + warmup_deg)
+                                self.stage.move_abs("Y", py_start + warmup_deg)
+                                self._wait_stage_idle(4.5)
                             p_ref = self.stage.get_positions_snapshot()
                             f_ref = self._grab_clean_frame(0.20)
                             if self._is_bubble_contaminated(f_ref):
                                 continue
                             hp_ref = _hp1280(f_ref)
-                            rx0 = float(p_ref.get("X", px_start))
-                            ry0 = float(p_ref.get("Y", py_start))
+                            rx0 = float(p_ref.get("X", px_start + warmup_deg))
+                            ry0 = float(p_ref.get("Y", py_start + warmup_deg))
 
-                            self.stage.move_abs("Y", ry0 + probe_step)
-                            self._wait_stage_idle(3.5)
-                            p_y = self.stage.get_positions_snapshot()
-                            f_y = self._grab_clean_frame(0.20)
-                            dy_m = float(p_y.get("Y", ry0 + probe_step)) - ry0
-                            hp_y = _hp1280(f_y)
-                            fx_y, fy_y, ncc_y = _shift1280(hp_ref, hp_y)
+                            if use_sliding_2step:
+                                self.stage.move_abs("Y", ry0 + probe_step)
+                                self._wait_stage_idle(3.5)
+                                p_y1 = self.stage.get_positions_snapshot()
+                                f_y1 = self._grab_clean_frame(0.20)
+                                hp_y1 = _hp1280(f_y1)
+                                fx_y1, fy_y1, ncc_y1 = _shift1280(hp_ref, hp_y1)
 
-                            self.stage.move_abs("X", float(p_y.get("X", rx0)) + probe_step)
-                            self._wait_stage_idle(3.5)
-                            p_x = self.stage.get_positions_snapshot()
-                            f_x = self._grab_clean_frame(0.20)
-                            dx_m = float(p_x.get("X", rx0 + probe_step)) - float(p_y.get("X", rx0))
-                            fx_x, fy_x, ncc_x = _shift1280(hp_y, _hp1280(f_x))
+                                ry1 = float(p_y1.get("Y", ry0 + probe_step))
+                                self.stage.move_abs("Y", ry1 + probe_step)
+                                self._wait_stage_idle(3.5)
+                                p_y2 = self.stage.get_positions_snapshot()
+                                f_y2 = self._grab_clean_frame(0.20)
+                                hp_y2 = _hp1280(f_y2)
+                                fx_y2, fy_y2, ncc_y2 = _shift1280(hp_y1, hp_y2)
+                                dy_m = float(p_y2.get("Y", ry0 + 2.0 * probe_step)) - ry0
+                                fx_y, fy_y = fx_y1 + fx_y2, fy_y1 + fy_y2
+                                ncc_y = min(ncc_y1, ncc_y2)
+
+                                rx1_0 = float(p_y2.get("X", rx0))
+                                self.stage.move_abs("X", rx1_0 + probe_step)
+                                self._wait_stage_idle(3.5)
+                                p_x1 = self.stage.get_positions_snapshot()
+                                f_x1 = self._grab_clean_frame(0.20)
+                                hp_x1 = _hp1280(f_x1)
+                                fx_x1, fy_x1, ncc_x1 = _shift1280(hp_y2, hp_x1)
+
+                                rx1 = float(p_x1.get("X", rx1_0 + probe_step))
+                                self.stage.move_abs("X", rx1 + probe_step)
+                                self._wait_stage_idle(3.5)
+                                p_x2 = self.stage.get_positions_snapshot()
+                                f_x2 = self._grab_clean_frame(0.20)
+                                hp_x2 = _hp1280(f_x2)
+                                fx_x2, fy_x2, ncc_x2 = _shift1280(hp_x1, hp_x2)
+                                dx_m = float(p_x2.get("X", rx1_0 + 2.0 * probe_step)) - rx1_0
+                                fx_x, fy_x = fx_x1 + fx_x2, fy_x1 + fy_x2
+                                ncc_x = min(ncc_x1, ncc_x2)
+                            else:
+                                self.stage.move_abs("Y", ry0 + probe_step)
+                                self._wait_stage_idle(3.5)
+                                p_y = self.stage.get_positions_snapshot()
+                                f_y = self._grab_clean_frame(0.20)
+                                dy_m = float(p_y.get("Y", ry0 + probe_step)) - ry0
+                                hp_y = _hp1280(f_y)
+                                fx_y, fy_y, ncc_y = _shift1280(hp_ref, hp_y)
+
+                                self.stage.move_abs("X", float(p_y.get("X", rx0)) + probe_step)
+                                self._wait_stage_idle(3.5)
+                                p_x = self.stage.get_positions_snapshot()
+                                f_x = self._grab_clean_frame(0.20)
+                                dx_m = float(p_x.get("X", rx0 + probe_step)) - float(p_y.get("X", rx0))
+                                fx_x, fy_x, ncc_x = _shift1280(hp_y, _hp1280(f_x))
 
                             if (
                                 ncc_x >= 0.65 and ncc_y >= 0.65
@@ -2307,7 +2373,7 @@ class SlideMosaicScanner:
                             ):
                                 vx_m = np.array([-fx_x / dx_m, -fy_x / dx_m], dtype=np.float64)
                                 vy_m = np.array([-fx_y / dy_m, -fy_y / dy_m], dtype=np.float64)
-                                orth = orthogonalize_xy_calibration(vx_m, vy_m, max_skew_deg=5.0, max_iso_ratio=1.32)
+                                orth = orthogonalize_xy_calibration(vx_m, vy_m, max_skew_deg=5.0, max_iso_ratio=1.18)
                                 if orth is not None:
                                     mat_meas = orth["mat_deg_per_px"]
                                     j_orth = orth["j_px_per_deg"]
@@ -2319,8 +2385,8 @@ class SlideMosaicScanner:
                                         ang_new = float(orth["yaw_y_deg"])
                                         ang_diff = abs((ang_new - ang_old + 180.0) % 360.0 - 180.0)
                                         scale_diff = abs(new_n - old_n) / max(1e-9, old_n)
-                                        # Update if yaw/scale drifted OR if stored matrix had >5 deg skew
-                                        if base_skew_deg > 5.0 or ang_diff >= 1.8 or scale_diff >= 0.05:
+                                        # Update if yaw/scale/iso drifted OR if stored matrix had >5 deg skew
+                                        if base_skew_deg > 5.0 or base_iso > 1.18 or ang_diff >= 1.8 or scale_diff >= 0.05:
                                             mat_base = mat_meas
                                             mat_tile = mat_base / res_scale_tile
                                             px_per_deg = np.linalg.inv(mat_tile)
