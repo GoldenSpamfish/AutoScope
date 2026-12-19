@@ -1694,6 +1694,13 @@ class AutonomyController:
                 continue
             is_r, reason = is_rare_specimen(tr, objective=objective, um_per_px=um_per_px)
             if is_r:
+                # Never abort an actively recording swimmer for a near-stationary heuristic blob!
+                if self.recorder.is_recording and reason != "pulsating_telescoping":
+                    is_hm_p = str(objective or "").strip().lower() in ("40x", "100x")
+                    tr_spd_p = float(tr.speed_px_s) * float(um_per_px)
+                    tr_disp_p = float(tr.net_disp_px) * float(um_per_px)
+                    if tr_spd_p < (4.0 if is_hm_p else 7.0) or tr_disp_p < (9.0 if is_hm_p else 16.0):
+                        continue
                 rare_cands.append((tr, reason))
         if not rare_cands:
             return None
@@ -7314,17 +7321,22 @@ class AutonomyController:
                         cur_diam_l = float(ld.get("equiv_diam_um", 0.0))
                         w_disp_px = locked.world_net_disp_window_px(ts, window_s=1.6)
                         w_disp_um = w_disp_px * um_per_px
-                        # Static dust moves 1-6 um; real turning ciliates move >=14-20 um -> cap floor at 12 um!
-                        min_exp_um = min(12.0, max(8.0, 0.12 * init_spd_ref * 1.6))
+                        is_hm_z = obj_name in ("40x", "100x")
+                        # Static dust moves <1-2 um on 40x (1-6 um on 10x); scale world-displacement floors
+                        # cleanly to 40x FOV (0.25 um/px -> 10 um = 40 px!) so real 38-79 um/s turning swimmers
+                        # are NEVER dropped as static/zombie targets!
+                        min_exp_um = (
+                            min(6.0, max(3.5, 0.08 * init_spd_ref * 1.6))
+                            if is_hm_z
+                            else min(12.0, max(8.0, 0.12 * init_spd_ref * 1.6))
+                        )
                         xy_idle_s = now_mono - max(self._axis_last_moving_mono["X"], self._axis_last_moving_mono["Y"])
                         xy_settled_now = (not xy_moving) and (settled_frames_now >= 3)
                         # Direct 1-second pixel-space rigid background check: if mathematically proven stationary
                         # relative to the slide constellation (`is_static_bg`), drop IMMEDIATELY (never film dirt)!
-                        # In parked tripod Habitat Watch (`z_step_quiet`), an organism that ALREADY proved >=30um
-                        # net locomotion and pauses briefly (<=4.5s) to graze on biofilm is genuine feeding behavior!
                         camp_xy_here = bool(self._mission.get("camp_xy", False)) and (not is_user_pin)
                         z_quiet_here = (now_mono - max(self._last_z_moving_mono, self._camp_last_z_step_mono)) >= 2.5
-                        if cur_spd_l >= 10.0 or w_disp_um >= 18.0:
+                        if cur_spd_l >= (4.5 if is_hm_z else 10.0) or w_disp_um >= (8.5 if is_hm_z else 18.0):
                             self._rec_last_motile_mono = now_mono
                         grazing_pause_ok = (
                             camp_xy_here
@@ -7333,16 +7345,17 @@ class AutonomyController:
                             and self.recorder.is_recording
                             and locked.misses == 0
                             and locked.focus_score >= (sharp_track_min * 0.75)
-                            and (locked.net_disp_px * um_per_px) >= 30.0
+                            and (locked.net_disp_px * um_per_px) >= (12.0 if is_hm_z else 30.0)
                             and (now_mono - self._rec_last_motile_mono) <= 2.4
                         )
                         proved_motile_habitat = camp_xy_here and self.recorder.is_recording and z_quiet_here and (
-                            grazing_pause_ok or (w_disp_um >= 24.0 and (locked.net_disp_px * um_per_px) >= 26.0)
+                            grazing_pause_ok
+                            or (w_disp_um >= (9.5 if is_hm_z else 24.0) and (locked.net_disp_px * um_per_px) >= (11.0 if is_hm_z else 26.0))
                         )
                         proven_static_bg = (
                             bool(getattr(locked, "is_static_bg", False))
                             and (not proved_motile_habitat)
-                            and (w_disp_um < 22.0)
+                            and (w_disp_um < (9.0 if is_hm_z else 22.0))
                         )
                         camp_rec_grace = (
                             camp_xy_here
@@ -7350,37 +7363,38 @@ class AutonomyController:
                             and (not proven_static_bg)
                             and locked.misses <= 3
                             and locked.focus_score >= (sharp_track_min * 0.65)
-                            and (w_disp_um >= 12.0 or (locked.net_disp_px * um_per_px) >= 18.0 or proved_motile_habitat)
+                            and (
+                                w_disp_um >= (5.5 if is_hm_z else 12.0)
+                                or (locked.net_disp_px * um_per_px) >= (8.0 if is_hm_z else 18.0)
+                                or proved_motile_habitat
+                            )
                         )
                         rec_alive_grace = camp_rec_grace or (
                             self.recorder.is_recording
                             and (not proven_static_bg)
                             and locked.misses <= 3
                             and locked.focus_score >= (sharp_track_min * 0.85)
-                            and (cur_spd_l >= 10.0 or w_disp_um >= 14.0)
+                            and (cur_spd_l >= (4.5 if is_hm_z else 10.0) or w_disp_um >= (6.5 if is_hm_z else 14.0))
                         )
                         zombie_fast = (
                             (not rec_alive_grace)
                             and (not camp_rec_grace)
-                            and (not (self.recorder.is_recording and w_disp_um >= 25.0 and locked.focus_score >= 2000.0))
+                            and (not (self.recorder.is_recording and w_disp_um >= (10.0 if is_hm_z else 25.0) and locked.focus_score >= (1000.0 if is_hm_z else 2000.0)))
                             and (init_spd_ref >= 25.0)
                             and (acq_age_s >= 1.4)
                             and (
                                 (len(locked.world_hist) >= 6 and w_disp_um < min_exp_um)
-                                or (xy_idle_s >= 1.4 and w_disp_um < max(14.0, min_exp_um))
-                                or (xy_settled_now and cur_spd_l < 7.0 and w_disp_um < 28.0)
+                                or (xy_idle_s >= 1.4 and w_disp_um < max((6.5 if is_hm_z else 14.0), min_exp_um))
+                                or (xy_settled_now and cur_spd_l < (3.0 if is_hm_z else 7.0) and w_disp_um < (11.0 if is_hm_z else 28.0))
                             )
                         )
-                        # A track that ALREADY moved >= 30 um in world coordinates over the last 1.6 s
-                        # (e.g. a 180-240 um/s ciliate making a brief hairpin turn or 1-frame occlusion!)
-                        # is mathematically NOT static dirt!
                         blur_zombie = (
                             (not rec_alive_grace)
                             and (not camp_rec_grace)
-                            and (w_disp_um < 30.0)
+                            and (w_disp_um < (12.0 if is_hm_z else 30.0))
                             and (init_spd_ref >= 25.0)
                             and (acq_age_s >= 1.2)
-                            and (cur_spd_l < 14.0)
+                            and (cur_spd_l < (5.5 if is_hm_z else 14.0))
                             and (locked.focus_score < 600.0)
                         )
                         pulsating_rare_ok = (
@@ -7393,7 +7407,14 @@ class AutonomyController:
                         )
                         is_static_dirt = (not pulsating_rare_ok) and (
                             proven_static_bg
-                            or ((not is_user_pin) and (not rec_alive_grace) and (w_disp_um < 30.0) and (xy_settled_now or xy_idle_s >= 1.3) and ((cur_spd_l < 6.0) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0)) and (cur_diam_l < 36.0))
+                            or (
+                                (not is_user_pin)
+                                and (not rec_alive_grace)
+                                and (w_disp_um < (11.0 if is_hm_z else 30.0))
+                                and (xy_settled_now or xy_idle_s >= 1.3)
+                                and ((cur_spd_l < (2.5 if is_hm_z else 6.0)) or (len(locked.world_hist) >= 8 and w_disp_px < 18.0))
+                                and (cur_diam_l < (24.0 if is_hm_z else 36.0))
+                            )
                             or zombie_fast
                             or blur_zombie
                         )

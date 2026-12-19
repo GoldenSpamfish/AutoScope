@@ -140,10 +140,39 @@ def is_rare_specimen(
     if "macro_reveal" in tags_low:
         return True, "macro_reveal"
 
+    # 4. Extract live morphological & kinematic features (works on TrackedMicrobe OR dicts)
+    # Extract early so live heuristic taxon guesses (e.g. "Amoeba / Grazer" on 0 um/s brightfield clumps)
+    # MUST prove real biological locomotion before hijacking active swimmers as RARE!
+    um_px = max(1e-4, float(um_per_px))
+    is_live_track = (specimen is not None) and (not is_map) and hasattr(specimen, "hits") and hasattr(specimen, "speed_px_s")
+
+    speed_raw = speed_um_s
+    if speed_raw is None:
+        speed_raw = _get("speed_um_s", None)
+    if speed_raw is None:
+        speed_raw = _get("avg_speed_um_s", None)
+    if speed_raw is None:
+        s_px = _get("speed_px_s", None)
+        if s_px is not None:
+            speed_raw = float(s_px) * um_px
+    speed_val = float(speed_raw or 0.0)
+
+    net_disp_raw = net_disp_um if net_disp_um is not None else _get("net_disp_um", None)
+    if net_disp_raw is None and _get("net_disp_px", None) is not None:
+        net_disp_raw = float(_get("net_disp_px")) * um_px
+    net_disp_early = float(net_disp_raw or 0.0)
+
     combined_text = " ".join(part for part in (lbl, grp, " ".join(tags_low), notes) if part).lower()
     if combined_text:
         for kw in RARE_SPECIMEN_KEYWORDS:
             if kw in combined_text:
+                # On live heuristic tracks, "Amoeba / Grazer" fires on ANY slow irregular biofilm clump (0 um/s):
+                # require proven creeping locomotion so static brightfield detritus NEVER hijacks live swimmers!
+                if is_live_track and kw == "amoeba":
+                    rel_ok = bool(getattr(specimen, "rel_disp_valid", False))
+                    min_amoeba_disp = 9.0 if obj_str in ("40x", "100x") else 16.0
+                    if not (rel_ok and speed_val >= 2.0 and net_disp_early >= min_amoeba_disp):
+                        continue
                 return True, f"keyword:{kw}"
 
     if uniq_raw is not None:
@@ -154,8 +183,6 @@ def is_rare_specimen(
         except Exception:
             pass
 
-    # 4. Extract live morphological & kinematic features (works on TrackedMicrobe OR dicts)
-    um_px = max(1e-4, float(um_per_px))
     diam_raw = equiv_diam_um if equiv_diam_um is not None else _get("equiv_diam_um", None)
     if diam_raw is None:
         area_px_v = _get("area_px", None)

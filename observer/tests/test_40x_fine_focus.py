@@ -387,6 +387,32 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertEqual((cmd2[0], cmd2[1]), (-25.0, -195.0))
             self.assertAlmostEqual(cmd2[2], -2291.0, delta=0.5)
 
+    def test_live_static_amoeba_clump_cannot_hijack_as_rare_on_40x(self):
+        from types import SimpleNamespace
+        from app.vision.recorder import is_rare_specimen
+
+        # Static 0 um/s brightfield clump guessed "Amoeba / Grazer" MUST NOT trigger RARE
+        clump = SimpleNamespace(
+            hits=14, speed_px_s=0.0, net_disp_px=12.0, total_travel_px=16.0,
+            area_px=1800.0, bbox=(200, 200, 48, 44), focus_score=1950.0,
+            taxon_label="Amoeba / Grazer", taxon_group="amoeba",
+            is_static_bg=False, rel_disp_valid=False,
+            area_pulsation_ratio=0.05, extent_pulsation_ratio=0.05,
+        )
+        is_r, _why = is_rare_specimen(clump, objective="40x", um_per_px=0.25)
+        self.assertFalse(is_r, f"Static 0 um/s clump should NOT trigger RARE: {_why}")
+
+        # Genuinely crawling living amoeba (rel_disp_valid=True, 4 um/s, 14 um disp) SHOULD trigger RARE
+        crawler = SimpleNamespace(
+            hits=20, speed_px_s=16.0, net_disp_px=56.0, total_travel_px=72.0,
+            area_px=2400.0, bbox=(200, 200, 56, 52), focus_score=2100.0,
+            taxon_label="Amoeba / Grazer", taxon_group="amoeba",
+            is_static_bg=False, rel_disp_valid=True,
+            area_pulsation_ratio=0.10, extent_pulsation_ratio=0.10,
+        )
+        is_r2, why2 = is_rare_specimen(crawler, objective="40x", um_per_px=0.25)
+        self.assertTrue(is_r2, f"Genuinely crawling amoeba should trigger RARE: {why2}")
+
 
 if __name__ == "__main__":
     unittest.main()
