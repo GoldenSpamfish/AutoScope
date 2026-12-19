@@ -688,14 +688,14 @@ def stitch_grid_tiles(
                     sample_p = pairs_list[::st_p][:40]
                 dx_votes: list[float] = []
                 dy_votes: list[float] = []
-                sr_aff = 170.0 if is_high_mag else 72.0
-                lim_aff = 165.0 if is_high_mag else 68.0
+                sr_aff = 140.0 if is_high_mag else 72.0
+                lim_aff = 135.0 if is_high_mag else 68.0
                 for ref_rc, cur_rc, _s in sample_p:
                     meas = _measure_pair_ncc(ref_rc, cur_rc, is_horiz=is_horiz_p, search_rad_px=sr_aff)
                     if meas is None:
                         continue
                     ncx, ncy, ncc_v = meas
-                    if ncc_v < (0.38 if is_high_mag else 0.42):
+                    if ncc_v < (0.44 if is_high_mag else 0.42):
                         continue
                     cpx, cpy = pos_by_rc[cur_rc]
                     ex, ey = ncx - cpx, ncy - cpy
@@ -748,10 +748,10 @@ def stitch_grid_tiles(
             max_global_drift_x, max_global_drift_y = 12.0, 10.0
             min_ncc = 0.46
         elif is_high_mag and unidirectional:
-            ov_cap_x, ov_cap_y = 160.0, 140.0
-            max_shift = 175.0
-            max_global_drift_x, max_global_drift_y = 180.0, 160.0
-            min_ncc = 0.38
+            ov_cap_x, ov_cap_y = 125.0, 95.0
+            max_shift = 135.0
+            max_global_drift_x, max_global_drift_y = 125.0, 95.0
+            min_ncc = 0.44
         else:
             ov_cap_x = 20.0 if is_huge_grid else max(24.0, 0.45 * overlap_frac * tile_w)
             ov_cap_y = 16.0 if is_huge_grid else max(20.0, 0.45 * overlap_frac * tile_h)
@@ -787,6 +787,10 @@ def stitch_grid_tiles(
                 ncc_peaks.append(float(maxv))
                 if maxv >= min_ncc and abs(new_cx - cur_px) <= ov_cap_x and abs(new_cy - cur_py) <= ov_cap_y:
                     estimates.append((new_cx, new_cy, maxv))
+            if is_high_mag and len(estimates) == 2:
+                if math.hypot(estimates[0][0] - estimates[1][0], estimates[0][1] - estimates[1][1]) > 65.0:
+                    hi_e = max(estimates, key=lambda item: item[2])
+                    estimates = [hi_e] if hi_e[2] >= 0.58 else []
             if estimates:
                 w_tot = sum(e[2] for e in estimates)
                 est_x = sum(e[0] * e[2] for e in estimates) / w_tot
@@ -2577,9 +2581,14 @@ class SlideMosaicScanner:
                 if abs(float(d_col[1])) >= abs(float(d_col[0])):
                     step_col_vec = np.array([0.0, float(d_col[1])], dtype=np.float64)
                     step_row_vec = np.array([float(d_row[0]), 0.0], dtype=np.float64)
+                    has_tube_yaw = abs(float(d_col[0])) > 0.08 * max(1e-6, abs(float(d_col[1])))
                 else:
                     step_col_vec = np.array([float(d_col[0]), 0.0], dtype=np.float64)
                     step_row_vec = np.array([0.0, float(d_row[1])], dtype=np.float64)
+                    has_tube_yaw = abs(float(d_col[1])) > 0.08 * max(1e-6, abs(float(d_col[0])))
+                if obj_name in ("40x", "100x") and has_tube_yaw:
+                    step_col_vec = step_col_vec * 0.88
+                    step_row_vec = step_row_vec * 0.88
             else:
                 step_col_vec = d_col
                 step_row_vec = d_row
@@ -3669,7 +3678,7 @@ class SlideMosaicScanner:
                             #    strictly near ROW START (every 3 rows on 10x / every 2 rows on 40x, OR if previous row softens)
                             #    — catches thermal/gravity Z drift & local coverslip bow across scans!
                             is_40x_scan = obj_name in ("40x", "100x")
-                            soft_row_thr = 280.0 if is_40x_scan else 220.0
+                            soft_row_thr = 150.0 if is_40x_scan else 220.0
                             need_soft_row_rescue = (rows_visited >= 2 and prev_row_med_sharp < soft_row_thr)
                             max_drift_col_i = (8 if is_40x_scan else 18) if need_soft_row_rescue else 4
                             row_drift_cadence = (rows_visited % 2 == 1) if is_40x_scan else (rows_visited % 3 == 2)
@@ -3687,7 +3696,7 @@ class SlideMosaicScanner:
                                 drift_min_sc = 130.0 if is_40x_scan else 110.0
                                 drift_step_deg = 1.4 if is_40x_scan else 2.5
                                 drift_max_dz = 4.5 if is_40x_scan else 7.0
-                                drift_lim = 35.0 if is_40x_scan else 65.0
+                                drift_lim = 12.0 if is_40x_scan else 65.0
                                 if sc0_d >= drift_min_sc and not need_soft_row_rescue:
                                     last_drift_check_row = r
                                     try:
@@ -3710,8 +3719,11 @@ class SlideMosaicScanner:
                                         with self._lock:
                                             self._message = f"Skipped R{r + 1} drift check ({drift_exc}) — continuing scan"
                                 elif need_soft_row_rescue or (sc0_d < drift_min_sc and cur_row_tile_i >= 1):
-                                    # Gentle symmetric [-18, +18] deg rescue on 40x (catches focus above OR below!)
-                                    # and upward-biased [-10, +28] deg on 10x!
+                                    # Gentle symmetric [-5.5, +5.5] deg rescue when 40x RANSAC plane is locked
+                                    # (tracks coverslip bow without jumping +16 deg onto the opposite glass wall!)
+                                    has_locked_40x_plane = is_40x_scan and tilt_plane is not None and len(inlier_anchors) >= 4
+                                    rescue_span_dn = (5.5 if has_locked_40x_plane else 18.0) if is_40x_scan else 10.0
+                                    rescue_span_up = (5.5 if has_locked_40x_plane else 18.0) if is_40x_scan else 28.0
                                     try:
                                         im_r, zr_best, sc_r_best = self._continuous_micro_dive_tile(
                                             z_plane_target,
@@ -3720,8 +3732,8 @@ class SlideMosaicScanner:
                                             obj_name,
                                             raw_frm,
                                             sc0_d,
-                                            span_down_deg=18.0 if is_40x_scan else 10.0,
-                                            span_up_deg=18.0 if is_40x_scan else 28.0,
+                                            span_down_deg=rescue_span_dn,
+                                            span_up_deg=rescue_span_up,
                                             fuse_edf=False,
                                         )
                                         if (
