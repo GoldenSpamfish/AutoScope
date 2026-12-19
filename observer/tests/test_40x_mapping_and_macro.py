@@ -247,8 +247,8 @@ class Test40xMappingAndMacro(unittest.TestCase):
         self.assertIn("macro_40x", MISSION_PRESETS)
         preset = MISSION_PRESETS["macro_40x"]
         self.assertFalse(preset["camp_xy"])
-        self.assertEqual(preset["search_pace"], "rapid")
-        self.assertGreaterEqual(float(preset["min_size_um"]), 16.0)
+        self.assertEqual(preset["search_pace"], "balanced")
+        self.assertGreaterEqual(float(preset["min_size_um"]), 10.5)
 
         with tempfile.TemporaryDirectory() as tmp:
             from app.vision.recorder import EncounterCatalog
@@ -258,25 +258,25 @@ class Test40xMappingAndMacro(unittest.TestCase):
             auto.set_mission(preset="macro_40x")
             self.assertEqual(auto._zoom_setting, "1.0")
 
-            # Lone 9.5 um slow/small nano-speck MUST be rejected (not fallen back to!)
-            nano1 = _make_track(1, diam_um=9.5, um_per_px=0.16, cx=500.0, cy=400.0)
-            nano2 = _make_track(2, diam_um=11.0, um_per_px=0.16, cx=1400.0, cy=700.0)
+            # Lone 7.0-9.0 um slow/small nano-specks MUST be rejected (not fallen back to!)
+            nano1 = _make_track(1, diam_um=7.5, um_per_px=0.16, cx=500.0, cy=400.0)
+            nano2 = _make_track(2, diam_um=9.2, um_per_px=0.16, cx=1400.0, cy=700.0)
             out_nanos = auto.filter_macro_candidates(
                 [nano1, nano2], objective="40x", um_per_px=0.16, sharp_track_min=520.0, group_frame_um=120.0
             )
             self.assertEqual(out_nanos, [])
 
-            # True 10x-class 22 um macro ciliate MUST pass (while tiny nano1 is filtered out!)
-            macro_cil = _make_track(3, diam_um=22.0, um_per_px=0.16, cx=900.0, cy=500.0)
+            # True 10x-class macro ciliate (>= 10.5 um brightfield core = >= 100 px @ 1080p!) MUST pass
+            macro_cil = _make_track(3, diam_um=12.5, um_per_px=0.16, cx=900.0, cy=500.0)
             out_mixed = auto.filter_macro_candidates(
                 [nano1, macro_cil], objective="40x", um_per_px=0.16, sharp_track_min=520.0, group_frame_um=120.0
             )
             self.assertEqual([t.track_id for t in out_mixed], [3])
 
-            # Dense 3-organism interacting swarm around a 12 um lead MUST pass!
-            sw1 = _make_track(10, diam_um=12.0, um_per_px=0.16, cx=800.0, cy=500.0)
-            sw2 = _make_track(11, diam_um=10.0, um_per_px=0.16, cx=880.0, cy=520.0)
-            sw3 = _make_track(12, diam_um=10.5, um_per_px=0.16, cx=840.0, cy=560.0)
+            # Dense 3-organism interacting swarm around a 9.2 um lead MUST pass!
+            sw1 = _make_track(10, diam_um=9.2, um_per_px=0.16, cx=800.0, cy=500.0)
+            sw2 = _make_track(11, diam_um=7.8, um_per_px=0.16, cx=880.0, cy=520.0)
+            sw3 = _make_track(12, diam_um=8.0, um_per_px=0.16, cx=840.0, cy=560.0)
             out_swarm = auto.filter_macro_candidates(
                 [sw1, sw2, sw3], objective="40x", um_per_px=0.16, sharp_track_min=520.0, group_frame_um=120.0
             )

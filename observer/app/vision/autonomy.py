@@ -1129,9 +1129,9 @@ MISSION_PRESETS: dict[str, dict] = {
         "label": "40× Macro Close-Up",
         "target_pref": "big_fast",
         "z_strategy": "habitat_planes",
-        "search_pace": "rapid",
-        "min_size_um": 16.0,
-        "max_chase_s": 42.0,
+        "search_pace": "balanced",
+        "min_size_um": 10.5,
+        "max_chase_s": 48.0,
         "camp_xy": False,
     },
 }
@@ -1749,7 +1749,7 @@ class AutonomyController:
         m_min_um = float(self._mission.get("min_size_um", 10.0))
         is_strict_macro = bool(
             str(self._mission.get("preset") or "") == "macro_40x"
-            or (str(objective or "").strip().lower() in ("40x", "100x") and m_min_um >= 14.0)
+            or (str(objective or "").strip().lower() in ("40x", "100x") and m_min_um >= 10.5)
         )
         sized_cands: list[TrackedMicrobe] = []
         for t in cands:
@@ -1757,7 +1757,7 @@ class AutonomyController:
             if diam_um >= m_min_um or is_rare_specimen(t, objective=objective, um_per_px=um_per_px)[0]:
                 sized_cands.append(t)
                 continue
-            if is_strict_macro and diam_um >= 11.0:
+            if is_strict_macro and diam_um >= 8.5:
                 swarm_peers = sum(
                     1
                     for p in cands
@@ -8237,7 +8237,7 @@ class AutonomyController:
                             is_hm_live
                             and (
                                 str(self._mission.get("preset") or "") == "macro_40x"
-                                or float(self._mission.get("min_size_um", 10.0)) >= 14.0
+                                or float(self._mission.get("min_size_um", 10.0)) >= 10.5
                             )
                         )
                         if obj_name == "10x":
@@ -8248,8 +8248,8 @@ class AutonomyController:
                             else:
                                 min_clip_diam = 18.0 if len(sharp_live_tracks) >= 2 else 22.0
                         elif strict_macro_40x:
-                            m_sz_req = float(self._mission.get("min_size_um", 16.0))
-                            min_clip_diam = max(min_diam_um, 11.5 if (locked_is_rare or len(sharp_live_tracks) >= 3) else m_sz_req)
+                            m_sz_req = float(self._mission.get("min_size_um", 10.5))
+                            min_clip_diam = max(min_diam_um, 8.5 if (locked_is_rare or len(sharp_live_tracks) >= 3) else m_sz_req)
                         else:
                             min_clip_diam = min_diam_um
                         w_disp_clip_um = (
@@ -9966,6 +9966,14 @@ class AutonomyController:
                 dwell_s = 7.0 * pace_mult
             else:
                 dwell_s = 3.5
+        elif str(self._mission.get("preset") or "") == "macro_40x" and obj_name in ("40x", "100x"):
+            # In 40x Macro Close-Up mode, dwell 11s on razor-sharp rich biofilm/diatom oases so fast
+            # 10x-class swimmers actually cross the narrow 325 um FOV, while hopping fast (3.5s) off barren water!
+            aoi_m = self._aoi_info or {}
+            is_sharp_oasis = (frame_sharpness >= 450.0) and (
+                bool(aoi_m.get("is_rich", False)) or float(aoi_m.get("score", 0.0)) >= 14.0 or frame_sharpness >= 850.0
+            )
+            dwell_s = (11.0 if is_sharp_oasis else 3.5) * pace_mult
         elif not self._tracks:
             dwell_s = (3.2 if self._post_pump_search_active else 4.2) * pace_mult
         else:
