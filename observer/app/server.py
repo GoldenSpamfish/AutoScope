@@ -496,9 +496,23 @@ async def lifespan(_app: FastAPI):
         camera.start()
     except Exception:
         pass
+    prewarm_task: Optional[asyncio.Task] = None
+
+    async def _delayed_prewarm() -> None:
+        try:
+            await asyncio.sleep(12.0)
+            await asyncio.to_thread(autonomy.catalog.prewarm_web_videos, 500)
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+
+    prewarm_task = asyncio.create_task(_delayed_prewarm())
     try:
         yield
     finally:
+        if prewarm_task is not None:
+            prewarm_task.cancel()
         _shutdown_all()
 
 
@@ -677,9 +691,10 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 @app.get("/", include_in_schema=False)
 async def index(request: Request) -> FileResponse:
     public_page = STATIC_DIR / "public.html"
+    hdrs = {"Cache-Control": "no-cache, must-revalidate"}
     if (not _is_local_client(request)) and public_page.exists():
-        return FileResponse(public_page)
-    return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(public_page, headers=hdrs)
+    return FileResponse(STATIC_DIR / "index.html", headers=hdrs)
 
 
 @app.get("/live", include_in_schema=False)
@@ -687,9 +702,10 @@ async def index(request: Request) -> FileResponse:
 async def public_showcase() -> FileResponse:
     """Clean mobile-first pale-green & obsidian public live viewer (previewable locally at /live)."""
     public_page = STATIC_DIR / "public.html"
+    hdrs = {"Cache-Control": "no-cache, must-revalidate"}
     if public_page.exists():
-        return FileResponse(public_page)
-    return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(public_page, headers=hdrs)
+    return FileResponse(STATIC_DIR / "index.html", headers=hdrs)
 
 
 # ------------------------------------------------------------------
@@ -1375,19 +1391,34 @@ async def prune_encounters(body: EncounterPruneRequest) -> dict:
     )
 
 
-@app.get("/api/encounters/{enc_id}/video")
-async def get_encounter_video(enc_id: str, download: bool = Query(default=False)) -> FileResponse:
+async def _build_encounter_video_response(enc_id: str, download: bool) -> FileResponse:
     res = await asyncio.to_thread(autonomy.catalog.ensure_browser_video, enc_id)
     if res is None:
         raise HTTPException(status_code=404, detail="Encounter video not available.")
     video_path, media_type = res
-    out_name = f"{enc_id}{video_path.suffix}" if download else video_path.name
-    headers = (
-        {"Content-Disposition": f'attachment; filename="{out_name}"'}
-        if download
-        else {"Cache-Control": "public, max-age=86400"}
+    if download:
+        out_name = f"{enc_id}{video_path.suffix}"
+        return FileResponse(
+            video_path,
+            media_type=media_type,
+            filename=out_name,
+            content_disposition_type="attachment",
+        )
+    # Never pass filename= for inline playback (Starlette defaults to Content-Disposition: attachment).
+    # If serving temporary un-transcoded WebM while clip_web.mp4 builds in background, avoid pinning stale WebM in cache.
+    is_final_web = video_path.name == "clip_web.mp4" or media_type == "video/mp4"
+    cache_ctrl = "public, max-age=86400" if is_final_web else "no-cache"
+    return FileResponse(
+        video_path,
+        media_type=media_type,
+        content_disposition_type="inline",
+        headers={"Cache-Control": cache_ctrl},
     )
-    return FileResponse(video_path, media_type=media_type, filename=out_name, headers=headers)
+
+
+@app.get("/api/encounters/{enc_id}/video")
+async def get_encounter_video(enc_id: str, download: bool = Query(default=False)) -> FileResponse:
+    return await _build_encounter_video_response(enc_id, download=download)
 
 
 @app.post("/api/encounters/{enc_id}/reveal")
@@ -1426,13 +1457,14 @@ async def get_encounter_thumbnail(
         raise HTTPException(status_code=404, detail="Encounter not found.")
     path_str = enc["best_crop_path"] if kind == "crop" else enc["best_frame_path"]
     p = Path(path_str) if path_str else None
+    thumb_hdrs = {"Cache-Control": "public, max-age=3600"}
     if p is None or not p.exists():
         # Fall back to full frame if crop wasn't saved
         fallback = Path(enc["best_frame_path"]) if enc.get("best_frame_path") else None
         if fallback and fallback.exists():
-            return FileResponse(fallback, media_type="image/jpeg")
+            return FileResponse(fallback, media_type="image/jpeg", headers=thumb_hdrs)
         raise HTTPException(status_code=404, detail="Thumbnail not available.")
-    return FileResponse(p, media_type="image/jpeg")
+    return FileResponse(p, media_type="image/jpeg", headers=thumb_hdrs)
 
 
 @app.post("/api/encounters/capture-tripod")
@@ -1521,12 +1553,20 @@ async def get_scan_image(
     scan_id: str,
     preview: bool = Query(default=False),
     look: Optional[str] = Query(default=None),
+    download: bool = Query(default=False),
 ) -> FileResponse:
     p = await asyncio.to_thread(scanner.get_scan_image_path, scan_id, preview=preview, look=look)
     if p is None or not p.exists():
         raise HTTPException(status_code=404, detail="Scan image not found.")
     look_tag = f"_{look.lower()}" if look else ""
-    return FileResponse(p, media_type="image/jpeg", filename=f"{scan_id}{look_tag}{'_preview' if preview else '_full'}.jpg")
+    out_name = f"{scan_id}{look_tag}{'_preview' if preview else '_full'}.jpg"
+    return FileResponse(
+        p,
+        media_type="image/jpeg",
+        filename=out_name if download else None,
+        content_disposition_type="attachment" if download else "inline",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.post("/api/scans/{scan_id}/goto")
@@ -1600,7 +1640,7 @@ async def get_scan_specimen_crop(
     jpg = await asyncio.to_thread(scanner.get_specimen_crop_jpeg, scan_id, norm_x, norm_y, span_um)
     if not jpg:
         raise HTTPException(status_code=404, detail="Specimen crop unavailable.")
-    return Response(content=jpg, media_type="image/jpeg")
+    return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.delete("/api/scans/{scan_id}")
@@ -1648,12 +1688,20 @@ async def get_zdive_photo_image(
     photo_id: str,
     variant: Literal["edf", "best"] = Query(default="edf"),
     look: Optional[str] = Query(default=None),
+    download: bool = Query(default=False),
 ) -> FileResponse:
     p = await asyncio.to_thread(photo_capturer.get_photo_image_path, photo_id, variant=variant, look=look)
     if p is None or not p.exists():
         raise HTTPException(status_code=404, detail="Photo not found.")
     look_tag = f"_{look.lower()}" if look else ""
-    return FileResponse(p, media_type="image/jpeg", filename=f"{photo_id}_{variant}{look_tag}.jpg")
+    out_name = f"{photo_id}_{variant}{look_tag}.jpg"
+    return FileResponse(
+        p,
+        media_type="image/jpeg",
+        filename=out_name if download else None,
+        content_disposition_type="attachment" if download else "inline",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
 
 
 @app.delete("/api/photos/{photo_id}")
@@ -1935,7 +1983,7 @@ public_app = FastAPI(
 @public_app.get("/live", include_in_schema=False)
 @public_app.get("/public", include_in_schema=False)
 async def public_index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "public.html")
+    return FileResponse(STATIC_DIR / "public.html", headers={"Cache-Control": "no-cache, must-revalidate"})
 
 
 @public_app.get("/static/{filename}", include_in_schema=False)
@@ -1945,7 +1993,7 @@ async def public_static_asset(filename: str) -> FileResponse:
     p = (STATIC_DIR / filename).resolve()
     if p.parent != STATIC_DIR.resolve() or not p.exists():
         raise HTTPException(status_code=404, detail="Not found.")
-    return FileResponse(p)
+    return FileResponse(p, headers={"Cache-Control": "public, max-age=86400"})
 
 
 @public_app.get("/api/viewer/mode")
@@ -2068,24 +2116,14 @@ async def public_stream_events() -> StreamingResponse:
 
 
 @public_app.get("/api/encounters")
-async def public_list_encounters(limit: int = Query(default=100, ge=1, le=200)) -> dict:
+async def public_list_encounters(limit: int = Query(default=100, ge=1, le=500)) -> dict:
     encs = autonomy.catalog.list_encounters(limit=limit)
     return {"encounters": [_sanitize_encounter_public(e) for e in encs]}
 
 
 @public_app.get("/api/encounters/{enc_id}/video")
 async def public_encounter_video(enc_id: str, download: bool = Query(default=False)) -> FileResponse:
-    res = await asyncio.to_thread(autonomy.catalog.ensure_browser_video, enc_id)
-    if res is None:
-        raise HTTPException(status_code=404, detail="Encounter video not available.")
-    video_path, media_type = res
-    out_name = f"{enc_id}{video_path.suffix}" if download else video_path.name
-    headers = (
-        {"Content-Disposition": f'attachment; filename="{out_name}"'}
-        if download
-        else {"Cache-Control": "public, max-age=86400"}
-    )
-    return FileResponse(video_path, media_type=media_type, filename=out_name, headers=headers)
+    return await _build_encounter_video_response(enc_id, download=download)
 
 
 @public_app.get("/api/encounters/{enc_id}/thumbnail")
@@ -2109,6 +2147,7 @@ async def public_scan_image(
     scan_id: str,
     preview: bool = Query(default=True),
     look: Optional[Literal["raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"]] = Query(default=None),
+    download: bool = Query(default=False),
 ) -> FileResponse:
     # Fast path: serve exact cached preview or full-res look straight from disk with zero locking.
     p = await asyncio.to_thread(
@@ -2130,10 +2169,12 @@ async def public_scan_image(
     if p is None or not p.exists():
         raise HTTPException(status_code=404, detail="Scan image not found.")
     look_tag = f"_{req_look}" if req_look else ""
+    out_name = f"{scan_id}{look_tag}{'_preview' if preview else '_full'}.jpg"
     return FileResponse(
         p,
         media_type="image/jpeg",
-        filename=f"{scan_id}{look_tag}{'_preview' if preview else '_full'}.jpg",
+        filename=out_name if download else None,
+        content_disposition_type="attachment" if download else "inline",
         headers={"Cache-Control": "public, max-age=86400"},
     )
 
@@ -2158,7 +2199,7 @@ async def public_scan_specimen_crop(
     jpg = await asyncio.to_thread(scanner.get_specimen_crop_jpeg, scan_id, norm_x, norm_y, span_um)
     if not jpg:
         raise HTTPException(status_code=404, detail="Specimen crop unavailable.")
-    return Response(content=jpg, media_type="image/jpeg")
+    return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @public_app.get("/api/photos")
@@ -2171,9 +2212,17 @@ async def public_photo_image(
     photo_id: str,
     variant: Literal["edf", "best"] = Query(default="edf"),
     look: Optional[Literal["raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"]] = Query(default=None),
+    download: bool = Query(default=False),
 ) -> FileResponse:
     p = await asyncio.to_thread(photo_capturer.get_photo_image_path, photo_id, variant=variant, look=look)
     if p is None or not p.exists():
         raise HTTPException(status_code=404, detail="Photo not found.")
     look_tag = f"_{look.lower()}" if look else ""
-    return FileResponse(p, media_type="image/jpeg", filename=f"{photo_id}_{variant}{look_tag}.jpg")
+    out_name = f"{photo_id}_{variant}{look_tag}.jpg"
+    return FileResponse(
+        p,
+        media_type="image/jpeg",
+        filename=out_name if download else None,
+        content_disposition_type="attachment" if download else "inline",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )

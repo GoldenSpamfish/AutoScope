@@ -220,8 +220,8 @@ class TestPublicShowcaseMarkupAndSecurity(unittest.TestCase):
         js_match = re.search(r'src="/static/public\.js\?v=(\d+)"', self.html)
         self.assertIsNotNone(css_match, "public.css cache-buster missing")
         self.assertIsNotNone(js_match, "public.js cache-buster missing")
-        self.assertGreaterEqual(int(css_match.group(1)), 7)
-        self.assertGreaterEqual(int(js_match.group(1)), 6)
+        self.assertGreaterEqual(int(css_match.group(1)), 8)
+        self.assertGreaterEqual(int(js_match.group(1)), 7)
 
     def test_required_controls_and_ids_present(self):
         required_ids = [
@@ -241,6 +241,7 @@ class TestPublicShowcaseMarkupAndSecurity(unittest.TestCase):
             "clips-show-all-btn",
             "clips-summary",
             "clips-sort-select",
+            "clip-video-buffering",
         ]
         for elem_id in required_ids:
             self.assertIn(f'id="{elem_id}"', self.html, f"Missing element id={elem_id} in public.html")
@@ -259,10 +260,12 @@ class TestPublicShowcaseMarkupAndSecurity(unittest.TestCase):
         self.assertRegex(self.html, r'<option\s+value="curated"\s+selected>')
 
     def test_css_and_js_feature_tokens(self):
-        self.assertIn('/api/encounters?limit=200', self.js)
+        self.assertIn('/api/encounters?limit=500', self.js)
+        self.assertIn('preload="auto"', self.html)
         self.assertIn('raw_wb: "Natural Raw"', self.js)
         self.assertIn('autoscope_public_filters_v1', self.js)
         self.assertIn("escapeHtml(", self.js)
+        self.assertIn("compareNewestDesc", self.js)
         for cls in (
             ".badge-rare",
             ".badge-macro",
@@ -272,6 +275,7 @@ class TestPublicShowcaseMarkupAndSecurity(unittest.TestCase):
             ".quality-slider",
             ".segmented-pills",
             ".rare-toggle-chip",
+            ".clip-video-buffering",
         ):
             self.assertIn(cls, self.css, f"Missing CSS rule for {cls}")
 
@@ -303,8 +307,9 @@ class TestPublicShowcaseMarkupAndSecurity(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node binary not available")
-        proc = subprocess.run([node, "--check", str(PUBLIC_JS)], text=True, capture_output=True)
-        self.assertEqual(proc.returncode, 0, f"public.js syntax error:\n{proc.stderr}")
+        for js_path in (PUBLIC_JS, STATIC_DIR / "app.js"):
+            proc = subprocess.run([node, "--check", str(js_path)], text=True, capture_output=True)
+            self.assertEqual(proc.returncode, 0, f"{js_path.name} syntax error:\n{proc.stderr}")
 
 
 class TestPublicShowcaseFilterEngine(unittest.TestCase):
@@ -485,6 +490,103 @@ class TestPublicShowcaseFilterEngine(unittest.TestCase):
         # Top 6 Highlights must exclude the short routine clip (since 6+ rare/long clips exist)
         self.assertNotIn("enc_flag_short_routine", res["highlights"])
         self.assertEqual(res["highlights"][0], "enc_rotifer_hero")
+
+    def test_newest_sort_strict_chronological_across_mixed_timestamps_and_id_fallback(self):
+        mixed = [
+            {
+                "id": "enc_20261218_090000_t1",
+                "taxon_label": "Morning Ciliate",
+                "quality_score": 80.0,
+                "duration_s": 10.0,
+                "started_at": "2026-12-18 09:00:00",  # space separator
+            },
+            {
+                "id": "enc_20261218_231447_t9",
+                "taxon_label": "Late Night Hypotrich",
+                "quality_score": 78.0,
+                "duration_s": 12.0,
+                "started_at": "2026-12-18T23:14:47",
+            },
+            {
+                "id": "enc_20261219_112814_t2",
+                "taxon_label": "Today Flagellate",
+                "quality_score": 72.0,
+                "duration_s": 9.0,
+                "started_at": "",  # missing started_at -> must parse from enc ID!
+            },
+            {
+                "id": "enc_20261218_133513_t0",
+                "taxon_label": "Midday Desmid",
+                "quality_score": 97.0,
+                "duration_s": 10.1,
+                "started_at": "2026-12-18T13:35:13",
+            },
+            {
+                "id": "enc_20261217_211040_t5",
+                "taxon_label": "Previous Evening Grazer",
+                "quality_score": 85.0,
+                "duration_s": 13.0,
+                "started_at": "2026-12-17T21:10:40",
+            },
+        ]
+        res = _run_node_eval(
+            """
+            const ids = api.filterAndSortEncounters(input, {
+              ...api.PRESET_FILTER_STATES.all,
+              sort: "newest",
+            }).map((e) => e.id);
+            const tsToday = api.parseEncounterTimestampMs(input.find((e) => e.id === "enc_20261219_112814_t2"));
+            const tsSpace = api.parseEncounterTimestampMs(input.find((e) => e.id === "enc_20261218_090000_t1"));
+            console.log(JSON.stringify({ ids, tsToday, tsSpace }));
+            """,
+            mixed,
+        )
+        self.assertGreater(res["tsToday"], res["tsSpace"])
+        self.assertEqual(
+            res["ids"],
+            [
+                "enc_20261219_112814_t2",
+                "enc_20261218_231447_t9",
+                "enc_20261218_133513_t0",
+                "enc_20261218_090000_t1",
+                "enc_20261217_211040_t5",
+            ],
+        )
+
+    def test_video_web_mp4_cache_and_inline_headers(self):
+        import tempfile
+        import time as _time
+        from app.vision.recorder import EncounterCatalog
+
+        with tempfile.TemporaryDirectory() as td:
+            cat = EncounterCatalog(data_dir=Path(td))
+            enc_dir = cat.encounters_dir / "enc_20261219_120000_t1"
+            enc_dir.mkdir(parents=True, exist_ok=True)
+            webm = enc_dir / "clip.webm"
+            webm.write_bytes(b"\x1a\x45\xdf\xa3" + b"\x00" * 2048)
+            cat.create_encounter(
+                enc_id="enc_20261219_120000_t1",
+                started_at="2026-12-19T12:00:00",
+                objective="40x",
+                track_id=1,
+                video_path=str(webm),
+                best_frame_path=str(enc_dir / "best_frame.jpg"),
+                best_crop_path=str(enc_dir / "best_crop.jpg"),
+                telemetry_path=str(enc_dir / "telemetry.jsonl"),
+            )
+            # When fresh clip_web.mp4 exists, ensure_browser_video must serve it immediately as video/mp4
+            web_mp4 = enc_dir / "clip_web.mp4"
+            _time.sleep(0.02)
+            web_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 2048)
+            res = cat.ensure_browser_video("enc_20261219_120000_t1", prefer_web_mp4=True)
+            self.assertIsNotNone(res)
+            self.assertEqual(res[0].name, "clip_web.mp4")
+            self.assertEqual(res[1], "video/mp4")
+            self.assertTrue(cat.has_fresh_web_video("enc_20261219_120000_t1"))
+
+        server_src = (REPO_ROOT / "app" / "server.py").read_text(encoding="utf-8")
+        self.assertIn('content_disposition_type="inline"', server_src)
+        self.assertIn('Cache-Control": "no-cache, must-revalidate"', server_src)
 
 
 if __name__ == "__main__":

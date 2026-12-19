@@ -1039,6 +1039,27 @@ a {
   background: var(--bg-stage);
 }
 
+.clip-video-buffering {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  font-size: 0.74rem;
+  font-weight: 550;
+  color: var(--accent);
+  background: rgba(5, 9, 7, 0.84);
+  border: 1px solid var(--border-strong);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+
 .clip-video-empty,
 .clip-video-error {
   position: absolute;

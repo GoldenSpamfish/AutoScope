@@ -61,7 +61,7 @@
     });
 
     if (sameDay) {
-      return compact ? timePart : `Today, ${timePart}`;
+      return compact ? `Today \u00b7 ${timePart}` : `Today, ${timePart}`;
     }
 
     const datePart = dt.toLocaleDateString(undefined, {
@@ -69,6 +69,68 @@
       day: "numeric",
     });
     return compact ? `${datePart} \u00b7 ${timePart}` : `${datePart}, ${timePart}`;
+  }
+
+  function parseIsoTimestampMs(raw) {
+    if (raw == null) return 0;
+    const s = String(raw).trim();
+    if (!s) return 0;
+    // Normalize space separator ("YYYY-MM-DD HH:MM:SS") to ISO-8601 "T" for Safari/Firefox consistency
+    const normalized = s.indexOf("T") === -1 && /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(s)
+      ? s.replace(/\s+/, "T")
+      : s;
+    const ms = Date.parse(normalized);
+    if (Number.isFinite(ms)) return ms;
+    // Fallback: manually parse YYYY-MM-DD[T ]HH:MM:SS as local time
+    const m = normalized.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+    if (m) {
+      const dt = new Date(
+        Number(m[1]),
+        Number(m[2]) - 1,
+        Number(m[3]),
+        Number(m[4]),
+        Number(m[5]),
+        Number(m[6] || 0)
+      );
+      const t = dt.getTime();
+      return Number.isFinite(t) ? t : 0;
+    }
+    return 0;
+  }
+
+  function parseEncounterTimestampMs(enc) {
+    if (!enc || typeof enc !== "object") return 0;
+    const startMs = parseIsoTimestampMs(enc.started_at);
+    if (startMs > 0) return startMs;
+    const endMs = parseIsoTimestampMs(enc.ended_at);
+    if (endMs > 0) return endMs;
+    const idStr = String(enc.id || "");
+    const m = idStr.match(/(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/);
+    if (m) {
+      const dt = new Date(
+        Number(m[1]),
+        Number(m[2]) - 1,
+        Number(m[3]),
+        Number(m[4]),
+        Number(m[5]),
+        Number(m[6])
+      );
+      const t = dt.getTime();
+      return Number.isFinite(t) ? t : 0;
+    }
+    return 0;
+  }
+
+  function compareNewestDesc(a, b) {
+    const dt = parseEncounterTimestampMs(b) - parseEncounterTimestampMs(a);
+    if (dt !== 0) return dt;
+    const de = parseIsoTimestampMs(b?.ended_at) - parseIsoTimestampMs(a?.ended_at);
+    if (de !== 0) return de;
+    const idA = String(a?.id || "");
+    const idB = String(b?.id || "");
+    if (idB > idA) return 1;
+    if (idB < idA) return -1;
+    return 0;
   }
 
   function formatSpecimenTitle(enc) {
@@ -365,7 +427,7 @@
     if (ds !== 0) return ds;
     const dd = Number(b.duration_s || 0) - Number(a.duration_s || 0);
     if (dd !== 0) return dd;
-    return String(b.started_at || "").localeCompare(String(a.started_at || ""));
+    return compareNewestDesc(a, b);
   }
 
   function sanitizeClipsFilterState(raw) {
@@ -447,7 +509,7 @@
     const sortMode = String(cfg.sort || "curated").toLowerCase();
 
     if (sortMode === "newest") {
-      sorted.sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")));
+      sorted.sort(compareNewestDesc);
     } else if (sortMode === "unique") {
       sorted.sort((a, b) => {
         const du = Number(b.uniqueness_score ?? 50) - Number(a.uniqueness_score ?? 50);
@@ -464,7 +526,7 @@
       sorted.sort((a, b) => {
         const dq = Number(b.quality_score || 0) - Number(a.quality_score || 0);
         if (dq !== 0) return dq;
-        return String(b.started_at || "").localeCompare(String(a.started_at || ""));
+        return compareNewestDesc(a, b);
       });
     } else {
       sorted.sort(compareCuratedDesc);
@@ -567,6 +629,9 @@
     classifyOrganismTypes,
     computeCuratedScore,
     compareCuratedDesc,
+    parseIsoTimestampMs,
+    parseEncounterTimestampMs,
+    compareNewestDesc,
     sanitizeClipsFilterState,
     matchesClipFilters,
     filterAndSortEncounters,
@@ -670,6 +735,7 @@
     // Clips view
     clipPlayerCard: $("clip-player-card"),
     clipVideo: $("clip-video"),
+    clipVideoBuffering: $("clip-video-buffering"),
     clipVideoEmpty: $("clip-video-empty"),
     clipVideoError: $("clip-video-error"),
     clipRetryBtn: $("clip-retry-btn"),
@@ -759,6 +825,7 @@
   let streamActiveToken = 0;
   let eventSource = null;
   let sseReopenTimer = null;
+  let lastSseMsgAt = 0;
   let lastTracksSig = "";
 
   const telemetry = {
@@ -782,6 +849,7 @@
   const CLIP_LOOP_STORAGE_KEY = "autoscope_public_loop";
   let allEncounters = [];
   let encountersLoaded = false;
+  let lastEncountersSig = "";
   let clipsFilters = readClipsFilterState();
   let filtersDrawerOpen = false;
   let selectedClipId = null;
@@ -1294,6 +1362,7 @@
       eventSource = es;
 
       es.onmessage = (evt) => {
+        lastSseMsgAt = Date.now();
         try {
           const payload = JSON.parse(evt.data);
           ingestStatusPayload(payload);
@@ -1325,8 +1394,16 @@
     } catch (_) {}
   }
 
-  async function pollPublicStatusFallback() {
+  async function pollPublicStatusFallback(force = false) {
     if (document.hidden) return;
+    if (
+      !force &&
+      eventSource &&
+      eventSource.readyState === EventSource.OPEN &&
+      Date.now() - lastSseMsgAt < 10000
+    ) {
+      return;
+    }
 
     try {
       const res = await fetch("/api/public/status", { cache: "no-store" });
@@ -1452,13 +1529,34 @@
     }
   }
 
+  function computeEncountersSignature(list) {
+    if (!Array.isArray(list) || !list.length) return "0";
+    return list
+      .map((e) => {
+        const tags = Array.isArray(e.behavior_tags) ? e.behavior_tags.join(",") : String(e.behavior_tags || "");
+        return `${e.id}|${e.started_at || ""}|${e.quality_score || 0}|${e.uniqueness_score ?? ""}|${e.duration_s || 0}|${e.starred ? 1 : 0}|${e.taxon_label || ""}|${tags}`;
+      })
+      .join(";");
+  }
+
   async function loadEncounters() {
     try {
-      const res = await fetch("/api/encounters?limit=200", { cache: "no-store" });
+      const res = await fetch("/api/encounters?limit=500", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      allEncounters = Array.isArray(data?.encounters) ? data.encounters : [];
+      const incoming = Array.isArray(data?.encounters) ? data.encounters : [];
+      const nextSig = computeEncountersSignature(incoming);
+      const changed = !encountersLoaded || nextSig !== lastEncountersSig;
+
+      allEncounters = incoming;
       encountersLoaded = true;
+      lastEncountersSig = nextSig;
+
+      if (!changed) {
+        return;
+      }
+
+      const prevScrollTop = el.clipsList ? el.clipsList.scrollTop : 0;
 
       const cleanCount = allEncounters.filter((e) => !isArtifactEncounter(e)).length;
       const curatedCount = filterAndSortEncounters(allEncounters, DEFAULT_CLIPS_FILTER_STATE).length;
@@ -1471,6 +1569,10 @@
       syncClipsFilterUi();
       renderHighlights();
       renderClipsList();
+
+      if (el.clipsList && prevScrollTop > 0) {
+        el.clipsList.scrollTop = prevScrollTop;
+      }
 
       if (activeTab === "clips" && !selectedClipId) {
         const list = getFilteredSortedClips();
@@ -1788,6 +1890,12 @@
     }, 450);
   }
 
+  function setClipBuffering(visible) {
+    if (el.clipVideoBuffering) {
+      el.clipVideoBuffering.classList.toggle("hidden", !visible);
+    }
+  }
+
   function applyPlaybackSpeed() {
     if (el.clipVideo) {
       el.clipVideo.playbackRate = playbackSpeed;
@@ -1797,9 +1905,28 @@
     });
   }
 
-  function selectClip(encId, autoplay = false) {
+  function selectClip(encId, autoplay = false, forceReload = false) {
     const enc = allEncounters.find((e) => e.id === encId);
     if (!enc) return;
+
+    const videoUrl = `/api/encounters/${encodeURIComponent(enc.id)}/video`;
+    const isSameClip =
+      !forceReload &&
+      selectedClipId === enc.id &&
+      el.clipVideo &&
+      el.clipVideo.getAttribute("src") === videoUrl &&
+      !el.clipVideo.error;
+
+    if (isSameClip) {
+      if (autoplay) {
+        if (el.clipVideo.ended) {
+          try { el.clipVideo.currentTime = 0; } catch (_) {}
+        }
+        applyPlaybackSpeed();
+        el.clipVideo.play().catch(() => {});
+      }
+      return;
+    }
 
     clipLoopToken++;
     clearClipLoopFallback();
@@ -1887,10 +2014,9 @@
       }
     }
 
-    const videoUrl = `/api/encounters/${encodeURIComponent(enc.id)}/video`;
     if (el.clipDownloadBtn) {
       el.clipDownloadBtn.href = `${videoUrl}?download=1`;
-      el.clipDownloadBtn.setAttribute("download", `${safeFilename(title)}_${safeFilename(enc.id)}.mp4`);
+      el.clipDownloadBtn.setAttribute("download", "");
       el.clipDownloadBtn.classList.remove("disabled-link");
       el.clipDownloadBtn.setAttribute("aria-disabled", "false");
     }
@@ -1899,8 +2025,10 @@
     if (el.clipVideoError) el.clipVideoError.classList.add("hidden");
 
     if (el.clipVideo) {
+      setClipBuffering(true);
       el.clipVideo.poster = `/api/encounters/${encodeURIComponent(enc.id)}/thumbnail?kind=frame`;
       el.clipVideo.loop = clipLoopEnabled;
+      el.clipVideo.preload = "auto";
       el.clipVideo.src = videoUrl;
       el.clipVideo.load();
       applyClipLoopState();
@@ -2305,7 +2433,7 @@
       el.mapOpenFullBtn.href = fullUrl;
     }
     if (el.mapDownloadBtn) {
-      el.mapDownloadBtn.href = fullUrl;
+      el.mapDownloadBtn.href = `${fullUrl}&download=1`;
       el.mapDownloadBtn.setAttribute("download", `${safeFilename(sc.id)}_${validLook}_full.jpg`);
     }
 
@@ -2811,7 +2939,7 @@
     }
 
     if (el.photoDownloadBtn) {
-      el.photoDownloadBtn.href = url;
+      el.photoDownloadBtn.href = `${url}&download=1`;
       el.photoDownloadBtn.setAttribute(
         "download",
         `${safeFilename(p.id)}_${activePhotoVariant}_${activePhotoLook}.jpg`
@@ -2858,7 +2986,7 @@
     if (el.snapshotBtn) {
       el.snapshotBtn.addEventListener("click", () => {
         const stamp = new Date().toISOString().replace(/[:.T-]/g, "").slice(0, 14);
-        el.snapshotBtn.href = `/api/camera/snapshot?overlay=0&t=${Date.now()}`;
+        el.snapshotBtn.href = `/api/camera/snapshot?overlay=0&public_view=1&t=${Date.now()}`;
         el.snapshotBtn.setAttribute("download", `autoscope_${stamp}.jpg`);
       });
     }
@@ -2879,7 +3007,7 @@
         streamRetryDelayMs = 2000;
         telemetry.streaming = null;
         connectLiveStream(true);
-        pollPublicStatusFallback();
+        pollPublicStatusFallback(true);
       });
     }
 
@@ -2893,7 +3021,7 @@
         if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
           connectEventSource();
         }
-        pollPublicStatusFallback();
+        pollPublicStatusFallback(true);
         if (activeTab === "live") {
           streamRetryDelayMs = 2000;
           connectLiveStream(true);
@@ -2909,9 +3037,10 @@
         if (!preset) return;
         clipsFilters = sanitizeClipsFilterState({
           ...preset,
-          sort: key === "curated" ? "curated" : clipsFilters.sort,
+          sort: clipsFilters.sort,
         });
         applyClipsFilterChange();
+        if (el.clipsList) el.clipsList.scrollTop = 0;
       });
     });
 
@@ -2992,6 +3121,7 @@
         const nextSort = el.clipsSortSelect.value || "curated";
         clipsFilters.sort = VALID_SORT_MODES.has(nextSort) ? nextSort : "curated";
         applyClipsFilterChange({ keepSelection: true });
+        if (el.clipsList) el.clipsList.scrollTop = 0;
       });
     }
 
@@ -3021,10 +3151,23 @@
     if (el.clipNextBtn) el.clipNextBtn.addEventListener("click", () => stepClip(1));
 
     if (el.clipVideo) {
+      el.clipVideo.addEventListener("loadstart", () => {
+        if (selectedClipId) setClipBuffering(true);
+      });
+      el.clipVideo.addEventListener("waiting", () => {
+        if (selectedClipId && !el.clipVideo.paused) setClipBuffering(true);
+      });
+      el.clipVideo.addEventListener("stalled", () => {
+        if (selectedClipId && el.clipVideo.readyState < 3) setClipBuffering(true);
+      });
       el.clipVideo.addEventListener("loadedmetadata", () => {
         applyPlaybackSpeed();
         applyClipLoopState();
       });
+      el.clipVideo.addEventListener("loadeddata", () => setClipBuffering(false));
+      el.clipVideo.addEventListener("canplay", () => setClipBuffering(false));
+      el.clipVideo.addEventListener("playing", () => setClipBuffering(false));
+      el.clipVideo.addEventListener("pause", () => setClipBuffering(false));
       el.clipVideo.addEventListener("play", applyPlaybackSpeed);
       el.clipVideo.addEventListener("timeupdate", () => {
         if (!clipLoopFallbackTimer || !el.clipVideo) return;
@@ -3039,6 +3182,7 @@
       });
       el.clipVideo.addEventListener("ended", handleClipEnded);
       el.clipVideo.addEventListener("error", () => {
+        setClipBuffering(false);
         if (selectedClipId && el.clipVideoError) {
           el.clipVideoError.classList.remove("hidden");
         }
@@ -3047,7 +3191,7 @@
 
     if (el.clipRetryBtn) {
       el.clipRetryBtn.addEventListener("click", () => {
-        if (selectedClipId) selectClip(selectedClipId, true);
+        if (selectedClipId) selectClip(selectedClipId, true, true);
       });
     }
 
@@ -3114,7 +3258,7 @@
     // Parallel initial hydration for crisp 1-second showcase landing
     fetchCameraStatusOnce();
     connectEventSource();
-    pollPublicStatusFallback();
+    pollPublicStatusFallback(true);
     loadEncounters();
     loadScans();
     loadPhotos();

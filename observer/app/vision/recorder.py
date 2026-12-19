@@ -7,6 +7,7 @@ import math
 import queue
 import shutil
 import sqlite3
+import subprocess
 import threading
 import time
 from datetime import datetime
@@ -15,6 +16,30 @@ from typing import Any, Callable, Mapping, Optional
 
 import cv2
 import numpy as np
+
+_FFMPEG_EXE_CACHE: Optional[str] = None
+_FFMPEG_EXE_CHECKED: bool = False
+
+
+def _find_ffmpeg_exe() -> Optional[str]:
+    """Locate an ffmpeg binary once (prefers bundled imageio-ffmpeg, falls back to PATH)."""
+    global _FFMPEG_EXE_CACHE, _FFMPEG_EXE_CHECKED
+    if _FFMPEG_EXE_CHECKED:
+        return _FFMPEG_EXE_CACHE
+    _FFMPEG_EXE_CHECKED = True
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).exists():
+            _FFMPEG_EXE_CACHE = str(exe)
+            return _FFMPEG_EXE_CACHE
+    except Exception:
+        pass
+    found = shutil.which("ffmpeg")
+    if found:
+        _FFMPEG_EXE_CACHE = found
+    return _FFMPEG_EXE_CACHE
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
 
@@ -597,6 +622,11 @@ class EncounterCatalog:
         self.db_path = self.data_dir / "catalog.db"
         self._lock = threading.RLock()
         self._transcode_lock = threading.Lock()
+        self._web_locks_guard = threading.Lock()
+        self._web_locks: dict[str, threading.Lock] = {}
+        self._web_queue: queue.Queue[str] = queue.Queue()
+        self._web_queued: set[str] = set()
+        self._web_worker_started = False
         self.encounters_dir.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
@@ -1122,20 +1152,215 @@ class EncounterCatalog:
             row = conn.execute("SELECT * FROM encounters WHERE id = ?", (enc_id,)).fetchone()
             return self._row_to_dict(row) if row else None
 
-    def ensure_browser_video(self, enc_id: str) -> Optional[tuple[Path, str]]:
-        """Return a browser-playable (path, media_type) for an encounter, transcoding legacy mp4v -> VP8 WebM once."""
+    def _resolve_source_video(self, enc: Mapping[str, Any]) -> Optional[Path]:
+        if not enc or not enc.get("video_path"):
+            return None
+        vp = Path(str(enc["video_path"]))
+        if vp.exists() and vp.stat().st_size > 128:
+            return vp
+        alt = vp.with_suffix(".webm")
+        if alt.exists() and alt.stat().st_size > 128:
+            return alt
+        alt_mp4 = vp.with_suffix(".mp4")
+        if alt_mp4.exists() and alt_mp4.stat().st_size > 128:
+            return alt_mp4
+        return None
+
+    @staticmethod
+    def _web_mp4_path_for(src_path: Path) -> Path:
+        return src_path.with_name("clip_web.mp4")
+
+    def _get_web_lock(self, enc_id: str) -> threading.Lock:
+        with self._web_locks_guard:
+            lk = self._web_locks.get(enc_id)
+            if lk is None:
+                lk = threading.Lock()
+                self._web_locks[enc_id] = lk
+            return lk
+
+    def has_fresh_web_video(self, enc_id: str) -> bool:
+        enc = self.get_encounter(enc_id)
+        if not enc:
+            return False
+        src = self._resolve_source_video(enc)
+        if src is None:
+            return False
+        web_mp4 = self._web_mp4_path_for(src)
+        try:
+            return web_mp4.exists() and web_mp4.stat().st_size > 1024 and web_mp4.stat().st_mtime >= src.stat().st_mtime - 1.0
+        except OSError:
+            return False
+
+    def build_web_mp4(self, enc_id: str) -> Optional[Path]:
+        """Transcode clip.webm/clip.mp4 -> faststart H.264 MP4 (~2.5-3.5 Mbps) cached beside original."""
+        ffmpeg = _find_ffmpeg_exe()
+        if not ffmpeg:
+            return None
+        enc = self.get_encounter(enc_id)
+        if not enc:
+            return None
+        src = self._resolve_source_video(enc)
+        if src is None:
+            return None
+        web_mp4 = self._web_mp4_path_for(src)
+        lk = self._get_web_lock(enc_id)
+        with lk:
+            try:
+                if (
+                    web_mp4.exists()
+                    and web_mp4.stat().st_size > 1024
+                    and web_mp4.stat().st_mtime >= src.stat().st_mtime - 1.0
+                ):
+                    return web_mp4
+            except OSError:
+                pass
+            tmp_mp4 = src.with_name(".clip_web.tmp.mp4")
+            cmd = [
+                ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(src),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "superfast",
+                "-crf",
+                "23",
+                "-maxrate",
+                "3500k",
+                "-bufsize",
+                "7000k",
+                "-pix_fmt",
+                "yuv420p",
+                "-vf",
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                "-g",
+                "40",
+                "-movflags",
+                "+faststart",
+                "-threads",
+                "2",
+                "-an",
+                str(tmp_mp4),
+            ]
+            try:
+                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                proc = subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=180,
+                    creationflags=creationflags,
+                )
+                if proc.returncode == 0 and tmp_mp4.exists() and tmp_mp4.stat().st_size > 1024:
+                    for _att in range(5):
+                        try:
+                            tmp_mp4.replace(web_mp4)
+                            return web_mp4
+                        except PermissionError:
+                            time.sleep(0.15)
+            except Exception:
+                pass
+            finally:
+                if tmp_mp4.exists():
+                    try:
+                        tmp_mp4.unlink()
+                    except OSError:
+                        pass
+            return None
+
+    def _start_web_worker_locked(self) -> None:
+        if self._web_worker_started:
+            return
+        self._web_worker_started = True
+
+        def _worker() -> None:
+            while True:
+                enc_id = self._web_queue.get()
+                try:
+                    self.build_web_mp4(enc_id)
+                except Exception:
+                    pass
+                finally:
+                    with self._web_locks_guard:
+                        self._web_queued.discard(enc_id)
+                    self._web_queue.task_done()
+                    # Gentle breather so live 20 FPS microscopy vision never loses CPU headroom
+                    time.sleep(0.15)
+
+        t = threading.Thread(target=_worker, name="autoscope-web-mp4", daemon=True)
+        t.start()
+
+    def enqueue_web_mp4(self, enc_id: str) -> bool:
+        """Schedule non-blocking background H.264 +faststart transcode for smooth streaming."""
+        if not enc_id or not _find_ffmpeg_exe():
+            return False
+        if self.has_fresh_web_video(enc_id):
+            return False
+        with self._web_locks_guard:
+            if enc_id in self._web_queued:
+                return False
+            self._web_queued.add(enc_id)
+            self._start_web_worker_locked()
+        self._web_queue.put(enc_id)
+        return True
+
+    def prewarm_web_videos(self, limit: int = 500) -> int:
+        """Enqueue missing web-optimized H.264 MP4s (highest quality & newest first)."""
+        if not _find_ffmpeg_exe():
+            return 0
+        encs = self.list_encounters(limit=limit)
+        # Prioritize top curated quality + newest clips so viewers hit warm cache first
+        ordered = sorted(
+            encs,
+            key=lambda e: (
+                1 if e.get("starred") else 0,
+                float(e.get("quality_score") or 0.0),
+                str(e.get("started_at") or ""),
+            ),
+            reverse=True,
+        )
+        queued = 0
+        for e in ordered:
+            eid = str(e.get("id") or "")
+            if eid and self.enqueue_web_mp4(eid):
+                queued += 1
+        return queued
+
+    def ensure_browser_video(self, enc_id: str, prefer_web_mp4: bool = True) -> Optional[tuple[Path, str]]:
+        """Return a fast-streaming browser-playable (path, media_type) without blocking viewers.
+
+        Prefers cached H.264 +faststart ``clip_web.mp4`` (~2.5-3.5 Mbps, 4-8x smaller than raw VP80 WebM
+        and natively playable on iOS Safari/Chrome/Edge/Firefox). If not yet transcoded, schedules
+        non-blocking background transcoding and immediately serves the existing browser-playable WebM.
+        """
         enc = self.get_encounter(enc_id)
         if not enc or not enc.get("video_path"):
             return None
         vp = Path(enc["video_path"])
-        if not vp.exists():
-            # Maybe clip.webm exists in the folder even if DB still points to clip.mp4
-            alt = vp.with_suffix(".webm")
-            if alt.exists() and alt.stat().st_size > 128:
-                return alt, "video/webm"
+        src = self._resolve_source_video(enc)
+        if src is None:
             return None
-        if vp.suffix.lower() == ".webm":
-            return vp, "video/webm"
+
+        if prefer_web_mp4:
+            web_mp4 = self._web_mp4_path_for(src)
+            try:
+                if (
+                    web_mp4.exists()
+                    and web_mp4.stat().st_size > 1024
+                    and web_mp4.stat().st_mtime >= src.stat().st_mtime - 1.0
+                ):
+                    return web_mp4, "video/mp4"
+            except OSError:
+                pass
+            # Kick off low-priority background transcode; never stall this viewer's HTTP request
+            self.enqueue_web_mp4(enc_id)
+
+        if src.suffix.lower() == ".webm":
+            return src, "video/webm"
 
         webm_path = vp.with_suffix(".webm")
         if webm_path.exists() and webm_path.stat().st_size > 128:
@@ -2381,6 +2606,10 @@ class EncounterRecorder:
                     stabilized=did_stab,
                 )
                 saved = self.catalog.get_encounter(enc_id)
+                try:
+                    self.catalog.enqueue_web_mp4(enc_id)
+                except Exception:
+                    pass
                 self._append_clip_audit(
                     {
                         "id": enc_id,

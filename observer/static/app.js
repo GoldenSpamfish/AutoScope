@@ -428,8 +428,20 @@
     for (const item of latestVision?.events || []) {
       combined.push({ ...item, src: "VISION" });
     }
-    // Sort newest first by HH:MM:SS string (stable enough for live session logs)
-    combined.sort((a, b) => (b.timestamp || "").localeCompare(a.timestamp || ""));
+    // Sort newest first by HH:MM:SS with midnight-wrap awareness (within 12h of local now)
+    const nowSec = (() => {
+      const d = new Date();
+      return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+    })();
+    const parseHmsRel = (ts) => {
+      const m = String(ts || "").match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+      if (!m) return -1e9;
+      let sec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] || 0);
+      if (sec - nowSec > 43200) sec -= 86400; // e.g. 23:59 event when clock is 00:05
+      if (nowSec - sec > 43200) sec += 86400;
+      return sec;
+    };
+    combined.sort((a, b) => parseHmsRel(b.timestamp) - parseHmsRel(a.timestamp));
     const recent = combined.slice(0, 50);
 
     if (recent.length === 0) {
@@ -1395,8 +1407,25 @@
   let allEncounters = [];
   let selectedClipId = null;
   let clipFilter = "all";
-  let clipSort = "newest";
+  let clipSort = el.clipSortSelect?.value || "newest";
   let clipPlaybackRate = 1.0;
+
+  function parseClipTimestampMs(enc) {
+    const raw = String(enc?.started_at || "").trim();
+    if (raw) {
+      const norm = raw.indexOf("T") === -1 && /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(raw)
+        ? raw.replace(/\s+/, "T")
+        : raw;
+      const ms = Date.parse(norm);
+      if (Number.isFinite(ms)) return ms;
+    }
+    const m = String(enc?.id || "").match(/(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/);
+    if (m) {
+      const t = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])).getTime();
+      if (Number.isFinite(t)) return t;
+    }
+    return 0;
+  }
 
   function clampSidebarWidth(px) {
     const wsW = el.workspace?.clientWidth || window.innerWidth || 1280;
@@ -1523,7 +1552,13 @@
     } else if (clipSort === "duration") {
       list.sort((a, b) => Number(b.duration_s || 0) - Number(a.duration_s || 0));
     } else {
-      list.sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")));
+      list.sort((a, b) => {
+        const dt = parseClipTimestampMs(b) - parseClipTimestampMs(a);
+        if (dt !== 0) return dt;
+        const idA = String(a?.id || "");
+        const idB = String(b?.id || "");
+        return idB > idA ? 1 : (idB < idA ? -1 : 0);
+      });
     }
     return list;
   }
@@ -1770,7 +1805,7 @@
 
   async function loadEncounters(preferClipId = null) {
     try {
-      const res = await fetch("/api/encounters?limit=200");
+      const res = await fetch("/api/encounters?limit=500");
       const data = await res.json();
       allEncounters = data.encounters || [];
       if (el.clipsCountBadge) el.clipsCountBadge.textContent = String(allEncounters.length);
