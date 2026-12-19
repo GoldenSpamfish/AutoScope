@@ -789,6 +789,86 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertIsNotNone(res_st)
             self.assertTrue(res_st.get("discarded"), f"Static 3.5um debris was NOT discarded: {res_st}")
 
+    def test_40x_lower_plane_near_ceiling_never_traps_patrol_or_poisons_clip_streak(self):
+        # Regression for 40x patrol lower-plane ceiling trap:
+        # 1) When primary upper plane is at Z=-1689.0 (sharp=415) and Crash Guard ceiling is -1555.31,
+        #    _compute_opposite_surface_z(-1689.0, "lower", "40x") must return None instead of clamping into
+        #    unreachable ceiling air (-1573.3).
+        # 2) If a lower-plane patrol pull DOES finish empty at -1573.0 (dist_cc=17.7 <= 28) while _patrol_upper_z=-1689.0
+        #    has >=35 deg ceiling headroom, patrol must revert to "upper", set _patrol_skip_empty_lower=True, keep
+        #    _patrol_ceil_clip_streak==0, and Step 5 must command tz ~= -1689.0 (not empty ceiling air).
+        # 3) Step 5 defensive guard must also auto-revert stale active_surface="lower" when _patrol_lower_z is None.
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x(z_pos=-1689.0, z_up_sign=1, z_ceil=-1555.31)
+            orig_get_status = st.get_status
+
+            def _status_live():
+                d = orig_get_status()
+                for ax in d["axes"]:
+                    if ax["name"] == "Z":
+                        ax["max_deg"] = -1555.31
+                return d
+
+            st.get_status = _status_live
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._mode = "autonomous"
+            ac._mission["camp_xy"] = False
+            ac._mission["z_strategy"] = "habitat_planes"
+            ac._patrol_upper_z = -1689.0
+            ac._patrol_lower_z = None
+            ac._patrol_active_surface = "upper"
+
+            # 1) Unreachable lower floor (-1689 + 135 = -1554 > cg_ceil - 6 = -1561.31) returns None
+            self.assertIsNone(ac._compute_opposite_surface_z(-1689.0, "lower", "40x", cur_focus_ok=True))
+
+            # 2) Lower pull failing near ceiling (-1573.0, sharp=2.0) while upper (-1689.0) is healthy
+            st.z_pos = -1573.0
+            ac._patrol_active_surface = "lower"
+            ac._patrol_planes_checked_here = 1
+            ac._patrol_focus_pulled_here = False
+            ac.quick_focus = lambda span_deg=52.0, full_range=False: {
+                "found": False,
+                "z_deg": -1573.0,
+                "sharpness": 2.0,
+            }
+            ac._launch_patrol_focus_pull("lower", "40x")
+            t0 = time.monotonic()
+            while ac._patrol_pull_inflight and (time.monotonic() - t0) < 3.0:
+                time.sleep(0.02)
+            self.assertFalse(ac._patrol_pull_inflight)
+            self.assertEqual(ac._patrol_active_surface, "upper")
+            self.assertTrue(ac._patrol_skip_empty_lower)
+            self.assertEqual(ac._patrol_ceil_clip_streak, 0)
+            self.assertEqual(len(ac._patrol_ceil_clipped_pts), 0)
+
+            ac._patrol_waypoints = [(-66.36, -240.64), (-62.75, -243.19)]
+            ac._patrol_idx = 0
+            ac._patrol_surface_arrived_mono = 0.0
+            ac._last_patrol_step_mono = 0.0
+            ac._last_xy_moving_mono = 0.0
+            ac._last_z_moving_mono = 0.0
+            ac._aoi_info = {"score": 0.0, "is_rich": False, "active_n": 0}
+            cmd = ac._step_autonomous_patrol_locked(now_mono=100.0, xy_moving=False, z_moving=False, frame_sharpness=2.0)
+            self.assertIsNotNone(cmd)
+            self.assertEqual((cmd[0], cmd[1]), (-66.36, -240.64))
+            self.assertIsNotNone(cmd[2])
+            self.assertAlmostEqual(float(cmd[2]), -1689.0, delta=0.5)
+
+            # 3) Defensive guard in Step 5 when active_surface="lower" with _patrol_lower_z=None
+            st.z_pos = -1573.0
+            ac._patrol_active_surface = "lower"
+            ac._patrol_lower_z = None
+            ac._patrol_upper_z = -1689.0
+            ac._patrol_focus_pulled_here = True
+            ac._patrol_planes_checked_here = 1
+            ac._patrol_surface_arrived_mono = 0.0
+            ac._last_patrol_step_mono = 0.0
+            cmd2 = ac._step_autonomous_patrol_locked(now_mono=200.0, xy_moving=False, z_moving=False, frame_sharpness=2.0)
+            self.assertIsNotNone(cmd2)
+            self.assertEqual(ac._patrol_active_surface, "upper")
+            self.assertIsNotNone(cmd2[2])
+            self.assertAlmostEqual(float(cmd2[2]), -1689.0, delta=0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

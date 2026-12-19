@@ -9482,11 +9482,11 @@ class AutonomyController:
         if obj_k == "40x" and target_surface == "lower" and self._patrol_skip_empty_lower:
             return None
 
-        # On 40x, if coverglass tilt/bow puts the Lower Floor >35 deg beyond the physical Crash Guard ceiling,
-        # it is physically unreachable here — return None instead of wasting ~17s sweeping empty water at the ceiling!
+        # On 40x, if coverglass tilt/bow puts the Lower Floor within 6 deg of (or beyond) the physical Crash Guard
+        # ceiling, it is physically unreachable (safe_hi is cg_ceil - 18 deg) — return None instead of sweeping air!
         if obj_k == "40x" and target_surface == "lower" and cg_ceil is not None:
             overshoot_ceil = (raw_cand - float(cg_ceil)) * (1.0 if z_up_sign >= 0 else -1.0)
-            if overshoot_ceil > 35.0:
+            if overshoot_ceil > -6.0:
                 return None
         cand = max(safe_lo, min(safe_hi, raw_cand))
         # Only refine toward the cached scalar anchor if it agrees closely (<=22 deg) with the local channel wall
@@ -9753,6 +9753,11 @@ class AutonomyController:
                         cg_cc = getattr(self.stage, "z_crash_ceiling_deg", None) or cal_cc.get("objectives", {}).get(obj_k, {}).get("z_ceiling_deg")
                         if cg_cc is not None:
                             dist_cc = (float(cg_cc) - float(new_z)) * (1.0 if z_up_cc >= 0 else -1.0)
+                            upper_dist_cc = (
+                                (float(cg_cc) - float(self._patrol_upper_z)) * (1.0 if z_up_cc >= 0 else -1.0)
+                                if self._patrol_upper_z is not None
+                                else 0.0
+                            )
                             if surface == "upper" and new_s < 15.0 and dist_cc >= 110.0 and self._patrol_lower_z is not None:
                                 # Proved pure empty air 135 deg below current glass wall -> current wall IS the Upper Coverglass!
                                 self._patrol_no_upper_below = True
@@ -9760,6 +9765,22 @@ class AutonomyController:
                                 self._patrol_lower_z = None
                                 self._patrol_active_surface = "upper"
                                 self._patrol_planes_checked_here = 1
+                            elif (
+                                surface == "lower"
+                                and dist_cc < 35.0
+                                and self._patrol_upper_z is not None
+                                and upper_dist_cc >= 35.0
+                            ):
+                                self._patrol_empty_lower_streak += 1
+                                self._patrol_active_surface = "upper"
+                                self._patrol_planes_checked_here = 1
+                                self._patrol_last_focus_ok = False
+                                if dist_cc <= 28.0 or self._patrol_empty_lower_streak >= 2:
+                                    self._patrol_skip_empty_lower = True
+                                self._log(
+                                    "info",
+                                    f"40x lower probe empty near ceiling (dist={dist_cc:.1f}°, sharp={new_s:.0f}) while upper Z={self._patrol_upper_z:+.1f}° is healthy — reverting to upper plane & skipping lower flips",
+                                )
                             elif surface == "lower" and new_s < 15.0 and dist_cc >= 35.0:
                                 self._patrol_empty_lower_streak += 1
                                 # If +135 deg above our assumed "upper" wall is solid glass/empty (sharp < 15 across
@@ -9787,6 +9808,9 @@ class AutonomyController:
                                     self._patrol_active_surface = "upper"
                                     self._patrol_planes_checked_here = 1
                                     self._log("info", "40x lower plane empty across 3 stops — locking patrol onto sharp primary plane until next flush")
+                                elif self._patrol_lower_z is None and self._patrol_upper_z is not None:
+                                    self._patrol_active_surface = "upper"
+                                    self._patrol_planes_checked_here = 1
                             elif dist_cc <= 28.0:
                                 pos_cc = self.stage.get_positions_snapshot()
                                 cx_cc, cy_cc = pos_cc.get("X"), pos_cc.get("Y")
@@ -10323,6 +10347,13 @@ class AutonomyController:
                 hint_z10 = self._patrol_waypoint_z_hints.get((tx_raw, ty_raw)) if (tx_raw is not None and ty_raw is not None) else None
                 hint_is_native = bool((tx_raw, ty_raw) in getattr(self, "_patrol_waypoint_z_hint_native", set()))
                 self._patrol_current_hint_z10 = None if hint_is_native else (float(hint_z10) if hint_z10 is not None else None)
+                if (
+                    obj_name == "40x"
+                    and self._patrol_active_surface == "lower"
+                    and self._patrol_lower_z is None
+                    and self._patrol_upper_z is not None
+                ):
+                    self._patrol_active_surface = "upper"
                 surf_anchor = self._patrol_upper_z if self._patrol_active_surface == "upper" else self._patrol_lower_z
                 live_bias = (
                     self._patrol_hint_z_bias_upper
