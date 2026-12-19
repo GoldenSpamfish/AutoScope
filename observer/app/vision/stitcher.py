@@ -436,12 +436,20 @@ def stitch_grid_tiles(
         ordered_rcs = sorted(tile_by_rc.keys())
         hp_cache: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
         hp_cache_limit = 96
+        hp_bg_static: Optional[np.ndarray] = None
+        if is_high_mag and len(ordered_rcs) >= 6:
+            stride_bg = max(1, len(ordered_rcs) // 16)
+            bg_hps = [_highpass_gray(_load_tile_bgr(tile_by_rc[rc])) for rc in ordered_rcs[::stride_bg][:16]]
+            if len(bg_hps) >= 6 and all(b.shape == bg_hps[0].shape for b in bg_hps):
+                hp_bg_static = np.median(np.stack(bg_hps, axis=0), axis=0).astype(np.float32)
 
         def _get_hp(rc: tuple[int, int]) -> np.ndarray:
             if rc in hp_cache:
                 hp_cache.move_to_end(rc)
                 return hp_cache[rc]
             hp = _highpass_gray(_load_tile_bgr(tile_by_rc[rc]))
+            if hp_bg_static is not None and hp.shape == hp_bg_static.shape:
+                hp = hp - hp_bg_static
             hp_cache[rc] = hp
             if len(hp_cache) > hp_cache_limit:
                 hp_cache.popitem(last=False)
@@ -499,8 +507,11 @@ def stitch_grid_tiles(
                 if (is_high_mag or search_rad_px > 60.0) and ov_w >= 80:
                     # Anchor template near the guaranteed-overlapping seam so up to ~200px overlap shrinkage
                     # never pushes tpl outside pr_full[sx0:sx1].
-                    tx0 = x_ov_lo + max(2, int(round(ov_w * 0.04)))
                     tw_t = max(16, min(int(round(rw * 0.14)), int(round(ov_w * 0.42))))
+                    if nom_dx < 0:
+                        tx0 = x_ov_hi - tw_t - max(2, int(round(ov_w * 0.04)))
+                    else:
+                        tx0 = x_ov_lo + max(2, int(round(ov_w * 0.04)))
                 else:
                     tx0 = x_ov_lo + max(2, int(round(ov_w * 0.10)))
                     tw_t = max(16, min(int(round(rw * 0.22)), int(round(ov_w * 0.72))))
@@ -522,16 +533,20 @@ def stitch_grid_tiles(
                     tx0 = x_ov_lo + max(4, int(round(ov_w * 0.10)))
                     tw_t = max(20, int(round(ov_w * 0.80)))
                 if (is_high_mag or search_rad_px > 60.0) and ov_h >= 60:
-                    ty0 = y_ov_lo + max(2, int(round(ov_h * 0.04)))
                     th_t = max(16, min(int(round(rh * 0.14)), int(round(ov_h * 0.42))))
+                    if nom_dy < 0:
+                        ty0 = y_ov_hi - th_t - max(2, int(round(ov_h * 0.04)))
+                    else:
+                        ty0 = y_ov_lo + max(2, int(round(ov_h * 0.04)))
                 else:
                     ty0 = y_ov_lo + max(2, int(round(ov_h * 0.10)))
                     th_t = max(16, min(int(round(rh * 0.22)), int(round(ov_h * 0.72))))
-            if tx0 + tw_t > rw or ty0 + th_t > rh:
+            if tx0 < 0 or ty0 < 0 or tx0 + tw_t > rw or ty0 + th_t > rh:
                 return None
 
+            std_min = 0.18 if is_high_mag else 0.65
             tpl = pc_full[ty0 : ty0 + th_t, tx0 : tx0 + tw_t]
-            if tpl.shape[0] < 16 or tpl.shape[1] < 16 or float(np.std(tpl)) < 0.65:
+            if tpl.shape[0] < 16 or tpl.shape[1] < 16 or float(np.std(tpl)) < std_min:
                 return None
             exp_x = nom_dx + tx0
             exp_y = nom_dy + ty0
@@ -545,7 +560,7 @@ def stitch_grid_tiles(
             search = pr_full[sy0:sy1, sx0:sx1]
             if search.shape[0] < tpl.shape[0] + 2 or search.shape[1] < tpl.shape[1] + 2:
                 return None
-            if float(np.std(search)) < 0.65:
+            if float(np.std(search)) < std_min:
                 return None
 
             ncc = cv2.matchTemplate(search, tpl, cv2.TM_CCOEFF_NORMED)
@@ -654,14 +669,14 @@ def stitch_grid_tiles(
                     sample_p = pairs_list[::st_p][:40]
                 dx_votes: list[float] = []
                 dy_votes: list[float] = []
-                sr_aff = 140.0 if is_high_mag else 72.0
-                lim_aff = 135.0 if is_high_mag else 68.0
+                sr_aff = 180.0 if is_high_mag else 72.0
+                lim_aff = 175.0 if is_high_mag else 68.0
                 for ref_rc, cur_rc, _s in sample_p:
                     meas = _measure_pair_ncc(ref_rc, cur_rc, is_horiz=is_horiz_p, search_rad_px=sr_aff)
                     if meas is None:
                         continue
                     ncx, ncy, ncc_v = meas
-                    if ncc_v < (0.34 if is_high_mag else 0.42):
+                    if ncc_v < (0.28 if is_high_mag else 0.42):
                         continue
                     cpx, cpy = pos_by_rc[cur_rc]
                     ex, ey = ncx - cpx, ncy - cpy
@@ -714,10 +729,10 @@ def stitch_grid_tiles(
             max_global_drift_x, max_global_drift_y = 12.0, 10.0
             min_ncc = 0.46
         elif is_high_mag and unidirectional:
-            ov_cap_x, ov_cap_y = 120.0, 96.0
-            max_shift = 128.0
-            max_global_drift_x, max_global_drift_y = 140.0, 110.0
-            min_ncc = 0.34
+            ov_cap_x, ov_cap_y = 180.0, 140.0
+            max_shift = 190.0
+            max_global_drift_x, max_global_drift_y = 200.0, 160.0
+            min_ncc = 0.28
         else:
             ov_cap_x = 20.0 if is_huge_grid else max(24.0, 0.45 * overlap_frac * tile_w)
             ov_cap_y = 16.0 if is_huge_grid else max(20.0, 0.45 * overlap_frac * tile_h)
@@ -1073,28 +1088,33 @@ def stitch_grid_tiles(
         # Cleanly auto-crop outer staircase notches & crenellations (both rotated and axis-aligned!)
         # to the largest 100%-solid rectangular atlas while shifting every tile (cx_px, cy_px) identically!
         if out_w >= 256 and out_h >= 256:
-            row_cov = v_bin.mean(axis=1)
-            col_cov = v_bin.mean(axis=0)
-            good_y = np.where(row_cov >= 0.96)[0]
-            good_x = np.where(col_cov >= 0.96)[0]
-            if good_y.size >= 64 and good_x.size >= 64:
-                cy0, cy1 = int(good_y[0]), int(good_y[-1]) + 1
-                cx0, cx1 = int(good_x[0]), int(good_x[-1]) + 1
-                # Refine until all 4 borders are 100.0% valid (0 black corner notches)
-                for _trim_pass in range(2):
-                    sub_col = v_bin[cy0:cy1, cx0:cx1].mean(axis=0)
-                    gx2 = np.where(sub_col >= 0.999999)[0]
-                    if gx2.size >= 64:
-                        cx0_n = cx0 + int(gx2[0])
-                        cx1_n = cx0 + int(gx2[-1]) + 1
-                        cx0, cx1 = cx0_n, cx1_n
-                    sub_row = v_bin[cy0:cy1, cx0:cx1].mean(axis=1)
-                    gy2 = np.where(sub_row >= 0.999999)[0]
-                    if gy2.size >= 64:
-                        cy0_n = cy0 + int(gy2[0])
-                        cy1_n = cy0 + int(gy2[-1]) + 1
-                        cy0, cy1 = cy0_n, cy1_n
-                if (cx1 - cx0) >= int(out_w * 0.72) and (cy1 - cy0) >= int(out_h * 0.72):
+            ys_v = np.where(v_bin.any(axis=1))[0]
+            xs_v = np.where(v_bin.any(axis=0))[0]
+            if ys_v.size >= 64 and xs_v.size >= 64:
+                cy0, cy1 = int(ys_v[0]), int(ys_v[-1]) + 1
+                cx0, cx1 = int(xs_v[0]), int(xs_v[-1]) + 1
+                min_cw = max(64, int(out_w * 0.68))
+                min_ch = max(64, int(out_h * 0.68))
+                # Greedily peel whichever outer border edge has the lowest valid coverage until
+                # all 4 edges are 100.0% valid (0 black corner notches).
+                while (cx1 - cx0) > min_cw and (cy1 - cy0) > min_ch:
+                    top_cov = float(v_bin[cy0, cx0:cx1].mean())
+                    bot_cov = float(v_bin[cy1 - 1, cx0:cx1].mean())
+                    lft_cov = float(v_bin[cy0:cy1, cx0].mean())
+                    rgt_cov = float(v_bin[cy0:cy1, cx1 - 1].mean())
+                    min_edge = min(top_cov, bot_cov, lft_cov, rgt_cov)
+                    if min_edge >= 0.999999:
+                        break
+                    step_px = 4 if min_edge < 0.92 else 1
+                    if top_cov == min_edge:
+                        cy0 += min(step_px, (cy1 - cy0) - min_ch)
+                    elif bot_cov == min_edge:
+                        cy1 -= min(step_px, (cy1 - cy0) - min_ch)
+                    elif lft_cov == min_edge:
+                        cx0 += min(step_px, (cx1 - cx0) - min_cw)
+                    else:
+                        cx1 -= min(step_px, (cx1 - cx0) - min_cw)
+                if (cx1 - cx0) >= min_cw and (cy1 - cy0) >= min_ch and (cx0 > 0 or cy0 > 0 or cx1 < out_w or cy1 < out_h):
                     canvas = canvas[cy0:cy1, cx0:cx1].copy()
                     out_w, out_h = int(cx1 - cx0), int(cy1 - cy0)
                     for pt in placed_tiles:
@@ -3365,6 +3385,27 @@ class SlideMosaicScanner:
                         time.sleep(0.4)
                     return False
 
+                def _fresh_xyz_step(fb_x: float, fb_y: float, fb_z: float) -> tuple[float, float, float]:
+                    rx, ry, rz = fb_x, fb_y, fb_z
+                    try:
+                        st_f = self.stage.get_status()
+                        ax_f = {a.get("name"): a for a in (st_f.get("axes") or []) if isinstance(a, dict)}
+                        if ax_f.get("X", {}).get("position_deg") is not None:
+                            rx = float(ax_f["X"]["position_deg"])
+                        if ax_f.get("Y", {}).get("position_deg") is not None:
+                            ry = float(ax_f["Y"]["position_deg"])
+                        if ax_f.get("Z", {}).get("position_deg") is not None:
+                            rz = float(ax_f["Z"]["position_deg"])
+                        return rx, ry, rz
+                    except Exception:
+                        pass
+                    snap_f = self.stage.get_positions_snapshot()
+                    return (
+                        float(snap_f.get("X") if snap_f.get("X") is not None else fb_x),
+                        float(snap_f.get("Y") if snap_f.get("Y") is not None else fb_y),
+                        float(snap_f.get("Z") if snap_f.get("Z") is not None else fb_z),
+                    )
+
                 def _wait_step_settled(tx_t: float, ty_t: float, tz_t: Optional[float], fast: bool) -> None:
                     if not fast:
                         self._wait_stage_idle(6.0)
@@ -3372,19 +3413,41 @@ class SlideMosaicScanner:
                     time.sleep(0.11)
                     is_hm_s = obj_name in ("40x", "100x")
                     t0_s = time.monotonic()
+                    prev_xyz: Optional[tuple[float, float, float]] = None
+                    still_cnt = 0
                     while (time.monotonic() - t0_s) < 6.0 and not self._stop_event.is_set():
                         el_s = time.monotonic() - t0_s
-                        pos_s = self.stage.get_positions_snapshot()
-                        flg_s = self.stage.get_motion_flags()
-                        rx_s = float(pos_s.get("X") if pos_s.get("X") is not None else tx_t)
-                        ry_s = float(pos_s.get("Y") if pos_s.get("Y") is not None else ty_t)
-                        rz_s = float(pos_s.get("Z") if pos_s.get("Z") is not None else (tz_t or 0.0))
-                        z_ok = True if tz_t is None else (abs(rz_s - tz_t) <= (0.8 if is_hm_s else 1.2) and not flg_s.get("Z"))
-                        xy_tol_s = (0.13 if el_s < 2.2 else 0.24) if is_hm_s else 0.22
-                        if abs(rx_s - tx_t) <= xy_tol_s and abs(ry_s - ty_t) <= xy_tol_s and not (flg_s.get("X") or flg_s.get("Y")) and z_ok:
-                            time.sleep(0.09)
-                            return
-                        time.sleep(0.05)
+                        if is_hm_s:
+                            # At vel_xy=8 (11 deg/s), XL430 ADDR_MOVING stays False below 13.7 deg/s:
+                            # verify stability directly via consecutive fresh blocking encoder polls.
+                            rx_s, ry_s, rz_s = _fresh_xyz_step(tx_t, ty_t, tz_t or 0.0)
+                            xy_tol_s = 0.10 if el_s < 2.5 else 0.22
+                            z_in_tol = True if tz_t is None else (abs(rz_s - tz_t) <= 0.8)
+                            in_tol = abs(rx_s - tx_t) <= xy_tol_s and abs(ry_s - ty_t) <= xy_tol_s and z_in_tol
+                            if in_tol and prev_xyz is not None:
+                                z_still = True if tz_t is None else (abs(rz_s - prev_xyz[2]) < 0.08)
+                                if abs(rx_s - prev_xyz[0]) < 0.04 and abs(ry_s - prev_xyz[1]) < 0.04 and z_still:
+                                    still_cnt += 1
+                                else:
+                                    still_cnt = 0
+                            else:
+                                still_cnt = 0
+                            prev_xyz = (rx_s, ry_s, rz_s)
+                            if still_cnt >= 2:
+                                time.sleep(0.16)
+                                return
+                            time.sleep(0.07)
+                        else:
+                            pos_s = self.stage.get_positions_snapshot()
+                            flg_s = self.stage.get_motion_flags()
+                            rx_s = float(pos_s.get("X") if pos_s.get("X") is not None else tx_t)
+                            ry_s = float(pos_s.get("Y") if pos_s.get("Y") is not None else ty_t)
+                            rz_s = float(pos_s.get("Z") if pos_s.get("Z") is not None else (tz_t or 0.0))
+                            z_ok = True if tz_t is None else (abs(rz_s - tz_t) <= 1.2 and not flg_s.get("Z"))
+                            if abs(rx_s - tx_t) <= 0.22 and abs(ry_s - ty_t) <= 0.22 and not (flg_s.get("X") or flg_s.get("Y")) and z_ok:
+                                time.sleep(0.09)
+                                return
+                            time.sleep(0.05)
 
                 is_fast_tilt3 = (
                     af_mode == "tilt3"
@@ -3471,7 +3534,7 @@ class SlideMosaicScanner:
                             pre_z = float(p_cur.get("Z") if p_cur.get("Z") is not None else z_running)
                             is_40x_step = obj_name in ("40x", "100x")
                             # Smooth fast carriage return + full unidirectional backlash preload at start of each row!
-                            if is_fast_tilt3 and ((cur_row_tile_i == 0 and idx > 1) or math.hypot(tx - pre_x, ty - pre_y) >= (8.0 if is_40x_step else 25.0)):
+                            if is_fast_tilt3 and ((cur_row_tile_i == 0 and (idx > 1 or is_40x_step)) or math.hypot(tx - pre_x, ty - pre_y) >= (8.0 if is_40x_step else 25.0)):
                                 x_pre_off = -row_x_sign * xy_bl_pad if (is_40x_step or (tx - pre_x) * row_x_sign < -0.15) else 0.0
                                 ret_x = float(np.clip(tx + x_pre_off, x_lo, x_hi))
                                 ret_y = float(np.clip(ty - col_y_sign * max(3.2, xy_bl_pad), y_lo, y_hi))
@@ -3544,7 +3607,7 @@ class SlideMosaicScanner:
 
                     if af_mode == "tilt3":
                         if is_fast_tilt3:
-                            raw_frm = self._grab_clean_frame(0.06)
+                            raw_frm = self._grab_clean_frame(0.12 if obj_name in ("40x", "100x") else 0.06)
                             best_z = z_plane_target if z_plane_target is not None else z_running
                             sharp = 0.0
                             # 1) Non-saturating closed-loop Z-drift & Wide Upward-Biased Soft-Row Rescue
@@ -3679,10 +3742,13 @@ class SlideMosaicScanner:
                     z_running = best_z
 
                     # Read ACTUAL settled stationary stage encoders for exact zero-jitter placement!
-                    pos_now = self.stage.get_positions_snapshot()
-                    ax_x = float(pos_now.get("X") if pos_now.get("X") is not None else tx)
-                    ax_y = float(pos_now.get("Y") if pos_now.get("Y") is not None else ty)
-                    ax_z = float(pos_now.get("Z") if pos_now.get("Z") is not None else best_z)
+                    if obj_name in ("40x", "100x"):
+                        ax_x, ax_y, ax_z = _fresh_xyz_step(tx, ty, best_z)
+                    else:
+                        pos_now = self.stage.get_positions_snapshot()
+                        ax_x = float(pos_now.get("X") if pos_now.get("X") is not None else tx)
+                        ax_y = float(pos_now.get("Y") if pos_now.get("Y") is not None else ty)
+                        ax_z = float(pos_now.get("Z") if pos_now.get("Z") is not None else best_z)
                     _record_captured_tile(r, c, styled_full, ax_x, ax_y, ax_z, sharp)
 
             if self._stop_event.is_set() and len(tiles) < 2:

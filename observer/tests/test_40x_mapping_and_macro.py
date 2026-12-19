@@ -777,6 +777,120 @@ class Test40xMappingAndMacro(unittest.TestCase):
         self.assertAlmostEqual(res["vx_px_per_deg"], 771.7, delta=30.0)
         self.assertAlmostEqual(res["vy_px_per_deg"], 804.0, delta=30.0)
 
+    def test_stitch_grid_tiles_40x_cancels_6px_static_dust_and_locks_140px_jitter(self) -> None:
+        from app.vision.stitcher import stitch_grid_tiles
+
+        # Low-contrast brightfield 40x biological scene (~0.5 highpass std at ds=0.5, matching 150829)
+        rng = np.random.default_rng(101)
+        scene = np.full((3400, 5600, 3), (206, 204, 212), dtype=np.uint8)
+        for _ in range(1400):
+            px = int(rng.integers(40, 5560))
+            py = int(rng.integers(40, 3360))
+            rad = int(rng.integers(8, 28))
+            col = (int(rng.integers(184, 198)), int(rng.integers(188, 200)), int(rng.integers(190, 204)))
+            cv2.circle(scene, (px, py), rad, col, 2)
+            cv2.circle(scene, (px + 2, py), max(2, rad // 3), (182, 185, 192), -1)
+
+        tw, th = 1280, 720
+        step_x = int(round(tw * 0.70))  # 896
+        step_y = int(round(th * 0.70))  # 504
+        tiles: list[dict] = []
+        for r in range(4):
+            for c in range(4):
+                # True tile starts shifted up to +/-120 px from nominal encoder report
+                jit_x = 120 if (c % 2 == 1) else (-95 if (r % 2 == 1) else 0)
+                jit_y = -85 if (r == 2) else (70 if (c == 3) else 0)
+                true_x = 260 + c * step_x + jit_x
+                true_y = 180 + r * step_y + jit_y
+                tile_img = scene[true_y : true_y + th, true_x : true_x + tw].copy()
+                # Stamp an identical crisp 6-px static camera dust ring at (180, 120) inside overlap + interior on EVERY tile!
+                cv2.circle(tile_img, (180, 120), 6, (40, 42, 48), 2)
+                cv2.circle(tile_img, (180, 120), 3, (125, 128, 134), -1)
+                cv2.circle(tile_img, (1080, 560), 6, (45, 48, 52), 2)
+                tiles.append(
+                    {
+                        "image": tile_img,
+                        "grid_r": r,
+                        "grid_c": c,
+                        "nom_px_x": float(c * step_x),
+                        "nom_px_y": float(r * step_y),
+                        "x_deg": float(c * 0.9),
+                        "y_deg": float(r * 0.7),
+                        "z_deg": -1695.0,
+                        "sharpness": 650.0,
+                        "aoi_score": 42.0,
+                        "clump_pct": 6.0,
+                    }
+                )
+
+        canvas, meta = stitch_grid_tiles(
+            tiles, tw, th, overlap_frac=0.30, refine_phase=True, unidirectional=True, objective="40x"
+        )
+        self.assertGreaterEqual(meta["aligned_tiles"], 8, msg=f"Expected >=8 aligned tiles with 6px dust + 120px jitter: {meta}")
+        self.assertGreaterEqual(meta["ncc_median_peak"], 0.35, msg=f"Expected crisp biological NCC peak after dust subtraction: {meta}")
+        self.assertGreater(canvas.shape[0], 1200)
+
+    def test_stitch_grid_tiles_greedy_border_peel_zero_black_on_jagged_corners(self) -> None:
+        from app.vision.stitcher import stitch_grid_tiles
+
+        rng = np.random.default_rng(202)
+        scene = np.full((3200, 5800, 3), (208, 204, 212), dtype=np.uint8)
+        for _ in range(900):
+            px = int(rng.integers(30, 5770))
+            py = int(rng.integers(30, 3170))
+            rad = int(rng.integers(6, 20))
+            cv2.circle(scene, (px, py), rad, (95, 110, 100), 2)
+
+        tw, th = 1280, 720
+        step_x = int(round(tw * 0.70))  # 896
+        step_y = int(round(th * 0.70))  # 504
+        tiles: list[dict] = []
+        # Reproduce 150829's jagged outer overhangs: +200px corner on (0,4), -90px on (3,0), and top/bottom +/-60px stairsteps!
+        for r in range(4):
+            for c in range(5):
+                off_x = 0
+                off_y = 0
+                if r == 0 and c == 4:
+                    off_x = 200
+                    off_y = -60
+                elif r == 3 and c == 0:
+                    off_x = -90
+                    off_y = 55
+                elif r == 0 and c == 1:
+                    off_y = 50
+                elif r == 3 and c == 3:
+                    off_y = 60
+                elif c == 0 and r == 1:
+                    off_x = -55
+                px = 200 + c * step_x + off_x
+                py = 140 + r * step_y + off_y
+                tile_img = scene[py : py + th, px : px + tw].copy()
+                tiles.append(
+                    {
+                        "image": tile_img,
+                        "grid_r": r,
+                        "grid_c": c,
+                        "nom_px_x": float(px - 200),
+                        "nom_px_y": float(py - 140),
+                        "x_deg": float(c * 0.9),
+                        "y_deg": float(r * 0.7),
+                        "z_deg": -1695.0,
+                        "sharpness": 500.0,
+                        "aoi_score": 40.0,
+                        "clump_pct": 5.0,
+                    }
+                )
+
+        canvas, meta = stitch_grid_tiles(
+            tiles, tw, th, overlap_frac=0.30, refine_phase=False, unidirectional=True, objective="40x"
+        )
+        uncropped_w = 4 * step_x + 200 + 90 + tw
+        uncropped_h = 3 * step_y + 60 + 60 + th
+        zero_black_cnt = int((canvas.sum(axis=2) <= 6).sum())
+        self.assertEqual(zero_black_cnt, 0, msg=f"Expected 0.000000 black border pixels, got {zero_black_cnt}")
+        self.assertGreaterEqual(meta["width_px"], int(uncropped_w * 0.70))
+        self.assertGreaterEqual(meta["height_px"], int(uncropped_h * 0.70))
+
 
 if __name__ == "__main__":
     unittest.main()
