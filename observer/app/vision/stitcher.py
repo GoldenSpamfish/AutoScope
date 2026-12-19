@@ -67,6 +67,10 @@ def compute_vollath_f4_bio(bgr: np.ndarray) -> float:
         mask_bad = (inner >= 252.0) | (inner <= 18.0)
     if np.any(mask_bad):
         inner[mask_bad] = med
+    # Classic Vollath F4 = E[I(x)*(I(x+1)-I(x+2))] requires zero-mean signal on brightfield/40x oblique
+    # (otherwise DC offset ~200 * tiny illumination slope goes negative and clamps to 0.0!)
+    if med >= 85.0:
+        inner = inner - cv2.GaussianBlur(inner, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
     f4_x = float(np.mean(inner[:, :-2] * (inner[:, 1:-1] - inner[:, 2:])))
     f4_y = float(np.mean(inner[:-2, :] * (inner[1:-1, :] - inner[2:, :])))
     return max(0.0, 0.5 * (f4_x + f4_y))
@@ -225,7 +229,11 @@ def fit_ransac_focus_surface(
         return None, []
     if n == 3:
         p3 = fit_slide_tilt_plane(anchors)
-        return p3, ([0, 1, 2] if p3 is not None else [])
+        if p3 is not None and abs(p3[0]) <= max_slope_x and abs(p3[1]) <= max_slope_y:
+            return p3, [0, 1, 2]
+        # Never return an unphysical steep cliff from noisy anchors — fall back to flat median plane!
+        med_z = float(np.median([float(z) for _, _, z in anchors]))
+        return (0.0, 0.0, med_z), [0, 1, 2]
 
     pts = np.array([[float(x), float(y), float(z)] for x, y, z in anchors], dtype=np.float64)
     xs, ys, zs = pts[:, 0], pts[:, 1], pts[:, 2]
@@ -263,7 +271,12 @@ def fit_ransac_focus_surface(
 
     if best_plane is None or len(best_inliers) < 3:
         p_fb = fit_slide_tilt_plane(anchors)
-        return p_fb, (list(range(n)) if p_fb is not None else [])
+        if p_fb is not None and abs(p_fb[0]) <= max_slope_x and abs(p_fb[1]) <= max_slope_y:
+            return p_fb, list(range(n))
+        # Clamp noisy fallback to physically bounded slope (or flat median Z) so 40x scans NEVER tilt into empty water!
+        med_z = float(np.median(zs))
+        inl_flat = [m for m in range(n) if abs(float(zs[m]) - med_z) <= inlier_tol_deg]
+        return (0.0, 0.0, med_z), (inl_flat if inl_flat else [0])
 
     # Refit clean least-squares plane strictly on consensus inliers, then refine membership once
     refit = fit_slide_tilt_plane([anchors[idx] for idx in best_inliers])
@@ -1830,7 +1843,9 @@ class SlideMosaicScanner:
         gmag2 = gx * gx + gy * gy
         sharp_v = float(np.percentile(gmag2, 97))
         struct_sharp = float(np.mean(np.sqrt(gmag2[labels == largest_i]))) if (largest_i > 0 and largest_a >= 10) else 0.0
-        if clump_frac > 0.34 or fg_frac > 0.48:
+        max_clump_ok = 0.55 if med >= 105.0 else 0.34
+        max_fg_ok = 0.65 if med >= 105.0 else 0.48
+        if clump_frac > max_clump_ok or fg_frac > max_fg_ok:
             # Giant dark bubble wall or meniscus edge — NOT a clean biological debris habitat
             return 0.0, round(clump_frac * 100.0, 2), round(sharp_v, 1)
         floc_pts = min(55.0, (clump_frac / 0.05) * 32.0 + min(23.0, (struct_sharp / 70.0) * 23.0)) if (clump_frac >= 0.005 and struct_sharp >= 22.0) else 0.0
@@ -2740,10 +2755,16 @@ class SlideMosaicScanner:
                         focus_anchors.append((ax_c_x, ax_c_y, float(best_zc)))
 
                 # Sparse-slide fallback: if fewer than 3 anchors met strict peak prominence, rescue
-                # top non-bubble anchors with peak_ratio >= 1.45 so tilt is still cleanly solved!
+                # top non-bubble anchors with real biological sharpness (>=120 on 40x, >=40 on 10x) & peak_ratio >= 1.45!
+                rescue_min_sc = 120.0 if obj_name in ("40x", "100x") else 40.0
                 if len(focus_anchors) < 3 and focus_surface_log:
                     rescue = sorted(
-                        [e for e in focus_surface_log if (not e["accepted"]) and (not e["bubble"]) and float(e["peak_ratio"]) >= 1.45],
+                        [
+                            e for e in focus_surface_log
+                            if (not e["accepted"]) and (not e["bubble"])
+                            and float(e["peak_sc"]) >= rescue_min_sc
+                            and float(e["peak_ratio"]) >= 1.45
+                        ],
                         key=lambda e: float(e["peak_sc"]) * float(e["peak_ratio"]),
                         reverse=True,
                     )
@@ -2752,6 +2773,12 @@ class SlideMosaicScanner:
                         focus_anchors.append((float(e["x_deg"]), float(e["y_deg"]), float(e["z_deg"])))
                         if len(focus_anchors) >= 4:
                             break
+                # On 40x/100x, if fewer than 3 sharp anchors found (sparse region), lock a flat plane at the
+                # sharpest verified anchor (e.g. anchor#1) and let per-row / textured-tile micro-dives track local bow!
+                if len(focus_anchors) < 3 and obj_name in ("40x", "100x") and focus_anchors:
+                    best_a_z = max(focus_anchors, key=lambda p: p[2])[2] if len(focus_anchors) == 1 else float(focus_anchors[0][2])
+                    tilt_plane = (0.0, 0.0, float(best_a_z))
+                    inlier_anchors = list(focus_anchors)
 
                 if len(focus_anchors) >= 3:
                     # Physically bounded slide-mount slope prevents sparse anchors from over-steepening dZ/dX!
@@ -3346,7 +3373,8 @@ class SlideMosaicScanner:
                                         with self._lock:
                                             self._message = f"Skipped R{r + 1} drift check ({drift_exc}) — continuing scan"
                                 elif need_soft_row_rescue or (sc0_d < drift_min_sc and cur_row_tile_i >= 1):
-                                    # Gentle upward-biased continuous rescue (40x: [-6, +14] deg; 10x: [-10, +28] deg)
+                                    # Gentle symmetric [-18, +18] deg rescue on 40x (catches focus above OR below!)
+                                    # and upward-biased [-10, +28] deg on 10x!
                                     try:
                                         im_r, zr_best, sc_r_best = self._continuous_micro_dive_tile(
                                             z_plane_target,
@@ -3355,8 +3383,8 @@ class SlideMosaicScanner:
                                             obj_name,
                                             raw_frm,
                                             sc0_d,
-                                            span_down_deg=6.0 if is_40x_scan else 10.0,
-                                            span_up_deg=14.0 if is_40x_scan else 28.0,
+                                            span_down_deg=18.0 if is_40x_scan else 10.0,
+                                            span_up_deg=18.0 if is_40x_scan else 28.0,
                                             fuse_edf=False,
                                         )
                                         if (

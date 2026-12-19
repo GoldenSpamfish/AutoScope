@@ -342,6 +342,27 @@ class Test40xMappingAndMacro(unittest.TestCase):
             cv2.circle(sharp_img, (640, 360), r_k, (220, 225, 215), 3)
         self.assertFalse(detect_oof_macro_shadow(sharp_img)["detected"])
 
+    def test_brightfield_vollath_f4_and_bounded_ransac_fallback(self) -> None:
+        from app.vision.stitcher import compute_vollath_f4_bio, fit_ransac_focus_surface
+
+        # Brightfield oblique image with illumination gradient + sharp dark diatoms MUST produce positive F4
+        yy, xx = np.mgrid[0:360, 0:640].astype(np.float32)
+        bf = 215.0 - 20.0 * (xx / 640.0)
+        bf_bgr = np.repeat(np.clip(bf, 0, 255).astype(np.uint8)[:, :, None], 3, axis=2)
+        for cx_d in range(140, 520, 60):
+            cv2.circle(bf_bgr, (cx_d, 180), 9, (50, 75, 48), 2)
+        f4_sharp = compute_vollath_f4_bio(bf_bgr)
+        f4_blur = compute_vollath_f4_bio(cv2.GaussianBlur(bf_bgr, (25, 25), 8.0))
+        self.assertGreater(f4_sharp, 5.0)
+        self.assertGreater(f4_sharp, f4_blur * 3.0)
+
+        # Noisy anchors implying an unphysical 3.1 deg/deg cliff MUST NOT bypass max_slope_y!
+        noisy = [(-65.1, -242.9, -1878.2), (-65.4, -240.3, -1860.2), (-67.9, -244.9, -1869.2), (-62.4, -242.3, -1869.4)]
+        plane, _inl = fit_ransac_focus_surface(noisy, inlier_tol_deg=5.5, max_slope_x=1.4, max_slope_y=0.9)
+        self.assertIsNotNone(plane)
+        self.assertLessEqual(abs(plane[0]), 1.4)
+        self.assertLessEqual(abs(plane[1]), 0.9)
+
 
 if __name__ == "__main__":
     unittest.main()
