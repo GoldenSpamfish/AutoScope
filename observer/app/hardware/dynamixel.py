@@ -2105,6 +2105,8 @@ class DynamixelStageController:
                     obj["z_max_deg"] = z_val
                     if int(self._calibration.get("z_up_sign", 1)) >= 0:
                         obj["z_ceiling_deg"] = z_val
+                    obj["z_bio_margin_upper_deg"] = None
+                    obj["z_bio_margin_lower_deg"] = None
                     self._z_crash_ceiling_deg = None
                 self._log("ok", f"{ax.name} soft MAX set to {z_val:+.2f}° ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
             elif bound == "clear_min":
@@ -2123,6 +2125,8 @@ class DynamixelStageController:
                     obj["z_max_deg"] = None
                     if int(self._calibration.get("z_up_sign", 1)) >= 0:
                         obj["z_ceiling_deg"] = None
+                    obj["z_bio_margin_upper_deg"] = None
+                    obj["z_bio_margin_lower_deg"] = None
                     self._z_crash_ceiling_deg = None
                 self._log("info", f"{ax.name} soft MAX cleared ({self._calibration['active_objective'] if ax.name == 'Z' else 'shared'})")
             elif bound == "clear":
@@ -2686,6 +2690,93 @@ class DynamixelStageController:
             self._log("ok", f"{obj_name} Z limits updated atomically ({', '.join(parts) or 'unchanged'})")
         self._notify()
         return self.get_status()
+
+    def proactive_rezero_z_ceiling(
+        self,
+        bio_z_deg: float,
+        surface: str = "upper",
+        *,
+        max_step_deg: float = 40.0,
+        proactive_drop_deg: float = 15.0,
+        reason: str = "living bio plane",
+    ) -> dict:
+        """Proactively re-anchor the active objective's Z ceiling using a confirmed living biological plane.
+
+        Because sharp optical focus on living microbes inside the slide physically guarantees exact objective
+        working distance regardless of mechanical Z-coupler slip, preserving the user's calibrated safe margin
+        above that living plane prevents multi-hour Z drift from locking out autonomous runs — while NEVER
+        lowering a freshly set user ceiling, NEVER firing under elevated Z motor load, and NEVER exceeding
+        the user's initial calibrated margin.
+        """
+        with self._lock:
+            ax_z = self._axes["Z"]
+            if not ax_z.online or ax_z.crash_guard_tripped or abs(float(ax_z.load_pct)) >= 14.0:
+                return {"adjusted": False, "reason": "servo_load_or_offline"}
+            obj_name = self._calibration["active_objective"]
+            obj = self._calibration["objectives"][obj_name]
+            z_up_sign = int(self._calibration.get("z_up_sign", 1))
+            dir_up = 1.0 if z_up_sign >= 0 else -1.0
+
+            cur_ceil = obj.get("z_ceiling_deg")
+            if cur_ceil is None:
+                cur_ceil = obj.get("z_max_deg") if z_up_sign >= 0 else obj.get("z_min_deg")
+            if cur_ceil is None:
+                return {"adjusted": False, "reason": "no_ceiling_set"}
+            cur_ceil_f = float(cur_ceil)
+            bio_z_f = float(bio_z_deg)
+            cur_headroom = (cur_ceil_f - bio_z_f) * dir_up
+            if cur_headroom < 2.0:
+                return {"adjusted": False, "reason": "bio_beyond_ceiling"}
+
+            surf_k = "lower" if str(surface).strip().lower() == "lower" else "upper"
+            margin_key = "z_bio_margin_lower_deg" if surf_k == "lower" else "z_bio_margin_upper_deg"
+            max_cap = 55.0 if surf_k == "lower" else 140.0
+            saved_margin = obj.get(margin_key)
+
+            # First verified living bio sighting after a user Set Max calibrates the safe working-distance margin
+            if saved_margin is None:
+                cal_margin = round(max(30.0, min(max_cap, cur_headroom)), 1)
+                # Never exceed the actual clearance the user calibrated!
+                cal_margin = round(min(cal_margin, cur_headroom), 1)
+                obj[margin_key] = cal_margin
+                self._dirty_memory = True
+                self._save_memory_locked(force=True)
+                self._log(
+                    "ok",
+                    f"{obj_name} bio-plane margin calibrated [{surf_k}]: bio Z={bio_z_f:+.1f}°, ceil={cur_ceil_f:+.1f}° (target headroom={cal_margin:.1f}°)",
+                )
+                return {"adjusted": False, "calibrated": True, "target_margin_deg": cal_margin, "headroom_deg": round(cur_headroom, 1)}
+
+            target_margin = float(saved_margin)
+            deficit = target_margin - cur_headroom
+            if deficit < float(proactive_drop_deg):
+                return {"adjusted": False, "reason": "headroom_sufficient", "headroom_deg": round(cur_headroom, 1), "target_margin_deg": target_margin}
+
+            step = min(float(max_step_deg), deficit)
+            new_ceil = round(cur_ceil_f + dir_up * step, 2)
+            obj["z_ceiling_deg"] = new_ceil
+            if z_up_sign >= 0:
+                obj["z_max_deg"] = new_ceil
+                ax_z.max_pos_ticks = ax_z.deg_to_logical_ticks(new_ceil)
+            else:
+                obj["z_min_deg"] = new_ceil
+                ax_z.min_pos_ticks = ax_z.deg_to_logical_ticks(new_ceil)
+            self._z_crash_ceiling_deg = None
+            self._refresh_snapshots_locked()
+            self._dirty_memory = True
+            self._save_memory_locked(force=True)
+            self._log(
+                "ok",
+                f"{obj_name} proactive bio-plane Z ceiling rezero [{surf_k}]: {cur_ceil_f:+.1f}° -> {new_ceil:+.1f}° ({dir_up * step:+.1f}°, bio Z={bio_z_f:+.1f}°, {reason})",
+            )
+        self._notify()
+        return {
+            "adjusted": True,
+            "old_ceiling_deg": cur_ceil_f,
+            "new_ceiling_deg": new_ceil,
+            "delta_deg": round(dir_up * step, 2),
+            "target_margin_deg": target_margin,
+        }
 
     def set_z_up_sign(self, sign: int) -> dict:
         if sign not in (-1, 1):

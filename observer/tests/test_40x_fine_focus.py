@@ -611,6 +611,85 @@ class Test40xFineFocusController(unittest.TestCase):
             z_stat2 = [a for a in ctrl.get_status()["axes"] if a["name"] == "Z"][0]
             self.assertAlmostEqual(float(z_stat2["effective_max_deg"]), -2050.0, delta=0.2)
 
+    def test_bio_plane_proactive_z_ceiling_rezero_rejects_air_glass_and_tracks_living_drift(self):
+        from types import SimpleNamespace
+        from app.hardware.dynamixel import DynamixelStageController
+
+        with tempfile.TemporaryDirectory() as td:
+            ctrl = DynamixelStageController(memory_path=Path(td) / "stage_mem.json")
+            ctrl._calibration["active_objective"] = "40x"
+            ctrl._calibration["z_up_sign"] = 1
+            ax_z = ctrl._axes["Z"]
+            ax_z.online = True
+            ax_z.zero_raw = 0
+            ax_z.session_raw_offset = 0
+            ax_z.load_pct = 2.0
+            ax_z.crash_guard_tripped = False
+            ctrl._require_axis_online_locked = lambda name: ctrl._axes[name]
+            ctrl._read_axis_telemetry_locked = lambda ax: None
+
+            # User sets fresh Z Max at -1615.0 deg
+            ax_z.raw_position = ax_z.deg_to_logical_ticks(-1615.0)
+            ctrl.set_limit("Z", "max")
+            self.assertAlmostEqual(float(ctrl._calibration["objectives"]["40x"]["z_ceiling_deg"]), -1615.0, delta=0.2)
+
+            ac = AutonomyController(_StubCam(), ctrl, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._last_xy_moving_mono = 0.0
+            ac._last_z_moving_mono = 0.0
+            ac._patrol_active_surface = "upper"
+
+            # 1) Static air-side coverglass dust / scratches MUST be rejected (never calibrates or shifts ceiling!)
+            ax_z.raw_position = ax_z.deg_to_logical_ticks(-1730.0)
+            ctrl._refresh_snapshots_locked()
+            air_dust = SimpleNamespace(
+                is_static_bg=True, misses=0, hits=40, rel_disp_valid=False,
+                focus_score=2200.0, speed_px_s=0.0, net_disp_px=0.5,
+            )
+            res_dust = ac._maybe_rezero_z_ceiling_from_bio_tracks(
+                tracks=[air_dust], obj_name="40x", um_per_px=0.25, now_mono=10.0,
+                xy_moving=False, z_moving=False, pump_running=False, on_frosted_diffuser=False,
+            )
+            self.assertIsNone(res_dust)
+            self.assertIsNone(ctrl._calibration["objectives"]["40x"].get("z_bio_margin_upper_deg"))
+
+            # 2) Verified living swimming microbe at Z=-1730 deg (headroom=115 deg) calibrates baseline margin=115 deg!
+            swimmer = SimpleNamespace(
+                is_static_bg=False, misses=0, hits=18, rel_disp_valid=True,
+                focus_score=950.0, speed_px_s=60.0, net_disp_px=75.0,
+            )
+            res_cal = ac._maybe_rezero_z_ceiling_from_bio_tracks(
+                tracks=[swimmer], obj_name="40x", um_per_px=0.25, now_mono=20.0,
+                xy_moving=False, z_moving=False, pump_running=False, on_frosted_diffuser=False,
+            )
+            self.assertIsNotNone(res_cal)
+            self.assertTrue(res_cal.get("calibrated"))
+            self.assertAlmostEqual(float(res_cal["target_margin_deg"]), 115.0, delta=1.0)
+            self.assertAlmostEqual(float(ctrl._calibration["objectives"]["40x"]["z_ceiling_deg"]), -1615.0, delta=0.5)
+
+            # 3) Later, Z coupler creeps +25 deg so living microbes now focus at Z=-1705 deg (headroom=90 < 115-15):
+            # MUST proactively shift z_ceiling_deg +25 deg to -1590 deg (restoring full 115 deg clearance)!
+            ax_z.raw_position = ax_z.deg_to_logical_ticks(-1705.0)
+            ctrl._refresh_snapshots_locked()
+            res_shift = ac._maybe_rezero_z_ceiling_from_bio_tracks(
+                tracks=[swimmer], obj_name="40x", um_per_px=0.25, now_mono=120.0,
+                xy_moving=False, z_moving=False, pump_running=False, on_frosted_diffuser=False,
+            )
+            self.assertIsNotNone(res_shift)
+            self.assertTrue(res_shift.get("adjusted"))
+            self.assertAlmostEqual(float(ctrl._calibration["objectives"]["40x"]["z_ceiling_deg"]), -1590.0, delta=1.0)
+
+            # 4) Elevated motor load (>=14%) MUST refuse any ceiling shift even with living microbes!
+            ax_z.load_pct = 18.0
+            ax_z.raw_position = ax_z.deg_to_logical_ticks(-1670.0)
+            ctrl._refresh_snapshots_locked()
+            res_load = ac._maybe_rezero_z_ceiling_from_bio_tracks(
+                tracks=[swimmer], obj_name="40x", um_per_px=0.25, now_mono=250.0,
+                xy_moving=False, z_moving=False, pump_running=False, on_frosted_diffuser=False,
+            )
+            self.assertIsNotNone(res_load)
+            self.assertFalse(res_load.get("adjusted"))
+            self.assertAlmostEqual(float(ctrl._calibration["objectives"]["40x"]["z_ceiling_deg"]), -1590.0, delta=1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

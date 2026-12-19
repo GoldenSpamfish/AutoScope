@@ -1209,6 +1209,8 @@ class AutonomyController:
         self._defocus_cue_zero: float = 0.0
         self._signed_z_pred: str = "?"     # "+Z" | "-Z" | "0" | "?"
         self._last_band_learn_mono: float = 0.0
+        self._last_bio_rezero_check_mono: float = 0.0
+        self._last_bio_rezero_shift_mono: float = 0.0
         self._high_mag_soft_since_mono: float = 0.0
         self._high_mag_last_auto_qf_mono: float = 0.0
         self._high_mag_peak_scene_sharp: float = 0.0
@@ -7278,6 +7280,25 @@ class AutonomyController:
                 if z_live is not None:
                     self.stage.record_focus_sample(float(z_live), reset=False)
 
+            # Biologically-verified proactive optical working-distance Z-ceiling auto-rezero:
+            # ONLY fires on confirmed living motile organisms inside water (never air-side glass or static dust!)
+            # so multi-hour Z-coupler gravity slip never locks out long autonomous runs!
+            if (
+                hasattr(self.stage, "proactive_rezero_z_ceiling")
+                and (now_mono - self._last_bio_rezero_check_mono) >= 5.0
+                and (now_mono - self._last_bio_rezero_shift_mono) >= 60.0
+            ):
+                self._maybe_rezero_z_ceiling_from_bio_tracks(
+                    tracks=tracks,
+                    obj_name=obj_name,
+                    um_per_px=um_per_px,
+                    now_mono=now_mono,
+                    xy_moving=xy_moving,
+                    z_moving=z_moving,
+                    pump_running=pump_running,
+                    on_frosted_diffuser=on_frosted_diffuser,
+                )
+
             with self._lock:
                 camp_xy_mode = bool(self._mission.get("camp_xy", False)) and (self._user_locked_id is None)
 
@@ -9189,6 +9210,76 @@ class AutonomyController:
                     self._patrol_pull_inflight = False
 
         threading.Thread(target=_worker_pull, name=f"autoscope-patrol-focus-{surface}", daemon=True).start()
+
+    def _maybe_rezero_z_ceiling_from_bio_tracks(
+        self,
+        *,
+        tracks: list[TrackedMicrobe],
+        obj_name: str,
+        um_per_px: float,
+        now_mono: float,
+        xy_moving: bool,
+        z_moving: bool,
+        pump_running: bool,
+        on_frosted_diffuser: bool,
+    ) -> Optional[dict]:
+        """Verify that the current focal plane holds confirmed living motile organisms (never air-side
+        coverglass scratches or static glass dust!) and proactively re-anchor Z ceiling margin."""
+        if xy_moving or z_moving or pump_running or on_frosted_diffuser:
+            return None
+        if now_mono < self._post_pump_settle_until:
+            return None
+        stage_quiet_s = now_mono - max(self._last_xy_moving_mono, self._last_z_moving_mono)
+        if stage_quiet_s < 1.5:
+            return None
+
+        is_hm = str(obj_name or "").strip().lower() in ("40x", "100x")
+        min_f = 450.0 if is_hm else 180.0
+        min_disp = 10.0 if is_hm else 22.0
+        min_spd = 6.0
+
+        bio_tracks = [
+            t
+            for t in tracks
+            if (not bool(getattr(t, "is_static_bg", False)))
+            and int(getattr(t, "misses", 1)) == 0
+            and int(getattr(t, "hits", 0)) >= 10
+            and bool(getattr(t, "rel_disp_valid", False))
+            and float(getattr(t, "focus_score", 0.0)) >= min_f
+            and (float(getattr(t, "speed_px_s", 0.0)) * float(um_per_px)) >= min_spd
+            and (float(getattr(t, "net_disp_px", 0.0)) * float(um_per_px)) >= min_disp
+        ]
+        if not bio_tracks:
+            return None
+
+        self._last_bio_rezero_check_mono = now_mono
+        z_live = self.stage.get_positions_snapshot().get("Z")
+        if z_live is None:
+            return None
+        z_f = float(z_live)
+        cal_rz = self.stage.get_calibration()
+        z_up_rz = int(cal_rz.get("z_up_sign", 1))
+        dir_up = 1.0 if z_up_rz >= 0 else -1.0
+
+        eff_surf = str(self._patrol_active_surface or "upper").strip().lower()
+        if is_hm and self._patrol_upper_z is not None and ((z_f - float(self._patrol_upper_z)) * dir_up) >= 85.0:
+            eff_surf = "lower"
+
+        top_t = max(bio_tracks, key=lambda t: float(getattr(t, "focus_score", 0.0)))
+        top_f = float(getattr(top_t, "focus_score", 0.0))
+        top_v = float(getattr(top_t, "speed_px_s", 0.0)) * float(um_per_px)
+        res = self.stage.proactive_rezero_z_ceiling(
+            z_f,
+            surface=eff_surf,
+            reason=f"{len(bio_tracks)} living track(s) F={top_f:.0f} V={top_v:.0f}um/s",
+        )
+        if isinstance(res, dict) and res.get("adjusted"):
+            self._last_bio_rezero_shift_mono = now_mono
+            self._log(
+                "ok",
+                f"Proactive bio-plane Z ceiling shift [{eff_surf}]: {res['old_ceiling_deg']:+.1f}° -> {res['new_ceiling_deg']:+.1f}° ({res['delta_deg']:+.1f}°, {len(bio_tracks)} living microbe(s))",
+            )
+        return res
 
     def _record_patrol_plane_point_locked(self, surface: str, x_deg: float, y_deg: float, z_deg: float) -> None:
         """Append a verified sharp (X, Y, Z) lock to the rolling 2D tilt-plane buffer for `surface`."""
