@@ -9129,15 +9129,18 @@ class AutonomyController:
                                 # If Upper Coverglass is already clipped above ceiling, Lower Floor (+135 deg) is unreachable too!
                                 if surface == "upper" and dist_cc <= 22.0:
                                     self._patrol_planes_checked_here = 1
-                                # Self-protection: if 8 consecutive 40x stops hit ceiling-pinned bokeh with ZERO
-                                # sharp locks, the entire focal plane has drifted past z_crash_ceiling_deg — pause
-                                # Z sweeps in observe mode rather than hammering the coupler all night!
-                                if self._patrol_ceil_clip_streak >= 8 and len(self._patrol_sharp_pts) == 0:
+                                # Self-protection: if 8 consecutive clipped stops with ZERO sharp locks ever, OR 14
+                                # consecutive ceiling-pinned clipped stops even after earlier locks (e.g. post-pump
+                                # pressure relaxed back above ceiling), auto-pause patrol in observe mode so we
+                                # never hammer the Z coupler against the crash ceiling all night!
+                                if (self._patrol_ceil_clip_streak >= 8 and len(self._patrol_sharp_pts) == 0) or (
+                                    self._patrol_ceil_clip_streak >= 14
+                                ):
                                     self._mode = "observe"
                                     self._auto_state = "Z-CEILING PAUSED"
                                     self._log(
                                         "warn",
-                                        "40x Z headroom exhausted against crash ceiling (8 consecutive clipped stops) — pausing patrol in observe mode to prevent further Z-coupler slip. Inspect 40x lens clearance and re-set Z Max.",
+                                        f"40x Z headroom exhausted against crash ceiling ({self._patrol_ceil_clip_streak} consecutive clipped stops) — pausing patrol in observe mode to prevent further Z-coupler slip. Inspect 40x lens clearance and re-set Z Max.",
                                     )
                     self.tracker.reset()
                 self._log(
