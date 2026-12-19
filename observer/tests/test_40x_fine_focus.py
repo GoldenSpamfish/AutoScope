@@ -690,6 +690,105 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertFalse(res_load.get("adjusted"))
             self.assertAlmostEqual(float(ctrl._calibration["objectives"]["40x"]["z_ceiling_deg"]), -1590.0, delta=1.0)
 
+    def test_40x_recorder_displacement_gate_scales_to_40x_fov(self) -> None:
+        """At 40x (~325 um FOV), a crisp ciliate moving 18 um (~106 px) must NOT be discarded as static,
+        while a static 3.5 um speck MUST still be discarded."""
+        import tempfile
+        import cv2
+        import numpy as np
+        from app.vision.recorder import EncounterCatalog, EncounterRecorder
+
+        with tempfile.TemporaryDirectory() as td:
+            cat = EncounterCatalog(data_dir=Path(td))
+            rec = EncounterRecorder(cat)
+            # 1) Moving 40x microbe: 18.5 um net displacement (~109 px at 40x), 11 um diameter, sharp
+            eid_ok = rec.start(
+                objective="40x",
+                track_id=101,
+                frame_shape=(360, 640),
+                fps=20.0,
+                cinema_tripod_1080p=False,
+            )
+            bg = np.full((360, 640, 3), 195, dtype=np.uint8)
+            # Static background biofilm landmarks so rigid-alignment anchors on glass/biofilm
+            cv2.rectangle(bg, (40, 40), (140, 110), (120, 125, 118), -1)
+            cv2.circle(bg, (520, 270), 38, (110, 118, 112), -1)
+            cv2.line(bg, (80, 290), (240, 320), (95, 105, 98), 4)
+            for i in range(40):
+                fr = bg.copy()
+                cx = 160 + i * 3
+                cv2.circle(fr, (cx, 180), 14, (45, 70, 55), -1)
+                cv2.circle(fr, (cx - 4, 176), 4, (20, 30, 25), -1)
+                rec.write_frame(
+                    fr,
+                    {
+                        "track_id": 101,
+                        "focus_score": 1400.0,
+                        "speed_um_s": 8.2,
+                        "equiv_diam_um": 11.0,
+                        "net_disp_um": 0.48 * i,  # reaches 18.7 um (< old 24 um bug, > new 12.6 um scaled gate!)
+                        "total_travel_um": 0.52 * i,
+                        "misses": 0,
+                        "suppressed": False,
+                        "border_clipped": False,
+                        "is_static_bg": False,
+                        "bbox": (cx - 16, 164, 32, 32),
+                        "frame_w": 640,
+                    },
+                    {"X": 0.0, "Y": 0.0, "Z": -1940.0},
+                )
+            rec._started_mono -= 2.5
+            res_ok = rec.stop(
+                discard_if_poor=True,
+                min_duration_s=1.0,
+                min_peak_focus=300.0,
+                auto_stabilize=False,
+                async_finalize=False,
+            )
+            self.assertIsNotNone(res_ok)
+            self.assertFalse(res_ok.get("discarded"), f"40x 18.7um swimmer falsely discarded: {res_ok}")
+
+            # 2) Truly static 40x debris wobbling only 3.5 um MUST still be discarded
+            eid_static = rec.start(
+                objective="40x",
+                track_id=102,
+                frame_shape=(360, 640),
+                fps=20.0,
+                cinema_tripod_1080p=False,
+            )
+            for i in range(40):
+                fr = bg.copy()
+                cx = 300 + (1 if i % 2 == 0 else -1)
+                cv2.circle(fr, (cx, 180), 14, (60, 60, 60), -1)
+                rec.write_frame(
+                    fr,
+                    {
+                        "track_id": 102,
+                        "focus_score": 1400.0,
+                        "speed_um_s": 1.2,
+                        "equiv_diam_um": 11.0,
+                        "net_disp_um": 3.5,
+                        "total_travel_um": 4.0,
+                        "misses": 0,
+                        "suppressed": False,
+                        "border_clipped": False,
+                        "is_static_bg": False,
+                        "bbox": (cx - 16, 164, 32, 32),
+                        "frame_w": 640,
+                    },
+                    {"X": 0.0, "Y": 0.0, "Z": -1940.0},
+                )
+            rec._started_mono -= 2.5
+            res_st = rec.stop(
+                discard_if_poor=True,
+                min_duration_s=1.0,
+                min_peak_focus=300.0,
+                auto_stabilize=False,
+                async_finalize=False,
+            )
+            self.assertIsNotNone(res_st)
+            self.assertTrue(res_st.get("discarded"), f"Static 3.5um debris was NOT discarded: {res_st}")
+
 
 if __name__ == "__main__":
     unittest.main()

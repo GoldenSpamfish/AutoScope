@@ -2185,7 +2185,8 @@ class EncounterRecorder:
                         too_short = duration_s < min_duration_s or self._valid_frames < 4
                         too_empty = False
                         too_blurry = peak_focus_val < min_peak_focus and self._dramatic_frames < 4
-                        if obj_local in ("40x", "100x"):
+                        is_hm_obj = obj_local in ("40x", "100x")
+                        if is_hm_obj:
                             tiny_phantom = avg_diam < 5.0 and self._peak_diam_um < 6.5
                         elif peak_focus_val >= 12000.0:
                             tiny_phantom = avg_diam < 11.8 and self._peak_diam_um < 14.5
@@ -2196,8 +2197,12 @@ class EncounterRecorder:
                             and pulsating_frames_local >= 6
                             and peak_focus_val >= (min_peak_focus * 0.70)
                         )
+                        # Scale net-displacement floor to active magnification (at 40x, 10.5 um = ~62 px across a 325 um FOV;
+                        # previously hardcoded 24 um = 141 px killed 10-28s real 40x grazing/swimming clips before cinema polish!)
+                        tripod_disp_floor = 10.5 if is_hm_obj else 24.0
+                        tripod_disp_cap = 36.0 if is_hm_obj else 65.0
                         too_static = (
-                            self._max_net_disp_um < max(24.0, min(65.0, avg_diam * 1.10))
+                            self._max_net_disp_um < max(tripod_disp_floor, min(tripod_disp_cap, avg_diam * 1.10))
                             and self._stage_travel_deg < 1.2
                             and self._dramatic_frames < 2
                             and (not has_pulsating_rare)
@@ -2218,41 +2223,47 @@ class EncounterRecorder:
                             or sharp_ratio_valid < 0.45
                         )
                         # Kill sub-resolution pinpoint specks scaled to active objective magnification!
-                        if obj_local in ("40x", "100x"):
+                        is_hm_obj = obj_local in ("40x", "100x")
+                        if is_hm_obj:
                             tiny_phantom = avg_diam < 5.0 and self._peak_diam_um < 6.5
                         else:
                             tiny_phantom = (
                                 (avg_diam < 15.0 and self._peak_diam_um < 18.0)
                                 or (avg_diam < 17.5 and self._peak_diam_um < 20.5 and self._max_sharp_microbes < 2)
                             )
-                        # Body-diameter-scaled net-displacement gate: kills shimmering large debris flocs (where a 45um
-                        # clump wobbles 20-35um on its own rim = <0.8x diameter) while capping at 68um so 70-150um giant
-                        # organisms moving 70+ um cleanly across the FOV are never falsely rejected as static!
-                        min_body_disp_um = max(24.0, min(68.0, avg_diam * 1.15))
+                        # Body-diameter-scaled & objective-scaled net-displacement gate:
+                        # At 10x (1300 um FOV): 24 um = 35 px; at 40x (325 um FOV): 10.5 um = ~62 px!
+                        swim_disp_floor = 10.5 if is_hm_obj else 24.0
+                        swim_disp_cap = 36.0 if is_hm_obj else 68.0
+                        graze_disp_floor = 16.0 if is_hm_obj else 45.0
+                        graze_disp_cap = 45.0 if is_hm_obj else 85.0
+                        multi_disp_floor = 9.0 if is_hm_obj else 20.0
+                        idle_disp_cap = 30.0 if is_hm_obj else 80.0
+                        min_body_disp_um = max(swim_disp_floor, min(swim_disp_cap, avg_diam * 1.15))
                         has_swim_motion = (
                             self._active_frames >= 12
-                            and avg_speed >= 7.5
+                            and avg_speed >= (4.8 if is_hm_obj else 7.5)
                             and (self._max_net_disp_um >= min_body_disp_um or self._stage_travel_deg >= 1.2)
                         )
                         has_grazing_motion = (
-                            self._active_frames >= 24
-                            and avg_speed >= 3.8
+                            self._active_frames >= (18 if is_hm_obj else 24)
+                            and avg_speed >= (2.6 if is_hm_obj else 3.8)
                             and med_focus >= eff_med_min
-                            and self._sharp_frames >= 22
-                            and self._max_net_disp_um >= max(45.0, min(85.0, avg_diam * 1.35))
+                            and self._sharp_frames >= (16 if is_hm_obj else 22)
+                            and self._max_net_disp_um >= max(graze_disp_floor, min(graze_disp_cap, avg_diam * 1.35))
                         )
                         has_amoeba_motion = (
-                            avg_diam >= 36.0
+                            avg_diam >= (18.0 if is_hm_obj else 36.0)
                             and med_focus >= (eff_med_min * 1.15)
                             and self._sharp_frames >= 25
                             and self._active_frames >= 10
-                            and self._max_net_disp_um >= max(28.0, min(68.0, avg_diam * 1.15))
+                            and self._max_net_disp_um >= max(12.0 if is_hm_obj else 28.0, min(swim_disp_cap, avg_diam * 1.15))
                         )
                         has_multi_scene = (
                             self._max_sharp_microbes >= 2
                             and self._multi_frames >= 14
-                            and avg_speed >= 4.5
-                            and (self._max_net_disp_um >= max(20.0, avg_diam * 1.20) or self._interaction_events >= 1)
+                            and avg_speed >= (3.2 if is_hm_obj else 4.5)
+                            and (self._max_net_disp_um >= max(multi_disp_floor, avg_diam * 1.20) or self._interaction_events >= 1)
                         )
                         has_dramatic_arrival = (
                             self._dramatic_frames >= 6
@@ -2269,7 +2280,7 @@ class EncounterRecorder:
                         too_static_hijack = (self._static_bg_frames / max(1, live_n)) >= 0.35 and (not has_dramatic_arrival) and (not has_pulsating_rare)
                         too_idle = (
                             active_ratio_valid < 0.35
-                            and self._max_net_disp_um < 80.0
+                            and self._max_net_disp_um < idle_disp_cap
                             and (not has_amoeba_motion)
                             and (not has_dramatic_arrival)
                             and (not has_pulsating_rare)
