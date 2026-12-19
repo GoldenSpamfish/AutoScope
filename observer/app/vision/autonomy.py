@@ -4540,14 +4540,16 @@ class AutonomyController:
                 preload_s1 = max(bubble_lo, cur_z - (z_bl + 1.5))
                 if preload_s1 < cur_z - 0.5:
                     self.stage.move_axis_and_wait(
-                        "Z", preload_s1, profile_velocity=42, profile_acceleration=16,
-                        goal_pwm=safe_z_pwm, timeout_s=4.0, tol_deg=1.2,
+                        "Z", preload_s1, profile_velocity=36, profile_acceleration=12,
+                        goal_pwm=safe_z_pwm, timeout_s=4.5, tol_deg=1.2,
                     )
                     if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
                         raise RuntimeError("Quick Focus cancelled by Stop.")
+                    # Gentle low-acceleration +Z upward take-up cuts inertial torque on the Z coupler
+                    # lifting the stage against gravity (prevents cumulative multi-hour coupler slip!).
                     self.stage.move_axis_and_wait(
-                        "Z", cur_z, profile_velocity=32, profile_acceleration=12,
-                        goal_pwm=safe_z_pwm, timeout_s=4.5, tol_deg=0.9,
+                        "Z", cur_z, profile_velocity=20, profile_acceleration=6,
+                        goal_pwm=safe_z_pwm, timeout_s=5.5, tol_deg=0.9,
                     )
                     if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
                         raise RuntimeError("Quick Focus cancelled by Stop.")
@@ -4689,10 +4691,13 @@ class AutonomyController:
                     if z_bl > 0.0 and cur_ret > (z0 + 0.5):
                         self.stage.move_axis_and_wait(
                             "Z", max(bubble_lo, z0 - (z_bl + 2.0)),
-                            profile_velocity=38, profile_acceleration=14, goal_pwm=safe_z_pwm, timeout_s=4.0, tol_deg=1.2,
+                            profile_velocity=34, profile_acceleration=10, goal_pwm=safe_z_pwm, timeout_s=4.5, tol_deg=1.2,
                         )
                     self.stage.move_axis_and_wait(
-                        "Z", z0, profile_velocity=32, profile_acceleration=12, goal_pwm=safe_z_pwm, timeout_s=6.0, tol_deg=1.0
+                        "Z", z0,
+                        profile_velocity=20 if is_high_mag else 32,
+                        profile_acceleration=6 if is_high_mag else 12,
+                        goal_pwm=safe_z_pwm, timeout_s=6.5, tol_deg=1.0,
                     )
                     elapsed = round(time.monotonic() - t0, 2)
                     self._log(
@@ -9124,6 +9129,16 @@ class AutonomyController:
                                 # If Upper Coverglass is already clipped above ceiling, Lower Floor (+135 deg) is unreachable too!
                                 if surface == "upper" and dist_cc <= 22.0:
                                     self._patrol_planes_checked_here = 1
+                                # Self-protection: if 8 consecutive 40x stops hit ceiling-pinned bokeh with ZERO
+                                # sharp locks, the entire focal plane has drifted past z_crash_ceiling_deg — pause
+                                # Z sweeps in observe mode rather than hammering the coupler all night!
+                                if self._patrol_ceil_clip_streak >= 8 and len(self._patrol_sharp_pts) == 0:
+                                    self._mode = "observe"
+                                    self._auto_state = "Z-CEILING PAUSED"
+                                    self._log(
+                                        "warn",
+                                        "40x Z headroom exhausted against crash ceiling (8 consecutive clipped stops) — pausing patrol in observe mode to prevent further Z-coupler slip. Inspect 40x lens clearance and re-set Z Max.",
+                                    )
                     self.tracker.reset()
                 self._log(
                     "ok" if new_s >= min_anchor_sharp else "info",

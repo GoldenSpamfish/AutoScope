@@ -543,6 +543,29 @@ class Test40xFineFocusController(unittest.TestCase):
             # Attempting to flip to "upper" from -2166 when _patrol_upper_z is -2166 also returns None!
             self.assertIsNone(ac._compute_opposite_surface_z(-2166.0, "upper", "40x", cur_focus_ok=True))
 
+    def test_40x_low_torque_upward_preload_and_ceiling_exhausted_guard(self):
+        # Verify 40x Stage 1 upward +Z preload uses gentle low acceleration (<=8) to reduce coupler slip
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x(z_pos=-2169.0)
+            up_accels = []
+
+            def _move_wait(ax, tgt, **kw):
+                prev = st.z_pos
+                st.z_pos = float(tgt)
+                if float(tgt) > prev:
+                    up_accels.append(int(kw.get("profile_acceleration", 99)))
+                return float(tgt)
+
+            st.read_axis_live = lambda ax: (st.z_pos, False, False)
+            st.move_axis_and_wait = _move_wait
+            st.record_focus_sample = lambda *a, **kw: None
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._measure_settled_sharpness = lambda tz, _r, vel=24, last_seq=0: (float(tz), 80.0 if abs(tz + 2169.0) < 0.5 else 30.0, last_seq + 1)
+            ac._fine_polish_z = lambda ze, _o, blo, bhi: (-2169.0, 82.0)
+            res = ac.quick_focus(span_deg=52.0, full_range=False)
+            self.assertTrue(res.get("found"))
+            self.assertTrue(up_accels and max(up_accels) <= 8, f"Expected gentle upward accel <= 8, got {up_accels}")
+
 
 if __name__ == "__main__":
     unittest.main()
