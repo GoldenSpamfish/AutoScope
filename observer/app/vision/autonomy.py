@@ -1132,6 +1132,7 @@ class AutonomyController:
         self._patrol_lower_z: Optional[float] = None
         self._patrol_channel_sep_deg: Optional[float] = None
         self._patrol_last_focus_ok: bool = True
+        self._patrol_no_upper_below: bool = False
         self._patrol_sharp_pts: list[tuple[float, float]] = []
         self._patrol_ceil_clipped_pts: list[tuple[float, float]] = []
         self._patrol_ceil_clip_streak: int = 0
@@ -1327,12 +1328,10 @@ class AutonomyController:
                         and ((float(cg_st) - z_start_f) * (1.0 if z_up_st >= 0 else -1.0)) <= 42.0
                     )
                     if self._patrol_upper_z is None and self._patrol_lower_z is None:
-                        if near_lower_floor:
-                            self._patrol_active_surface = "lower"
-                            self._patrol_lower_z = z_start_f
-                        else:
-                            self._patrol_active_surface = "upper"
-                            self._patrol_upper_z = z_start_f
+                        # Default to "upper" unless we have actually verified a separate upper coverglass ~135 deg below;
+                        # prevents mislabeling a Z-drifted upper coverglass (e.g. -2166 deg) as "lower" and plunging -135 deg into air!
+                        self._patrol_active_surface = "upper"
+                        self._patrol_upper_z = z_start_f
                     elif self._patrol_upper_z is not None and self._patrol_lower_z is not None:
                         self._patrol_active_surface = (
                             "upper"
@@ -6817,6 +6816,7 @@ class AutonomyController:
         self._patrol_sharp_pts = []
         self._patrol_ceil_clipped_pts = []
         self._patrol_ceil_clip_streak = 0
+        self._patrol_no_upper_below = False
 
     # ------------------------------------------------------------------
     # Automated Camera-to-Stage Optical Calibration (Dust-Immune NCC)
@@ -9031,14 +9031,26 @@ class AutonomyController:
                             else 999.0
                         )
                         # On 40x, Lower Floor (viewed through ~0.15 mm water) suffers spherical aberration (Sharp <= 800),
-                        # while the diffraction-limited Upper Coverglass routinely hits Sharp >= 1,200 - 11,000 even if
-                        # flexible coverglass pressure shifts it up to -2160 deg! Use BOTH optics (Sharp >= 1,200) and
-                        # geometry so a crisp Upper wall is NEVER misclassified as "lower" (subtracting 135 deg into air!).
+                        # while the diffraction-limited Upper Coverglass routinely hits Sharp >= 850-11,000 even if
+                        # flexible coverglass pressure / Z drift shifts it to -2160 deg! Also if we ALREADY proved
+                        # there is pure empty air 135 deg below (`_patrol_no_upper_below`), NEVER misclassify as "lower"!
                         is_phys_upper = bool(
                             obj_k == "40x"
-                            and (new_s >= 850.0 or (cg_u is not None and dist_ceil_u > 48.0 and new_s >= 700.0))
+                            and (
+                                self._patrol_no_upper_below
+                                or new_s >= 850.0
+                                or (cg_u is not None and dist_ceil_u > 48.0 and new_s >= 700.0)
+                            )
                         )
-                        is_phys_lower = bool((not is_phys_upper) and obj_k == "40x" and cg_u is not None and dist_ceil_u <= 42.0)
+                        is_phys_lower = bool(
+                            (not is_phys_upper)
+                            and (not self._patrol_no_upper_below)
+                            and obj_k == "40x"
+                            and cg_u is not None
+                            and dist_ceil_u <= 42.0
+                            and self._patrol_upper_z is not None
+                            and abs(zf - float(self._patrol_upper_z)) >= 80.0
+                        )
                         if is_phys_upper:
                             eff_surf = "upper"
                             if surface == "lower":
@@ -9094,7 +9106,14 @@ class AutonomyController:
                         cg_cc = getattr(self.stage, "z_crash_ceiling_deg", None) or cal_cc.get("objectives", {}).get(obj_k, {}).get("z_ceiling_deg")
                         if cg_cc is not None:
                             dist_cc = (float(cg_cc) - float(new_z)) * (1.0 if z_up_cc >= 0 else -1.0)
-                            if dist_cc <= 28.0:
+                            if surface == "upper" and new_s < 15.0 and dist_cc >= 110.0 and self._patrol_lower_z is not None:
+                                # Proved pure empty air 135 deg below current glass wall -> current wall IS the Upper Coverglass!
+                                self._patrol_no_upper_below = True
+                                self._patrol_upper_z = self._patrol_lower_z
+                                self._patrol_lower_z = None
+                                self._patrol_active_surface = "upper"
+                                self._patrol_planes_checked_here = 1
+                            elif dist_cc <= 28.0:
                                 pos_cc = self.stage.get_positions_snapshot()
                                 cx_cc, cy_cc = pos_cc.get("X"), pos_cc.get("Y")
                                 if cx_cc is not None and cy_cc is not None:

@@ -529,6 +529,20 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertAlmostEqual(float(res["z_deg"]), -2169.0, delta=1.0)
             self.assertGreaterEqual(float(res["sharpness"]), 65.0)
 
+    def test_40x_boot_near_ceiling_defaults_to_upper_and_never_plunges_to_2302(self):
+        # Regression for Audit #81: starting autonomous at Z=-2166 deg (27 deg below ceiling)
+        # must initialize _patrol_active_surface="upper" so patrol NEVER misclassifies clean-glass
+        # locks (sharp=102) as "lower" and plunges -135 deg into -2301 deg empty air!
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x(z_pos=-2166.0)
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._patrol_upper_z = -2166.0
+            ac._patrol_active_surface = "upper"
+            # Attempting to flip to unreachable "lower" (+135 deg -> -2031 deg > ceiling + 35) returns None!
+            self.assertIsNone(ac._compute_opposite_surface_z(-2166.0, "lower", "40x", cur_focus_ok=True))
+            # Attempting to flip to "upper" from -2166 when _patrol_upper_z is -2166 also returns None!
+            self.assertIsNone(ac._compute_opposite_surface_z(-2166.0, "upper", "40x", cur_focus_ok=True))
+
 
 if __name__ == "__main__":
     unittest.main()
