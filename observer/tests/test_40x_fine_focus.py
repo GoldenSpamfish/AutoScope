@@ -337,6 +337,56 @@ class Test40xFineFocusController(unittest.TestCase):
             out_df = ac._enhance_frame_bgr(df, look_mode="raw_wb")
             self.assertLessEqual(float(np.median(out_df[:20, :20])), 12.0)
 
+    def test_patrol_opposite_surface_falls_back_to_verified_anchor_when_unfocused(self):
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x()
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._patrol_upper_z = -2295.0
+            ac._patrol_lower_z = -2165.0
+            ac._patrol_channel_sep_deg = 130.0
+            # Bogus mid-column haze Z=-2228.6 (cur_focus_ok=False): must return to verified upper -2295, NOT -2358!
+            tz = ac._compute_opposite_surface_z(-2228.6, "upper", "40x", cur_focus_ok=False)
+            self.assertIsNotNone(tz)
+            self.assertAlmostEqual(tz, -2295.0, delta=0.5)
+            # When current lower wall IS locked sharp (cur_focus_ok=True), steps across local channel thickness cleanly
+            tz_ok = ac._compute_opposite_surface_z(-2165.0, "upper", "40x", cur_focus_ok=True)
+            self.assertIsNotNone(tz_ok)
+            self.assertAlmostEqual(tz_ok, -2295.0, delta=1.0)
+
+    def test_patrol_xy_hop_uses_live_surface_anchor_not_stale_10x_offset(self):
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x()
+            st.z = -2295.0
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._mode = "autonomous"
+            ac._mission = {"camp_xy": True, "z_strategy": "habitat_planes", "search_pace": "balanced"}
+            ac._patrol_waypoints = [(-30.0, -200.0), (-25.0, -195.0)]
+            # Stale pre-pump 10x hint would have computed -2448 + 106.5 = -2341.5 (46.5 deg off real glass -2295!)
+            ac._patrol_waypoint_z_hints = {(-30.0, -200.0): -2448.0, (-25.0, -195.0): -2444.0}
+            ac._patrol_upper_z = -2295.0
+            ac._patrol_active_surface = "upper"
+            ac._patrol_focus_pulled_here = True
+            ac._patrol_planes_checked_here = 1  # both surfaces checked -> advance XY
+            ac._patrol_surface_arrived_mono = 0.0
+            ac._last_patrol_step_mono = 0.0
+            ac._last_xy_moving_mono = 0.0
+            ac._aoi_info = {"score": 0.0, "is_rich": False, "active_n": 0}
+            # 1) Before live bias is calibrated, must NOT jump to stale -2341.5; stays at live surface anchor (-2295)!
+            cmd = ac._step_autonomous_patrol_locked(now_mono=100.0, frame_sharpness=1750.0)
+            self.assertIsNotNone(cmd)
+            self.assertEqual((cmd[0], cmd[1]), (-30.0, -200.0))
+            self.assertTrue(cmd[2] is None or abs(cmd[2] - (-2295.0)) <= 2.0, f"Unexpected stale Z jump: {cmd}")
+            # 2) Once live bias is self-calibrated (+153.0 deg), next hop applies relative tilt cleanly (-2291.0)!
+            ac._patrol_hint_z_bias_upper = 153.0
+            ac._patrol_focus_pulled_here = True
+            ac._patrol_planes_checked_here = 1
+            ac._patrol_surface_arrived_mono = 0.0
+            ac._last_patrol_step_mono = 0.0
+            cmd2 = ac._step_autonomous_patrol_locked(now_mono=200.0, frame_sharpness=1750.0)
+            self.assertIsNotNone(cmd2)
+            self.assertEqual((cmd2[0], cmd2[1]), (-25.0, -195.0))
+            self.assertAlmostEqual(cmd2[2], -2291.0, delta=0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

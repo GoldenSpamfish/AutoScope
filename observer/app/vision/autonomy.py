@@ -1130,6 +1130,10 @@ class AutonomyController:
         self._patrol_upper_z: Optional[float] = None
         self._patrol_lower_z: Optional[float] = None
         self._patrol_channel_sep_deg: Optional[float] = None
+        self._patrol_last_focus_ok: bool = True
+        self._patrol_current_hint_z10: Optional[float] = None
+        self._patrol_hint_z_bias_upper: Optional[float] = None
+        self._patrol_hint_z_bias_lower: Optional[float] = None
         self._patrol_active_surface: str = "upper"
         self._patrol_planes_checked_here: int = 0
         self._patrol_focus_pulled_here: bool = False
@@ -7125,6 +7129,9 @@ class AutonomyController:
                 self._patrol_upper_z = None
                 self._patrol_lower_z = None
                 self._patrol_anchor_z = None
+                self._patrol_last_focus_ok = False
+                self._patrol_hint_z_bias_upper = None
+                self._patrol_hint_z_bias_lower = None
                 self._last_clip_saved_mono = now_mono
                 self.diversity.reset_for_new_sample()
                 self._log("ok", "Slide pump complete -> settling 15.0s & clearing stale Z anchors for active visual refocus")
@@ -8717,11 +8724,14 @@ class AutonomyController:
         cur_z: float,
         target_surface: str,
         obj_name: str,
+        cur_focus_ok: bool = True,
     ) -> Optional[float]:
         """Compute safe Z target (deg) for the opposite channel wall (`upper` <-> `lower`).
 
         Uses learned Upper/Lower Z anchors + channel thickness when available, otherwise objective-scaled
-        channel depth (e.g. ~118 deg on 40x), strictly clamped inside safe limits & Crash Guard ceiling!
+        channel depth (e.g. ~135 deg on 40x), strictly clamped inside safe limits & Crash Guard ceiling!
+        If the current stop did NOT lock a real glass wall (`cur_focus_ok=False`, e.g. soft mid-column
+        speck), prefers the last visually verified opposite-surface anchor rather than stepping off haze.
         """
         try:
             lo_lim, hi_lim, resolved_obj = self._resolve_z_sweep_bounds()
@@ -8745,6 +8755,16 @@ class AutonomyController:
         if safe_hi <= safe_lo + 16.0:
             return None
 
+        sep_lo, sep_hi = (112.0, 152.0) if obj_k == "40x" else (35.0, 170.0)
+        learned_target = self._patrol_lower_z if target_surface == "lower" else self._patrol_upper_z
+        # If current surface failed to lock a real glass wall (e.g. mid-column haze), do NOT step +/-sep
+        # off a bogus mid-column Z — return cleanly to the last visually verified opposite wall anchor
+        # (as long as it lies within plausible channel depth of cur_z, never a stale far-corner >170 deg jump)!
+        if (not cur_focus_ok) and learned_target is not None:
+            cand_fb = max(safe_lo, min(safe_hi, float(learned_target)))
+            if 16.0 <= abs(cand_fb - float(cur_z)) <= (sep_hi + 18.0):
+                return round(cand_fb, 1)
+
         # Step cleanly across the local water channel thickness from the current locally-focused wall
         # (channel depth ~135-137 deg on 40x stays nearly constant even when the slide tilts 75 deg corner-to-corner!).
         # Never let a stale far-corner scalar _patrol_upper_z/_patrol_lower_z drag us >22 deg off the local wall!
@@ -8752,7 +8772,6 @@ class AutonomyController:
         band = obj_cfg.get("focus_band_deg")
         if obj_k == "10x" and isinstance(band, list) and len(band) == 2 and (float(band[1]) - float(band[0])) >= 40.0:
             default_sep = min(130.0, max(45.0, float(band[1]) - float(band[0]) - 12.0))
-        sep_lo, sep_hi = (112.0, 152.0) if obj_k == "40x" else (35.0, 170.0)
         sep = (
             float(self._patrol_channel_sep_deg)
             if (self._patrol_channel_sep_deg is not None and sep_lo <= float(self._patrol_channel_sep_deg) <= sep_hi)
@@ -8762,7 +8781,6 @@ class AutonomyController:
         dir_sign = (1.0 if target_surface == "lower" else -1.0) * (1.0 if z_up_sign >= 0 else -1.0)
         cand = max(safe_lo, min(safe_hi, float(cur_z) + dir_sign * sep))
         # Only refine toward the cached scalar anchor if it agrees closely (<=22 deg) with the local channel wall
-        learned_target = self._patrol_lower_z if target_surface == "lower" else self._patrol_upper_z
         if learned_target is not None:
             cand_l = max(safe_lo, min(safe_hi, float(learned_target)))
             if abs(cand_l - cand) <= 22.0 and abs(cand_l - float(cur_z)) >= 24.0:
@@ -8805,7 +8823,9 @@ class AutonomyController:
                     self._last_z_moving_mono = now_done
                     self._parked_bg_small = None
                     self._parked_bg_frames = 0
-                    if new_z is not None and new_s >= min_anchor_sharp:
+                    focus_locked = bool(new_z is not None and new_s >= min_anchor_sharp)
+                    self._patrol_last_focus_ok = focus_locked
+                    if focus_locked:
                         zf = float(new_z)
                         self._patrol_anchor_z = zf
                         if surface == "upper":
@@ -8814,8 +8834,23 @@ class AutonomyController:
                             self._patrol_lower_z = zf
                         if self._patrol_upper_z is not None and self._patrol_lower_z is not None:
                             sep_m = abs(self._patrol_lower_z - self._patrol_upper_z)
-                            if 35.0 <= sep_m <= 170.0:
+                            sep_lo_u, sep_hi_u = (112.0, 152.0) if obj_k == "40x" else (35.0, 170.0)
+                            if sep_lo_u <= sep_m <= sep_hi_u:
                                 self._patrol_channel_sep_deg = sep_m
+                        # Self-calibrate live 10x-map -> 40x surface offset whenever visual focus locks cleanly
+                        # so flexible coverglass bow after pumping never drags XY hops 45-55 deg off focus!
+                        if obj_k == "40x" and self._patrol_current_hint_z10 is not None:
+                            obs_bias = zf - float(self._patrol_current_hint_z10)
+                            if surface == "upper":
+                                prev_b = self._patrol_hint_z_bias_upper
+                                self._patrol_hint_z_bias_upper = (
+                                    obs_bias if prev_b is None else (0.65 * obs_bias + 0.35 * prev_b)
+                                )
+                            else:
+                                prev_b = self._patrol_hint_z_bias_lower
+                                self._patrol_hint_z_bias_lower = (
+                                    obs_bias if prev_b is None else (0.65 * obs_bias + 0.35 * prev_b)
+                                )
                         self._high_mag_peak_scene_sharp = max(self._high_mag_peak_scene_sharp, new_s)
                     self.tracker.reset()
                 self._log(
@@ -8914,12 +8949,12 @@ class AutonomyController:
             aoi = self._aoi_info or {}
             already_camped = self._camp_started_mono > 0.0
             sharp_enough_to_camp = (frame_sharpness >= min_camp_sharp) or (int(aoi.get("active_n", 0)) >= 1)
-            sharp_habitat_hm = bool(obj_name in ("40x", "100x") and frame_sharpness >= 750.0)
+            # Only camp 20-95s on genuine structured biological habitats (AOI rich floc/colony, live movers,
+            # or dramatic arrivals) — never stall 20s staring at sparse static glass dust (AOI=0, active=0)!
             is_rich = already_camped or (
                 sharp_enough_to_camp and (
                     bool(aoi.get("is_rich", False))
                     or bool(self._dramatic_event.get("active", False))
-                    or sharp_habitat_hm
                 )
             )
             if is_rich:
@@ -8983,10 +9018,10 @@ class AutonomyController:
         if sup_now in ("MENISCUS", "DIFFUSER"):
             dwell_s = 1.5
         elif camp_xy_mode:
-            if obj_name in ("40x", "100x") and frame_sharpness >= 350.0:
-                dwell_s = 10.0 * pace_mult
+            if obj_name in ("40x", "100x") and frame_sharpness >= 400.0:
+                dwell_s = 7.0 * pace_mult
             else:
-                dwell_s = 3.8
+                dwell_s = 3.5
         elif not self._tracks:
             dwell_s = (3.2 if self._post_pump_search_active else 4.2) * pace_mult
         else:
@@ -9001,7 +9036,12 @@ class AutonomyController:
             cur_z_now = self.stage.get_positions_snapshot().get("Z")
             next_surface = "lower" if self._patrol_active_surface == "upper" else "upper"
             if cur_z_now is not None:
-                tz_opp = self._compute_opposite_surface_z(float(cur_z_now), next_surface, obj_name)
+                tz_opp = self._compute_opposite_surface_z(
+                    float(cur_z_now),
+                    next_surface,
+                    obj_name,
+                    cur_focus_ok=bool(self._patrol_last_focus_ok),
+                )
                 if tz_opp is not None:
                     self._patrol_active_surface = next_surface
                     self._patrol_planes_checked_here = 1
@@ -9043,12 +9083,21 @@ class AutonomyController:
                 fracs = (0.15, 0.35, 0.55, 0.75, 0.90)
                 tz = round(band[0] + fracs[step_i % len(fracs)] * (band[1] - band[0]), 1)
             elif m_zstrat != "hold_plane":
-                # If this waypoint came from a verified 10x map specimen with known tilt Z, pre-aim Z right at the tilted wall!
+                # Live-anchored surface Z pre-aim: ALWAYS anchor to our live visually-locked glass surface
+                # (never jump 45-55 deg off the bowed coverglass using a stale pre-pump static 10x offset!).
                 hint_z10 = self._patrol_waypoint_z_hints.get((tx, ty)) if (tx is not None and ty is not None) else None
-                if hint_z10 is not None and obj_name == "40x":
-                    # Calibrated 10x -> 40x Upper (+106.5 deg +/-1.5 deg after +Z backlash preload) / Lower (+235 deg) offset
-                    z_off_m = 106.5 if self._patrol_active_surface == "upper" else 235.0
-                    cand_zm = float(hint_z10) + z_off_m
+                self._patrol_current_hint_z10 = float(hint_z10) if hint_z10 is not None else None
+                surf_anchor = self._patrol_upper_z if self._patrol_active_surface == "upper" else self._patrol_lower_z
+                live_bias = (
+                    self._patrol_hint_z_bias_upper
+                    if self._patrol_active_surface == "upper"
+                    else self._patrol_hint_z_bias_lower
+                )
+                cur_z_p = self.stage.get_positions_snapshot().get("Z")
+                if hint_z10 is not None and obj_name == "40x" and live_bias is not None:
+                    cand_zm = float(hint_z10) + float(live_bias)
+                    if surf_anchor is not None:
+                        cand_zm = max(float(surf_anchor) - 28.0, min(float(surf_anchor) + 28.0, cand_zm))
                     try:
                         lo_m, hi_m, _ = self._resolve_z_sweep_bounds()
                         cg_m = getattr(self.stage, "z_crash_ceiling_deg", None) or cal["objectives"][obj_name].get("z_ceiling_deg")
@@ -9057,11 +9106,8 @@ class AutonomyController:
                         tz = round(max(lo_m + 6.0, min(hi_safe_m, cand_zm)), 1)
                     except Exception:
                         tz = None
-                else:
-                    surf_anchor = self._patrol_upper_z if self._patrol_active_surface == "upper" else self._patrol_lower_z
-                    cur_z_p = self.stage.get_positions_snapshot().get("Z")
-                    if surf_anchor is not None and cur_z_p is not None and abs(float(cur_z_p) - surf_anchor) >= 2.0:
-                        tz = round(float(surf_anchor), 1)
+                elif surf_anchor is not None and cur_z_p is not None and abs(float(cur_z_p) - float(surf_anchor)) >= 2.0:
+                    tz = round(float(surf_anchor), 1)
         except Exception:
             tz = None
         return (tx, ty, tz)
