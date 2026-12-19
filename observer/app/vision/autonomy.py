@@ -7820,7 +7820,7 @@ class AutonomyController:
                             if camp_xy_exit and self.recorder.is_recording and self.recorder.active_duration_s < 22.0:
                                 # Cinema Tripod post-trims exact empty tails with zero penalty, so roll 4.2s
                                 # to keep filming organisms through brief occlusions or catch new arrivals!
-                                outro_s = 4.2 if (self._zoom_setting == "auto" and w >= 1600) else 0.30
+                                outro_s = 4.2 if (self._zoom_setting in ("auto", "1.0") and w >= 1600) else 0.30
                                 self._habitat_outro_until = now_mono + outro_s
                             else:
                                 self._habitat_outro_until = 0.0
@@ -7943,7 +7943,7 @@ class AutonomyController:
                                 self._sluggish_since_mono = now_mono
                             elif (not z_moving or (now_mono - self._sluggish_since_mono) >= 0.9) and (now_mono - self._sluggish_since_mono) >= (0.35 if (zombie_fast or blur_zombie) else 1.0) and mode in ("track_live", "autonomous"):
                                 drop_tid = locked.track_id
-                                if camp_xy_here and self.recorder.is_recording and self.recorder.active_duration_s < 18.0 and (self._zoom_setting == "auto" and w >= 1600):
+                                if camp_xy_here and self.recorder.is_recording and self.recorder.active_duration_s < 18.0 and (self._zoom_setting in ("auto", "1.0") and w >= 1600):
                                     # Studio Tripod: roll 4.2s outro instead of slamming the clip shut mid-occlusion!
                                     # Cinema Auto-Director v6.0 cleanly trims any dead tail with zero penalty.
                                     self._habitat_outro_until = max(self._habitat_outro_until, now_mono + 4.2)
@@ -8368,7 +8368,7 @@ class AutonomyController:
                             self.recorder.promote_to_rare(reason=locked_rare_reason)
                             self._active_clip_rare = True
                             self._active_clip_rare_reason = locked_rare_reason
-                        is_cinema_tripod_rec = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
+                        is_cinema_tripod_rec = bool(camp_xy_mode and self._zoom_setting in ("auto", "1.0") and w >= 1600)
                         is_cinema_follow_rec = bool((not camp_xy_mode) and str(self._mission.get("preset") or "") in ("cinema_follow", "macro_40x"))
                         is_rare_rec_now = bool(locked_is_rare or self._active_clip_rare or self.recorder.is_rare_recording)
                         rec_budget = self.get_recording_budget(
@@ -8763,7 +8763,7 @@ class AutonomyController:
                         try:
                             preroll_bgr = self.camera.get_preroll_frames(max_seconds=2.0) if hasattr(self.camera, "get_preroll_frames") else None
                             preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=2.0)
-                            use_cinema_dramatic = bool(camp_xy_mode and self._zoom_setting == "auto" and w >= 1600)
+                            use_cinema_dramatic = bool(camp_xy_mode and self._zoom_setting in ("auto", "1.0") and w >= 1600)
                             if use_cinema_dramatic:
                                 self._clip_locked_zoom = 1.0
                             elif self._zoom_setting == "auto":

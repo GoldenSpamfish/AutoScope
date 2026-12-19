@@ -372,11 +372,19 @@ def is_sharp_giant_flyby(
     if is_hm:
         size_ok = (diam_um >= 14.0) or (major_um >= 22.0)
         focus_ok = foc >= 1200.0
-        motion_ok = (spd_um >= 12.0) or (disp_um >= 12.0) or (trav_um >= 16.0)
+        motion_ok = (
+            (spd_um >= 12.0 and (disp_um >= 5.0 or trav_um >= 8.0))
+            or (disp_um >= 12.0 and spd_um >= 4.0)
+            or (disp_um >= 9.0 and trav_um >= 16.0)
+        )
     else:
         size_ok = (diam_um >= 30.0) or (major_um >= 46.0)
         focus_ok = foc >= 2200.0
-        motion_ok = (spd_um >= 20.0) or (disp_um >= 22.0) or (trav_um >= 28.0)
+        motion_ok = (
+            (spd_um >= 20.0 and (disp_um >= 8.0 or trav_um >= 12.0))
+            or (disp_um >= 22.0 and spd_um >= 6.0)
+            or (disp_um >= 14.0 and trav_um >= 28.0)
+        )
     return bool(size_ok and focus_ok and motion_ok)
 
 

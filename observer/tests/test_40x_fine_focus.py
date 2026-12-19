@@ -895,6 +895,17 @@ class Test40xFineFocusController(unittest.TestCase):
             self.assertTrue(aoi_reef["is_rich"], f"Focused brightfield reef MUST trigger is_rich: {aoi_reef}")
             self.assertGreaterEqual(float(aoi_reef["score"]), 20.0)
 
+    def test_cinema_tripod_1x_zoom_matches_auto_for_outro_and_budget(self):
+        # Regression: 1.0x fixed Cinema Tripod must receive the exact same 4.2s outro bridge,
+        # Cinema Tripod budget, and dramatic 1080p capture treatment as zoom="auto".
+        import inspect
+        import app.vision.autonomy as aut_mod
+
+        src = inspect.getsource(aut_mod.AutonomyController)
+        self.assertNotIn('self._zoom_setting == "auto" and w >= 1600', src)
+        self.assertGreaterEqual(src.count('self._zoom_setting in ("auto", "1.0") and w >= 1600'), 4)
+        self.assertGreaterEqual(src.count('self._zoom_setting in ("auto", "1.0")\n                                    and w >= 1600') + src.count('self._zoom_setting in ("auto", "1.0") and w >= 1600'), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -458,10 +458,12 @@ class Test40xMappingAndMacro(unittest.TestCase):
         giant_blur = {"equiv_diam_um": 17.5, "focus_score": 600.0, "speed_um_s": 28.0, "net_disp_um": 18.0}
         tiny_fast = {"equiv_diam_um": 6.0, "focus_score": 2500.0, "speed_um_s": 40.0, "net_disp_um": 24.0}
         giant_static = {"equiv_diam_um": 17.5, "focus_score": 2500.0, "speed_um_s": 30.0, "is_static_bg": True}
+        giant_jitter_static = {"equiv_diam_um": 20.0, "focus_score": 10795.0, "speed_um_s": 0.4, "net_disp_um": 1.2, "total_travel_um": 24.0}
         self.assertTrue(is_sharp_giant_flyby(giant_ok, objective="40x"))
         self.assertFalse(is_sharp_giant_flyby(giant_blur, objective="40x"))
         self.assertFalse(is_sharp_giant_flyby(tiny_fast, objective="40x"))
         self.assertFalse(is_sharp_giant_flyby(giant_static, objective="40x"))
+        self.assertFalse(is_sharp_giant_flyby(giant_jitter_static, objective="40x"))
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
