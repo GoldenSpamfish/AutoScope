@@ -1177,7 +1177,7 @@ class EncounterCatalog:
             pass
         return self.get_encounter(enc_id)
 
-    def delete_encounter(self, enc_id: str) -> bool:
+    def delete_encounter(self, enc_id: str, *, recalibrate: bool = True) -> bool:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM encounters WHERE id = ?", (enc_id,)).fetchone()
             if row is None:
@@ -1196,11 +1196,113 @@ class EncounterCatalog:
                     shutil.rmtree(vp.parent, ignore_errors=True)
         except Exception:
             pass
+        if recalibrate:
+            try:
+                self.recalibrate_quality_scores()
+            except Exception:
+                pass
+        return True
+
+    def get_disk_health(self, min_free_gb: float = 15.0) -> dict:
+        """Inspect host volume free space and catalog footprint."""
+        target = self.data_dir if self.data_dir.exists() else self.data_dir.parent
+        du = shutil.disk_usage(str(target))
+        free_gb = float(du.free) / (1024.0 ** 3)
+        total_gb = float(du.total) / (1024.0 ** 3)
+        data_bytes = 0
         try:
-            self.recalibrate_quality_scores()
+            if self.data_dir.exists():
+                for fp in self.data_dir.rglob("*"):
+                    if fp.is_file():
+                        data_bytes += fp.stat().st_size
         except Exception:
             pass
-        return True
+        min_req = max(1.0, float(min_free_gb))
+        return {
+            "free_gb": round(free_gb, 2),
+            "total_gb": round(total_gb, 2),
+            "data_dir_gb": round(float(data_bytes) / (1024.0 ** 3), 2),
+            "min_free_gb": round(min_req, 2),
+            "low_disk_guard_active": bool(free_gb < min_req),
+        }
+
+    def prune_unattended_low_quality(
+        self,
+        max_quality: float = 40.0,
+        min_age_hours: float = 6.0,
+        max_delete_per_run: int = 50,
+    ) -> dict:
+        """Prune old unstarred low-quality clips while strictly sparing rare/Tier-S/giant_flyby biology."""
+        protected_tags = frozenset(
+            {"predation", "feeding", "rotifer_present", "cell_division", "conjugation"}
+        )
+        now_wall = time.time()
+        min_age_s = max(0.0, float(min_age_hours) * 3600.0)
+        cap_n = max(1, int(max_delete_per_run))
+
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, started_at, quality_score, raw_craft_score, behavior_tags
+                FROM encounters
+                WHERE COALESCE(starred, 0) = 0
+                  AND COALESCE(quality_score, 0.0) < ?
+                ORDER BY started_at ASC
+                """,
+                (float(max_quality),),
+            ).fetchall()
+
+        candidates: list[str] = []
+        for r in rows:
+            if len(candidates) >= cap_n:
+                break
+            started_raw = str(r["started_at"] or "").strip()
+            if not started_raw:
+                continue
+            try:
+                started_ts = datetime.fromisoformat(started_raw).timestamp()
+            except Exception:
+                continue
+            if (now_wall - started_ts) < min_age_s:
+                continue
+            try:
+                tags = {str(t).strip().lower() for t in json.loads(r["behavior_tags"] or "[]")}
+            except Exception:
+                tags = set()
+            if tags & protected_tags:
+                continue
+            rc = float(r["raw_craft_score"] if r["raw_craft_score"] is not None else (r["quality_score"] or 0.0))
+            if "giant_flyby" in tags and rc >= 70.0:
+                continue
+            candidates.append(str(r["id"]))
+
+        deleted: list[str] = []
+        freed_bytes = 0
+        for eid in candidates:
+            enc_dir = self.encounters_dir / eid
+            dir_bytes = 0
+            try:
+                if enc_dir.exists() and enc_dir.is_dir():
+                    for fp in enc_dir.rglob("*"):
+                        if fp.is_file():
+                            dir_bytes += fp.stat().st_size
+            except Exception:
+                dir_bytes = 0
+            if self.delete_encounter(eid, recalibrate=False):
+                deleted.append(eid)
+                freed_bytes += dir_bytes
+
+        if deleted:
+            try:
+                self.recalibrate_quality_scores()
+            except Exception:
+                pass
+
+        return {
+            "deleted_count": len(deleted),
+            "deleted_ids": deleted,
+            "freed_mb": round(float(freed_bytes) / (1024.0 * 1024.0), 2),
+        }
 
     def prune_low_quality(self, min_duration_s: float = 2.5, min_peak_focus: float = 140.0) -> dict:
         """Delete non-starred clips that are too short or blurry to be watchable."""

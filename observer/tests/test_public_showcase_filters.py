@@ -622,6 +622,56 @@ class TestPublicShowcaseFilterEngine(unittest.TestCase):
         self.assertNotIn("enc_flag_short_routine", res["curatedIds"])
         self.assertNotIn("enc_giant_flyby_short", res["strictIds"])
 
+    def test_selective_rare_badges_do_not_spam_common_40x_or_static_cyst_pans(self):
+        probes = [
+            {
+                "id": "enc_common_40x_with_rare_tag",
+                "taxon_label": "40x Ovoid Ciliate Orbiting Biofilm Colony",
+                "quality_score": 82.0,
+                "uniqueness_score": 55.0,
+                "duration_s": 14.0,
+                "objective": "40x",
+                "starred": False,
+                "behavior_tags": ["rare_specimen", "1080p", "cinema_tripod_fixed", "biofilm_grazing"],
+                "agent_notes": "Gliding near diatom and amoeba detritus with swarm of tiny specs.",
+            },
+            {
+                "id": "enc_static_cyst_pan",
+                "taxon_label": "40x Slow Dolly Pan — Amber Algal Cyst Reef, Coelastrum Morula",
+                "quality_score": 76.0,
+                "uniqueness_score": 58.0,
+                "duration_s": 10.6,
+                "objective": "40x",
+                "starred": False,
+                "behavior_tags": ["macro_reveal", "slow_pan", "colonial_algae", "1080p"],
+                "agent_notes": "Static amber cyst pan.",
+            },
+            {
+                "id": "enc_real_rotifer_rare",
+                "taxon_label": "Telescoping Rotifer at Bottom Edge",
+                "quality_score": 85.0,
+                "uniqueness_score": 68.0,
+                "duration_s": 2.4,
+                "objective": "10x",
+                "starred": False,
+                "behavior_tags": ["rotifer_present", "cinema_tripod_fixed"],
+                "agent_notes": "",
+            },
+        ]
+        res = _run_node_eval(
+            """
+            const out = {};
+            for (const item of input) {
+              out[item.id] = api.isRareEncounter(item);
+            }
+            console.log(JSON.stringify(out));
+            """,
+            probes,
+        )
+        self.assertFalse(res["enc_common_40x_with_rare_tag"])
+        self.assertFalse(res["enc_static_cyst_pan"])
+        self.assertTrue(res["enc_real_rotifer_rare"])
+
 
 if __name__ == "__main__":
     unittest.main()

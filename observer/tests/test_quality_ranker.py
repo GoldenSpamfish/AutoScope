@@ -334,7 +334,8 @@ class TestQualityRankerV2(unittest.TestCase):
 
         res = recalibrate_encounters_corpus(corpus, extract_missing_sigs=False)
         self.assertGreater(res["hero_40x_macro"]["quality_score"], 84.0)
-        self.assertGreater(res["hero_40x_macro"]["uniqueness_score"], 65.0)
+        # Static camera pans receive tempered uniqueness compared with live action while still beating routine static biofilm
+        self.assertGreater(res["hero_40x_macro"]["uniqueness_score"], 48.0)
         self.assertGreater(
             res["hero_40x_macro"]["quality_score"],
             res["bf_routine_00"]["quality_score"] + 15.0,
@@ -413,6 +414,122 @@ class TestQualityRankerV2(unittest.TestCase):
         self.assertGreater(res["pred_strike"]["quality_score"], res["long_grazer"]["quality_score"])
         self.assertGreater(res["zglide_best"]["quality_score"], res["zglide_dup"]["quality_score"] + 6.0)
         self.assertGreater(res["zglide_best"]["uniqueness_score"], res["zglide_dup"]["uniqueness_score"] + 15.0)
+
+    def test_static_macro_pan_ranks_below_live_rotifer_gonium_and_hypotrich(self):
+        corpus = []
+        for i in range(18):
+            c = _make_clip(
+                f"df_{i:02d}",
+                taxon="Agile Flagellate",
+                raw_craft=83.0 + (i % 3),
+                dur=5.0 + (i % 3),
+                diam=14.0,
+                speed=28.0 + i,
+                started_at=f"2026-12-18T02:{i:02d}:00",
+            )
+            c["objective"] = "10x"
+            c["frame_count"] = 100
+            c["active_frames"] = 45
+            corpus.append(c)
+        for i in range(10):
+            c = _make_clip(
+                f"bf_{i:02d}",
+                taxon="Oval Ciliate",
+                raw_craft=81.0 + (i % 3),
+                dur=8.0 + (i % 3),
+                diam=10.0,
+                speed=8.0 + i,
+                tags=["1080p", "cinema_tripod_fixed", "40x_raw_wb"],
+                started_at=f"2026-12-19T02:{i:02d}:00",
+            )
+            c["objective"] = "40x"
+            c["frame_count"] = 180
+            c["active_frames"] = 45
+            corpus.append(c)
+
+        rotifer = _make_clip(
+            "rotifer_strike",
+            taxon="Predatory Giant Rotifer / Ciliate - Feeding Strike!",
+            raw_craft=99.5,
+            dur=8.7,
+            org=2,
+            diam=20.5,
+            speed=36.2,
+            tags=["predation", "feeding", "interaction", "cinema_tripod_fixed", "1080p", "chloroplasts_visible"],
+            started_at="2026-12-17T13:16:27",
+            sig={"v": 2, "hue_green": 0.32, "hue_gold": 0.68, "hue_red": 0.0, "sat_p80": 0.68, "luma_p85": 0.35, "aspect": 1.46, "fg_frac": 0.044, "edge": 0.52},
+        )
+        rotifer["objective"] = "10x"
+        rotifer["frame_count"] = 173
+        rotifer["active_frames"] = 80
+
+        gonium = _make_clip(
+            "gonium_16",
+            taxon="Gonium pectorale (16-Cell Colonial Green Alga)",
+            raw_craft=93.8,
+            dur=4.6,
+            org=2,
+            diam=32.8,
+            speed=26.3,
+            tags=["cinema_tripod_fixed", "full360_darkfield", "3d_tumbling", "colonial_algae", "chloroplasts_visible"],
+            started_at="2026-12-17T07:01:57",
+            sig={"v": 2, "hue_green": 0.89, "hue_gold": 0.11, "hue_red": 0.0, "sat_p80": 0.75, "luma_p85": 0.55, "aspect": 1.06, "fg_frac": 0.114, "edge": 0.56},
+        )
+        gonium["objective"] = "10x"
+        gonium["frame_count"] = 92
+        gonium["active_frames"] = 60
+
+        hypotrich = _make_clip(
+            "hypo_1995",
+            taxon="40x Sculpted Hypotrich Ciliate Grazing Pennate Diatom & Bacterial Carpet",
+            raw_craft=89.2,
+            dur=11.8,
+            org=1,
+            diam=36.0,
+            speed=4.0,
+            inter=1,
+            tags=["1080p", "cinema_tripod_fixed", "cinema_smooth", "cilia_or_flagella_visible", "diatom_present", "biofilm_grazing", "40x_raw_wb", "active_maneuvers"],
+            started_at="2026-12-19T19:08:02",
+            sig={"v": 2, "hue_green": 0.01, "hue_gold": 0.02, "hue_red": 0.0, "sat_p80": 0.21, "luma_p85": 0.76, "aspect": 1.22, "fg_frac": 0.127, "edge": 0.45},
+        )
+        hypotrich["objective"] = "40x"
+        hypotrich["frame_count"] = 236
+        hypotrich["active_frames"] = 62
+
+        static_pan = _make_clip(
+            "static_amber_pan",
+            taxon="40x Slow Dolly Pan — Amber Algal Cyst Reef, Coelastrum Morula & Radiate Heliozoan",
+            raw_craft=89.7,
+            dur=10.6,
+            org=1,
+            diam=0.0,
+            speed=0.0,
+            tags=["macro_reveal", "slow_pan", "1080p", "cinema_smooth", "40x_raw_wb", "colonial_algae", "multi_species_oasis", "multi_organism"],
+            started_at="2026-12-19T23:24:10",
+            sig={"v": 2, "hue_green": 0.0, "hue_gold": 0.11, "hue_red": 0.33, "sat_p80": 0.18, "luma_p85": 0.72, "aspect": 1.77, "fg_frac": 0.393, "edge": 0.63},
+        )
+        static_pan["objective"] = "40x"
+        static_pan["frame_count"] = 212
+        static_pan["active_frames"] = 0
+
+        corpus.extend([rotifer, gonium, hypotrich, static_pan])
+        res = recalibrate_encounters_corpus(corpus, extract_missing_sigs=False)
+
+        self.assertGreater(res["rotifer_strike"]["quality_score"], res["gonium_16"]["quality_score"] - 0.5)
+        self.assertGreater(res["rotifer_strike"]["quality_score"], res["static_amber_pan"]["quality_score"] + 12.0)
+        self.assertGreater(res["gonium_16"]["quality_score"], res["static_amber_pan"]["quality_score"] + 7.0)
+        self.assertGreater(res["hypo_1995"]["quality_score"], res["static_amber_pan"]["quality_score"] + 5.0)
+
+    def test_generic_auto_labels_and_cyst_reefs_cannot_fake_rarity(self):
+        self.assertEqual(normalize_taxon_key("Predatory Giant Rotifer - Feeding Strike!"), "predatory_rotifer")
+        self.assertEqual(normalize_taxon_key("Predatory Ciliate"), "generic_ciliate")
+        self.assertEqual(normalize_taxon_key("40x Grazing Ciliate Orbiting Algal Cell at 16-Cell Colonial Oasis"), "generic_ciliate")
+        self.assertEqual(normalize_taxon_key("Gonium pectorale (16-Cell Colonial Green Alga)"), "gonium_pectorale")
+        self.assertEqual(normalize_taxon_key("40x Slow Dolly Pan — Amber Algal Cyst Reef, Coelastrum Morula"), "algal_cyst_reef")
+        self.assertEqual(normalize_taxon_key("40x Sculpted Hypotrich Ciliate Grazing Pennate Diatom"), "hypotrich_ciliate")
+        self.assertEqual(normalize_taxon_key("40x Slow Dolly Pan — Sculpted Testate Shell (Difflugia-type)"), "testate_amoeba")
+        self.assertEqual(normalize_taxon_key("Amoeba / Grazer"), "generic_amoeba_grazer")
+        self.assertEqual(normalize_taxon_key("Micro-Organism"), "micro_organism")
 
 
 if __name__ == "__main__":

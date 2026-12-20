@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, Literal, Optional
+from typing import Any, Callable, Literal, Optional
 
 import cv2
 import numpy as np
@@ -21,6 +21,7 @@ from app.hardware.camera import CameraController
 from app.hardware.dynamixel import DynamixelStageController, StageLimitError
 from app.hardware.relay import SHUR01AController
 from app.vision.classifier import SpeciesDiversityTracker, classify_track_morphology
+from app.vision.quality_ranker import normalize_taxon_key
 from app.vision.recorder import (
     RARE_EXTRA_IDLE_GRACE_S,
     RARE_MAX_RECORD_DURATION_S,
@@ -1182,6 +1183,50 @@ class AutonomyController:
         self._last_view_rect: tuple[int, int, int, int] = (0, 0, 1280, 720)
         self._mission: dict = dict(MISSION_PRESETS["balanced"])
         self._mission["preset"] = "balanced"
+        self._scanner: Any = None
+        self._idle_flush_timeout_s: float = 1320.0  # 22 min default when longrun disabled
+        self._flush_duration_s: float = 7.5
+        self._longrun: dict[str, Any] = {
+            "enabled": False,
+            "pump_pulse_s": 6.0,
+            "pump_idle_min": 75.0,
+            "pump_max_per_day": 12,
+            "thermal_pause_c": 55.0,
+            "thermal_resume_c": 48.0,
+            "auto_map_enabled": True,
+            "auto_map_interval_h": 24.0,
+            "auto_prune_enabled": True,
+            "auto_prune_max_q": 40.0,
+            "auto_prune_interval_h": 12.0,
+            "min_free_disk_gb": 15.0,
+            "self_tune_enabled": True,
+            "self_tune_interval_h": 6.0,
+            "target_objective": "10x",
+            "target_look_mode": "darkfield",
+            "target_preset": "habitat",
+        }
+        self._longrun_state: dict[str, Any] = {
+            "last_auto_map_ts": 0.0,
+            "last_auto_prune_ts": 0.0,
+            "last_self_tune_ts": 0.0,
+            "recent_self_tune_actions": [],
+        }
+        # 2-week thermal, disk, bus recovery & anti-redundancy telemetry
+        self._thermal_pause_active: bool = False
+        self._thermal_paused_mono: float = 0.0
+        self._thermal_last_temp_c: Optional[float] = None
+        self._thermal_pause_count: int = 0
+        self._low_disk_guard_active: bool = False
+        self._last_disk_health: dict[str, Any] = {}
+        self._last_disk_check_mono: float = 0.0
+        self._bus_offline_paused: bool = False
+        self._bus_degraded_since_mono: float = 0.0
+        self._last_bus_reconnect_mono: float = 0.0
+        self._bus_reconnect_attempts: int = 0
+        self._last_safety_poll_mono: float = 0.0
+        self._last_longrun_maint_mono: float = 0.0
+        self._recent_spot_captures: list[tuple[float, float, float, str, float]] = []
+        self._health_log_path = Path(self.catalog.encounters_dir).parent / "longrun_health.jsonl"
         self._prefs_path = Path(self.catalog.encounters_dir).parent / "vision_prefs.json"
         self._load_vision_prefs()
         self._z_chase_enabled: bool = True
@@ -1223,8 +1268,6 @@ class AutonomyController:
 
         # Patrol / post-pump rapid re-search / replenish settings
         self._max_chase_s: float = 90.0
-        self._idle_flush_timeout_s: float = 1320.0  # 22 min without saved clip -> auto fresh lake-water pulse (<=3/hr cap)
-        self._flush_duration_s: float = 7.5
         self._last_clip_saved_mono: float = time.monotonic()
         self._patrol_waypoints: list[tuple[float, float]] = []
         self._patrol_waypoint_z_hints: dict[tuple[float, float], float] = {}
@@ -1481,6 +1524,19 @@ class AutonomyController:
 
         def _on_saved(saved_enc: dict) -> None:
             self._last_clip_saved_mono = time.monotonic()
+            saved_lbl = str(saved_enc.get("taxon_label") or tx_lbl or "Micro-Organism")
+            try:
+                pos_s = self.stage.get_positions_snapshot()
+                if pos_s.get("X") is not None and pos_s.get("Y") is not None:
+                    self.record_spot_capture(
+                        float(pos_s["X"]),
+                        float(pos_s["Y"]),
+                        saved_lbl,
+                        float(saved_enc.get("equiv_diam_um") or 0.0),
+                        now_mono=self._last_clip_saved_mono,
+                    )
+            except Exception:
+                pass
             if tx_lbl:
                 try:
                     if saved_enc.get("taxon_label") in (None, "", "Unclassified"):
@@ -1598,6 +1654,16 @@ class AutonomyController:
                         if isinstance(m.get("max_chase_s"), (int, float)):
                             self._mission["max_chase_s"] = float(np.clip(m["max_chase_s"], 15.0, 240.0))
                             self._max_chase_s = self._mission["max_chase_s"]
+                    if isinstance(data.get("longrun"), dict):
+                        self._merge_longrun_dict_locked(data["longrun"])
+                    if isinstance(data.get("longrun_state"), dict):
+                        ls = data["longrun_state"]
+                        for tk in ("last_auto_map_ts", "last_auto_prune_ts", "last_self_tune_ts"):
+                            if isinstance(ls.get(tk), (int, float)):
+                                self._longrun_state[tk] = float(ls[tk])
+                        if isinstance(ls.get("recent_self_tune_actions"), list):
+                            self._longrun_state["recent_self_tune_actions"] = list(ls["recent_self_tune_actions"])[-12:]
+                    self._apply_longrun_policy_locked()
         except Exception:
             pass
 
@@ -1612,6 +1678,8 @@ class AutonomyController:
                         "look_mode": self._look_mode,
                         "digital_zoom": self._zoom_setting,
                         "mission": self._mission,
+                        "longrun": self._longrun,
+                        "longrun_state": self._longrun_state,
                     },
                     indent=2,
                 ),
@@ -1619,6 +1687,424 @@ class AutonomyController:
             )
         except Exception:
             pass
+
+    def attach_scanner(self, scanner: Any) -> None:
+        """Attach the SlideMosaicScanner instance for scheduled 24h long-run auto-mapping."""
+        with self._lock:
+            self._scanner = scanner
+
+    def _merge_longrun_dict_locked(self, updates: dict[str, Any]) -> None:
+        if "enabled" in updates and updates["enabled"] is not None:
+            self._longrun["enabled"] = bool(updates["enabled"])
+        float_bounds: dict[str, tuple[float, float]] = {
+            "pump_pulse_s": (0.5, 9.5),
+            "pump_idle_min": (15.0, 360.0),
+            "thermal_pause_c": (45.0, 68.0),
+            "thermal_resume_c": (35.0, 58.0),
+            "auto_map_interval_h": (4.0, 168.0),
+            "auto_prune_max_q": (10.0, 70.0),
+            "auto_prune_interval_h": (2.0, 72.0),
+            "min_free_disk_gb": (2.0, 200.0),
+            "self_tune_interval_h": (1.0, 48.0),
+        }
+        for fk, (lo, hi) in float_bounds.items():
+            if fk in updates and updates[fk] is not None:
+                self._longrun[fk] = round(float(np.clip(float(updates[fk]), lo, hi)), 2)
+        if float(self._longrun["thermal_resume_c"]) >= float(self._longrun["thermal_pause_c"]) - 2.0:
+            self._longrun["thermal_resume_c"] = round(float(self._longrun["thermal_pause_c"]) - 5.0, 2)
+        if "pump_max_per_day" in updates and updates["pump_max_per_day"] is not None:
+            self._longrun["pump_max_per_day"] = max(0, min(24, int(updates["pump_max_per_day"])))
+        for bk in ("auto_map_enabled", "auto_prune_enabled", "self_tune_enabled"):
+            if bk in updates and updates[bk] is not None:
+                self._longrun[bk] = bool(updates[bk])
+        if isinstance(updates.get("target_objective"), str) and updates["target_objective"].strip() in ("4x", "10x", "40x", "100x"):
+            self._longrun["target_objective"] = updates["target_objective"].strip()
+        if isinstance(updates.get("target_look_mode"), str) and updates["target_look_mode"].strip() in ("raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"):
+            self._longrun["target_look_mode"] = updates["target_look_mode"].strip()
+        if isinstance(updates.get("target_preset"), str) and updates["target_preset"].strip() in MISSION_PRESETS:
+            self._longrun["target_preset"] = updates["target_preset"].strip()
+
+    def _apply_longrun_policy_locked(self) -> None:
+        if bool(self._longrun.get("enabled")):
+            self._flush_duration_s = float(np.clip(float(self._longrun.get("pump_pulse_s", 6.0)), 0.5, 9.5))
+            self._idle_flush_timeout_s = float(np.clip(float(self._longrun.get("pump_idle_min", 75.0)) * 60.0, 900.0, 21600.0))
+            if hasattr(self.relay, "set_max_clears_per_day"):
+                try:
+                    self.relay.set_max_clears_per_day(int(self._longrun.get("pump_max_per_day", 12)))
+                except Exception:
+                    pass
+        else:
+            self._flush_duration_s = 7.5
+            self._idle_flush_timeout_s = 1320.0
+
+    def configure_longrun(self, **kwargs: Any) -> dict:
+        """Update and persist 2-week unsupervised safeguards & operational parameters."""
+        clean = {k: v for k, v in kwargs.items() if v is not None}
+        with self._lock:
+            self._merge_longrun_dict_locked(clean)
+            self._apply_longrun_policy_locked()
+            self._save_vision_prefs_locked()
+            self._log(
+                "ok",
+                f"Long-run config -> enabled:{self._longrun['enabled']} · pump:{self._longrun['pump_pulse_s']}s/{self._longrun['pump_idle_min']:.0f}m/{self._longrun['pump_max_per_day']}/day · thermal:{self._longrun['thermal_pause_c']:.0f}/{self._longrun['thermal_resume_c']:.0f}C",
+            )
+        return self.get_longrun_status()
+
+    def get_longrun_status(self) -> dict:
+        """Return full long-run safeguard configuration, live health guards, and scheduler timestamps."""
+        with self._lock:
+            cfg = dict(self._longrun)
+            ls = {
+                "last_auto_map_at": (
+                    datetime.fromtimestamp(self._longrun_state["last_auto_map_ts"]).isoformat(timespec="seconds")
+                    if self._longrun_state.get("last_auto_map_ts", 0.0) > 0.0
+                    else None
+                ),
+                "last_auto_prune_at": (
+                    datetime.fromtimestamp(self._longrun_state["last_auto_prune_ts"]).isoformat(timespec="seconds")
+                    if self._longrun_state.get("last_auto_prune_ts", 0.0) > 0.0
+                    else None
+                ),
+                "last_self_tune_at": (
+                    datetime.fromtimestamp(self._longrun_state["last_self_tune_ts"]).isoformat(timespec="seconds")
+                    if self._longrun_state.get("last_self_tune_ts", 0.0) > 0.0
+                    else None
+                ),
+                "recent_self_tune_actions": list(self._longrun_state.get("recent_self_tune_actions") or []),
+            }
+            thermal = {
+                "paused": bool(self._thermal_pause_active),
+                "last_max_temp_c": self._thermal_last_temp_c,
+                "pause_c": float(cfg["thermal_pause_c"]),
+                "resume_c": float(cfg["thermal_resume_c"]),
+                "pause_count": int(self._thermal_pause_count),
+            }
+            bus = {
+                "degraded": bool(self._bus_offline_paused),
+                "reconnect_attempts": int(self._bus_reconnect_attempts),
+            }
+            disk = dict(self._last_disk_health)
+        if not disk and hasattr(self.catalog, "get_disk_health"):
+            try:
+                disk = self.catalog.get_disk_health(min_free_gb=float(cfg.get("min_free_disk_gb", 15.0)))
+            except Exception:
+                disk = {"low_disk_guard_active": bool(self._low_disk_guard_active)}
+        try:
+            pump_st = self.relay.get_status()
+        except Exception:
+            pump_st = {}
+        return {
+            "config": cfg,
+            "thermal_guard": thermal,
+            "disk_health": disk,
+            "bus_recovery": bus,
+            "pump_daily": {
+                "clears_last_hour": pump_st.get("clears_last_hour"),
+                "max_clears_per_hour": pump_st.get("max_clears_per_hour"),
+                "clears_last_24h": pump_st.get("clears_last_24h"),
+                "max_clears_per_day": pump_st.get("max_clears_per_day"),
+            },
+            **ls,
+        }
+
+    def check_thermal_guard(self, stage_st: Mapping[str, Any], *, now_mono: Optional[float] = None) -> bool:
+        """Pause XY patrol/torque above thermal_pause_c (default 55C) until cooled <= thermal_resume_c (48C) + 120s."""
+        now_m = float(now_mono if now_mono is not None else time.monotonic())
+        temps = [
+            float(a.get("temp_c"))
+            for a in (stage_st.get("axes") or [])
+            if isinstance(a, Mapping) and a.get("online") and a.get("temp_c") is not None
+        ]
+        max_t = float(max(temps)) if temps else stage_st.get("max_temp_c")
+        if max_t is not None:
+            max_t = float(max_t)
+        with self._lock:
+            self._thermal_last_temp_c = max_t
+            pause_c = float(self._longrun.get("thermal_pause_c", 55.0))
+            resume_c = float(self._longrun.get("thermal_resume_c", 48.0))
+            currently_paused = self._thermal_pause_active
+            paused_since = self._thermal_paused_mono
+
+        if (not currently_paused) and (max_t is not None) and (max_t >= pause_c):
+            try:
+                if self.recorder.is_recording:
+                    self._finish_auto_recording()
+            except Exception:
+                pass
+            if hasattr(self.stage, "set_torque"):
+                for ax_n in ("X", "Y"):
+                    try:
+                        self.stage.set_torque(ax_n, False)
+                    except Exception:
+                        pass
+            with self._lock:
+                self._thermal_pause_active = True
+                self._thermal_paused_mono = now_m
+                self._thermal_pause_count += 1
+                self._locked_id = None
+                self._auto_state = "THERMAL-COOL"
+            self._log("warn", f"Thermal governor PAUSED: servo {max_t:.0f}C >= {pause_c:.0f}C — cooling XY motors")
+            return True
+
+        if currently_paused:
+            can_resume = (
+                (max_t is not None)
+                and (max_t <= resume_c)
+                and ((now_m - paused_since) >= 120.0)
+            )
+            if can_resume:
+                if hasattr(self.stage, "set_torque"):
+                    for ax_n in ("X", "Y"):
+                        try:
+                            self.stage.set_torque(ax_n, True)
+                        except Exception:
+                            pass
+                with self._lock:
+                    self._thermal_pause_active = False
+                    if self._auto_state == "THERMAL-COOL":
+                        self._auto_state = "PATROL" if self._mode == "autonomous" else "OBSERVE"
+                self._log("ok", f"Thermal governor RESUMED: servo {max_t:.0f}C <= {resume_c:.0f}C")
+                return False
+            with self._lock:
+                self._auto_state = "THERMAL-COOL"
+            return True
+        return False
+
+    def record_spot_capture(
+        self,
+        x_deg: float,
+        y_deg: float,
+        taxon_label: str,
+        diam_um: float,
+        *,
+        now_mono: Optional[float] = None,
+    ) -> None:
+        now_m = float(now_mono if now_mono is not None else time.monotonic())
+        coarse = normalize_taxon_key(taxon_label)
+        with self._lock:
+            self._recent_spot_captures = [
+                entry for entry in self._recent_spot_captures if (now_m - entry[0]) <= 1800.0
+            ]
+            self._recent_spot_captures.append((now_m, float(x_deg), float(y_deg), coarse, float(diam_um)))
+
+    def is_redundant_spot_capture(
+        self,
+        x_deg: float,
+        y_deg: float,
+        taxon_label: str,
+        diam_um: float,
+        *,
+        is_rare: bool = False,
+        org_count: int = 1,
+        now_mono: Optional[float] = None,
+    ) -> bool:
+        """Throttle repetitive solo captures of the same common taxon within 8 deg XY / 30 min."""
+        if is_rare or int(org_count) >= 2:
+            return False
+        now_m = float(now_mono if now_mono is not None else time.monotonic())
+        coarse = normalize_taxon_key(taxon_label)
+        with self._lock:
+            self._recent_spot_captures = [
+                entry for entry in self._recent_spot_captures if (now_m - entry[0]) <= 1800.0
+            ]
+            matches = [
+                d_prev
+                for (ts_p, px_p, py_p, tx_p, d_prev) in self._recent_spot_captures
+                if tx_p == coarse and math.hypot(px_p - float(x_deg), py_p - float(y_deg)) <= 8.0
+            ]
+        if len(matches) >= 2 and float(diam_um) < 1.35 * max(0.1, max(matches)):
+            return True
+        return False
+
+    def read_longrun_history(self, limit: int = 48) -> list[dict]:
+        p = self._health_log_path
+        if not p.exists():
+            return []
+        try:
+            lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+            out: list[dict] = []
+            for ln in reversed(lines):
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    out.append(json.loads(ln))
+                except Exception:
+                    continue
+                if len(out) >= max(1, min(200, int(limit))):
+                    break
+            return out
+        except Exception:
+            return []
+
+    def run_longrun_maintenance_step(
+        self,
+        *,
+        now_wall: Optional[float] = None,
+        stage_st: Optional[Mapping[str, Any]] = None,
+        cam_st: Optional[Mapping[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """Run periodic unattended long-run maintenance (auto-prune, daily 10x map, bounded self-tune)."""
+        wall_t = float(now_wall if now_wall is not None else time.time())
+        actions: dict[str, Any] = {}
+        with self._lock:
+            cfg = dict(self._longrun)
+            if not cfg.get("enabled"):
+                return {"enabled": False}
+            scanner = self._scanner
+            last_prune_ts = float(self._longrun_state.get("last_auto_prune_ts", 0.0))
+            last_map_ts = float(self._longrun_state.get("last_auto_map_ts", 0.0))
+            last_tune_ts = float(self._longrun_state.get("last_self_tune_ts", 0.0))
+
+        # 1. Disk health refresh + unattended low-Q (<40) auto-prune every interval
+        try:
+            if hasattr(self.catalog, "get_disk_health"):
+                disk = self.catalog.get_disk_health(min_free_gb=float(cfg.get("min_free_disk_gb", 15.0)))
+                with self._lock:
+                    self._last_disk_health = disk
+                    self._low_disk_guard_active = bool(disk.get("low_disk_guard_active"))
+        except Exception:
+            disk = {}
+
+        prune_due = bool(cfg.get("auto_prune_enabled")) and (
+            (wall_t - last_prune_ts) >= float(cfg.get("auto_prune_interval_h", 12.0)) * 3600.0
+        )
+        if prune_due and hasattr(self.catalog, "prune_unattended_low_quality"):
+            try:
+                res_p = self.catalog.prune_unattended_low_quality(
+                    max_quality=float(cfg.get("auto_prune_max_q", 40.0)),
+                    min_age_hours=6.0,
+                )
+                actions["prune"] = res_p
+                with self._lock:
+                    self._longrun_state["last_auto_prune_ts"] = wall_t
+                    self._save_vision_prefs_locked()
+                if int(res_p.get("deleted_count", 0)) > 0:
+                    self._log(
+                        "info",
+                        f"Long-run auto-prune: removed {res_p['deleted_count']} low-Q clips ({res_p.get('freed_mb', 0):.1f} MB freed)",
+                    )
+            except Exception as exc:
+                self._log("warn", f"Long-run auto-prune skipped: {exc}")
+
+        # 2. Periodic daily slide scan (only when hardware idle, healthy, and at target_objective)
+        map_due = bool(cfg.get("auto_map_enabled")) and (
+            (wall_t - last_map_ts) >= float(cfg.get("auto_map_interval_h", 24.0)) * 3600.0
+        )
+        if map_due and scanner is not None:
+            st_cur = dict(stage_st) if stage_st is not None else self.stage.get_status()
+            cam_cur = dict(cam_st) if cam_st is not None else self.camera.get_status()
+            obj_now = str((st_cur.get("calibration") or {}).get("active_objective") or "").strip().lower()
+            can_scan = (
+                not bool(getattr(scanner, "is_running", False))
+                and not self.recorder.is_recording
+                and not self._focus_busy
+                and not self._thermal_pause_active
+                and not self._low_disk_guard_active
+                and bool(st_cur.get("connected"))
+                and int(st_cur.get("online_count", 0)) == 3
+                and bool(cam_cur.get("streaming"))
+                and obj_now == str(cfg.get("target_objective", "10x")).strip().lower()
+            )
+            if can_scan:
+                try:
+                    if str(cfg.get("target_objective", "10x")).strip().lower() == "10x" and self.relay.get_status().get("connected"):
+                        # Keep patrol settled before mapping
+                        pass
+                    scanner.start_scan(
+                        cols=7,
+                        rows=5,
+                        overlap=0.22,
+                        autofocus_mode="tilt3",
+                        scope="full_slide",
+                        look_mode=str(cfg.get("target_look_mode", "darkfield")),
+                    )
+                    actions["auto_map_started"] = True
+                    with self._lock:
+                        self._longrun_state["last_auto_map_ts"] = wall_t
+                        self._save_vision_prefs_locked()
+                    self._log("ok", f"Long-run scheduled 24h {obj_now} darkfield mosaic scan started (7x5)")
+
+                    def _wait_scan_hotspots() -> None:
+                        deadline = time.monotonic() + 900.0
+                        while time.monotonic() < deadline and not self._stop_event.is_set():
+                            time.sleep(5.0)
+                            if not bool(getattr(scanner, "is_running", False)):
+                                try:
+                                    with self._lock:
+                                        if self.stage.get_status().get("connected"):
+                                            self._build_patrol_grid_locked()
+                                    self._log("ok", "Long-run daily scan finished -> refreshed patrol hotspots")
+                                except Exception:
+                                    pass
+                                return
+
+                    threading.Thread(target=_wait_scan_hotspots, name="autoscope-longrun-scan-wait", daemon=True).start()
+                except Exception as exc:
+                    self._log("warn", f"Long-run scheduled map skipped: {exc}")
+
+        # 3. Bounded 6h health digest & safe self-tuning
+        tune_due = bool(cfg.get("self_tune_enabled")) and (
+            (wall_t - last_tune_ts) >= float(cfg.get("self_tune_interval_h", 6.0)) * 3600.0
+        )
+        if tune_due:
+            st_cur = dict(stage_st) if stage_st is not None else self.stage.get_status()
+            cam_cur = dict(cam_st) if cam_st is not None else self.camera.get_status()
+            pump_cur = self.relay.get_status() if hasattr(self.relay, "get_status") else {}
+            audit_recs = []
+            try:
+                audit_recs = self.recorder.read_clip_audit(limit=30)
+            except Exception:
+                audit_recs = []
+            cutoff_iso = datetime.fromtimestamp(wall_t - 6.0 * 3600.0).isoformat(timespec="seconds")
+            recent_recs = [r for r in audit_recs if str(r.get("ts") or "") >= cutoff_iso]
+            saved_n = sum(1 for r in recent_recs if not r.get("discarded"))
+            blurry_n = sum(
+                1 for r in recent_recs
+                if r.get("discarded") and any(k in str(r.get("reason") or "").lower() for k in ("soft", "blur", "focus"))
+            )
+            tune_action = "steady"
+            if len(recent_recs) >= 8 and (blurry_n / float(len(recent_recs))) >= 0.40:
+                with self._lock:
+                    self._patrol_focus_pulled_here = False
+                tune_action = "refresh_local_focus"
+            elif saved_n == 0 and bool(cam_cur.get("streaming")) and int(st_cur.get("online_count", 0)) == 3:
+                with self._lock:
+                    cur_pace = self._mission.get("search_pace", "balanced")
+                    new_pace = "linger" if cur_pace != "linger" else "balanced"
+                    self._mission["search_pace"] = new_pace
+                    if st_cur.get("connected"):
+                        self._build_patrol_grid_locked()
+                tune_action = f"rebalance_patrol_pace:{new_pace}"
+
+            digest = {
+                "ts": datetime.fromtimestamp(wall_t).isoformat(timespec="seconds"),
+                "attempts_6h": len(recent_recs),
+                "saved_6h": saved_n,
+                "blurry_discards_6h": blurry_n,
+                "max_temp_c": st_cur.get("max_temp_c"),
+                "online_count": st_cur.get("online_count"),
+                "pump_24h": pump_cur.get("clears_last_24h"),
+                "free_gb": disk.get("free_gb"),
+                "action": tune_action,
+            }
+            actions["self_tune"] = digest
+            try:
+                self._health_log_path.parent.mkdir(parents=True, exist_ok=True)
+                with self._health_log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(digest) + "\n")
+            except Exception:
+                pass
+            with self._lock:
+                self._longrun_state["last_self_tune_ts"] = wall_t
+                hist = list(self._longrun_state.get("recent_self_tune_actions") or [])
+                hist.append({"ts": digest["ts"], "action": tune_action})
+                self._longrun_state["recent_self_tune_actions"] = hist[-12:]
+                self._save_vision_prefs_locked()
+            if tune_action != "steady":
+                self._log("info", f"Long-run self-tune (6h): {tune_action} (saved={saved_n}, blurry={blurry_n})")
+
+        return actions
 
     def set_mission(
         self,
@@ -7474,6 +7960,66 @@ class AutonomyController:
                 auto_record = self._auto_record
                 z_chase = self._z_chase_enabled
 
+            # Periodic 2-week health guards (thermal cooldown, disk space, U2D2 bus auto-reconnect, & maintenance)
+            safety_paused_now = False
+            if (now_mono - self._last_safety_poll_mono) >= 5.0:
+                self._last_safety_poll_mono = now_mono
+                try:
+                    st_health = self.stage.get_status()
+                except Exception:
+                    st_health = {"connected": False, "online_count": 0, "axes": []}
+                thermal_p = self.check_thermal_guard(st_health, now_mono=now_mono)
+                bus_bad = mode == "autonomous" and (
+                    (not st_health.get("connected")) or int(st_health.get("online_count", 0)) < 3
+                )
+                if bus_bad:
+                    if self._bus_degraded_since_mono <= 0.0:
+                        self._bus_degraded_since_mono = now_mono
+                    self._bus_offline_paused = True
+                    self._auto_state = "BUS-RECOVER"
+                    if (now_mono - self._bus_degraded_since_mono) >= 45.0 and (
+                        now_mono - self._last_bus_reconnect_mono
+                    ) >= 300.0:
+                        self._last_bus_reconnect_mono = now_mono
+                        self._bus_reconnect_attempts += 1
+                        try:
+                            relay_p = self.relay.get_status().get("port") if hasattr(self.relay, "get_status") else None
+                            self.stage.connect(exclude_port=relay_p)
+                            self._log("ok", f"Bus watchdog reconnected U2D2 cleanly (attempt #{self._bus_reconnect_attempts})")
+                        except Exception as exc:
+                            self._log("warn", f"Bus watchdog reconnect attempt #{self._bus_reconnect_attempts} failed: {exc}")
+                else:
+                    if self._bus_offline_paused:
+                        self._log("ok", "Bus watchdog: 3/3 axes back online — resuming patrol")
+                    self._bus_degraded_since_mono = 0.0
+                    self._bus_offline_paused = False
+
+                if (now_mono - self._last_disk_check_mono) >= 600.0 and hasattr(self.catalog, "get_disk_health"):
+                    self._last_disk_check_mono = now_mono
+                    try:
+                        dh = self.catalog.get_disk_health(min_free_gb=float(self._longrun.get("min_free_disk_gb", 15.0)))
+                        self._last_disk_health = dh
+                        was_ld = self._low_disk_guard_active
+                        self._low_disk_guard_active = bool(dh.get("low_disk_guard_active"))
+                        if self._low_disk_guard_active and not was_ld:
+                            self._log("warn", f"Low-disk guard ACTIVE: {dh.get('free_gb', 0):.1f} GB < {dh.get('min_free_gb', 15):.0f} GB — pausing new recordings")
+                    except Exception:
+                        pass
+
+                if mode == "autonomous" and self._longrun.get("enabled") and (now_mono - self._last_longrun_maint_mono) >= 60.0:
+                    self._last_longrun_maint_mono = now_mono
+                    cam_h = self.camera.get_status()
+                    threading.Thread(
+                        target=self.run_longrun_maintenance_step,
+                        kwargs={"stage_st": st_health, "cam_st": cam_h},
+                        name="autoscope-longrun-maint",
+                        daemon=True,
+                    ).start()
+
+            safety_paused_now = bool(self._thermal_pause_active or self._bus_offline_paused)
+            if self._low_disk_guard_active:
+                auto_record = False
+
             motion = self.stage.get_motion_flags()
             xy_moving = bool(motion.get("X") or motion.get("Y"))
             if xy_moving:
@@ -8575,8 +9121,26 @@ class AutonomyController:
                                 or (len(motile_live) >= 2 and is_sharp)
                                 or diam_um >= 14.8
                             )
+                        cur_xy_pos = self.stage.get_positions_snapshot()
+                        is_redundant_now = (
+                            cur_xy_pos.get("X") is not None
+                            and cur_xy_pos.get("Y") is not None
+                            and self.is_redundant_spot_capture(
+                                float(cur_xy_pos["X"]),
+                                float(cur_xy_pos["Y"]),
+                                locked.taxon_label,
+                                float(diam_um),
+                                is_rare=bool(locked_is_rare or locked_is_giant_flyby),
+                                org_count=len(sharp_live_tracks),
+                                now_mono=now_mono,
+                            )
+                        )
+                        if is_redundant_now and mode == "autonomous":
+                            self._last_patrol_step_mono = min(self._last_patrol_step_mono, now_mono - 30.0)
                         if not (
-                            not on_cooldown
+                            not safety_paused_now
+                            and not on_cooldown
+                            and not is_redundant_now
                             and z_step_quiet
                             and locked.misses == 0
                             and not is_suppressed
@@ -8588,7 +9152,9 @@ class AutonomyController:
                             and group_tripod_ok
                         ) and (spd_um >= 8.0 or disp_um >= 14.0):
                             reasons_b = []
+                            if safety_paused_now: reasons_b.append("safety_pause")
                             if on_cooldown: reasons_b.append("cooldown")
+                            if is_redundant_now: reasons_b.append("redundant_spot_taxon")
                             if not z_step_quiet: reasons_b.append("z_step_quiet")
                             if locked.misses != 0: reasons_b.append(f"misses={locked.misses}")
                             if is_suppressed: reasons_b.append("suppressed")
@@ -8604,7 +9170,9 @@ class AutonomyController:
                                 "reasons": reasons_b,
                             }
                         if (
-                            not on_cooldown
+                            not safety_paused_now
+                            and not on_cooldown
+                            and not is_redundant_now
                             and z_step_quiet
                             and locked.misses == 0
                             and not is_suppressed
@@ -8790,7 +9358,7 @@ class AutonomyController:
                                 self.stage.get_positions_snapshot(),
                                 scene_dict=scene_info,
                             )
-                    elif (not self.recorder.is_recording) and dramatic_now.get("active") and (now_mono - self._last_dramatic_clip_mono) >= 8.0 and (now_mono - max(self._last_z_moving_mono, self._camp_last_z_step_mono)) >= 2.5:
+                    elif (not safety_paused_now) and (not self.recorder.is_recording) and dramatic_now.get("active") and (now_mono - self._last_dramatic_clip_mono) >= 8.0 and (now_mono - max(self._last_z_moving_mono, self._camp_last_z_step_mono)) >= 2.5:
                         try:
                             preroll_bgr = self.camera.get_preroll_frames(max_seconds=2.0) if hasattr(self.camera, "get_preroll_frames") else None
                             preroll_jpg = None if preroll_bgr else self.camera.get_preroll_jpegs(max_seconds=2.0)
@@ -9286,7 +9854,9 @@ class AutonomyController:
                     pending_patrol_shadow: Optional[tuple[tuple[int, int, int, int], str]] = None
                     pending_hs_snap: Optional[dict[str, Any]] = None
                     self._last_cmd_deg = {"X": 0.0, "Y": 0.0, "Z": 0.0}
-                    if mode == "autonomous":
+                    if safety_paused_now:
+                        pass
+                    elif mode == "autonomous":
                         if obj_name in ("40x", "100x") and (not xy_moving) and (not z_moving) and (not is_suppressed):
                             self._oof_shadow_info = detect_oof_macro_shadow(bgr)
                         else:
@@ -11336,5 +11906,11 @@ class AutonomyController:
                     for lbl, s, r in self.diversity.summary_items(limit=6)
                 ],
                 "post_pump_search": self._post_pump_search_active,
+                "longrun": {
+                    "enabled": bool(self._longrun.get("enabled")),
+                    "thermal_paused": bool(self._thermal_pause_active),
+                    "low_disk_guard": bool(self._low_disk_guard_active),
+                    "bus_degraded": bool(self._bus_offline_paused),
+                },
                 "events": [e.to_dict() for e in self._events],
             }

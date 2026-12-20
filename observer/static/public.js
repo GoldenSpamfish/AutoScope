@@ -234,14 +234,16 @@
   ];
 
   const RARE_BEHAVIOR_TAGS = new Set([
-    "macro_reveal",
-    "giant_flyby",
-    "rare_specimen",
     "rotifer",
     "rotifer_present",
     "predation",
     "feeding_strike",
-    "colonial",
+    "feeding",
+    "cell_division",
+    "dividing",
+    "budding",
+    "conjugation",
+    "3d_tumbling",
     "colonial_algae",
   ]);
 
@@ -251,27 +253,23 @@
     "feeding",
     "strike",
     "stentor",
-    "paramecium",
     "frontonia",
     "spirostomum",
     "vorticella",
     "pandorina",
     "gonium",
-    "desmid",
     "cosmarium",
-    "diatom",
-    "synedra",
-    "amoeba",
-    "euglen",
+    "desmid",
+    "synura",
+    "volvox",
+    "micrasterias",
+    "closterium",
     "tardigrade",
     "nematode",
-    "bilobed",
-    "macro reveal",
-    "colonial",
+    "gastrotrich",
     "budding",
     "dividing",
     "conjugat",
-    "swarm",
   ];
 
   const ORGANISM_TYPE_KEYWORDS = {
@@ -350,14 +348,24 @@
   function isRareEncounter(enc) {
     if (!enc || isArtifactEncounter(enc)) return false;
     if (Boolean(enc.starred)) return true;
-    if (Number(enc.uniqueness_score || 0) >= 65) return true;
+    const macro = hasMacroRevealTag(enc);
+    if (
+      !macro &&
+      Number(enc.uniqueness_score || 0) >= 72 &&
+      Number(enc.quality_score || 0) >= 82
+    ) {
+      return true;
+    }
     const tags = parseBehaviorTags(enc.behavior_tags);
     for (let i = 0; i < tags.length; i++) {
-      if (RARE_BEHAVIOR_TAGS.has(tags[i].toLowerCase())) return true;
+      const tLow = tags[i].toLowerCase();
+      if (macro && tLow === "colonial_algae") continue;
+      if (RARE_BEHAVIOR_TAGS.has(tLow)) return true;
     }
-    const text = `${enc.taxon_label || ""} ${enc.agent_notes || ""}`.toLowerCase();
+    // Match rare keywords strictly against taxonomic title, never free-form agent_notes
+    const labelText = String(enc.taxon_label || "").toLowerCase();
     for (let i = 0; i < RARE_KEYWORDS.length; i++) {
-      if (text.indexOf(RARE_KEYWORDS[i]) !== -1) return true;
+      if (labelText.indexOf(RARE_KEYWORDS[i]) !== -1) return true;
     }
     return false;
   }
@@ -1791,7 +1799,7 @@
             <span class="badge-pill badge-neutral mono">${escapeHtml(obj)}</span>
             ${enc.starred ? `<span class="badge-pill badge-star" title="Featured showcase clip">&#9733;</span>` : ""}
             ${flyby ? `<span class="badge-pill badge-flyby" title="Sharp giant swimmer flyby">FLYBY</span>` : ""}
-            ${rare ? `<span class="badge-pill badge-rare" title="Rare organism or notable behavior">RARE</span>` : ""}
+            ${rare && !macro && !flyby ? `<span class="badge-pill badge-rare" title="Rare organism or notable behavior">RARE</span>` : ""}
             ${macro ? `<span class="badge-pill badge-macro" title="40x Macro Reveal sequence">MACRO</span>` : ""}
             ${tripod ? `<span class="badge-pill badge-tripod">TRIPOD</span>` : ""}
           </div>
@@ -1985,7 +1993,7 @@
         `<span class="badge-pill badge-quality mono">Q:${qual}</span>`,
         enc.starred ? `<span class="badge-pill badge-star">&#9733; Featured</span>` : "",
         flyby ? `<span class="badge-pill badge-flyby">FLYBY</span>` : "",
-        rare ? `<span class="badge-pill badge-rare">RARE</span>` : "",
+        rare && !macro && !flyby ? `<span class="badge-pill badge-rare">RARE</span>` : "",
         macro ? `<span class="badge-pill badge-macro">MACRO</span>` : "",
         tripod ? `<span class="badge-pill badge-tripod">TRIPOD</span>` : "",
         `<span class="badge-pill badge-neutral mono">${escapeHtml(obj)}</span>`,

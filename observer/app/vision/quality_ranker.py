@@ -54,6 +54,9 @@ GENERIC_TAXA = frozenset(
         "ovoid_ciliate",
         "generic_ciliate",
         "small_green_protist",
+        "algal_cyst_reef",
+        "generic_amoeba_grazer",
+        "micro_organism",
     }
 )
 
@@ -75,7 +78,6 @@ TIER_A_TAGS: dict[str, float] = {
     "quartet_tumbling": 0.74,
     "tandem_pair": 0.74,
     "colonial_algae": 0.72,
-    "macro_reveal": 0.68,
     "eyespot_visible": 0.68,
     "chloroplasts_visible": 0.62,
     "emerald_chloroplasts": 0.62,
@@ -97,8 +99,7 @@ TIER_B_TAGS: dict[str, float] = {
     "cosmarium": 0.42,
     "desmid": 0.38,
     "vorticella": 0.42,
-    "z_glide": 0.32,
-    "slow_pan": 0.32,
+    "macro_reveal": 0.15,
     "diatom": 0.32,
     "oscillatoria": 0.35,
     "filament": 0.30,
@@ -139,12 +140,26 @@ def normalize_taxon_key(taxon_label: Any) -> str:
     never fake count=1 species rarity, while genuinely distinct rare taxa stay unique!
     """
     s = " ".join(str(taxon_label or "Unclassified").strip().lower().split())
+    for pref in (
+        "40x slow dolly pan — ",
+        "40x slow dolly pan - ",
+        "40x focal-dwell 3d z-glide — ",
+        "40x focal-dwell 3d z-glide - ",
+        "40x 3d z-glide — ",
+        "40x 3d z-glide - ",
+        "40x slow dolly — ",
+        "40x slow dolly - ",
+        "40x ",
+        "10x ",
+    ):
+        if s.startswith(pref):
+            s = s[len(pref) :].strip()
     if not s or s in ("unclassified", "unknown"):
         return "unclassified"
     # Specific rare biological taxa stay distinct clades (checked BEFORE generic ciliate/flagellate buckets!)
     if "spirostomum" in s:
         return "spirostomum_glider"
-    if "predat" in s:
+    if "predat" in s and "rotifer" in s:
         return "predatory_rotifer"
     if "rotifer" in s:
         return "rotifer"
@@ -152,9 +167,9 @@ def normalize_taxon_key(taxon_label: Any) -> str:
         return "cosmarium_desmid"
     if "synura" in s or "gomphonema" in s:
         return "synura_rosette"
-    if "gonium pectorale" in s or "16-cell" in s:
+    if "gonium pectorale" in s or ("16-cell" in s and "ciliate" not in s):
         return "gonium_pectorale"
-    if "gonium sociale" in s or "4-cell" in s:
+    if "gonium sociale" in s or ("4-cell" in s and "ciliate" not in s):
         return "gonium_sociale"
     if "pandorina" in s or "tandem" in s:
         return "pandorina_tandem"
@@ -170,16 +185,24 @@ def normalize_taxon_key(taxon_label: Any) -> str:
         return "oscillatoria_filament"
     if "halteria" in s:
         return "halteria"
-    if "spirostomum" in s:
-        return "spirostomum_glider"
     if "stigma" in s or "euglen" in s or "spindle" in s:
         return "euglenoid_flagellate"
     if "chlorella" in s or "symbiotic ciliate" in s:
         return "chlorella_symbiotic_ciliate"
     if "frontonia" in s or "holotrich" in s:
         return "large_holotrich_ciliate"
+    if "hypotrich" in s or "euplotes" in s or "chilodonella" in s or "stylonychia" in s:
+        return "hypotrich_ciliate"
+    if "testate" in s or "difflugia" in s or "arcella" in s:
+        return "testate_amoeba"
     if "diatom" in s and "biofilm" not in s and "ciliate" not in s:
         return "pennate_diatom"
+    if "algal cyst" in s or "cyst reef" in s or ("coelastrum" in s and "ciliate" not in s):
+        return "algal_cyst_reef"
+    if s in ("amoeba / grazer", "amoeba/grazer"):
+        return "generic_amoeba_grazer"
+    if "micro-organism" in s:
+        return "micro_organism"
     # Common ecological/morphotype buckets collapse phrasing variants honestly
     if "biofilm" in s or "detritus" in s:
         return "biofilm_grazer"
@@ -515,6 +538,7 @@ def recalibrate_encounters_corpus(
     craft_adj_map: dict[str, float] = {}
     taxon_key_map: dict[str, str] = {}
     shot_fam_map: dict[str, str] = {}
+    static_pan_map: dict[str, bool] = {}
     for r in valid_rows:
         eid = str(r["id"])
         tags = tags_map[eid]
@@ -522,45 +546,76 @@ def recalibrate_encounters_corpus(
         dur = float(r.get("duration_s") or 0.0)
         org = int(r.get("max_sharp_microbes") or 1)
         smooth = float(r.get("smoothness_score") if r.get("smoothness_score") is not None else 100.0)
+        fc_n = int(r.get("frame_count") or 0)
+        af_n = int(r.get("active_frames") or 0)
+        spd_live = float(r.get("avg_speed_um_s") or 0.0)
+        diam_um = float(r.get("equiv_diam_um") or 0.0)
+        is_macro_rev = "macro_reveal" in tags
+        is_static_pan = bool(is_macro_rev and af_n <= 2 and spd_live <= 0.5)
+        static_pan_map[eid] = is_static_pan
+
         is_sharp_giant_flyby_clip = ("giant_flyby" in tags) and (rc >= 72.0)
+        is_crisp_fast_tripod = (
+            (not is_macro_rev)
+            and (rc >= 88.0)
+            and (spd_live >= 18.0)
+            and ("cinema_tripod_fixed" in tags)
+        )
         if dur < 2.8:
             dur_adj = 0.0 if is_sharp_giant_flyby_clip else -6.0
         elif dur < 4.5:
-            dur_adj = 0.0 if is_sharp_giant_flyby_clip else -2.2
+            dur_adj = (
+                0.0
+                if is_sharp_giant_flyby_clip
+                else (-0.8 if (is_crisp_fast_tripod and dur >= 3.6) else -2.2)
+            )
         elif dur < 7.0:
             dur_adj = (dur - 4.5) * 1.0
+            if is_crisp_fast_tripod:
+                dur_adj = max(dur_adj, 2.2)
         elif dur <= 12.0:
             dur_adj = 2.5 + (dur - 7.0) * 0.30
         else:
             dur_adj = 4.0 + min(0.8, (dur - 12.0) * 0.06)
+        if is_static_pan:
+            dur_adj = min(dur_adj, 1.0)
+
         is_native_hd = ("1080p" in tags or "full360_darkfield" in tags) and ("cinema_macro" not in tags)
         res_adj = 2.5 if is_native_hd else (-5.0 if "cinema_macro" in tags else -1.0)
-        is_macro_rev = "macro_reveal" in tags
-        # Only award Macro Reveal craft credit when intrinsic craft & visual substance are genuinely rich
-        # (never boost mostly-empty gray water Z-glides with rc < 83 or near-zero color/texture!).
-        s_v = sigs[eid]
-        sig_chroma = float(s_v.get("hue_green", 0.0)) + float(s_v.get("hue_gold", 0.0)) + float(s_v.get("hue_red", 0.0))
-        strong_macro_rev = bool(
-            is_macro_rev
-            and is_native_hd
-            and smooth >= 90.0
-            and rc >= 83.5
-            and (sig_chroma >= 0.06 or float(s_v.get("edge", 0.0)) >= 0.52)
-        )
-        macro_craft_adj = 2.5 if strong_macro_rev else (-2.5 if (is_macro_rev and rc < 82.0) else 0.0)
+
+        # Static camera pans never outrank genuine live motile microbes on craft alone
+        if is_static_pan:
+            macro_craft_adj = -3.8 if rc >= 83.5 else -5.8
+        elif is_macro_rev and rc < 82.0:
+            macro_craft_adj = -2.5
+        else:
+            macro_craft_adj = 0.0
+
+        # Reward active living motion & cleanly resolved large organisms
+        act_ratio = (af_n / float(fc_n)) if fc_n >= 20 else (0.5 if spd_live >= 10.0 else 0.0)
+        live_motion_adj = 0.0
+        if not is_macro_rev:
+            if (act_ratio >= 0.25 and spd_live >= 12.0) or (
+                act_ratio >= 0.20 and diam_um >= 24.0 and spd_live >= 3.5
+            ):
+                live_motion_adj += 1.6
+            if diam_um >= 24.0 and rc >= 84.0 and (act_ratio >= 0.12 or spd_live >= 4.0):
+                live_motion_adj += min(2.8, (diam_um - 20.0) * 0.16)
+
         multi_adj = min(3.0, 1.0 * max(0, org - 1))
         # Penalize near-static live recordings (<10% active frames & <4.5 um/s drift) so slow
         # empty-water drifts don't outscore lively swimmers, rotifers, or colonial algae!
-        fc_n = int(r.get("frame_count") or 0)
-        af_n = int(r.get("active_frames") or 0)
-        spd_live = float(r.get("avg_speed_um_s") or 0.0)
         sluggish_adj = (
             -5.5
             if ((not is_macro_rev) and fc_n >= 40 and af_n > 0 and (af_n / float(fc_n)) < 0.10 and 0.0 < spd_live < 4.5)
             else 0.0
         )
         craft_adj_map[eid] = float(
-            np.clip(rc * 0.95 + dur_adj + res_adj + macro_craft_adj + multi_adj + sluggish_adj, 15.0, 99.5)
+            np.clip(
+                rc * 0.95 + dur_adj + res_adj + macro_craft_adj + live_motion_adj + multi_adj + sluggish_adj,
+                15.0,
+                99.5,
+            )
         )
         taxon_key_map[eid] = normalize_taxon_key(r.get("taxon_label"))
         if "z_glide" in tags:
@@ -572,19 +627,38 @@ def recalibrate_encounters_corpus(
         else:
             shot_fam_map[eid] = "live"
 
-    # Rank takes within each (taxon, shot_family) AND within each distinct rare taxon
-    by_taxon_shot: dict[tuple[str, str], list[str]] = defaultdict(list)
+    # Rank takes within each (taxon, shot_family), scoping live takes to 20-minute episodes so distinct
+    # living encounters hours or days apart are not penalized as duplicate takes of the same clip!
+    ts_map = {str(r["id"]): _parse_iso_ts(r.get("started_at")) for r in valid_rows}
+    by_taxon_shot: dict[tuple[str, str, int], list[str]] = defaultdict(list)
     by_taxon_all: dict[str, list[str]] = defaultdict(list)
+    by_live_taxon: dict[str, list[str]] = defaultdict(list)
     for r in valid_rows:
         eid = str(r["id"])
         nt = taxon_key_map[eid]
         if nt not in ("", "unclassified", "unknown") and nt not in GENERIC_TAXA:
-            by_taxon_shot[(nt, shot_fam_map[eid])].append(eid)
+            sf = shot_fam_map[eid]
+            if sf != "live":
+                by_taxon_shot[(nt, sf, 0)].append(eid)
+            else:
+                by_live_taxon[nt].append(eid)
             by_taxon_all[nt].append(eid)
+
+    for nt, eids in by_live_taxon.items():
+        eids.sort(key=lambda x: ts_map[x])
+        ep_idx = 0
+        last_t = -1e18
+        for eid in eids:
+            t_cur = ts_map[eid]
+            if last_t > 0.0 and t_cur > 0.0 and (t_cur - last_t) > 1200.0:
+                ep_idx += 1
+            by_taxon_shot[(nt, "live", ep_idx)].append(eid)
+            if t_cur > 0.0:
+                last_t = t_cur
 
     dup_shot_rank: dict[str, int] = {}
     dup_shot_best_craft: dict[str, float] = {}
-    for key_ts, eids in by_taxon_shot.items():
+    for _key_ts, eids in by_taxon_shot.items():
         eids.sort(
             key=lambda x: (craft_adj_map[x], float(sigs[x].get("fg_frac", 0.0)), float(sigs[x].get("edge", 0.0))),
             reverse=True,
@@ -608,21 +682,23 @@ def recalibrate_encounters_corpus(
         org = int(r.get("max_sharp_microbes") or 1)
         inter = int(r.get("interaction_events") or 0)
         smooth = float(r.get("smoothness_score") if r.get("smoothness_score") is not None else 100.0)
+        spd_live = float(r.get("avg_speed_um_s") or 0.0)
 
         if eid not in valid_ids:
             uniq_scores[eid] = 10.0
             continue
 
+        is_static_pan = static_pan_map.get(eid, False)
         craft_adj = craft_adj_map[eid]
         nt = taxon_key_map[eid]
         s_rank = dup_shot_rank.get(eid, 0)
         t_rank = dup_taxon_rank.get(eid, 0)
-        # Inferior duplicate take of the EXACT same (rare taxon, shot_family): attenuate redundancy honestly
+        # Inferior duplicate take of the EXACT same (rare taxon, shot_family/episode): attenuate redundancy honestly
         if s_rank >= 1:
             craft_gap = max(0.0, dup_shot_best_craft.get(eid, craft_adj) - craft_adj)
             craft_adj = max(15.0, craft_adj - (3.5 + min(4.0, craft_gap * 0.6)))
         same_shot_mult = 1.0 if s_rank == 0 else (0.58 if s_rank == 1 else 0.42)
-        same_taxon_mult = 1.0 if t_rank == 0 else (0.90 if t_rank == 1 else (0.78 if t_rank == 2 else 0.68))
+        same_taxon_mult = 1.0 if t_rank == 0 else (0.94 if t_rank == 1 else (0.86 if t_rank == 2 else 0.78))
 
         # A. Distinct-sighting Taxon Rarity (0-32 pts)
         if nt in ("", "unclassified", "unknown"):
@@ -632,17 +708,14 @@ def recalibrate_encounters_corpus(
             denom_n = max(float(total_sightings), 12.0)
             idf = math.log((denom_n + 1.5) / (cnt + 0.5)) / math.log(denom_n + 1.5)
             if nt in GENERIC_TAXA:
-                idf *= 0.62
+                idf *= 0.55 if nt == "algal_cyst_reef" else 0.62
             taxon_pts = 32.0 * float(np.clip(idf, 0.0, 1.0)) * min(same_shot_mult, same_taxon_mult)
 
         # B. Visual + Kinematic k-NN Novelty (0-28 pts)
         knn_norm = knn_norms.get(eid, 0.5)
-        knn_pts = 28.0 * (knn_norm ** 0.85) * (0.70 if s_rank >= 1 else 1.0)
+        knn_pts = 28.0 * (knn_norm ** 0.85) * (0.70 if s_rank >= 1 else 1.0) * (0.52 if is_static_pan else 1.0)
 
-        # C. Corpus-Rarity-Weighted Biological & Behavioral Events (0-30 pts)
-        # Reserve the top 8 pts (22 -> 30) strictly for Tier-S extraordinary live biology
-        # (predation, feeding strikes, cell division, conjugation) so stacked routine/descriptive
-        # tags can never saturate to the same biological ceiling as live predation!
+        # C. Corpus-Rarity-Weighted Biological & Behavioral Events (0-34 pts)
         bio_s_sum = 0.0
         bio_ab_sum = 0.0
         denom_tags = max(float(n_valid), 12.0)
@@ -651,11 +724,16 @@ def recalibrate_encounters_corpus(
                 tc = max(1, tag_counts[tag])
                 t_idf = math.log((denom_tags + 2.0) / (tc + 0.5)) / math.log(denom_tags + 2.0)
                 bio_s_sum += wt * (0.45 + 0.55 * t_idf)
+        if (not is_static_pan) and ("colonial_algae" in tags) and ("3d_tumbling" in tags) and spd_live >= 8.0:
+            bio_s_sum += 0.65
         for tag, wt in (*TIER_A_TAGS.items(), *TIER_B_TAGS.items()):
             if tag in tags:
+                eff_wt = wt
+                if is_static_pan and tag in ("colonial_algae", "multi_species_oasis", "multi_organism"):
+                    eff_wt *= 0.30
                 tc = max(1, tag_counts[tag])
                 t_idf = math.log((denom_tags + 2.0) / (tc + 0.5)) / math.log(denom_tags + 2.0)
-                bio_ab_sum += wt * (0.45 + 0.55 * t_idf)
+                bio_ab_sum += eff_wt * (0.45 + 0.55 * t_idf)
         if inter > 0:
             bio_ab_sum += min(0.55, 0.22 * inter)
         if org >= 3:
@@ -664,17 +742,19 @@ def recalibrate_encounters_corpus(
         s_bonus = 14.0 * (1.0 - math.exp(-1.25 * bio_s_sum))
         bio_pts = min(34.0, ab_pts + s_bonus) * (0.72 if s_rank >= 1 else 1.0)
 
-        # D. Documentary Arc, Smooth Follow & Macro Reveal Coverage (0-10 pts)
+        # D. Documentary Arc, Smooth Follow & Action Coverage (0-10 pts)
         arc_pts = 6.0 * float(np.clip((dur - 2.5) / 6.0, 0.0, 1.0))
-        s_v2 = sigs[eid]
-        sig_chroma2 = float(s_v2.get("hue_green", 0.0)) + float(s_v2.get("hue_gold", 0.0)) + float(s_v2.get("hue_red", 0.0))
-        rich_macro_doc = ("macro_reveal" in tags and smooth >= 90.0 and dur >= 7.0 and rc >= 83.5 and (sig_chroma2 >= 0.06 or float(s_v2.get("edge", 0.0)) >= 0.52))
-        if ("story_follow" in tags or "high_speed_chase" in tags) and smooth >= 82.0:
+        if (not is_static_pan) and rc >= 88.0 and spd_live >= 18.0 and dur >= 4.0 and ("cinema_tripod_fixed" in tags):
+            arc_pts = max(arc_pts, 4.2)
+        if is_static_pan:
+            arc_pts *= 0.50
+            follow_pts = 1.0 if (smooth >= 90.0 and rc >= 83.5 and s_rank == 0) else 0.0
+        elif ("story_follow" in tags or "high_speed_chase" in tags) and smooth >= 82.0:
             follow_pts = 4.0
-        elif rich_macro_doc:
-            follow_pts = 4.0 if s_rank == 0 else 2.0
         elif org >= 2 and dur >= 4.2:
-            follow_pts = 2.0
+            follow_pts = 2.5
+        elif ("cilia_or_flagella_visible" in tags or "active_maneuvers" in tags) and dur >= 8.0 and smooth >= 90.0:
+            follow_pts = 2.5
         else:
             follow_pts = 0.0
         doc_pts = min(10.0, arc_pts + follow_pts)
@@ -706,7 +786,7 @@ def recalibrate_encounters_corpus(
     # NOT above p90, so adding multiple genuine masterpieces never drags the #1 score downward!
     base_spread = max(4.0, p75 - p50)
     lead_z = (m_max - p50) / base_spread
-    top_cap = float(np.clip(93.5 + 1.65 * min(3.6, max(0.0, lead_z - 1.5)), 93.5, 99.2))
+    top_cap = float(np.clip(93.5 + 1.90 * min(3.2, max(0.0, lead_z - 1.1)), 93.5, 99.2))
 
     k0 = min(p15 - 15.0, float(np.min(m_vals)) - 1.0)
     k1 = max(k0 + 0.5, p15)

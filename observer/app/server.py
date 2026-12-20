@@ -50,6 +50,7 @@ stage = DynamixelStageController()
 camera = CameraController()
 autonomy = AutonomyController(camera=camera, stage=stage, relay=relay)
 scanner = SlideMosaicScanner(camera=camera, stage=stage, autonomy=autonomy)
+autonomy.attach_scanner(scanner)
 photo_capturer = PhotoCapturer(camera=camera, stage=stage, autonomy=autonomy)
 
 # Seed live mobile tracker with latest completed full-slide 3D tilt-plane gradient (if available)
@@ -481,6 +482,26 @@ class ZDivePhotoRequest(BaseModel):
     return_to_best: bool = True
 
 
+class LongRunConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    pump_pulse_s: Optional[float] = Field(default=None, ge=0.5, le=9.5)
+    pump_idle_min: Optional[float] = Field(default=None, ge=15.0, le=360.0)
+    pump_max_per_day: Optional[int] = Field(default=None, ge=0, le=24)
+    thermal_pause_c: Optional[float] = Field(default=None, ge=45.0, le=68.0)
+    thermal_resume_c: Optional[float] = Field(default=None, ge=35.0, le=58.0)
+    auto_map_enabled: Optional[bool] = None
+    auto_map_interval_h: Optional[float] = Field(default=None, ge=4.0, le=168.0)
+    auto_prune_enabled: Optional[bool] = None
+    auto_prune_max_q: Optional[float] = Field(default=None, ge=10.0, le=70.0)
+    auto_prune_interval_h: Optional[float] = Field(default=None, ge=2.0, le=72.0)
+    min_free_disk_gb: Optional[float] = Field(default=None, ge=2.0, le=200.0)
+    self_tune_enabled: Optional[bool] = None
+    self_tune_interval_h: Optional[float] = Field(default=None, ge=1.0, le=48.0)
+    target_objective: Optional[Literal["4x", "10x", "40x", "100x"]] = None
+    target_look_mode: Optional[Literal["raw", "raw_wb", "brightfield", "darkfield", "dic", "rheinberg"]] = None
+    target_preset: Optional[str] = None
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     try:
@@ -497,6 +518,7 @@ async def lifespan(_app: FastAPI):
     except Exception:
         pass
     prewarm_task: Optional[asyncio.Task] = None
+    autoresume_task: Optional[asyncio.Task] = None
 
     async def _delayed_prewarm() -> None:
         try:
@@ -507,12 +529,57 @@ async def lifespan(_app: FastAPI):
         except Exception:
             pass
 
+    async def _delayed_longrun_autoresume() -> None:
+        try:
+            await asyncio.sleep(10.0)
+            lr = autonomy.get_longrun_status()
+            cfg = lr.get("config") or {}
+            if not cfg.get("enabled"):
+                return
+            st_cur = stage.get_status()
+            cam_cur = camera.get_status()
+            if (not st_cur.get("connected")) or int(st_cur.get("online_count", 0)) != 3 or (not cam_cur.get("streaming")):
+                autonomy._log("warn", "Long-run auto-resume deferred: hardware/camera not ready")
+                return
+            cal = stage.get_calibration()
+            retract_z = cal.get("z_swap_retract_deg")
+            z_up_sign = int(cal.get("z_up_sign") or 1)
+            z_ax = next((a for a in (st_cur.get("axes") or []) if a.get("name") == "Z"), None)
+            if retract_z is not None and z_ax is not None and z_ax.get("position_deg") is not None:
+                if (float(z_ax["position_deg"]) - float(retract_z)) * z_up_sign <= 250.0:
+                    autonomy._log("warn", "Long-run auto-resume blocked: stage Z is still retracted for lens swap")
+                    return
+            obj_now = str(cal.get("active_objective") or "").strip().lower()
+            tgt_obj = str(cfg.get("target_objective") or "").strip().lower()
+            if tgt_obj and obj_now != tgt_obj:
+                autonomy._log("warn", f"Long-run auto-resume deferred: active_objective={obj_now} != target={tgt_obj}")
+                return
+            await asyncio.to_thread(
+                autonomy.set_optics,
+                look_mode=str(cfg.get("target_look_mode") or "darkfield"),
+            )
+            await asyncio.to_thread(
+                autonomy.set_mission,
+                preset=str(cfg.get("target_preset") or "habitat"),
+                mode="autonomous",
+                auto_record=True,
+                z_chase_enabled=True,
+            )
+            autonomy._log("ok", f"Long-run auto-resumed {obj_now} ({cfg.get('target_look_mode')}) autonomous hunting")
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            autonomy._log("warn", f"Long-run auto-resume error: {exc}")
+
     prewarm_task = asyncio.create_task(_delayed_prewarm())
+    autoresume_task = asyncio.create_task(_delayed_longrun_autoresume())
     try:
         yield
     finally:
         if prewarm_task is not None:
             prewarm_task.cancel()
+        if autoresume_task is not None:
+            autoresume_task.cancel()
         _shutdown_all()
 
 
@@ -1388,6 +1455,33 @@ async def prune_encounters(body: EncounterPruneRequest) -> dict:
         autonomy.catalog.prune_low_quality,
         body.min_duration_s,
         body.min_peak_focus,
+    )
+
+
+@app.get("/api/system/longrun")
+async def get_system_longrun() -> dict:
+    return await asyncio.to_thread(autonomy.get_longrun_status)
+
+
+@app.post("/api/system/longrun")
+async def configure_system_longrun(body: LongRunConfigRequest) -> dict:
+    return await asyncio.to_thread(autonomy.configure_longrun, **body.model_dump())
+
+
+@app.get("/api/system/longrun/history")
+async def get_system_longrun_history(limit: int = Query(default=48, ge=1, le=200)) -> dict:
+    return {"records": await asyncio.to_thread(autonomy.read_longrun_history, limit)}
+
+
+@app.post("/api/system/longrun/prune-now")
+async def prune_system_longrun_now(
+    max_quality: float = Query(default=40.0, ge=5.0, le=80.0),
+    min_age_hours: float = Query(default=6.0, ge=0.0, le=168.0),
+) -> dict:
+    return await asyncio.to_thread(
+        autonomy.catalog.prune_unattended_low_quality,
+        max_quality,
+        min_age_hours,
     )
 
 

@@ -26,10 +26,12 @@ CP210X_PID = 0xEA60
 FTDI_VID = 0x0403
 DEFAULT_BAUD = 9600
 MIN_DURATION_S = 0.1
-# Hard big-slide seal protection: never clear >10.0s per run or >3x per rolling 60-min window!
+# Hard big-slide seal protection: never clear >10.0s per run, >3x/hr, and capped daily (default 12/24h)!
 MAX_DURATION_S = 10.0
 MAX_CLEARS_PER_HOUR = 3
 CLEAR_RATE_WINDOW_S = 3600.0
+CLEAR_DAILY_WINDOW_S = 86400.0
+DEFAULT_MAX_CLEARS_PER_DAY = 12
 DEFAULT_PUMP_HISTORY_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "pump_clear_history.json"
 
 
@@ -90,6 +92,7 @@ class SHUR01AController:
         baudrate: int = DEFAULT_BAUD,
         history_path: Optional[Path] = DEFAULT_PUMP_HISTORY_PATH,
         max_clears_per_hour: int = MAX_CLEARS_PER_HOUR,
+        max_clears_per_day: int = DEFAULT_MAX_CLEARS_PER_DAY,
         wall_time_fn: Callable[[], float] = time.time,
     ) -> None:
         self.baudrate = baudrate
@@ -99,7 +102,7 @@ class SHUR01AController:
         self._relay_on: bool = False
         self._last_error: Optional[str] = None
 
-        # Timed clear state & rolling hourly slide-seal leak guard
+        # Timed clear state & rolling hourly/daily slide-seal leak guard
         self._running: bool = False
         self._duration_s: float = 0.0
         self._started_mono: float = 0.0
@@ -107,6 +110,7 @@ class SHUR01AController:
         self._worker: Optional[threading.Thread] = None
         self._history_path = history_path
         self._max_clears_per_hour = max(1, int(max_clears_per_hour))
+        self._max_clears_per_day = max(0, min(24, int(max_clears_per_day)))
         self._wall_time = wall_time_fn
         self._clear_timestamps: list[float] = self._load_clear_history()
 
@@ -290,6 +294,15 @@ class SHUR01AController:
         self._last_error = None
         return resp
 
+    def set_max_clears_per_day(self, n: int) -> int:
+        """Configure the rolling 24-hour pump cap (clamped 0..24; 0 disables pumping)."""
+        with self._lock:
+            self._max_clears_per_day = max(0, min(24, int(n)))
+            val = self._max_clears_per_day
+            self._log("info", f"Pump daily cap updated -> {val}/24h")
+        self._notify()
+        return val
+
     def _load_clear_history(self) -> list[float]:
         if self._history_path is None:
             return []
@@ -298,7 +311,7 @@ class SHUR01AController:
                 raw = json.loads(self._history_path.read_text(encoding="utf-8"))
                 if isinstance(raw, list):
                     now_t = float(self._wall_time())
-                    return [float(x) for x in raw if (now_t - float(x)) <= CLEAR_RATE_WINDOW_S]
+                    return [float(x) for x in raw if (now_t - float(x)) < CLEAR_DAILY_WINDOW_S]
         except Exception:
             pass
         return []
@@ -313,8 +326,8 @@ class SHUR01AController:
             pass
 
     def _prune_clear_history_locked(self, now_t: float) -> list[float]:
-        self._clear_timestamps = [t for t in self._clear_timestamps if (now_t - t) < CLEAR_RATE_WINDOW_S]
-        return self._clear_timestamps
+        self._clear_timestamps = [t for t in self._clear_timestamps if (now_t - t) < CLEAR_DAILY_WINDOW_S]
+        return [t for t in self._clear_timestamps if (now_t - t) < CLEAR_RATE_WINDOW_S]
 
     def start_slide_clear(self, duration_s: float) -> dict:
         if duration_s < MIN_DURATION_S or duration_s > MAX_DURATION_S:
@@ -334,6 +347,19 @@ class SHUR01AController:
                     f"Slide-seal leak guard: {len(recent)}/{self._max_clears_per_hour} clears already ran "
                     f"in the last 60 min — next clear allowed in {wait_s / 60.0:.1f} min."
                 )
+                self._log("warn", msg)
+                raise RelayRateLimitError(msg)
+
+            recent_day = self._clear_timestamps
+            if len(recent_day) >= self._max_clears_per_day:
+                if self._max_clears_per_day == 0:
+                    msg = "Daily pump cap set to 0 (disabled)"
+                else:
+                    wait_s = max(1.0, CLEAR_DAILY_WINDOW_S - (now_t - recent_day[0]))
+                    msg = (
+                        f"Daily leak-safety cap reached: {len(recent_day)}/{self._max_clears_per_day} clears "
+                        f"in last 24h — next clear allowed in {wait_s / 3600.0:.1f} h."
+                    )
                 self._log("warn", msg)
                 raise RelayRateLimitError(msg)
 
@@ -470,6 +496,8 @@ class SHUR01AController:
                 "max_duration_s": MAX_DURATION_S,
                 "clears_last_hour": len(recent_clears),
                 "max_clears_per_hour": self._max_clears_per_hour,
+                "clears_last_24h": len(self._clear_timestamps),
+                "max_clears_per_day": self._max_clears_per_day,
                 "last_error": self._last_error,
                 "events": [e.to_dict() for e in self._events],
             }
