@@ -714,7 +714,12 @@ class MicrobeTracker:
                 pulsating_alive = (
                     tr.hits >= 5
                     and tr.focus_score >= 900.0
-                    and (tr.area_pulsation_ratio >= 0.22 or tr.extent_pulsation_ratio >= 0.18)
+                    and tr.area_pulsation_ratio <= 3.0
+                    and tr.extent_pulsation_ratio <= 2.6
+                    and (
+                        tr.extent_pulsation_ratio >= 0.26
+                        or (tr.extent_pulsation_ratio >= 0.20 and tr.area_pulsation_ratio >= 0.18)
+                    )
                 )
             else:
                 static_thr = max(20.0 * res_scale, min(72.0 * res_scale, 0.52 * diam_px))
@@ -1790,6 +1795,8 @@ class MicrobeTracker:
             # Stationary 0-2 um/s specks cap out in low/medium confidence (muted amber) instead of high-conf cyan/green
             if tr.speed_px_s < 4.5 and tr.net_disp_px < 14.0:
                 base_conf = min(base_conf, 0.54)
+            if getattr(tr, "is_static_bg", False):
+                base_conf = min(base_conf, 0.45)
             tr.confidence = round(base_conf * fresh_factor, 2)
 
             speed_term = min(5.5, tr.speed_px_s / 14.0)
@@ -1804,6 +1811,8 @@ class MicrobeTracker:
             # Heavily penalize motionless small specks (<1200 px^2 ~ 25um) so they never outrank swimmers!
             if tr.speed_px_s < 6.0 and tr.net_disp_px < 12.0 and tr.area_px < 1200.0:
                 raw_interest *= 0.22
+            if getattr(tr, "is_static_bg", False):
+                raw_interest *= 0.10
             tr.interest_score = max(0.0, raw_interest)
             active_list.append(tr)
 

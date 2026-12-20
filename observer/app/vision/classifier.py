@@ -61,8 +61,12 @@ def classify_track_morphology(
         if speed_um_s >= 35.0 and aspect >= 1.65:
             return TaxonGuess("Paramecium-like", 0.82, "paramecium")
         if speed_um_s < 12.0 and straightness < 0.45:
-            return TaxonGuess("Amoeba / Crawler", 0.74, "amoeba")
+            if net_disp_um >= 8.0 and (total_travel_um < 120.0 or straightness >= 0.12):
+                return TaxonGuess("Amoeba / Crawler", 0.74, "amoeba")
+            return TaxonGuess("Micro-Organism", 0.60, "microbe")
         if speed_um_s >= 14.0:
+            if total_travel_um >= 150.0 and straightness < 0.10:
+                return TaxonGuess("Micro-Organism", 0.60, "microbe")
             return TaxonGuess("Large Ciliate", 0.78, "large_ciliate")
         return TaxonGuess("Rotifer / Grazer", 0.72, "rotifer")
 
@@ -77,7 +81,9 @@ def classify_track_morphology(
         if aspect >= 2.6 and speed_um_s >= 3.0 and straightness >= 0.65:
             return TaxonGuess("Diatom / Glider", 0.73, "diatom")
         if speed_um_s < 10.0 and total_travel_um >= 12.0:
-            return TaxonGuess("Amoeba / Grazer", 0.71, "amoeba")
+            if net_disp_um >= 8.0 and (total_travel_um < 90.0 or straightness >= 0.12):
+                return TaxonGuess("Amoeba / Grazer", 0.71, "amoeba")
+            return TaxonGuess("Micro-Organism", 0.60, "microbe")
         return TaxonGuess("Ciliate", 0.72, "oval_ciliate")
 
     # 4. Small agile flagellates / micro-ciliates (< 20 um)

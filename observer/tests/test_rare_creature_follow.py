@@ -788,6 +788,68 @@ class TestShortClipDemotionAndRareExemption(unittest.TestCase):
             assert starred is not None
             self.assertGreater(starred["quality_score"], q_before_star + 4.0)
 
+    def test_10x_static_floc_flicker_and_false_giant_flyby_rejected(self) -> None:
+        from app.vision.classifier import classify_track_morphology
+        from app.vision.recorder import is_sharp_giant_flyby
+
+        # 1. Static fibrous detritus (#3035 pattern): area_pulsation=0.98 from threshold flicker,
+        #    extent_pulsation=0.07 (zero telescoping), net_disp=3.6 over 110.8 um travel.
+        floc_flicker = {
+            "equiv_diam_um": 22.7,
+            "major_um": 69.8,
+            "focus_score": 1479.0,
+            "speed_um_s": 6.5,
+            "net_disp_um": 3.6,
+            "total_travel_um": 110.8,
+            "area_pulsation_ratio": 0.977,
+            "extent_pulsation_ratio": 0.071,
+            "is_static_bg": False,
+        }
+        is_r, why = is_rare_specimen(floc_flicker, objective="10x", um_per_px=0.435)
+        self.assertFalse(is_r, f"Area-only static floc flicker must NOT trigger rare: {why}")
+        g_floc = classify_track_morphology(22.7, 76, 161, 6.5, 3.6, 110.8, 0.435)
+        self.assertEqual(g_floc.label, "Micro-Organism")
+
+        # 2. Giant jittering floc (#2860 pattern): high travel (1023 um) from edge flicker, low straightness (0.045)
+        jitter_giant = {
+            "equiv_diam_um": 36.0,
+            "major_um": 120.5,
+            "focus_score": 2554.0,
+            "speed_um_s": 43.9,
+            "net_disp_um": 46.1,
+            "total_travel_um": 1023.7,
+            "area_pulsation_ratio": 0.027,
+            "extent_pulsation_ratio": 0.176,
+            "is_static_bg": False,
+        }
+        self.assertFalse(is_sharp_giant_flyby(jitter_giant, objective="10x"))
+        g_jit = classify_track_morphology(36.0, 235, 278, 43.9, 46.1, 1023.7, 0.435)
+        self.assertEqual(g_jit.label, "Micro-Organism")
+
+        # 3. Routine 30 um ovoid ciliate moving 12 um/s is NOT a 10x giant flyby,
+        #    while a genuine sharp 46 um giant crossing (26 um/s, 30 um disp) IS!
+        routine_ciliate = {
+            "equiv_diam_um": 30.0,
+            "major_um": 48.0,
+            "focus_score": 3200.0,
+            "speed_um_s": 16.0,
+            "net_disp_um": 20.0,
+            "total_travel_um": 24.0,
+            "is_static_bg": False,
+        }
+        self.assertFalse(is_sharp_giant_flyby(routine_ciliate, objective="10x"))
+
+        true_giant = {
+            "equiv_diam_um": 46.0,
+            "major_um": 82.0,
+            "focus_score": 3400.0,
+            "speed_um_s": 26.0,
+            "net_disp_um": 30.0,
+            "total_travel_um": 36.0,
+            "is_static_bg": False,
+        }
+        self.assertTrue(is_sharp_giant_flyby(true_giant, objective="10x"))
+
 
 if __name__ == "__main__":
     unittest.main()

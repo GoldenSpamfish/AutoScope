@@ -250,7 +250,7 @@ def is_rare_specimen(
         size_ok = (diam_val <= 0.0 and major_val <= 0.0) or (diam_val >= 24.0) or (major_val >= 42.0)
         focus_ok = (focus_val <= 0.0) or (focus_val >= 500.0)
     else:
-        is_pulsating = not_flicker and ((area_puls >= 0.24) or (ext_puls >= 0.24))
+        is_pulsating = not_flicker and (ext_puls >= 0.22) and ((area_puls >= 0.20) or (ext_puls >= 0.28))
         size_ok = (diam_val <= 0.0 and major_val <= 0.0) or (diam_val >= 14.0) or (major_val >= 26.0)
         focus_ok = (focus_val <= 0.0) or (focus_val >= 250.0)
     if is_pulsating and size_ok and focus_ok:
@@ -329,7 +329,7 @@ def is_sharp_giant_flyby(
     tags_low = [t.lower() for t in _extract_tags_list(_g("behavior_tags", None))]
     if any(t.startswith("audit_flagged_") for t in tags_low):
         return False
-    if float(_g("area_pulsation_ratio", 0.0) or 0.0) >= 5.0:
+    if float(_g("area_pulsation_ratio", 0.0) or 0.0) >= 3.5:
         return False
 
     obj_str = str(objective if objective is not None else (_g("objective", None) or "10x")).strip().lower()
@@ -381,12 +381,12 @@ def is_sharp_giant_flyby(
             or (spd_um >= 6.0 and disp_um >= slow_disp_min)
         )
     else:
-        size_ok = (diam_um >= 30.0) or (major_um >= 46.0)
-        focus_ok = foc >= 2200.0
-        motion_ok = (
-            (spd_um >= 20.0 and (disp_um >= 8.0 or trav_um >= 12.0))
-            or (spd_um >= 10.0 and disp_um >= 22.0)
-            or (spd_um >= 10.0 and disp_um >= 14.0 and trav_um >= 28.0)
+        size_ok = (diam_um >= 40.0) or (major_um >= 72.0 and diam_um >= 24.0)
+        focus_ok = foc >= 2400.0
+        straight_ok = (trav_um < 60.0) or (disp_um >= 0.16 * trav_um)
+        motion_ok = straight_ok and (
+            (spd_um >= 22.0 and disp_um >= 18.0 and trav_um >= 24.0)
+            or (spd_um >= 12.0 and disp_um >= 28.0)
         )
     return bool(size_ok and focus_ok and motion_ok)
 

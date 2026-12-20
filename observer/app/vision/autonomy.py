@@ -8482,14 +8482,26 @@ class AutonomyController:
                             and (locked.net_disp_px * um_per_px) >= (12.0 if is_hm_z else 30.0)
                             and (now_mono - self._rec_last_motile_mono) <= 2.4
                         )
-                        proved_motile_habitat = camp_xy_here and self.recorder.is_recording and z_quiet_here and (
-                            grazing_pause_ok
-                            or (w_disp_um >= (9.5 if is_hm_z else 24.0) and (locked.net_disp_px * um_per_px) >= (11.0 if is_hm_z else 26.0))
+                        locked_trav_um = float(getattr(locked, "total_travel_px", 0.0)) * um_per_px
+                        locked_net_um = float(getattr(locked, "net_disp_px", 0.0)) * um_per_px
+                        locked_jitter_floc = (
+                            locked_trav_um >= 100.0
+                            and (locked_net_um / max(1.0, locked_trav_um)) < 0.14
+                        )
+                        proved_motile_habitat = (
+                            camp_xy_here
+                            and self.recorder.is_recording
+                            and z_quiet_here
+                            and (not locked_jitter_floc)
+                            and (
+                                grazing_pause_ok
+                                or (w_disp_um >= (9.5 if is_hm_z else 24.0) and (locked.net_disp_px * um_per_px) >= (11.0 if is_hm_z else 26.0))
+                            )
                         )
                         proven_static_bg = (
                             bool(getattr(locked, "is_static_bg", False))
                             and (not proved_motile_habitat)
-                            and (w_disp_um < (9.0 if is_hm_z else 22.0))
+                            and (locked_jitter_floc or w_disp_um < (14.0 if is_hm_z else 32.0))
                         )
                         camp_rec_grace = (
                             camp_xy_here
@@ -8950,7 +8962,13 @@ class AutonomyController:
                     gp_disp_min = 11.0 if is_hm_live else 26.0
                     gp_wdisp_min = 8.5 if is_hm_live else 22.0
                     gp_rec_disp_min = 13.0 if is_hm_live else 30.0
-                    if camp_xy_mode and (not xy_moving) and z_step_quiet and (
+                    locked_trav_clip = float(getattr(locked, "total_travel_px", 0.0)) * um_per_px
+                    locked_net_clip = float(getattr(locked, "net_disp_px", 0.0)) * um_per_px
+                    locked_jitter_clip = (
+                        locked_trav_clip >= 100.0
+                        and (locked_net_clip / max(1.0, locked_trav_clip)) < 0.14
+                    )
+                    if camp_xy_mode and (not xy_moving) and z_step_quiet and (not locked_jitter_clip) and (
                         (
                             float(t_dict.get("net_disp_um", 0.0)) >= gp_disp_min
                             and (locked.world_net_disp_window_px(ts, window_s=2.0) * um_per_px) >= gp_wdisp_min
@@ -10866,9 +10884,9 @@ class AutonomyController:
                 camp_age = now_mono - self._camp_started_mono
                 quiet_age = now_mono - max(self._camp_started_mono, self._camp_last_activity_mono)
                 has_seen_mover = self._camp_last_mover_mono >= self._camp_started_mono
-                # Stay parked up to 95s on a genuinely teeming living oasis, or 20s on a razor-sharp 40x habitat
-                max_camp_s = 95.0 if has_seen_mover else (20.0 if obj_name in ("40x", "100x") else 16.0)
-                max_quiet_s = 28.0 if has_seen_mover else (20.0 if obj_name in ("40x", "100x") else 16.0)
+                # Stay parked up to 60s on a genuinely teeming living oasis, or 20s on a razor-sharp 40x habitat
+                max_camp_s = 60.0 if has_seen_mover else (20.0 if obj_name in ("40x", "100x") else 16.0)
+                max_quiet_s = 22.0 if has_seen_mover else (20.0 if obj_name in ("40x", "100x") else 16.0)
                 if camp_age < max_camp_s and (quiet_age < max_quiet_s or (has_seen_mover and self._camp_plane_idx < 4)):
                     z_strat = str(self._mission.get("z_strategy", "habitat_planes"))
                     no_recent_mover = (now_mono - self._camp_last_mover_mono) >= 6.0
