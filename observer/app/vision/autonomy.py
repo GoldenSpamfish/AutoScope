@@ -11335,8 +11335,9 @@ class AutonomyController:
                 or int(small_bgr[0, -1].max()) <= 3
                 or int(small_bgr[-1, 0].max()) <= 3
             )
+            is_live_df = (max(w_df, h_df) < 2500) and (not has_mosaic_pad)
             # Clamp BOTH pitch-black air-bubble interiors AND bright glares to a narrow band around
-            # clean-water p50 BEFORE smoothing the background floor — completely eliminating BOTH
+            # clean-water background BEFORE smoothing the background floor — completely eliminating BOTH
             # gray cloudy halos around dark bubbles AND dark moats around bright organisms!
             sm_f = small_bgr.astype(np.float32)
             valid_mask_sm = np.max(small_bgr, axis=2) > 5
@@ -11344,21 +11345,65 @@ class AutonomyController:
                 p50_bg = np.median(sm_f[valid_mask_sm], axis=0)
             else:
                 p50_bg = np.median(sm_f.reshape(-1, 3), axis=0)
-            lo_clamp = np.maximum(0.0, p50_bg - 2.0)
-            hi_clamp = np.minimum(255.0, p50_bg + 5.0)
-            sm_clean = np.clip(sm_f, lo_clamp[None, None, :], hi_clamp[None, None, :])
-            if has_mosaic_pad:
-                valid_sm = valid_mask_sm.astype(np.float32)
-                num_b = cv2.GaussianBlur(
-                    sm_clean * valid_sm[:, :, None],
-                    (15, 15),
-                    0,
-                    borderType=cv2.BORDER_REFLECT_101,
-                )
-                den_b = cv2.GaussianBlur(valid_sm, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
-                bg_f = num_b / np.maximum(den_b[:, :, None], 0.08)
+            if is_live_df:
+                quad_cache = getattr(AutonomyController, "_DF_QUAD_X_CACHE", None)
+                if quad_cache is None:
+                    quad_cache = {}
+                    AutonomyController._DF_QUAD_X_CACHE = quad_cache
+                quad_x = quad_cache.get((sh_df, sw_df))
+                if quad_x is None:
+                    xn = np.linspace(-1.0, 1.0, sw_df, dtype=np.float32)
+                    yn = np.linspace(-1.0, 1.0, sh_df, dtype=np.float32)
+                    yy_q, xx_q = np.meshgrid(yn, xn, indexing="ij")
+                    quad_x = np.stack(
+                        [np.ones_like(xx_q), xx_q, yy_q, xx_q * xx_q, xx_q * yy_q, yy_q * yy_q],
+                        axis=-1,
+                    ).reshape(-1, 6)
+                    quad_cache[(sh_df, sw_df)] = quad_x
+                v_flat = valid_mask_sm.reshape(-1)
+                y_flat = sm_f.reshape(-1, 3)
+                if int(np.count_nonzero(v_flat)) >= 32:
+                    eye6 = np.float32(1e-3) * np.eye(6, dtype=np.float32)
+                    lum = y_flat[:, 1]
+                    p50_l = float(np.median(lum[v_flat]))
+                    m1 = v_flat & (lum >= max(6.0, p50_l - 22.0)) & (lum <= p50_l + 12.0)
+                    if int(np.count_nonzero(m1)) < 24:
+                        m1 = v_flat
+                    xm1 = quad_x[m1]
+                    coef1 = np.linalg.solve(xm1.T @ xm1 + eye6, xm1.T @ y_flat[m1])
+                    pred1 = (quad_x @ coef1).reshape(sh_df, sw_df, 3)
+                    res_abs = np.max(np.abs(sm_f - pred1), axis=2).reshape(-1)
+                    m2 = v_flat & (res_abs <= 5.5)
+                    if int(np.count_nonzero(m2)) >= 24:
+                        xm2 = quad_x[m2]
+                        coef2 = np.linalg.solve(xm2.T @ xm2 + eye6, xm2.T @ y_flat[m2])
+                        surf = (quad_x @ coef2).reshape(sh_df, sw_df, 3)
+                    else:
+                        surf = pred1
+                    lo_surf = np.maximum(0.0, p50_bg - 28.0)
+                    hi_surf = np.minimum(255.0, p50_bg + 28.0)
+                    surf = np.clip(surf, lo_surf[None, None, :], hi_surf[None, None, :])
+                    p50_bg = np.median(surf[valid_mask_sm], axis=0)
+                else:
+                    surf = np.broadcast_to(p50_bg.reshape(1, 1, 3), (sh_df, sw_df, 3))
+                sm_clean = np.clip(sm_f, np.maximum(0.0, surf - 2.0), np.minimum(255.0, surf + 4.0))
+                bg_f = cv2.GaussianBlur(sm_clean, (11, 11), 0, borderType=cv2.BORDER_REFLECT_101)
             else:
-                bg_f = cv2.GaussianBlur(sm_clean, (15 if max(w_df, h_df) >= 2500 else 11, 15 if max(w_df, h_df) >= 2500 else 11), 0, borderType=cv2.BORDER_REFLECT_101)
+                lo_clamp = np.maximum(0.0, p50_bg - 2.0)
+                hi_clamp = np.minimum(255.0, p50_bg + 5.0)
+                sm_clean = np.clip(sm_f, lo_clamp[None, None, :], hi_clamp[None, None, :])
+                if has_mosaic_pad:
+                    valid_sm = valid_mask_sm.astype(np.float32)
+                    num_b = cv2.GaussianBlur(
+                        sm_clean * valid_sm[:, :, None],
+                        (15, 15),
+                        0,
+                        borderType=cv2.BORDER_REFLECT_101,
+                    )
+                    den_b = cv2.GaussianBlur(valid_sm, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
+                    bg_f = num_b / np.maximum(den_b[:, :, None], 0.08)
+                else:
+                    bg_f = cv2.GaussianBlur(sm_clean, (15 if max(w_df, h_df) >= 2500 else 11, 15 if max(w_df, h_df) >= 2500 else 11), 0, borderType=cv2.BORDER_REFLECT_101)
 
             if max(w_df, h_df) >= 2500:
                 # Clip bright biological flocs above +14 while keeping dark-void clamp so tight (9x9)
@@ -11460,20 +11505,39 @@ class AutonomyController:
                     (w_df, h_df),
                     interpolation=cv2.INTER_LINEAR,
                 )
-                # 2) Positive oblique scatter -> luminous filmic organelles (<=232/255, zero blowout!)
-                x_pos = np.maximum(0.0, x256 - 1.0) / 254.0
-                lut_pos = np.clip(232.0 * ((2.65 * x_pos) / (1.0 + 1.85 * x_pos)), 0.0, 236.0).astype(np.uint8)
+                # 2) Positive oblique scatter -> luminous filmic organelles (<=238/255, zero blowout!)
+                if is_live_df:
+                    lut_pos = getattr(AutonomyController, "_DF_LIVE_LUT_POS", None)
+                    lut_abs = getattr(AutonomyController, "_DF_LIVE_LUT_ABS", None)
+                    if lut_pos is None or lut_abs is None:
+                        xp = np.maximum(0.0, x256 - 3.2) / 251.8
+                        xpow = np.power(xp, 0.80)
+                        base_pos = 238.0 * ((2.95 * xpow) / (1.0 + 2.05 * xpow))
+                        toe_t = np.clip((x256 - 2.8) / 4.5, 0.0, 1.0)
+                        toe_w = toe_t * toe_t * (3.0 - 2.0 * toe_t)
+                        lut_pos = np.clip(base_pos * toe_w, 0.0, 238.0).astype(np.uint8)
+
+                        xa = np.maximum(0.0, x256 - 5.5) / 100.0
+                        lut_abs = np.clip(175.0 * ((2.25 * xa) / (1.0 + 1.45 * xa)), 0.0, 175.0).astype(np.uint8)
+                        AutonomyController._DF_LIVE_LUT_POS = lut_pos
+                        AutonomyController._DF_LIVE_LUT_ABS = lut_abs
+                else:
+                    x_pos = np.maximum(0.0, x256 - 1.0) / 254.0
+                    lut_pos = np.clip(232.0 * ((2.65 * x_pos) / (1.0 + 1.85 * x_pos)), 0.0, 236.0).astype(np.uint8)
+                    x_abs = np.maximum(0.0, x256 - 5.5) / 115.0
+                    lut_abs = np.clip(175.0 * ((2.20 * x_abs) / (1.0 + 1.45 * x_abs)), 0.0, 175.0).astype(np.uint8)
                 pos_toned = cv2.LUT(cv2.subtract(bal, bg_bal), lut_pos)
                 # 3) Negative oblique absorption (crushed lower 70% of green/dense microbes!) -> recovered
                 # into translucent cellular luminance tinted by balanced transmitted cellular color!
-                x_abs = np.maximum(0.0, x256 - 5.5) / 115.0
-                lut_abs = np.clip(175.0 * ((2.20 * x_abs) / (1.0 + 1.45 * x_abs)), 0.0, 175.0).astype(np.uint8)
                 abs_gray = cv2.cvtColor(cv2.subtract(bg_bal, bal), cv2.COLOR_BGR2GRAY)
                 abs_gain = cv2.LUT(abs_gray, lut_abs)
                 # Suppress UVC shadow magenta noise inside opaque detritus cores (prevents flat purple blotches!)
                 bal_g_l = bal[:, :, 1]
                 mag_excess_l = np.maximum(bal[:, :, 0], bal[:, :, 2]).astype(np.int16) - bal_g_l.astype(np.int16)
-                abs_gain[(bal_g_l <= 10) & (mag_excess_l >= 10)] >>= 2
+                if is_live_df:
+                    abs_gain[(bal_g_l <= 14) & (mag_excess_l >= 8)] >>= 2
+                else:
+                    abs_gain[(bal_g_l <= 10) & (mag_excess_l >= 10)] >>= 2
                 abs_toned = cv2.multiply(bal, cv2.cvtColor(abs_gain, cv2.COLOR_GRAY2BGR), scale=1.0 / 56.0)
                 toned = cv2.add(pos_toned, abs_toned)
                 if has_mosaic_pad:
@@ -11484,6 +11548,8 @@ class AutonomyController:
                 hot = (cv2.subtract(r_c, r_med) > 26) & (cv2.subtract(r_c, toned[:, :, 1]) > 24)
                 if np.any(hot):
                     toned[:, :, 2] = np.where(hot, r_med, r_c)
+                if is_live_df:
+                    return cv2.addWeighted(toned, 1.15, cv2.GaussianBlur(toned, (3, 3), 0.85), -0.15, 0)
                 return cv2.addWeighted(toned, 1.16, cv2.GaussianBlur(toned, (3, 3), 0.85), -0.16, 0)
             # YCrCb: crisp luma detail + tight 3x3 chroma denoise + highlight-rim chromatic fringe rolloff
             ycrcb = cv2.cvtColor(toned, cv2.COLOR_BGR2YCrCb)
