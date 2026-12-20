@@ -62,9 +62,9 @@ class _StubStage:
             "max_temp_c": self._max_temp_c,
             "calibration": self.get_calibration(),
             "axes": [
-                {"name": "X", "online": True, "temp_c": self._max_temp_c, "position_deg": -50.0},
-                {"name": "Y", "online": True, "temp_c": max(30.0, self._max_temp_c - 6.0), "position_deg": -200.0},
-                {"name": "Z", "online": True, "temp_c": max(30.0, self._max_temp_c - 3.0), "position_deg": -2420.0},
+                {"name": "X", "online": True, "temp_c": self._max_temp_c, "position_deg": -50.0, "min_deg": -117.0, "max_deg": -5.0},
+                {"name": "Y", "online": True, "temp_c": max(30.0, self._max_temp_c - 6.0), "position_deg": -200.0, "min_deg": -389.0, "max_deg": -94.0},
+                {"name": "Z", "online": True, "temp_c": max(30.0, self._max_temp_c - 3.0), "position_deg": -1415.0, "min_deg": -1650.0, "max_deg": -1260.0},
             ],
         }
 
@@ -385,6 +385,19 @@ class TestLongRunSafety(unittest.TestCase):
         self.assertIn("prev_z_chase", worker_src)
         self.assertIn("auto_record=prev_auto_record", worker_src)
         self.assertIn("z_chase_enabled=prev_z_chase", worker_src)
+
+    def test_10x_patrol_skips_empty_lower_plane_when_flagged(self):
+        with tempfile.TemporaryDirectory() as td:
+            cat = EncounterCatalog(data_dir=Path(td))
+            stage = _StubStage(objective="10x", max_temp_c=42.0)
+            cam = _StubCamera(streaming=True)
+            relay = SHUR01AController(history_path=Path(td) / "p.json", max_clears_per_day=12)
+            aut = AutonomyController(camera=cam, stage=stage, relay=relay, catalog=cat)
+            aut._patrol_skip_empty_lower = False
+            opp = aut._compute_opposite_surface_z(-1415.0, "lower", "10x", cur_focus_ok=True)
+            self.assertIsNotNone(opp)
+            aut._patrol_skip_empty_lower = True
+            self.assertIsNone(aut._compute_opposite_surface_z(-1415.0, "lower", "10x", cur_focus_ok=True))
 
 
 if __name__ == "__main__":

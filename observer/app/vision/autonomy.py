@@ -10118,7 +10118,7 @@ class AutonomyController:
         raw_cand = float(cur_z) + dir_sign * sep
         # If we already proved +135 deg above upper has NO glass/bio plane (3 consecutive empty lower wide sweeps),
         # skip futile lower flips until next pump flush so 40x stays 100% on the sharp biological plane!
-        if obj_k == "40x" and target_surface == "lower" and self._patrol_skip_empty_lower:
+        if obj_k in ("10x", "40x") and target_surface == "lower" and self._patrol_skip_empty_lower:
             return None
 
         # On 40x, if coverglass tilt/bow puts the Lower Floor within 6 deg of (or beyond) the physical Crash Guard
@@ -10287,6 +10287,8 @@ class AutonomyController:
                         res = res_w
                         new_z = res.get("z_deg")
                         new_s = float(res.get("sharpness") or 0.0)
+                recover_z: Optional[float] = None
+                recover_msg: Optional[str] = None
                 with self._lock:
                     now_done = time.monotonic()
                     self._patrol_focus_pulled_here = True
@@ -10488,11 +10490,44 @@ class AutonomyController:
                                         "warn",
                                         f"40x Z headroom exhausted against crash ceiling ({self._patrol_ceil_clip_streak} consecutive clipped stops) — pausing patrol in observe mode to prevent further Z-coupler slip. Inspect 40x lens clearance and re-set Z Max.",
                                     )
+                    elif obj_k == "10x" and new_s < 120.0:
+                        cal_10 = self.stage.get_calibration()
+                        parf_10 = (cal_10.get("objectives") or {}).get("10x", {}).get("parfocal_z_deg")
+                        if surface == "lower":
+                            self._patrol_empty_lower_streak += 1
+                            self._patrol_active_surface = "upper"
+                            self._patrol_planes_checked_here = 1
+                            self._patrol_last_focus_ok = False
+                            if self._patrol_upper_z is not None:
+                                recover_z = float(self._patrol_upper_z)
+                            elif parf_10 is not None:
+                                recover_z = float(parf_10)
+                            if self._patrol_empty_lower_streak >= 2:
+                                self._patrol_skip_empty_lower = True
+                                recover_msg = "10x lower plane empty across 2 stops — locking patrol onto sharp primary plane until next flush"
+                        elif surface == "upper" and new_s < 80.0 and parf_10 is not None and new_z is not None:
+                            if abs(float(new_z) - float(parf_10)) > 65.0:
+                                recover_z = float(parf_10)
+                                self._patrol_anchor_z = recover_z
+                                recover_msg = f"10x patrol drifted >65° off parfocal Z — returning to memorized focal plane ({recover_z:+.1f}°)"
                     self.tracker.reset()
                 self._log(
                     "ok" if new_s >= min_anchor_sharp else "info",
                     f"Patrol focus [{surface}]: Z={float(new_z or 0.0):+.1f}° (sharp={new_s:.0f})",
                 )
+                if recover_msg:
+                    self._log("info", recover_msg)
+                if recover_z is not None:
+                    try:
+                        lo_r, hi_r, _ro = self._resolve_z_sweep_bounds()
+                        rz_clamped = float(max(lo_r + 4.0, min(hi_r - 8.0, float(recover_z))))
+                        if abs(rz_clamped - float(new_z or rz_clamped)) > 2.0:
+                            self.stage.move_abs("Z", rz_clamped)
+                            with self._lock:
+                                self._patrol_anchor_z = rz_clamped
+                                self._last_z_moving_mono = time.monotonic()
+                    except Exception:
+                        pass
             except Exception as exc:
                 with self._lock:
                     now_done = time.monotonic()

@@ -902,7 +902,7 @@ def stitch_grid_tiles(
         )
         w_stack = small_stack[water_idx] if len(water_idx) >= 4 else small_stack
         med_w = np.median(w_stack, axis=0)
-        med_w = cv2.GaussianBlur(med_w, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
+        med_w = cv2.GaussianBlur(med_w, (5, 5), 0, borderType=cv2.BORDER_REFLECT_101)
         mean_w = np.mean(med_w, axis=(0, 1), keepdims=True)
         delta_w = med_w - mean_w
         if float(np.std(delta_w)) >= 0.45:
@@ -927,7 +927,7 @@ def stitch_grid_tiles(
                     ]
                     if len(q_idxs) >= 6:
                         mq = np.median(small_stack[q_idxs], axis=0)
-                        mq = cv2.GaussianBlur(mq, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
+                        mq = cv2.GaussianBlur(mq, (5, 5), 0, borderType=cv2.BORDER_REFLECT_101)
                         dq = 0.88 * (mq - np.mean(mq, axis=(0, 1), keepdims=True)) + 0.12 * delta_w
                         g_maps[qr][qc] = cv2.resize(dq, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
                         any_g = True
