@@ -1224,7 +1224,8 @@ class AutonomyController:
         self._last_bus_reconnect_mono: float = 0.0
         self._bus_reconnect_attempts: int = 0
         self._last_safety_poll_mono: float = 0.0
-        self._last_longrun_maint_mono: float = 0.0
+        self._last_longrun_maint_mono: float = time.monotonic()
+        self._longrun_maint_busy: bool = False
         self._recent_spot_captures: list[tuple[float, float, float, str, float]] = []
         self._health_log_path = Path(self.catalog.encounters_dir).parent / "longrun_health.jsonl"
         self._prefs_path = Path(self.catalog.encounters_dir).parent / "vision_prefs.json"
@@ -1937,6 +1938,16 @@ class AutonomyController:
         except Exception:
             return []
 
+    @staticmethod
+    def _is_scanner_running(scanner: Any) -> bool:
+        if scanner is None:
+            return False
+        attr = getattr(scanner, "is_running", False)
+        try:
+            return bool(attr()) if callable(attr) else bool(attr)
+        except Exception:
+            return False
+
     def run_longrun_maintenance_step(
         self,
         *,
@@ -1945,6 +1956,29 @@ class AutonomyController:
         cam_st: Optional[Mapping[str, Any]] = None,
     ) -> dict[str, Any]:
         """Run periodic unattended long-run maintenance (auto-prune, daily 10x map, bounded self-tune)."""
+        with self._lock:
+            if not self._longrun.get("enabled"):
+                return {"enabled": False}
+            if self._longrun_maint_busy:
+                return {"busy": True}
+            self._longrun_maint_busy = True
+        try:
+            return self._run_longrun_maintenance_step_impl(
+                now_wall=now_wall,
+                stage_st=stage_st,
+                cam_st=cam_st,
+            )
+        finally:
+            with self._lock:
+                self._longrun_maint_busy = False
+
+    def _run_longrun_maintenance_step_impl(
+        self,
+        *,
+        now_wall: Optional[float] = None,
+        stage_st: Optional[Mapping[str, Any]] = None,
+        cam_st: Optional[Mapping[str, Any]] = None,
+    ) -> dict[str, Any]:
         wall_t = float(now_wall if now_wall is not None else time.time())
         actions: dict[str, Any] = {}
         with self._lock:
@@ -1996,7 +2030,7 @@ class AutonomyController:
             cam_cur = dict(cam_st) if cam_st is not None else self.camera.get_status()
             obj_now = str((st_cur.get("calibration") or {}).get("active_objective") or "").strip().lower()
             can_scan = (
-                not bool(getattr(scanner, "is_running", False))
+                not self._is_scanner_running(scanner)
                 and not self.recorder.is_recording
                 and not self._focus_busy
                 and not self._thermal_pause_active
@@ -2029,7 +2063,7 @@ class AutonomyController:
                         deadline = time.monotonic() + 900.0
                         while time.monotonic() < deadline and not self._stop_event.is_set():
                             time.sleep(5.0)
-                            if not bool(getattr(scanner, "is_running", False)):
+                            if not self._is_scanner_running(scanner):
                                 try:
                                     with self._lock:
                                         if self.stage.get_status().get("connected"):

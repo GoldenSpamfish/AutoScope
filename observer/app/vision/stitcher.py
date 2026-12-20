@@ -2217,6 +2217,8 @@ class SlideMosaicScanner:
         prev_vision = self.autonomy.get_status()
         prev_mode = prev_vision.get("mode", "observe")
         prev_hold = bool((prev_vision.get("focus") or {}).get("hold_enabled"))
+        prev_auto_record = bool(prev_vision.get("auto_record", True))
+        prev_z_chase = bool(prev_vision.get("z_chase_enabled", True))
         # Always capture & stitch tiles in RAW so ANY optical filter (Raw, Natural Raw WB, Darkfield, Clean BF, DIC 3D, Rheinberg)
         # can be applied non-destructively AFTER stitching without re-scanning!
         default_post_look = (look_mode_arg or prev_vision.get("look_mode") or "raw").strip().lower()
@@ -3949,7 +3951,11 @@ class SlideMosaicScanner:
                     self.stage.restore_axis_profiles(("X", "Y"))
                 self.autonomy.set_ai_control(False, "")
                 if prev_mode != "off":
-                    self.autonomy.set_mode(prev_mode)
+                    self.autonomy.set_mode(
+                        prev_mode,
+                        auto_record=prev_auto_record,
+                        z_chase_enabled=prev_z_chase,
+                    )
                 if prev_hold:
                     self.autonomy.set_hold_focus(True)
             except Exception:

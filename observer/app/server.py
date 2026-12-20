@@ -555,8 +555,9 @@ async def lifespan(_app: FastAPI):
                 autonomy._log("warn", f"Long-run auto-resume deferred: active_objective={obj_now} != target={tgt_obj}")
                 return
             await asyncio.to_thread(
-                autonomy.set_optics,
+                autonomy.set_optics_display,
                 look_mode=str(cfg.get("target_look_mode") or "darkfield"),
+                digital_zoom="1.0",
             )
             await asyncio.to_thread(
                 autonomy.set_mission,

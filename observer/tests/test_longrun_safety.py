@@ -129,6 +129,36 @@ class _StubScanner:
         return {"status": "STARTED"}
 
 
+class _CallableScanner:
+    def __init__(self, running: bool = False) -> None:
+        self._running = running
+        self.calls: list[dict[str, Any]] = []
+
+    def is_running(self) -> bool:
+        return bool(self._running)
+
+    def start_scan(
+        self,
+        cols: int = 4,
+        rows: int = 3,
+        overlap: float = 0.22,
+        autofocus_mode: str = "fast",
+        scope: str = "local",
+        look_mode: str | None = None,
+    ) -> dict:
+        self.calls.append(
+            {
+                "cols": cols,
+                "rows": rows,
+                "overlap": overlap,
+                "autofocus_mode": autofocus_mode,
+                "scope": scope,
+                "look_mode": look_mode,
+            }
+        )
+        return {"status": "STARTED"}
+
+
 class TestLongRunSafety(unittest.TestCase):
     def test_relay_daily_24h_cap_disable_and_persistence(self):
         with tempfile.TemporaryDirectory() as td:
@@ -306,6 +336,53 @@ class TestLongRunSafety(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             rc = watchdog.main(["--dry-run", "--log-path", str(Path(td) / "wd.log")])
             self.assertEqual(rc, 0)
+
+    def test_callable_scanner_is_running_and_autoresume_contract_and_post_scan_restore(self):
+        with tempfile.TemporaryDirectory() as td:
+            cat = EncounterCatalog(data_dir=Path(td))
+            stage = _StubStage(objective="10x", max_temp_c=40.0)
+            cam = _StubCamera(streaming=True)
+            relay = SHUR01AController(history_path=Path(td) / "p.json", max_clears_per_day=12)
+            aut = AutonomyController(camera=cam, stage=stage, relay=relay, catalog=cat)
+            aut.configure_longrun(enabled=True, auto_map_enabled=True, auto_prune_enabled=False, self_tune_enabled=False)
+
+            # 1. Callable is_running() returning True must skip; returning False must trigger start_scan.
+            busy_scanner = _CallableScanner(running=True)
+            aut.attach_scanner(busy_scanner)
+            res_busy = aut.run_longrun_maintenance_step(
+                now_wall=time.time(),
+                stage_st=stage.get_status(),
+                cam_st=cam.get_status(),
+            )
+            self.assertFalse(bool(res_busy.get("auto_map_started")))
+            self.assertEqual(len(busy_scanner.calls), 0)
+
+            idle_scanner = _CallableScanner(running=False)
+            aut.attach_scanner(idle_scanner)
+            res_idle = aut.run_longrun_maintenance_step(
+                now_wall=time.time(),
+                stage_st=stage.get_status(),
+                cam_st=cam.get_status(),
+            )
+            self.assertTrue(res_idle.get("auto_map_started"))
+            self.assertEqual(len(idle_scanner.calls), 1)
+
+        # 2. _delayed_longrun_autoresume must use valid AutonomyController APIs
+        self.assertTrue(hasattr(AutonomyController, "set_optics_display"))
+        self.assertTrue(hasattr(AutonomyController, "set_mission"))
+        server_src = (Path(__file__).resolve().parent.parent / "app" / "server.py").read_text(encoding="utf-8")
+        self.assertIn("autonomy.set_optics_display", server_src)
+        self.assertNotIn("autonomy.set_optics(", server_src)
+
+        # 3. _run_scan_worker finally must restore auto_record and z_chase_enabled
+        from app.vision.stitcher import SlideMosaicScanner
+        import inspect
+
+        worker_src = inspect.getsource(SlideMosaicScanner._run_scan_worker)
+        self.assertIn("prev_auto_record", worker_src)
+        self.assertIn("prev_z_chase", worker_src)
+        self.assertIn("auto_record=prev_auto_record", worker_src)
+        self.assertIn("z_chase_enabled=prev_z_chase", worker_src)
 
 
 if __name__ == "__main__":
