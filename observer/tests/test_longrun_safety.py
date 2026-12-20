@@ -399,6 +399,50 @@ class TestLongRunSafety(unittest.TestCase):
             aut._patrol_skip_empty_lower = True
             self.assertIsNone(aut._compute_opposite_surface_z(-1415.0, "lower", "10x", cur_focus_ok=True))
 
+    def test_10x_habitat_rejects_blurry_camp_and_holds_sharp_plane(self):
+        with tempfile.TemporaryDirectory() as td:
+            cat = EncounterCatalog(data_dir=Path(td))
+            stage = _StubStage(objective="10x", max_temp_c=42.0)
+            cam = _StubCamera(streaming=True)
+            relay = SHUR01AController(history_path=Path(td) / "p.json", max_clears_per_day=12)
+            aut = AutonomyController(camera=cam, stage=stage, relay=relay, catalog=cat)
+            aut.set_mission(preset="habitat")
+            aut._patrol_waypoints = [(-50.0, -200.0)]
+            aut._patrol_anchor_z = -1180.0
+            aut._patrol_focus_pulled_here = True
+            aut._aoi_info = {"is_rich": True, "score": 25.0, "active_n": 0}
+
+            # 1) Blurry 10x plane (sharpness=80 < min_camp_sharp 220) must NOT lock into Habitat Camp
+            t0 = 100.0
+            aut._last_patrol_step_mono = t0 - 1.0
+            aut._last_xy_moving_mono = t0 - 1.0
+            aut._patrol_surface_arrived_mono = t0 - 1.0
+            aut._step_autonomous_patrol_locked(t0, xy_moving=False, z_moving=False, frame_sharpness=80.0)
+            self.assertEqual(aut._camp_started_mono, 0.0)
+
+            # 2) If already camped and plane drops into persistent blur (<140, active_n=0), bail early to re-focus
+            aut._camp_started_mono = t0
+            aut._camp_last_z_step_mono = t0
+            aut._camp_last_activity_mono = t0
+            aut._patrol_focus_pulled_here = True
+            aut._step_autonomous_patrol_locked(t0 + 4.0, xy_moving=False, z_moving=False, frame_sharpness=80.0)
+            self.assertEqual(aut._camp_started_mono, 0.0)
+            self.assertFalse(aut._patrol_focus_pulled_here)
+
+            # 3) Razor-sharp 10x plane (sharpness=1800 >= 900) must HOLD focus (zero detuning Z-step at +8.5s)
+            t1 = 200.0
+            aut._camp_cooldown_until = 0.0
+            aut._camp_started_mono = 0.0
+            aut._patrol_focus_pulled_here = True
+            aut._last_patrol_step_mono = t1 - 1.0
+            aut._last_xy_moving_mono = t1 - 1.0
+            aut._patrol_surface_arrived_mono = t1 - 1.0
+            aut._step_autonomous_patrol_locked(t1, xy_moving=False, z_moving=False, frame_sharpness=1800.0)
+            self.assertGreater(aut._camp_started_mono, 0.0)
+            aut._camp_last_mover_mono = t1 - 7.0
+            cmd = aut._step_autonomous_patrol_locked(t1 + 8.5, xy_moving=False, z_moving=False, frame_sharpness=1800.0)
+            self.assertIsNone(cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

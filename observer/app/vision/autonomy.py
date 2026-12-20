@@ -6636,6 +6636,8 @@ class AutonomyController:
             elapsed = round(time.monotonic() - t0, 2)
             with self._lock:
                 self._hold_focus_sharpness = final_s
+                self._patrol_anchor_z = float(final_z)
+                self._camp_last_z_step_mono = time.monotonic()
                 for idx, pk in enumerate(self._focus_peaks):
                     if abs(float(pk.get("z_deg", 0.0)) - final_z) <= 12.0:
                         self._focus_peak_idx = idx
@@ -10807,7 +10809,7 @@ class AutonomyController:
         # Lock XY dead-still on a genuinely FOCUSED rich habitat (never camp on a blurry bokeh shadow!).
         camp_xy_mode = bool(self._mission.get("camp_xy", False))
         sup_now = self._frame_metrics.get("suppressed")
-        min_camp_sharp = 320.0 if obj_name in ("40x", "100x") else 35.0
+        min_camp_sharp = 320.0 if obj_name in ("40x", "100x") else (220.0 if obj_name == "10x" else 60.0)
         if camp_xy_mode and sup_now not in ("MENISCUS", "DIFFUSER") and now_mono >= self._camp_cooldown_until:
             aoi = self._aoi_info or {}
             already_camped = self._camp_started_mono > 0.0
@@ -10848,6 +10850,19 @@ class AutonomyController:
                         "ok",
                         f"Habitat Camp [{self._patrol_active_surface}] locked (AOI={aoi.get('score',0):.0f}, sharp={frame_sharpness:.0f}, active={aoi.get('active_n',0)}, X={hx:+.1f}, Y={hy:+.1f}, Z={hz:+.1f})",
                     )
+                if (
+                    already_camped
+                    and obj_name == "10x"
+                    and frame_sharpness < 140.0
+                    and int(aoi.get("active_n", 0)) == 0
+                    and (now_mono - max(self._camp_started_mono, self._camp_last_z_step_mono)) >= 3.5
+                ):
+                    self._camp_started_mono = 0.0
+                    self._camp_plane_idx = 0
+                    self._patrol_focus_pulled_here = False
+                    self._camp_cooldown_until = now_mono + 2.0
+                    self._log("info", f"Habitat Camp [10x] bailed on blurry plane (sharp={frame_sharpness:.0f}) -> re-focusing")
+                    return None
                 camp_age = now_mono - self._camp_started_mono
                 quiet_age = now_mono - max(self._camp_started_mono, self._camp_last_activity_mono)
                 has_seen_mover = self._camp_last_mover_mono >= self._camp_started_mono
@@ -10857,9 +10872,14 @@ class AutonomyController:
                 if camp_age < max_camp_s and (quiet_age < max_quiet_s or (has_seen_mover and self._camp_plane_idx < 4)):
                     z_strat = str(self._mission.get("z_strategy", "habitat_planes"))
                     no_recent_mover = (now_mono - self._camp_last_mover_mono) >= 6.0
-                    # On 40x/100x, NEVER detune a sharp locked focal plane by stepping off-peak!
-                    hm_hold_thr = 250.0 if self._patrol_active_surface == "lower" else 450.0
-                    hold_sharp_hm = bool(obj_name in ("40x", "100x") and frame_sharpness >= hm_hold_thr)
+                    # On 40x/100x and sharp 10x planes, NEVER detune a sharp locked focal plane by stepping off-peak!
+                    if obj_name in ("40x", "100x"):
+                        hm_hold_thr = 250.0 if self._patrol_active_surface == "lower" else 450.0
+                        hold_sharp_hm = bool(frame_sharpness >= hm_hold_thr)
+                    elif obj_name == "10x":
+                        hold_sharp_hm = bool(frame_sharpness >= 900.0)
+                    else:
+                        hold_sharp_hm = False
                     if (not hold_sharp_hm) and z_strat in ("habitat_planes", "cycle_planes") and no_recent_mover and (now_mono - self._camp_last_z_step_mono) >= 7.8:
                         anchor_z = self._patrol_anchor_z
                         if anchor_z is None:
