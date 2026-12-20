@@ -923,6 +923,139 @@ class TestShortClipDemotionAndRareExemption(unittest.TestCase):
             self.assertAlmostEqual(float(res["z_deg"]), -1164.0, delta=3.5, msg=f"Locked onto bokeh shoulder instead of bio plane: {res}")
             self.assertGreater(float(res["sharpness"]), 6000.0)
 
+    def test_10x_local_bubble_ignores_backlash_down_sawtooth_and_no_recamp_same_xy(self) -> None:
+        import math
+        import tempfile
+        import threading
+        import time
+        from pathlib import Path
+        from app.vision.autonomy import AutonomyController
+        from app.vision.recorder import EncounterCatalog
+
+        class _StageLocal:
+            def __init__(self, z_pos: float):
+                self._lock = threading.RLock()
+                self._connected = True
+                self._z_pwm_cap = 420
+                self.stop_generation = 0
+                self.z_crash_ceiling_deg = None
+                self.z = float(z_pos)
+
+            def get_status(self):
+                return {
+                    "connected": True,
+                    "axes": [
+                        {"name": "X", "online": True, "position_deg": -40.0, "min_deg": -80.0, "max_deg": 0.0},
+                        {"name": "Y", "online": True, "position_deg": -240.0, "min_deg": -300.0, "max_deg": -180.0},
+                        {"name": "Z", "online": True, "position_deg": self.z, "min_deg": -1217.0, "max_deg": -1072.0},
+                    ],
+                    "calibration": {
+                        "active_objective": "10x",
+                        "z_up_sign": 1,
+                        "objectives": {"10x": {"z_floor_deg": -1217.0, "z_ceiling_deg": -1072.0, "focus_band_deg": [-1217.0, -1072.0]}},
+                    },
+                }
+
+            def get_calibration(self):
+                return self.get_status()["calibration"]
+
+            def get_positions_snapshot(self):
+                return {"X": -40.0, "Y": -240.0, "Z": self.z}
+
+            def read_axis_live(self, ax: str):
+                return self.z, False, False
+
+            def move_axis_and_wait(self, ax: str, tgt: float, **kw):
+                self.z = float(tgt)
+                return self.z
+
+            def record_focus_sample(self, *a, **kw):
+                pass
+
+        class _CamLocal:
+            def set_overlay_renderer(self, fn):
+                pass
+
+            def get_status(self):
+                return {"streaming": True}
+
+        class _RelayIdle:
+            def get_status(self):
+                return {"connected": False, "running": False}
+
+        with tempfile.TemporaryDirectory() as td:
+            st = _StageLocal(z_pos=-1120.0)
+            ac = AutonomyController(_CamLocal(), st, relay=_RelayIdle(), catalog=EncounterCatalog(Path(td)))
+            ac._z_backlash_deg = 5.0
+            ac._measure_settled_sharpness = lambda tz, _r, vel=24, last_seq=0: (
+                setattr(st, "z", float(tz)) or float(tz),
+                20.0,
+                last_seq + 1,
+            )
+
+            # Downward pass suffers 5-deg gear lag & noisy spikes; upward pass is clean monotonic peak at -1138!
+            def _glide_dir(z_from, z_to, blo, bhi, obj_name, vel, **kw):
+                zs = [float(z_from) + (float(z_to) - float(z_from)) * (k / 24.0) for k in range(25)]
+                st.z = float(z_to)
+                if z_to < z_from:
+                    return [(zk, 80.0 + (2200.0 if abs(zk - (-1126.0)) < 2.5 else 0.0)) for zk in zs], False
+                return [(zk, 20.0 + 18000.0 * math.exp(-((zk - (-1138.0)) / 3.0) ** 2)) for zk in zs], False
+
+            ac._watched_z_glide = _glide_dir
+            ac._fine_polish_z = lambda ze, _o, blo, bhi: (float(ze), 18000.0 * math.exp(-((float(ze) - (-1138.0)) / 3.0) ** 2))
+            ac._select_best_bio_peak = lambda peaks, obj, lo, hi, **kw: (
+                float(peaks[0]["z_deg"]),
+                float(peaks[0]["sharpness"]),
+                peaks,
+            )
+
+            res = ac.quick_focus(span_deg=105.0, full_range=False)
+            self.assertTrue(res["found"])
+            self.assertAlmostEqual(float(res["z_deg"]), -1138.0, delta=3.0)
+            self.assertGreater(float(res["sharpness"]), 14000.0)
+
+            # Habitat Camp completion sets _camp_completed_here so same XY never re-camps in a loop
+            ac._mode = "autonomous"
+            ac._patrol_waypoints = [(-40.0, -240.0), (-28.5, -240.0)]
+            ac._patrol_idx = 1
+            ac._patrol_focus_pulled_here = True
+            ac._patrol_planes_checked_here = 1
+            ac._patrol_active_surface = "upper"
+            ac._mission["camp_xy"] = True
+            ac._aoi_info = {"score": 45.0, "is_rich": True, "active_n": 1}
+            now = time.monotonic()
+            ac._camp_started_mono = now - 65.0
+            ac._camp_last_activity_mono = now - 1.0
+            ac._camp_last_mover_mono = now - 1.0
+            ac._last_patrol_step_mono = now - 2.0
+            ac._patrol_surface_arrived_mono = now - 2.0
+
+            act1 = ac._step_autonomous_patrol_locked(now, frame_sharpness=2000.0)
+            self.assertIsNone(act1)
+            self.assertTrue(ac._camp_completed_here)
+
+            # Next tick at same XY advances waypoint instead of re-entering HABITAT-CAMP
+            act2 = ac._step_autonomous_patrol_locked(now + 0.6, frame_sharpness=2000.0)
+            self.assertIsNotNone(act2)
+            self.assertFalse(ac._camp_completed_here)
+
+    def test_10x_recorder_giant_flyby_floor_is_40um_and_no_bare_frame_sharpness_in_vision_loop(self) -> None:
+        import inspect
+        from app.vision import autonomy
+        from app.vision.recorder import is_sharp_giant_flyby
+
+        # 34 um merged flagellate must NOT qualify on 10x
+        self.assertFalse(
+            is_sharp_giant_flyby(
+                {"equiv_diam_um": 34.0, "major_um": 46.0, "focus_score": 4000.0, "speed_um_s": 35.0, "net_disp_um": 32.0, "total_travel_um": 40.0},
+                objective="10x",
+            )
+        )
+        # Ensure camp_10x_rec_lock uses scene_sharp_now, not undefined frame_sharpness
+        src = inspect.getsource(autonomy.AutonomyController._vision_loop)
+        self.assertIn("camp_10x_rec_lock", src)
+        self.assertNotIn("frame_sharpness >=", src)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,3 +31,6 @@ observer/data/
 # OS / editor noise
 .DS_Store
 Thumbs.db
+
+# Bambu Studio CLI slice status output
+result.json

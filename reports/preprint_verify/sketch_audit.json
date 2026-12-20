@@ -1,0 +1,549 @@
+{
+  "sc_path": "c:\\Engineering\\AutoScope\\cad\\microscope_motorized_master.sc",
+  "pass": true,
+  "elapsed_s": 5.05,
+  "summary": {
+    "components_audited": 17,
+    "sketches_audited": 220,
+    "offending_sketches": 0,
+    "bad_fixed_pts": 0,
+    "nonzero_dof_sketches": 0,
+    "custom_planes": 0,
+    "axis_aligned_custom_planes": 0,
+    "compound_custom_planes_allowed": 9,
+    "root_sketches": 0,
+    "visible_dims": 1245,
+    "edge_or_local_dims": 1133,
+    "origin_dims": 112,
+    "proj_curves": 357
+  },
+  "per_component": {
+    "Microscope_Frame": {
+      "sketches_total": 41,
+      "sketches_audited": 41,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 9,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 489,
+      "edge_or_local_dims": 411,
+      "origin_dims": 78,
+      "proj_curves": 0,
+      "proj_pts": 0
+    },
+    "Stage_Y_Table": {
+      "sketches_total": 10,
+      "sketches_audited": 10,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 51,
+      "edge_or_local_dims": 35,
+      "origin_dims": 16,
+      "proj_curves": 8,
+      "proj_pts": 15
+    },
+    "Stage_X_Carriage": {
+      "sketches_total": 4,
+      "sketches_audited": 4,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 21,
+      "edge_or_local_dims": 13,
+      "origin_dims": 8,
+      "proj_curves": 2,
+      "proj_pts": 4
+    },
+    "Slide_Holder_Clip": {
+      "sketches_total": 6,
+      "sketches_audited": 5,
+      "procedural_sketches_skipped": 1,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 22,
+      "edge_or_local_dims": 18,
+      "origin_dims": 4,
+      "proj_curves": 4,
+      "proj_pts": 4
+    },
+    "XY_Knobs": {
+      "sketches_total": 6,
+      "sketches_audited": 6,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 8,
+      "edge_or_local_dims": 8,
+      "origin_dims": 0,
+      "proj_curves": 6,
+      "proj_pts": 6
+    },
+    "Focus_Knobs": {
+      "sketches_total": 20,
+      "sketches_audited": 20,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 31,
+      "edge_or_local_dims": 25,
+      "origin_dims": 6,
+      "proj_curves": 18,
+      "proj_pts": 18
+    },
+    "P2_Focus_OpenLPlate_Left": {
+      "sketches_total": 12,
+      "sketches_audited": 12,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 65,
+      "edge_or_local_dims": 65,
+      "origin_dims": 0,
+      "proj_curves": 49,
+      "proj_pts": 90
+    },
+    "P2_Focus_Collar_Right": {
+      "sketches_total": 5,
+      "sketches_audited": 5,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 26,
+      "edge_or_local_dims": 26,
+      "origin_dims": 0,
+      "proj_curves": 14,
+      "proj_pts": 25
+    },
+    "P2_XY_OpenDeck_Carrier": {
+      "sketches_total": 15,
+      "sketches_audited": 15,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 75,
+      "edge_or_local_dims": 75,
+      "origin_dims": 0,
+      "proj_curves": 51,
+      "proj_pts": 88
+    },
+    "P2_XY_FrontRight_Saddle": {
+      "sketches_total": 8,
+      "sketches_audited": 8,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 33,
+      "edge_or_local_dims": 33,
+      "origin_dims": 0,
+      "proj_curves": 22,
+      "proj_pts": 39
+    },
+    "P2_XY_ServoY_Mount": {
+      "sketches_total": 11,
+      "sketches_audited": 11,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 56,
+      "edge_or_local_dims": 56,
+      "origin_dims": 0,
+      "proj_curves": 29,
+      "proj_pts": 50
+    },
+    "P2_XY_ServoX_Wing": {
+      "sketches_total": 8,
+      "sketches_audited": 8,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 40,
+      "edge_or_local_dims": 40,
+      "origin_dims": 0,
+      "proj_curves": 24,
+      "proj_pts": 46
+    },
+    "P2_XY_Herringbone_Gears": {
+      "sketches_total": 39,
+      "sketches_audited": 27,
+      "procedural_sketches_skipped": 12,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 77,
+      "edge_or_local_dims": 77,
+      "origin_dims": 0,
+      "proj_curves": 41,
+      "proj_pts": 55
+    },
+    "P2_Focus_Herringbone_Gears": {
+      "sketches_total": 19,
+      "sketches_audited": 13,
+      "procedural_sketches_skipped": 6,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 36,
+      "edge_or_local_dims": 36,
+      "origin_dims": 0,
+      "proj_curves": 20,
+      "proj_pts": 25
+    },
+    "P2_Turret_CArm_Clamp": {
+      "sketches_total": 9,
+      "sketches_audited": 9,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 46,
+      "edge_or_local_dims": 46,
+      "origin_dims": 0,
+      "proj_curves": 25,
+      "proj_pts": 39
+    },
+    "P2_Turret_Servo_Deck": {
+      "sketches_total": 12,
+      "sketches_audited": 12,
+      "procedural_sketches_skipped": 0,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 80,
+      "edge_or_local_dims": 80,
+      "origin_dims": 0,
+      "proj_curves": 23,
+      "proj_pts": 36
+    },
+    "P2_Turret_Gears": {
+      "sketches_total": 16,
+      "sketches_audited": 14,
+      "procedural_sketches_skipped": 2,
+      "custom_planes": 0,
+      "axis_aligned_custom_planes": 0,
+      "bad_fixed_sketches": 0,
+      "bad_fixed_pts": 0,
+      "nonzero_dof_sketches": 0,
+      "bad_status_sketches": 0,
+      "zero_dim_no_proj_sketches": 0,
+      "visible_dims": 89,
+      "edge_or_local_dims": 89,
+      "origin_dims": 0,
+      "proj_curves": 21,
+      "proj_pts": 24
+    }
+  },
+  "offenders": [],
+  "custom_plane_offenders": [],
+  "compound_custom_planes_allowed": [
+    {
+      "component": "Microscope_Frame",
+      "sketch": "Ctrl_Dimmer_Sk",
+      "id": 22,
+      "axis_aligned": false,
+      "plane": {
+        "plane": {
+          "origin": [
+            -47.5,
+            56.0,
+            49.642857
+          ],
+          "x_dir": [
+            -0.14142136043730952,
+            0.0,
+            0.9899494930611666
+          ],
+          "y_dir": [
+            0.9899494930611666,
+            0.0,
+            0.14142136043730952
+          ]
+        },
+        "type": "custom"
+      }
+    },
+    {
+      "component": "Microscope_Frame",
+      "sketch": "Turret_BlackRing_Sk",
+      "id": 52,
+      "axis_aligned": false,
+      "plane": {
+        "plane": {
+          "origin": [
+            0.0,
+            -8.5,
+            204.5
+          ],
+          "x_dir": [
+            0.0,
+            -0.3826834312342333,
+            -0.9238795329797028
+          ],
+          "y_dir": [
+            0.0,
+            0.9238795329797028,
+            -0.3826834312342333
+          ]
+        },
+        "type": "custom"
+      }
+    },
+    {
+      "component": "Microscope_Frame",
+      "sketch": "Turret_SilverDisk_Sk",
+      "id": 56,
+      "axis_aligned": false,
+      "plane": {
+        "plane": {
+          "origin": [
+            0.0,
+            -8.5,
+            204.5
+          ],
+          "x_dir": [
+            0.0,
+            -0.3826834312342333,
+            -0.9238795329797028
+          ],
+          "y_dir": [
+            0.0,
+            0.9238795329797028,
+            -0.3826834312342333
+          ]
+        },
+        "type": "custom"
+      }
+    },
+    {
+      "component": "Microscope_Frame",
+      "sketch": "Obj4x_Sk",
+      "id": 60,
+      "axis_aligned": false,
+      "plane": {
+        "plane": {
+          "origin": [
+            0.0,
+            -26.8,
+            207.2
+          ],
+          "x_dir": [
+            0.0,
+            -0.7071067811865476,
+            -0.7071067811865476
+          ],
+          "y_dir": [
+            1.0,
+            0.0,
+            0.0
+          ]
+        },
+        "type": "custom"
+      }
+    },
+    {
+      "component": "Microscope_Frame",
+      "sketch": "Obj10x_Sk",
+      "id": 62,
+      "axis_aligned": false,
+      "plane": {
+        "plane": {
+          "origin": [
+            16.5,
+            -13.0,
+            204.5
+          ],
+          "x_dir": [
+            0.3826834323650898,
+            -0.3535533905932738,
+            -0.8535533905932737
+          ],
+          "y_dir": [
+            0.912486956834076,
+            1.3877787807814457e-17,
+            0.4091057975728126
+          ]
+        },
+        "type": "custom"
+      }
+    },
+    {
+      "component": "Microscope_Frame",
+      "sketch": "Obj100x_Sk",
+      "id": 64,
+      "axis_aligned": false,
+      "plane": {
+        "plane": {
+          "origin": [
+            -16.5,
+            -13.0,
+            204.5
+          ],
+          "x_dir": [
+            -0.3826834323650898,
+            -0.3535533905932738,
+            -0.8535533905932737
+          ],
+          "y_dir": [
+            0.912486956834076,
+            -1.3877787807814457e-17,
+            -0.4091057975728126
+          ]
+        },
+        "type": "custom"
+      }
+    },
+    {
+      "component": "Microscope_Frame",
+      "sketch": "Head_IPDDial_Sk",
+      "id": 87,
+      "axis_aligned": false,
+      "plane": {
+        "plane": {
+          "origin": [
+            0.0,
+            -79.0,
+            297.35
+          ],
+          "x_dir": [
+            0.0,
+            -0.861629161622536,
+            0.5075383609557467
+          ],
+          "y_dir": [
+            0.0,
+            0.5075383609557467,
+            0.861629161622536
+          ]
+        },
+        "type": "custom"
+      }
+    },
+    {
+      "component": "Microscope_Frame",
+      "sketch": "Head_EyepieceRight_Sk",
+      "id": 89,
+      "axis_aligned": false,
+      "plane": {
+        "plane": {
+          "origin": [
+            32.0,
+            -79.0,
+            297.35
+          ],
+          "x_dir": [
+            0.0,
+            -0.861629161622536,
+            0.5075383609557467
+          ],
+          "y_dir": [
+            0.0,
+            0.5075383609557467,
+            0.861629161622536
+          ]
+        },
+        "type": "custom"
+      }
+    },
+    {
+      "component": "Microscope_Frame",
+      "sketch": "Head_EyepieceLeft_Sk",
+      "id": 91,
+      "axis_aligned": false,
+      "plane": {
+        "plane": {
+          "origin": [
+            -32.0,
+            -79.0,
+            297.35
+          ],
+          "x_dir": [
+            0.0,
+            -0.861629161622536,
+            0.5075383609557467
+          ],
+          "y_dir": [
+            0.0,
+            0.5075383609557467,
+            0.861629161622536
+          ]
+        },
+        "type": "custom"
+      }
+    }
+  ]
+}

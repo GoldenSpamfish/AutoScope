@@ -1,0 +1,1254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AutoScope — Single-Sheet Illustrated Wiring Workbench</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #ffffff; color: #0f172a;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 13px; line-height: 1.4;
+    overflow: hidden;
+  }
+
+  .app {
+    --vm-chrome-bg: #18181b;
+    --vm-chrome-hdr: #222226;
+    --vm-chrome-border: #333338;
+    --vm-chrome-txt: #f4f4f5;
+    --vm-chrome-muted: #a1a1aa;
+    --vm-accent: #d95a11;
+    --vm-canvas-bg: #ffffff;
+    --vm-panel-bg: #f8fafc;
+    --vm-panel-hdr: #f1f5f9;
+    --vm-panel-border: #cbd5e1;
+    --vm-ink: #0f172a;
+    --vm-ink-muted: #475569;
+    --vm-ink-dim: #64748b;
+    --vm-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    --vm-mono: "Consolas", "Cascadia Mono", ui-monospace, monospace;
+    display: flex; flex-direction: column; height: 100vh; min-height: 560px;
+    background: var(--vm-canvas-bg); color: var(--vm-ink);
+  }
+
+  /* VeriMent Dark-Orange Outer Chrome */
+  .topbar {
+    background: var(--vm-chrome-bg); color: var(--vm-chrome-txt);
+    border-bottom: 2px solid var(--vm-accent);
+    padding: 8px 14px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    flex-shrink: 0;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .badge {
+    background: var(--vm-accent); color: #fff;
+    font-family: var(--vm-mono); font-weight: 700; font-size: 12px;
+    padding: 3px 8px; border-radius: 2px; letter-spacing: 0.04em;
+  }
+  .brand-title { font-weight: 700; font-size: 14.5px; }
+  .brand-sub { font-family: var(--vm-mono); font-size: 11.5px; color: var(--vm-chrome-muted); }
+  .kpi-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+  .kpi {
+    background: var(--vm-chrome-hdr); border: 1px solid var(--vm-chrome-border); border-radius: 2px;
+    padding: 3px 8px; font-family: var(--vm-mono); font-size: 11.5px; color: var(--vm-chrome-muted);
+  }
+  .kpi strong { color: #fff; }
+  .kpi.warn { border-color: #ca8a04; color: #fde047; }
+
+  .toolbar {
+    background: var(--vm-panel-hdr); border-bottom: 1px solid var(--vm-panel-border);
+    padding: 7px 14px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    flex-shrink: 0;
+  }
+  .tab-group, .tool-group { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+
+  button {
+    font-family: var(--vm-sans); font-size: 12px;
+    background: #ffffff; color: #334155;
+    border: 1px solid #cbd5e1; border-radius: 2px;
+    padding: 5px 10px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px;
+    transition: all 0.12s; white-space: nowrap;
+  }
+  button:hover { border-color: #64748b; color: #0f172a; background: #f8fafc; }
+  button.active { background: var(--vm-accent); border-color: var(--vm-accent); color: #ffffff; font-weight: 600; }
+  .pill {
+    font-family: var(--vm-mono); font-size: 11px; font-weight: 700;
+    padding: 1px 4px; border-radius: 2px; background: rgba(0,0,0,0.08);
+  }
+  button.active .pill { background: rgba(255,255,255,0.22); color: #fff; }
+
+  .subbar {
+    display: none; align-items: center; flex-wrap: wrap; gap: 6px;
+    padding: 6px 14px; background: #fff7ed; border-bottom: 1px solid #fed7aa; flex-shrink: 0;
+  }
+  .subbar.visible { display: flex; }
+  .subbar-lbl { font-family: var(--vm-mono); font-size: 11.5px; font-weight: 700; color: #9a3412; }
+
+  .workspace { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  .canvas-pane {
+    flex: 1 1 auto; position: relative; overflow: hidden; min-width: 0;
+    background-color: #ffffff;
+    background-image:
+      linear-gradient(to right, #f1f5f9 1px, transparent 1px),
+      linear-gradient(to bottom, #f1f5f9 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+  .svg-stage { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; }
+  .svg-stage:active { cursor: grabbing; }
+
+  .stage-hud {
+    position: absolute; left: 10px; bottom: 10px;
+    background: rgba(255,255,255,0.97);
+    border: 1px solid #cbd5e1; border-radius: 2px;
+    padding: 5px 10px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    font-family: var(--vm-mono); font-size: 11px; color: #334155;
+    box-shadow: 0 2px 6px rgba(15,23,42,0.07);
+    max-width: calc(100% - 20px);
+  }
+  .sw-it { display: inline-flex; align-items: center; gap: 4px; }
+  .sw { width: 15px; height: 4px; border-radius: 1px; display: inline-block; }
+  .sw-wht { background: #fff; border: 1px solid #475569; }
+  .sw-bun { background: #334155; height: 7px; border-radius: 2px; border: 1px solid #0f172a; }
+
+  .inspector {
+    width: 336px; max-width: 34vw;
+    background: var(--vm-panel-bg); border-left: 1px solid var(--vm-panel-border);
+    display: flex; flex-direction: column; overflow: hidden; flex-shrink: 0;
+  }
+  .insp-hdr {
+    background: var(--vm-panel-hdr); border-bottom: 1px solid var(--vm-panel-border);
+    padding: 9px 12px; display: flex; align-items: center; justify-content: space-between;
+    font-weight: 700; font-size: 12.5px;
+  }
+  .insp-tag {
+    font-family: var(--vm-mono); font-size: 11px; font-weight: 700;
+    color: var(--vm-accent); background: #ffedd5; border: 1px solid #fdba74;
+    padding: 1px 6px; border-radius: 2px;
+  }
+  .insp-body {
+    padding: 12px; overflow-y: auto; flex: 1 1 auto;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .insp-title { margin: 0; font-size: 14px; font-weight: 700; }
+  .insp-sub { font-family: var(--vm-mono); font-size: 11px; color: var(--vm-ink-muted); margin-top: 2px; }
+
+  .spec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .spec-cell { background: #fff; border: 1px solid #e2e8f0; border-radius: 2px; padding: 6px 8px; }
+  .spec-k { font-size: 10px; font-weight: 700; color: var(--vm-ink-dim); text-transform: uppercase; letter-spacing: 0.04em; }
+  .spec-v { font-family: var(--vm-mono); font-size: 11px; color: var(--vm-ink); font-weight: 600; margin-top: 2px; }
+
+  .callout {
+    background: #fff7ed; border: 1px solid #fed7aa; border-left: 3px solid var(--vm-accent);
+    border-radius: 2px; padding: 8px 10px; font-size: 12px; color: #1e293b;
+  }
+  .callout.crit { background: #fef2f2; border-color: #fecaca; border-left-color: #dc2626; }
+  .callout.ok { background: #f0fdf4; border-color: #bbf7d0; border-left-color: #16a34a; }
+  .callout strong { display: block; font-family: var(--vm-mono); font-size: 11px; margin-bottom: 3px; color: #0f172a; }
+
+  table.pin-tbl { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #cbd5e1; font-size: 11px; }
+  table.pin-tbl th { background: #f1f5f9; color: #475569; font-family: var(--vm-mono); font-size: 10.5px; text-align: left; padding: 5px 6px; border-bottom: 1px solid #cbd5e1; }
+  table.pin-tbl td { padding: 5px 6px; border-bottom: 1px solid #e2e8f0; font-family: var(--vm-mono); vertical-align: top; }
+  .wdot { width: 10px; height: 10px; border-radius: 2px; border: 1px solid rgba(0,0,0,0.35); display: inline-block; vertical-align: middle; margin-right: 4px; }
+
+  /* Schedule View */
+  .schedule-pane { display: none; flex: 1 1 auto; overflow: auto; padding: 14px; background: #f8fafc; }
+  .schedule-pane.visible { display: block; }
+  .sched-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .bcard { background: #fff; border: 1px solid #cbd5e1; border-radius: 2px; padding: 10px 12px; }
+  .bcard-h { display: flex; justify-content: space-between; font-size: 12px; color: #475569; font-weight: 600; }
+  .bcard-v { font-family: var(--vm-mono); font-size: 15px; font-weight: 700; color: #0f172a; margin: 3px 0; }
+  .bar-t { height: 6px; background: #e2e8f0; border-radius: 1px; overflow: hidden; margin: 4px 0 6px; }
+  .bar-f { height: 100%; }
+  .search-input {
+    background: #fff; border: 1px solid #cbd5e1; border-radius: 2px;
+    padding: 6px 10px; font-family: var(--vm-mono); font-size: 12px; min-width: 300px; color: #0f172a;
+  }
+  .search-input:focus { outline: none; border-color: var(--vm-accent); }
+  table.sched-tbl { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #cbd5e1; font-size: 12px; }
+  table.sched-tbl th { background: #1e293b; color: #f8fafc; font-family: var(--vm-mono); font-size: 11px; text-align: left; padding: 8px 9px; position: sticky; top: 0; z-index: 2; }
+  table.sched-tbl td { padding: 7px 9px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  table.sched-tbl tr:hover td { background: #fff7ed; }
+
+  .bundle-g { cursor: pointer; }
+  .bundle-g .hit { fill: none; stroke: transparent; stroke-width: 18; }
+  .bundle-g:hover .trunk-casing { stroke: #ea580c; stroke-width: 10; }
+  .bundle-g.selected .trunk-casing { stroke: #d95a11; stroke-width: 11; filter: drop-shadow(0 0 4px rgba(217,90,17,0.55)); }
+
+  @media (max-width: 960px) {
+    .workspace { flex-direction: column; }
+    .inspector { width: 100%; max-width: 100%; height: 240px; border-left: none; border-top: 1px solid var(--vm-panel-border); }
+    .brand-sub { display: none; }
+  }
+  @media print {
+    .topbar, .toolbar, .subbar, .inspector, .stage-hud { display: none !important; }
+    .canvas-pane { background: #fff !important; }
+    html, body, .app, .workspace { height: auto !important; overflow: visible !important; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="badge">AUTOSCOPE</span>
+      <div>
+        <div class="brand-title">Single-Sheet Illustrated Electrical &amp; Harness Workbench</div>
+        <div class="brand-sub">Rev 2.0 · Complete 3+1 Axis Motorized Microscope + Microfluidic Pump Relay on One Sheet</div>
+      </div>
+    </div>
+    <div class="kpi-strip">
+      <span class="kpi">DXL Bus: <strong>12V / 5A (60W)</strong></span>
+      <span class="kpi">Pump: <strong>12V / 0.42A (1A pk)</strong></span>
+      <span class="kpi warn">Protection: <strong>1N4007 Flyback</strong></span>
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <div class="tab-group">
+      <button id="tab-sys" class="active" onclick="setSheet('sys')"><span class="pill">S1</span> Complete System Wiring (All Parts)</button>
+      <button id="tab-sched" onclick="setSheet('sched')"><span class="pill">S2</span> Master Harness &amp; Power Schedule</button>
+    </div>
+    <div class="tool-group" id="zoom-tools">
+      <button onclick="zoomBy(1.18)" title="Zoom In">+</button>
+      <button onclick="zoomBy(0.84)" title="Zoom Out">−</button>
+      <button onclick="resetZoom()">Fit</button>
+      <button onclick="exportSvg()">Export SVG</button>
+      <button onclick="window.print()">Print Sheet</button>
+    </div>
+  </div>
+
+  <div class="subbar visible" id="sys-subbar">
+    <span class="subbar-lbl">PUMP 12V SUPPLY TOPOLOGY:</span>
+    <button id="pm-dual" class="active" onclick="setPumpMode('dual')">CURRENT · Separate 12V Pump Brick</button>
+    <button id="pm-shared" onclick="setPumpMode('shared')">CONSOLIDATED · Shared U2D2 12V 5A Bus</button>
+    <span style="margin-left:auto;font-family:var(--vm-mono);font-size:11.5px;color:#9a3412">Click any braided cable or wire for Pin-to-Pin Crimp Table →</span>
+  </div>
+
+  <div class="workspace">
+    <div class="canvas-pane" id="canvas-pane">
+      <svg id="diagram-svg" class="svg-stage" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div class="stage-hud">
+        <span class="sw-it"><span class="sw" style="background:#dc2626"></span>+12V DC (RED)</span>
+        <span class="sw-it"><span class="sw" style="background:#ea580c"></span>+12V Switched (ORG)</span>
+        <span class="sw-it"><span class="sw" style="background:#18181b"></span>GND / 0V (BLK)</span>
+        <span class="sw-it"><span class="sw sw-wht"></span>TTL DATA (WHT)</span>
+        <span class="sw-it"><span class="sw" style="background:#2563eb"></span>USB 2.0 Data/5V (BLU)</span>
+        <span class="sw-it"><span class="sw" style="background:#64748b"></span>Stock AC/LED (GRY)</span>
+        <span class="sw-it"><span class="sw sw-bun"></span>Jacketed Cable</span>
+      </div>
+    </div>
+
+    <div class="schedule-pane" id="schedule-pane">
+      <div class="sched-cards">
+        <div class="bcard">
+          <div class="bcard-h"><span>12V Main Bus (SMPS 12V 5A)</span><span style="color:#16a34a">60 W Max · SAFE</span></div>
+          <div class="bcard-v">~2.4 A Peak (48% w/ Shared Pump)</div>
+          <div class="bar-t"><div class="bar-f" style="width:48%;background:#16a34a"></div></div>
+          <div style="font-size:11.5px;color:#475569">3× XL430 typical move (~1.2–1.5 A) + Kamoer NKP pump (~0.42 A steady / 1.0 A inrush). Even 4-axis + pump peaks ~2.8 A (56%).</div>
+        </div>
+        <div class="bcard">
+          <div class="bcard-h"><span>SH-UR01A Relay Contact (Omron G5V-1)</span><span style="color:#d95a11">1.0 A @ 24 VDC Max</span></div>
+          <div class="bcard-v">0.42 A Steady / ~1.0 A Inrush</div>
+          <div class="bar-t"><div class="bar-f" style="width:85%;background:#d95a11"></div></div>
+          <div style="font-size:11.5px;color:#475569"><b>Action:</b> Solder a 1N4007 flyback diode directly across Kamoer NKP motor tabs (silver cathode band → +12V) to stop inductive contact arcing!</div>
+        </div>
+        <div class="bcard">
+          <div class="bcard-h"><span>Host PC USB 5V Load (3× Ports)</span><span style="color:#2563eb">~0.5 A Total</span></div>
+          <div class="bcard-v">Camera + FTDI U2D2 + CP2102N</div>
+          <div class="bar-t"><div class="bar-f" style="width:35%;background:#2563eb"></div></div>
+          <div style="font-size:11.5px;color:#475569">USB HD Camera (~350 mA), U2D2 FTDI (~50 mA, VID 0x0403), SH-UR01A coil+CP2102N (~65 mA, VID 0x10C4:EA60).</div>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+        <input id="sched-q" class="search-input" type="text" placeholder="Filter by harness ID, connector, JST-EH, USB, ferrule, 12V..." oninput="renderSchedule()" />
+        <span id="sched-count" style="font-family:var(--vm-mono);font-size:12px;color:#475569"></span>
+      </div>
+
+      <table class="sched-tbl">
+        <thead>
+          <tr>
+            <th>Harness ID</th><th>Qty</th><th>Wires &amp; Colors</th><th>Cable / AWG</th>
+            <th>End A Termination &amp; Pins</th><th>End B Termination &amp; Pins</th><th>Protection &amp; Bench Verification</th>
+          </tr>
+        </thead>
+        <tbody id="sched-body"></tbody>
+      </table>
+    </div>
+
+    <aside class="inspector" id="inspector">
+      <div class="insp-hdr">
+        <span>CRIMP &amp; PINOUT INSPECTOR</span>
+        <span class="insp-tag" id="insp-tag">BENCH GUIDE</span>
+      </div>
+      <div class="insp-body" id="insp-body"></div>
+    </aside>
+  </div>
+</div>
+
+<script>
+const WCOL = {
+  BLK: { hex: "#18181b", stroke: null,      text: "#ffffff", name: "Black" },
+  RED: { hex: "#dc2626", stroke: null,      text: "#ffffff", name: "Red" },
+  ORG: { hex: "#ea580c", stroke: null,      text: "#ffffff", name: "Orange" },
+  YLW: { hex: "#facc15", stroke: "#854d0e", text: "#18181b", name: "Yellow" },
+  GRN: { hex: "#16a34a", stroke: null,      text: "#ffffff", name: "Green" },
+  BLU: { hex: "#2563eb", stroke: null,      text: "#ffffff", name: "Blue" },
+  WHT: { hex: "#ffffff", stroke: "#475569", text: "#0f172a", name: "White" },
+  GRY: { hex: "#64748b", stroke: null,      text: "#ffffff", name: "Gray" },
+};
+
+const BUNDLES = {
+  "H-USB-CAM": {
+    id: "H-USB-CAM", name: "Host PC → Microscope HD USB Camera", qty: "1×",
+    awg: "USB 2.0 Shielded (4W)", cut: "1.5 m (Stock)", fuse: "Host USB 500 mA Polyfuse",
+    termA: "Host PC USB-A Port 1", termB: "Bundled HD USB Electronic Eyepiece Camera (Woehrsh B0D2DNB2DG)",
+    severity: "ok", check: "Enumerated via cv2.CAP_DSHOW in observer/app/hardware/camera.py. Keep routed away from 12V pump switching leads.",
+    wires: [{ c: "BLU", a: "Host USB-A Port 1", b: "Camera USB Port (VBUS/D+/D−/GND)", fn: "USB 2.0 Video + 5V" }]
+  },
+  "H-USB-U2D2": {
+    id: "H-USB-U2D2", name: "Host PC → ROBOTIS U2D2 Converter", qty: "1×",
+    awg: "USB 2.0 Shielded (4W)", cut: "1.0 m (Included)", fuse: "Host USB 500 mA Polyfuse",
+    termA: "Host PC USB-A Port 2", termB: "U2D2 Micro-USB Receptacle (FTDI VID 0x0403)",
+    severity: "ok", check: "Auto-detected as FTDI VID 0x0403 at 1,000,000 bps. Set FTDI USB Latency Timer = 1 ms in Windows Device Manager.",
+    wires: [{ c: "BLU", a: "Host USB-A Port 2", b: "U2D2 Micro-USB (FTDI UART)", fn: "USB 2.0 → 1 Mbps TTL" }]
+  },
+  "H-USB-RELAY": {
+    id: "H-USB-RELAY", name: "Host PC → DSD TECH SH-UR01A Relay", qty: "1×",
+    awg: "USB-A Direct / Ext (4W)", cut: "0.5–1.0 m", fuse: "Host USB 500 mA Polyfuse",
+    termA: "Host PC USB-A Port 3", termB: "DSD TECH SH-UR01A USB-A Plug (CP2102N 0x10C4:0xEA60)",
+    severity: "ok", check: "Verified 9600 8N1 AT protocol (AT+CH1=1 energizes Omron G5V-1 coil; AT+CH1=0 opens NO contact).",
+    wires: [{ c: "BLU", a: "Host USB-A Port 3", b: "SH-UR01A CP2102N USB-A", fn: "9600 8N1 Relay Control" }]
+  },
+  "H-PWR-SCOPE": {
+    id: "H-PWR-SCOPE", name: "Microscope Stock LED Power Adapter", qty: "1×",
+    awg: "Stock 2-Cond DC Cord", cut: "1.5 m (Stock)", fuse: "Adapter Internal OCP",
+    termA: "Mains 120V AC Wall Outlet (Stock Brick)", termB: "Woehrsh B0D2DNB2DG Base DC Barrel Input",
+    severity: "ok", check: "Kept electrically isolated on stock wall adapter so LED dimmer PWM never injects noise into the 12V servo bus.",
+    wires: [{ c: "GRY", a: "Stock AC/DC Adapter", b: "Microscope Base DC Jack", fn: "LED Illuminator Supply" }]
+  },
+  "H-PWR-SMPS": {
+    id: "H-PWR-SMPS", name: "ROBOTIS SMPS 12V 5A → U2D2 Power Hub", qty: "1×",
+    awg: "18 AWG 2-Cond DC Cord", cut: "1.2 m (Included)", fuse: "SMPS 5.0 A Internal OCP",
+    termA: "ROBOTIS SMPS 12V 5A (60 W) AC/DC Brick", termB: "5.5×2.5 mm Center-Positive DC Barrel Plug → PHB DC IN",
+    severity: "warn", check: "CRITICAL: Never connect a second power supply to the PHB green terminal block simultaneously! Confirm center pin = +12.0 V.",
+    wires: [
+      { c: "RED", a: "SMPS +12V (Center Pin)", b: "PHB Barrel Jack Center (+12V)", fn: "+12V 5A Main Input" },
+      { c: "BLK", a: "SMPS GND (Sleeve)",      b: "PHB Barrel Jack Sleeve (GND)",  fn: "0V Ground Return" },
+    ]
+  },
+  "H-DXL-JUMPER": {
+    id: "H-DXL-JUMPER", name: "U2D2 Converter ↔ U2D2 Power Hub Jumper", qty: "1×",
+    awg: "3× 22 AWG Robotis Cable", cut: "0.06 m (Included)", fuse: "Data-Only / Bus Common",
+    termA: "U2D2 3-Pin JST-EH TTL Port", termB: "U2D2 Power Hub Board 3-Pin JST-EH TTL Port",
+    severity: "ok", check: "Short factory 3-pin TTL cable linking U2D2 UART data & GND reference into the Power Hub's distributed 12V bus.",
+    wires: [
+      { c: "BLK", a: "U2D2 JST-EH Pin 1 (GND)",  b: "PHB JST-EH Pin 1 (GND)",  fn: "Logic Ground Ref" },
+      { c: "RED", a: "U2D2 JST-EH Pin 2 (NC/V)", b: "PHB JST-EH Pin 2 (VDD)",  fn: "Bus +12V Sense" },
+      { c: "WHT", a: "U2D2 JST-EH Pin 3 (DATA)", b: "PHB JST-EH Pin 3 (DATA)", fn: "1 Mbps Half-Duplex TTL" },
+    ]
+  },
+  "H-PUMP-SUP-DUAL": {
+    id: "H-PUMP-SUP-DUAL", name: "Separate 12V Brick → Relay COM & Pump GND", qty: "1× (Current)",
+    awg: "2× 18 AWG Hookup Wire", cut: "0.50 m", fuse: "2 A Inline Blade Fuse (Rec.)",
+    termA: "Separate 12V ≥1A DC Wall Adapter (+12V / GND)", termB: "18G Bootlace Ferrule → SH-UR01A COM (+12V) & Pump GND Tab",
+    severity: "warn", check: "Verify +12V goes into Relay COM (NOT GND) so relay switches the high side cleanly. Use ferrules on screw-clamp ends.",
+    wires: [
+      { c: "RED", a: "Pump PSU +12V", b: "SH-UR01A Screw Pin COM",  fn: "+12V Unswitched Feed" },
+      { c: "BLK", a: "Pump PSU GND",  b: "Kamoer NKP Motor (−) Tab", fn: "Pump 0V Return" },
+    ]
+  },
+  "H-PUMP-SUP-SHARED": {
+    id: "H-PUMP-SUP-SHARED", name: "U2D2 PHB 12V Tap → Inline 2A Fuse → Relay COM & Pump GND", qty: "1× (Consolidated)",
+    awg: "2× 18 AWG Silicone", cut: "0.45 m", fuse: "2 A Blade Fuse",
+    termA: "18G Bootlace Ferrules → PHB Green 2P Phoenix (+12V Right / GND Left)", termB: "Inline 2A Fuse → SH-UR01A COM (+12V) & Pump GND Tab",
+    severity: "crit", check: "DMM CHECK FIRST: Confirm PHB green Phoenix polarity (Left = GND, Right = +12V). MUST fit 1N4007 flyback diode across pump so motor kickback never glitches Dynamixel TTL packets!",
+    wires: [
+      { c: "RED", a: "PHB Phoenix Right (+12V) → 2A Fuse", b: "SH-UR01A Screw Pin COM",  fn: "+12V Fused Pump Feed" },
+      { c: "BLK", a: "PHB Phoenix Left (GND)",             b: "Kamoer NKP Motor (−) Tab", fn: "Common 0V Return" },
+    ]
+  },
+  "H-PUMP-LOAD": {
+    id: "H-PUMP-LOAD", name: "SH-UR01A Relay NO → Kamoer NKP Motor (+12V) + 1N4007", qty: "1×",
+    awg: "18 AWG Silicone (ORG)", cut: "0.40 m", fuse: "Omron G5V-1 (1 A Max) + 1N4007",
+    termA: "18G Bootlace Ferrule → SH-UR01A Green Screw Terminal NO", termB: "Solder + 2:1 Heatshrink → Kamoer NKP Motor (+) Tab (Red Dot)",
+    severity: "crit", check: "MANDATORY PROTECTION: Solder 1N4007 diode directly across Kamoer NKP (+) and (−) tabs with silver cathode band on (+) tab! Verify polarity with DMM diode test before power-on.",
+    wires: [{ c: "ORG", a: "SH-UR01A Screw Pin NO", b: "Kamoer NKP Motor (+) Tab + 1N4007 Cathode", fn: "+12V Switched Pump Drive" }]
+  },
+  "H-DXL-TRUNK": {
+    id: "H-DXL-TRUNK", name: "U2D2 Power Hub → Focus Servo (ID 3)", qty: "1×",
+    awg: "3× 22 AWG Robotis JST-EH", cut: "0.18 m", fuse: "SMPS 5A / XL430 Internal OCP",
+    termA: "PHB 3-Pin JST-EH TTL Port (1:GND · 2:VDD · 3:DATA)", termB: "XL430-W250-T ID 3 (Focus Z) Port A (3-Pin JST-EH)",
+    severity: "ok", check: "Factory keyed 3-pin JST-EH cable. Focus ID 3 runs gear_ratio=1.5 (24T→36T), Operating Mode 4 (Extended Position).",
+    wires: [
+      { c: "BLK", a: "PHB TTL Pin 1 (GND)",  b: "ID 3 Port A Pin 1 (GND)",  fn: "0V Ground" },
+      { c: "RED", a: "PHB TTL Pin 2 (VDD)",  b: "ID 3 Port A Pin 2 (+12V)", fn: "+12V Servo Power" },
+      { c: "WHT", a: "PHB TTL Pin 3 (DATA)", b: "ID 3 Port A Pin 3 (DATA)", fn: "1 Mbps TTL Bus" },
+    ]
+  },
+  "H-DXL-Z-TO-Y": {
+    id: "H-DXL-Z-TO-Y", name: "Focus Servo (ID 3) → Stage Upper Y (ID 2)", qty: "1×",
+    awg: "3× 22 AWG Robotis JST-EH", cut: "0.18–0.24 m", fuse: "Shared 12V Bus",
+    termA: "XL430-W250-T ID 3 (Focus Z) Port B", termB: "XL430-W250-T ID 2 (Stage Y) Port A",
+    severity: "ok", check: "Leave gentle slack loop around column so stage Z focus travel never strains JST-EH header.",
+    wires: [
+      { c: "BLK", a: "ID 3 Port B Pin 1 (GND)",  b: "ID 2 Port A Pin 1 (GND)",  fn: "0V Ground" },
+      { c: "RED", a: "ID 3 Port B Pin 2 (+12V)", b: "ID 2 Port A Pin 2 (+12V)", fn: "+12V Servo Power" },
+      { c: "WHT", a: "ID 3 Port B Pin 3 (DATA)", b: "ID 2 Port A Pin 3 (DATA)", fn: "1 Mbps TTL Bus" },
+    ]
+  },
+  "H-DXL-Y-TO-X": {
+    id: "H-DXL-Y-TO-X", name: "Stage Upper Y (ID 2) → Stage Lower X (ID 1)", qty: "1×",
+    awg: "3× 22 AWG Robotis JST-EH", cut: "0.13–0.18 m", fuse: "Shared 12V Bus",
+    termA: "XL430-W250-T ID 2 (Stage Y) Port B", termB: "XL430-W250-T ID 1 (Stage X) Port A",
+    severity: "ok", check: "Short daisy-chain link between Stage Y and Stage X servos under right stage wing (confirm zero rub against herringbone gears!).",
+    wires: [
+      { c: "BLK", a: "ID 2 Port B Pin 1 (GND)",  b: "ID 1 Port A Pin 1 (GND)",  fn: "0V Ground" },
+      { c: "RED", a: "ID 2 Port B Pin 2 (+12V)", b: "ID 1 Port A Pin 2 (+12V)", fn: "+12V Servo Power" },
+      { c: "WHT", a: "ID 2 Port B Pin 3 (DATA)", b: "ID 1 Port A Pin 3 (DATA)", fn: "1 Mbps TTL Bus" },
+    ]
+  },
+  "H-DXL-TURRET": {
+    id: "H-DXL-TURRET", name: "Planned Turret Extension → Objective Carousel (ID 4)", qty: "1× (Future)",
+    awg: "3× 22 AWG Robotis JST-EH", cut: "0.24 m", fuse: "Shared 12V Bus",
+    termA: "ID 1 Port B (or Spare PHB 3-Pin JST-EH Port)", termB: "XL430-W250-T ID 4 (Objective Turret) Port A (PLANNED)",
+    severity: "warn", check: "PLANNED EXPANSION: Connect alone first using Factory ID Setup to assign ID = 4 and 1 Mbps before plugging onto live bus!",
+    wires: [
+      { c: "BLK", a: "ID 1 / PHB Pin 1 (GND)",  b: "ID 4 Port A Pin 1 (GND)",  fn: "0V Ground" },
+      { c: "RED", a: "ID 1 / PHB Pin 2 (+12V)", b: "ID 4 Port A Pin 2 (+12V)", fn: "+12V Servo Power" },
+      { c: "WHT", a: "ID 1 / PHB Pin 3 (DATA)", b: "ID 4 Port A Pin 3 (DATA)", fn: "1 Mbps TTL Bus" },
+    ]
+  }
+};
+
+let activeSheet = "sys", pumpMode = "dual", selId = null, _topLayer = [];
+const VB_BASE = { sys: { x: 0, y: 0, w: 1694, h: 880 } };
+let vb = { ...VB_BASE.sys }, panning = false, pan0 = { x: 0, y: 0, vx: 0, vy: 0 };
+
+function esc(s) { return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
+
+function roundedPath(pts, radius = 12) {
+  if (!pts || pts.length < 2) return "";
+  let d = `M ${pts[0][0]} ${pts[0][1]}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+    const d1 = Math.hypot(x1 - x0, y1 - y0), d2 = Math.hypot(x2 - x1, y2 - y1);
+    const r = Math.min(radius, d1 * 0.45, d2 * 0.45);
+    if (r < 0.5) { d += ` L ${x1} ${y1}`; continue; }
+    const ax = x1 - (x1 - x0) / d1 * r, ay = y1 - (y1 - y0) / d1 * r;
+    const bx = x1 + (x2 - x1) / d2 * r, by = y1 + (y2 - y1) / d2 * r;
+    d += ` L ${ax.toFixed(1)} ${ay.toFixed(1)} Q ${x1} ${y1} ${bx.toFixed(1)} ${by.toFixed(1)}`;
+  }
+  const last = pts[pts.length - 1];
+  return d + ` L ${last[0]} ${last[1]}`;
+}
+
+function bezierFan(x0, y0, dir0, x1, y1, dir1) {
+  const vec = { R:[1,0], L:[-1,0], D:[0,1], U:[0,-1] };
+  const [dx0, dy0] = vec[dir0] || [1,0], [dx1, dy1] = vec[dir1] || [-1,0];
+  const pull = Math.max(14, Math.min(Math.hypot(x1 - x0, y1 - y0) * 0.50, 36));
+  return `M ${x0} ${y0} C ${(x0+dx0*pull).toFixed(1)} ${(y0+dy0*pull).toFixed(1)}, ${(x1+dx1*pull).toFixed(1)} ${(y1+dy1*pull).toFixed(1)}, ${x1} ${y1}`;
+}
+
+function wireStroke(d, colKey, w = 2.6, dash = "", halo = false) {
+  const c = WCOL[colKey] || WCOL.BLK;
+  const da = dash ? ` stroke-dasharray="${dash}"` : "";
+  const hl = halo ? `<path d="${d}" fill="none" stroke="#ffffff" stroke-width="${w+4.2}" stroke-linecap="round" stroke-linejoin="round"/>` : "";
+  if (c.stroke) {
+    return hl + `<path d="${d}" fill="none" stroke="${c.stroke}" stroke-width="${w+1.5}" stroke-linecap="round" stroke-linejoin="round"${da}/>
+            <path d="${d}" fill="none" stroke="${c.hex}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"${da}/>`;
+  }
+  return hl + `<path d="${d}" fill="none" stroke="${c.hex}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"${da}/>`;
+}
+
+function smoothBundle(bid, fanA, bootA, trunkPts, bootB, fanB, tag, dashed = false) {
+  const isSel = (selId === bid) ? " selected" : "";
+  const da = dashed ? ' stroke-dasharray="6,4"' : "";
+  let svg = "";
+  for (const f of fanA) svg += wireStroke(bezierFan(f.x, f.y, f.dir, bootA.x, bootA.y, bootA.inDir), f.c, f.w || 2.4, dashed ? "5,4" : "");
+  for (const f of fanB) svg += wireStroke(bezierFan(f.x, f.y, f.dir, bootB.x, bootB.y, bootB.inDir), f.c, f.w || 2.4, dashed ? "5,4" : "");
+  const td = roundedPath(trunkPts, 12);
+  svg += `<path class="hit" d="${td}"/>
+          <path class="trunk-casing" d="${td}" fill="none" stroke="${dashed?'#92400e':'#1e293b'}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"${da}/>
+          <path d="${td}" fill="none" stroke="${dashed?'#f59e0b':'#64748b'}" stroke-width="4.2" stroke-dasharray="4,4" stroke-linecap="butt" stroke-linejoin="round"/>
+          <circle cx="${bootA.x}" cy="${bootA.y}" r="5" fill="#0f172a" stroke="#94a3b8" stroke-width="1.2"/>
+          <circle cx="${bootB.x}" cy="${bootB.y}" r="5" fill="#0f172a" stroke="#94a3b8" stroke-width="1.2"/>`;
+  if (tag) {
+    const cols = tag.cols || fanA.map(f => f.c);
+    const txt = `${tag.count} · ${tag.spec}`;
+    const tw = Math.max(txt.length * 6.3 + 16, cols.length * 10 + 24, 86);
+    const px = tag.x - tw / 2, py = tag.y - 14, sw0 = tag.x - (cols.length * 10 - 2) / 2;
+    const swatches = cols.map((ck, i) => {
+      const c = WCOL[ck] || WCOL.BLK;
+      const brd = c.stroke || (ck === "WHT" ? "#475569" : "rgba(0,0,0,0.35)");
+      return `<rect x="${sw0 + i * 10}" y="${py + 17}" width="8" height="5.5" rx="1" fill="${c.hex}" stroke="${brd}" stroke-width="0.8"/>`;
+    }).join("");
+    _topLayer.push(`<g onclick="selectBundle('${bid}',event)" style="cursor:pointer">
+      <rect x="${px}" y="${py}" width="${tw}" height="26" rx="2" fill="#ffffff" stroke="${isSel?'#d95a11':'#334155'}" stroke-width="${isSel?2.2:1.2}"/>
+      <rect x="${px}" y="${py}" width="4" height="26" rx="1" fill="#d95a11"/>
+      <text x="${tag.x+2}" y="${py+12}" text-anchor="middle" fill="#0f172a" font-family="Consolas,monospace" font-size="10" font-weight="700">${esc(txt)}</text>
+      ${swatches}</g>`);
+  }
+  return `<g class="bundle-g${isSel}" onclick="selectBundle('${bid}',event)">${svg}</g>`;
+}
+
+function smoothSingle(bid, pts, colKey, w = 2.8, lbl = null, halo = false) {
+  const isSel = (selId === bid) ? " selected" : "";
+  const d = roundedPath(pts, 12);
+  if (lbl) {
+    const tw = lbl.text.length * 6.1 + 14;
+    _topLayer.push(`<g onclick="selectBundle('${bid}',event)" style="cursor:pointer">
+      <rect x="${lbl.x - tw/2}" y="${lbl.y - 9}" width="${tw}" height="18" rx="2" fill="#ffffff" stroke="${isSel?'#d95a11':'#475569'}" stroke-width="${isSel?2:1.1}"/>
+      <text x="${lbl.x}" y="${lbl.y + 3.5}" text-anchor="middle" fill="#0f172a" font-family="Consolas,monospace" font-size="9.5" font-weight="700">${esc(lbl.text)}</text></g>`);
+  }
+  return `<g class="bundle-g${isSel}" onclick="selectBundle('${bid}',event)"><path class="hit" d="${d}"/>${wireStroke(d, colKey, w, "", halo)}</g>`;
+}
+
+function pinFlag(x, y, text, colKey, align = "left", w = 44) {
+  const c = WCOL[colKey] || WCOL.BLK;
+  const rx = align === "left" ? x : (align === "right" ? x - w : x - w / 2);
+  return `<g pointer-events="none"><rect x="${rx}" y="${y-7.5}" width="${w}" height="15" rx="2" fill="${c.hex}" stroke="${c.stroke||c.hex}" stroke-width="1"/>
+          <text x="${rx+w/2}" y="${y+3.5}" text-anchor="middle" fill="${c.text}" font-family="Consolas,monospace" font-size="9.5" font-weight="700">${esc(text)}</text></g>`;
+}
+
+function termTag(x, y, text) {
+  const tw = text.length * 5.8 + 12;
+  return `<g pointer-events="none"><rect x="${x-tw/2}" y="${y-7.5}" width="${tw}" height="15" rx="2" fill="#f1f5f9" stroke="#94a3b8" stroke-width="0.9"/>
+          <text x="${x}" y="${y+3.2}" text-anchor="middle" fill="#334155" font-family="Consolas,monospace" font-size="9" font-weight="700">${esc(text)}</text></g>`;
+}
+
+function drawUsbPort(x, y, side = "R", lbl = "USB") {
+  const rx = side === "R" ? x - 14 : x;
+  return `<g pointer-events="none">
+    <rect x="${rx}" y="${y-6.5}" width="14" height="13" rx="1.5" fill="#e2e8f0" stroke="#334155" stroke-width="1.2"/>
+    <rect x="${rx+3}" y="${y-3.5}" width="8" height="7" rx="0.8" fill="#2563eb"/>
+    ${lbl?`<text x="${side==='R'?rx-5:rx+18}" y="${y+3.5}" text-anchor="${side==='R'?'end':'start'}" fill="#1e293b" font-family="Consolas,monospace" font-size="9.5" font-weight="700">${esc(lbl)}</text>`:""}
+  </g>`;
+}
+
+function drawBarrelJack(x, y) {
+  return `<g pointer-events="none">
+    <rect x="${x-8}" y="${y-8.5}" width="16" height="17" rx="2" fill="#18181b" stroke="#0f172a" stroke-width="1.2"/>
+    <circle cx="${x}" cy="${y}" r="4.3" fill="#94a3b8" stroke="#334155" stroke-width="1"/>
+    <circle cx="${x}" cy="${y}" r="1.8" fill="#dc2626"/>
+  </g>`;
+}
+
+function drawJst(x, y, pins, pitch = 15) {
+  const w = 16, h = pins * pitch + 6, x0 = x - w/2, y0 = y - h/2;
+  let r = "";
+  for (let i = 0; i < pins; i++) r += `<rect x="${x0+3}" y="${y0+3+i*pitch+pitch/2-2.2}" width="10" height="4.4" fill="#d6d3d1" stroke="#78716c" stroke-width="0.7"/>`;
+  return `<g pointer-events="none"><rect x="${x0}" y="${y0}" width="${w}" height="${h}" rx="2" fill="#f5f2e9" stroke="#78716c" stroke-width="1.2"/>${r}</g>`;
+}
+
+function drawPhoenix(x, y, pins = 2, pitch = 22) {
+  const w = 17, h = pins * pitch + 6, x0 = x - w/2, y0 = y - h/2;
+  let r = "";
+  for (let i = 0; i < pins; i++) {
+    const py = y0 + 3 + i * pitch + pitch/2;
+    r += `<circle cx="${x0+9.5}" cy="${py}" r="4" fill="#e2e8f0" stroke="#334155" stroke-width="0.9"/><line x1="${x0+9.5}" y1="${py-2.4}" x2="${x0+9.5}" y2="${py+2.4}" stroke="#334155" stroke-width="1"/><rect x="${x0}" y="${py-3}" width="4" height="6" fill="#0f172a"/>`;
+  }
+  return `<g pointer-events="none"><rect x="${x0}" y="${y0}" width="${w}" height="${h}" rx="2" fill="#16a34a" stroke="#14532d" stroke-width="1.3"/>${r}</g>`;
+}
+
+function drawSolderTab(x, y, col = "#dc2626") {
+  return `<g pointer-events="none">
+    <rect x="${x-7}" y="${y-5}" width="14" height="10" rx="1.5" fill="#d4d4d8" stroke="#475569" stroke-width="1"/>
+    <circle cx="${x}" cy="${y}" r="2.2" fill="${col}"/>
+  </g>`;
+}
+
+function drawInlineFuse(x, y, lbl = "2A FUSE") {
+  return `<g pointer-events="none">
+    <rect x="${x-32}" y="${y-11}" width="64" height="22" rx="2" fill="#ffffff" stroke="#dc2626" stroke-width="1.5"/>
+    <rect x="${x-26}" y="${y-8}" width="52" height="16" rx="1.5" fill="#fef2f2" stroke="#ef4444" stroke-width="0.9"/>
+    <text x="${x}" y="${y+3.2}" text-anchor="middle" fill="#b91c1c" font-family="Consolas,monospace" font-size="9.5" font-weight="700">${esc(lbl)}</text>
+  </g>`;
+}
+
+// ============================================================================
+// REALISTIC HARDWARE GRAPHIC ILLUSTRATIONS (Instantly Recognizable on Bench!)
+// ============================================================================
+function gfxLaptop(x, y) {
+  // Sleek dark-aluminum laptop running AutoScope Observer UI
+  return `<g transform="translate(${x},${y})" pointer-events="none">
+    <!-- Lid / Screen bezel -->
+    <rect x="10" y="0" width="96" height="62" rx="4" fill="#1e293b" stroke="#0f172a" stroke-width="1.5"/>
+    <!-- Live darkfield microbe screen -->
+    <rect x="15" y="5" width="86" height="51" rx="1.5" fill="#09090b"/>
+    <circle cx="42" cy="30" r="14" fill="#111827" stroke="#334155" stroke-width="0.8"/>
+    <ellipse cx="38" cy="27" rx="5" ry="2.2" transform="rotate(-25 38 27)" fill="#7dd3fc" opacity="0.9"/>
+    <circle cx="47" cy="34" r="2.5" fill="#fde047"/>
+    <circle cx="36" cy="35" r="1.4" fill="#38bdf8"/>
+    <!-- Side UI telemetry bars -->
+    <rect x="62" y="10" width="34" height="6" rx="1" fill="#d95a11"/>
+    <rect x="62" y="20" width="34" height="14" rx="1" fill="#1e293b"/>
+    <rect x="65" y="24" width="20" height="2.5" fill="#4ade80"/>
+    <rect x="65" y="29" width="26" height="2.5" fill="#94a3b8"/>
+    <rect x="62" y="38" width="34" height="13" rx="1" fill="#1e293b"/>
+    <rect x="65" y="42" width="14" height="5" rx="1" fill="#2563eb"/>
+    <rect x="81" y="42" width="12" height="5" rx="1" fill="#dc2626"/>
+    <!-- Angled keyboard deck -->
+    <polygon points="10,63 106,63 116,82 0,82" fill="#cbd5e1" stroke="#475569" stroke-width="1.3"/>
+    <polygon points="16,66 100,66 105,74 11,74" fill="#334155"/>
+    <rect x="46" y="76" width="24" height="4" rx="1" fill="#94a3b8"/>
+    <rect x="0" y="82" width="116" height="4" rx="1.5" fill="#64748b"/>
+  </g>`;
+}
+
+function gfxSmpsBrick(x, y) {
+  // ROBOTIS matte-black 12V 5A laptop-style SMPS power brick
+  return `<g transform="translate(${x},${y})" pointer-events="none">
+    <!-- AC cord stub entering left -->
+    <path d="M 0 36 L 16 36" stroke="#18181b" stroke-width="5" stroke-linecap="round"/>
+    <rect x="14" y="29" width="10" height="14" rx="1.5" fill="#334155" stroke="#0f172a"/>
+    <!-- Brick casing -->
+    <rect x="24" y="10" width="108" height="52" rx="5" fill="#27272a" stroke="#09090b" stroke-width="1.6"/>
+    <rect x="28" y="14" width="100" height="44" rx="3" fill="#18181b" stroke="#3f3f46" stroke-width="0.9"/>
+    <!-- Green LED -->
+    <circle cx="116" cy="23" r="3.2" fill="#22c55e" stroke="#14532d" stroke-width="0.8"/>
+    <!-- Label plate -->
+    <rect x="35" y="21" width="70" height="30" rx="2" fill="#27272a" stroke="#52525b" stroke-width="0.8"/>
+    <text x="70" y="34" text-anchor="middle" fill="#f4f4f5" font-family="Consolas,monospace" font-size="9" font-weight="700">SMPS 12V 5A</text>
+    <text x="70" y="45" text-anchor="middle" fill="#a1a1aa" font-family="Consolas,monospace" font-size="8">ROBOTIS · 60W</text>
+    <!-- Strain relief out right -->
+    <rect x="132" y="31" width="11" height="10" rx="1.5" fill="#3f3f46" stroke="#0f172a"/>
+  </g>`;
+}
+
+function gfxWallWart(x, y) {
+  // Compact 12V wall-wart plug adapter
+  return `<g transform="translate(${x},${y})" pointer-events="none">
+    <!-- Prongs -->
+    <rect x="6" y="22" width="16" height="4" rx="1" fill="#cbd5e1" stroke="#475569"/>
+    <rect x="6" y="38" width="16" height="4" rx="1" fill="#cbd5e1" stroke="#475569"/>
+    <!-- Body -->
+    <rect x="22" y="10" width="66" height="44" rx="5" fill="#1e293b" stroke="#09090b" stroke-width="1.5"/>
+    <circle cx="76" cy="20" r="2.8" fill="#ef4444"/>
+    <text x="51" y="35" text-anchor="middle" fill="#f8fafc" font-family="Consolas,monospace" font-size="9" font-weight="700">12V DC</text>
+    <text x="51" y="46" text-anchor="middle" fill="#94a3b8" font-family="Consolas,monospace" font-size="8">≥1A WALL</text>
+    <rect x="88" y="27" width="10" height="10" rx="1.5" fill="#475569"/>
+  </g>`;
+}
+
+function gfxMicroscope(x, y) {
+  // Recognizable white Woehrsh compound trinocular microscope + black USB camera + orange Pumped Slide!
+  return `<g transform="translate(${x},${y})" pointer-events="none">
+    <!-- White base -->
+    <path d="M 16 122 L 104 122 L 108 134 L 12 134 Z" fill="#f1f5f9" stroke="#475569" stroke-width="1.4"/>
+    <!-- Glowing yellow LED illuminator dome -->
+    <ellipse cx="48" cy="121" rx="12" ry="4" fill="#fef08a" stroke="#ca8a04" stroke-width="1.1"/>
+    <!-- Vertical C-arm column (right side) -->
+    <path d="M 80 122 L 80 48 Q 80 34 62 34 L 46 34 L 46 46 L 64 46 Q 68 46 68 54 L 68 122 Z" fill="#f8fafc" stroke="#475569" stroke-width="1.4"/>
+    <!-- Coaxial focus knob -->
+    <circle cx="75" cy="96" r="10" fill="#27272a" stroke="#09090b" stroke-width="1.2"/>
+    <circle cx="75" cy="96" r="5" fill="#52525b"/>
+    <!-- Trinocular head + eyepieces -->
+    <polygon points="36,34 66,34 72,22 30,22" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+    <line x1="34" y1="26" x2="18" y2="14" stroke="#1e293b" stroke-width="7" stroke-linecap="round"/>
+    <line x1="20" y1="15" x2="16" y2="12" stroke="#64748b" stroke-width="9" stroke-linecap="round"/>
+    <!-- VERTICAL BLACK HD USB EYEPIECE CAMERA on top trinocular port! -->
+    <rect x="44" y="12" width="12" height="10" fill="#475569" stroke="#1e293b"/>
+    <rect x="39" y="0" width="22" height="14" rx="2.5" fill="#18181b" stroke="#2563eb" stroke-width="1.5"/>
+    <circle cx="50" cy="7" r="3" fill="#2563eb"/>
+    <!-- Revolving 4-objective nosepiece -->
+    <ellipse cx="48" cy="49" rx="15" ry="4.5" fill="#334155" stroke="#0f172a"/>
+    <!-- Objectives: active blue 40x straight down, angled 10x yellow, 4x red -->
+    <rect x="44" y="52" width="8" height="20" rx="1" fill="#e2e8f0" stroke="#334155"/>
+    <rect x="44" y="64" width="8" height="3" fill="#2563eb"/>
+    <polygon points="35,51 41,53 36,68 30,66" fill="#cbd5e1" stroke="#475569"/>
+    <polygon points="61,51 55,53 60,66 66,64" fill="#cbd5e1" stroke="#475569"/>
+    <!-- Black mechanical XY stage + ORANGE PUMPED SLIDE on top! -->
+    <rect x="20" y="79" width="54" height="7" rx="1" fill="#18181b" stroke="#09090b"/>
+    <rect x="32" y="74" width="30" height="5" rx="1" fill="#ea580c" stroke="#9a3412" stroke-width="0.9"/>
+    <rect x="41" y="74.5" width="12" height="3" fill="#bae6fd"/>
+    <!-- Abbe 1.25 NA condenser + darkfield filter tray underneath -->
+    <rect x="38" y="88" width="20" height="13" rx="2" fill="#27272a" stroke="#09090b"/>
+    <rect x="35" y="102" width="26" height="3" rx="1" fill="#d95a11"/>
+    <!-- Label -->
+    <text x="60" y="144" text-anchor="middle" fill="#64748b" font-family="Consolas,monospace" font-size="8.5" font-weight="700">TRINOCULAR + USB CAM</text>
+  </g>`;
+}
+
+function gfxU2d2Phb(x, y) {
+  // Faithful PCB visual matching user's REAL photo (blue PHB PCB, green Phoenix, barrel jack, rocker SW, cap, white JSTs, translucent red U2D2 below!)
+  return `<g transform="translate(${x},${y})" pointer-events="none">
+    <!-- Blue-Navy Power Hub PCB -->
+    <rect x="0" y="0" width="144" height="114" rx="4" fill="#16354d" stroke="#0c2233" stroke-width="1.6"/>
+    <!-- 4 corner mounting holes -->
+    <circle cx="8" cy="8" r="3" fill="#f8fafc" stroke="#94a3b8"/>
+    <circle cx="136" cy="8" r="3" fill="#f8fafc" stroke="#94a3b8"/>
+    <circle cx="8" cy="106" r="3" fill="#f8fafc" stroke="#94a3b8"/>
+    <circle cx="136" cy="106" r="3" fill="#f8fafc" stroke="#94a3b8"/>
+
+    <!-- Top-Left: Green 2P Phoenix Screw Block -->
+    <rect x="20" y="4" width="32" height="18" rx="1.5" fill="#16a34a" stroke="#14532d" stroke-width="1.1"/>
+    <circle cx="29" cy="13" r="4" fill="#cbd5e1" stroke="#334155"/><line x1="26" y1="13" x2="32" y2="13" stroke="#334155"/>
+    <circle cx="43" cy="13" r="4" fill="#cbd5e1" stroke="#334155"/><line x1="40" y1="13" x2="46" y2="13" stroke="#334155"/>
+    <text x="36" y="31" text-anchor="middle" fill="#86efac" font-family="Consolas,monospace" font-size="7.5" font-weight="700">−   +</text>
+
+    <!-- Top-Center: Black DC Barrel Jack -->
+    <rect x="60" y="2" width="24" height="26" rx="2" fill="#18181b" stroke="#52525b" stroke-width="1.1"/>
+    <circle cx="72" cy="10" r="4.5" fill="#3f3f46" stroke="#94a3b8"/>
+    <text x="72" y="37" text-anchor="middle" fill="#cbd5e1" font-family="Consolas,monospace" font-size="7">12V IN</text>
+
+    <!-- Top-Right: Black Rocker Power Switch -->
+    <rect x="96" y="6" width="28" height="24" rx="2" fill="#09090b" stroke="#52525b" stroke-width="1.2"/>
+    <rect x="100" y="10" width="20" height="16" rx="1" fill="#27272a"/>
+    <text x="110" y="21" text-anchor="middle" fill="#fde047" font-family="Consolas,monospace" font-size="8" font-weight="700">I/O</text>
+
+    <!-- Silver Electrolytic Capacitor -->
+    <circle cx="96" cy="58" r="10.5" fill="#e2e8f0" stroke="#64748b" stroke-width="1.2"/>
+    <path d="M 96 47.5 A 10.5 10.5 0 0 1 96 68.5 Z" fill="#94a3b8" opacity="0.5"/>
+    <text x="96" y="61" text-anchor="middle" fill="#0f172a" font-family="Consolas,monospace" font-size="7" font-weight="700">470µF</text>
+
+    <!-- 3x Stacked White 3-Pin JST-EH TTL Header Banks (like in user's photo!) -->
+    ${[42, 62, 82].map(jy => `
+      <rect x="14" y="${jy}" width="32" height="14" rx="1.5" fill="#f5f5f4" stroke="#78716c" stroke-width="1"/>
+      <rect x="18" y="${jy+4}" width="4" height="6" fill="#a8a29e"/>
+      <rect x="28" y="${jy+4}" width="4" height="6" fill="#a8a29e"/>
+      <rect x="38" y="${jy+4}" width="4" height="6" fill="#a8a29e"/>
+    `).join("")}
+    <rect x="52" y="54" width="26" height="14" rx="1.5" fill="#f5f5f4" stroke="#78716c" stroke-width="1"/>
+    <text x="30" y="106" text-anchor="middle" fill="#bae6fd" font-family="Consolas,monospace" font-size="7.5" font-weight="700">TTL JST-EH</text>
+
+    <!-- Translucent RED-GLOWING U2D2 Dongle mounted underneath -->
+    <rect x="14" y="122" width="116" height="36" rx="5" fill="#fee2e2" fill-opacity="0.88" stroke="#ef4444" stroke-width="1.6"/>
+    <!-- Glowing red LED aura inside U2D2 -->
+    <circle cx="92" cy="140" r="11" fill="#ef4444" opacity="0.28"/>
+    <circle cx="92" cy="140" r="4.2" fill="#dc2626"/>
+    <rect x="10" y="133" width="10" height="14" rx="1" fill="#cbd5e1" stroke="#475569"/>
+    <text x="58" y="138" text-anchor="middle" fill="#7f1d1d" font-family="Consolas,monospace" font-size="9.5" font-weight="700">U2D2</text>
+    <text x="58" y="150" text-anchor="middle" fill="#991b1b" font-family="Consolas,monospace" font-size="7.5">FTDI · 1 Mbps</text>
+
+    <!-- Short 3-pin jumper connecting U2D2 up into PHB -->
+    <path d="M 65 122 C 65 104, 65 90, 65 68" fill="none" stroke="#18181b" stroke-width="2.2"/>
+    <path d="M 69 122 C 69 104, 69 90, 69 68" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+    <path d="M 73 122 C 73 104, 73 90, 73 68" fill="none" stroke="#94a3b8" stroke-width="2.2"/>
+  </g>`;
+}
+
+function gfxUsbRelay(x, y) {
+  // Recognizable DSD TECH SH-UR01A blue USB relay board w/ metallic USB-A plug, CP2102N, Omron G5V-1 & 3P green clamp
+  return `<g transform="translate(${x},${y})" pointer-events="none">
+    <!-- Silver USB-A male plug protruding left -->
+    <rect x="0" y="28" width="24" height="22" rx="1.5" fill="#e2e8f0" stroke="#475569" stroke-width="1.3"/>
+    <rect x="5" y="32" width="6" height="4" fill="#64748b"/>
+    <rect x="5" y="42" width="6" height="4" fill="#64748b"/>
+    <!-- Royal Blue PCB -->
+    <rect x="24" y="10" width="144" height="60" rx="3.5" fill="#1d4ed8" stroke="#1e3a8a" stroke-width="1.6"/>
+    <!-- CP2102N black square QFN IC -->
+    <rect x="34" y="28" width="22" height="22" rx="1.5" fill="#18181b" stroke="#94a3b8" stroke-width="1"/>
+    <text x="45" y="42" text-anchor="middle" fill="#e2e8f0" font-family="Consolas,monospace" font-size="6.5">2102</text>
+    <!-- Red/Green status LEDs -->
+    <circle cx="40" cy="18" r="2.6" fill="#ef4444"/>
+    <circle cx="50" cy="18" r="2.6" fill="#22c55e"/>
+    <!-- Prominent white/black OMRON G5V-1 rectangular relay block -->
+    <rect x="68" y="18" width="58" height="44" rx="2.5" fill="#f8fafc" stroke="#334155" stroke-width="1.3"/>
+    <rect x="68" y="18" width="58" height="10" rx="1.5" fill="#0f172a"/>
+    <text x="97" y="26" text-anchor="middle" fill="#ffffff" font-family="Consolas,monospace" font-size="7.2" font-weight="700">OMRON</text>
+    <text x="97" y="41" text-anchor="middle" fill="#0f172a" font-family="Consolas,monospace" font-size="8.5" font-weight="700">G5V-1</text>
+    <text x="97" y="54" text-anchor="middle" fill="#dc2626" font-family="Consolas,monospace" font-size="7" font-weight="700">1A 24VDC</text>
+    <!-- Green 3P screw block on right edge -->
+    <rect x="136" y="14" width="28" height="52" rx="2" fill="#16a34a" stroke="#14532d" stroke-width="1.2"/>
+    ${[24, 40, 56].map(sy => `<circle cx="150" cy="${sy}" r="4.8" fill="#e2e8f0" stroke="#334155"/><line x1="146" y1="${sy}" x2="154" y2="${sy}" stroke="#334155"/>`).join("")}
+  </g>`;
+}
+
+function gfxXl430Servo(x, y, planned = false) {
+  // Realistic matte-black ROBOTIS Dynamixel XL430-W250-T silhouette + orange herringbone pinion!
+  const bodyFill = planned ? "#fef3c7" : "#27272a";
+  const bodyStrk = planned ? "#b45309" : "#09090b";
+  const hornFill = planned ? "#f59e0b" : "#ea580c";
+  return `<g transform="translate(${x},${y})" pointer-events="none">
+    <!-- Servo rectangular casing with bevels -->
+    <rect x="0" y="6" width="84" height="52" rx="4" fill="${bodyFill}" stroke="${bodyStrk}" stroke-width="1.5" ${planned?'stroke-dasharray="4,3"':''}/>
+    <!-- Mounting ears / M2.5 notches -->
+    <rect x="4" y="2" width="12" height="4" rx="1" fill="${bodyFill}" stroke="${bodyStrk}"/>
+    <rect x="68" y="2" width="12" height="4" rx="1" fill="${bodyFill}" stroke="${bodyStrk}"/>
+    <rect x="4" y="58" width="12" height="4" rx="1" fill="${bodyFill}" stroke="${bodyStrk}"/>
+    <rect x="68" y="58" width="12" height="4" rx="1" fill="${bodyFill}" stroke="${bodyStrk}"/>
+    <!-- Rear recessed panel + LED -->
+    <rect x="6" y="13" width="24" height="38" rx="2" fill="${planned?'#fde68a':'#18181b'}" stroke="${planned?'#d97706':'#3f3f46'}"/>
+    <circle cx="18" cy="22" r="2.8" fill="${planned?'#f59e0b':'#22c55e'}"/>
+    <text x="18" y="42" text-anchor="middle" fill="${planned?'#92400e':'#a1a1aa'}" font-family="Consolas,monospace" font-size="6.8" font-weight="700">XL430</text>
+    <!-- Circular Orange Herringbone Pinion + Black Dynamixel Horn -->
+    <circle cx="56" cy="32" r="20" fill="${hornFill}" stroke="#9a3412" stroke-width="1.4" stroke-dasharray="3.5,2.2"/>
+    <circle cx="56" cy="32" r="14" fill="${planned?'#fffbeb':'#18181b'}" stroke="#71717a" stroke-width="1.1"/>
+    <circle cx="56" cy="32" r="4" fill="#cbd5e1" stroke="#334155"/>
+    <!-- 4 M2 horn screw dots -->
+    <circle cx="56" cy="22" r="1.5" fill="#94a3b8"/><circle cx="56" cy="42" r="1.5" fill="#94a3b8"/>
+    <circle cx="46" cy="32" r="1.5" fill="#94a3b8"/><circle cx="66" cy="32" r="1.5" fill="#94a3b8"/>
+  </g>`;
+}
+
+function gfxPeristalticPump(x, y) {
+  // Recognizable Kamoer NKP 3-roller peristaltic pump head + silicone tube loop + cylindrical DC motor!
+  return `<g transform="translate(${x},${y})" pointer-events="none">
+    <!-- Cylindrical brushed DC motor canister behind pump head -->
+    <rect x="10" y="34" width="56" height="46" rx="5" fill="#94a3b8" stroke="#334155" stroke-width="1.5"/>
+    <rect x="10" y="34" width="10" height="46" rx="2" fill="#475569" stroke="#1e293b"/>
+    <text x="42" y="54" text-anchor="middle" fill="#0f172a" font-family="Consolas,monospace" font-size="8" font-weight="700">12V DC</text>
+    <text x="42" y="65" text-anchor="middle" fill="#1e293b" font-family="Consolas,monospace" font-size="7">KAMOER</text>
+
+    <!-- Silicone tubing entering & exiting bottom of pump head -->
+    <path d="M 88 92 L 88 112" stroke="#38bdf8" stroke-width="6.5" stroke-linecap="round"/>
+    <path d="M 88 92 L 88 112" stroke="#e0f2fe" stroke-width="3" stroke-linecap="round"/>
+    <path d="M 122 92 L 122 112" stroke="#38bdf8" stroke-width="6.5" stroke-linecap="round"/>
+    <path d="M 122 92 L 122 112" stroke="#e0f2fe" stroke-width="3" stroke-linecap="round"/>
+    <text x="72" y="114" text-anchor="end" fill="#0369a1" font-family="Consolas,monospace" font-size="8" font-weight="700">IN (JAR)</text>
+    <text x="138" y="114" text-anchor="start" fill="#0369a1" font-family="Consolas,monospace" font-size="8" font-weight="700">OUT (SLIDE)</text>
+
+    <!-- Clear Circular Peristaltic Pump Head Housing -->
+    <circle cx="105" cy="56" r="36" fill="#f8fafc" stroke="#334155" stroke-width="2"/>
+    <!-- Curved internal silicone tube wrapped around rollers -->
+    <path d="M 86 84 A 28 28 0 1 1 124 84" fill="none" stroke="#38bdf8" stroke-width="6.5" stroke-linecap="round"/>
+    <path d="M 86 84 A 28 28 0 1 1 124 84" fill="none" stroke="#e0f2fe" stroke-width="2.6" stroke-linecap="round"/>
+    <!-- 3 Planetary Squeeze Rollers -->
+    <circle cx="105" cy="36" r="8.5" fill="#ffffff" stroke="#475569" stroke-width="1.4"/>
+    <circle cx="105" cy="36" r="2.5" fill="#64748b"/>
+    <circle cx="88" cy="66" r="8.5" fill="#ffffff" stroke="#475569" stroke-width="1.4"/>
+    <circle cx="88" cy="66" r="2.5" fill="#64748b"/>
+    <circle cx="122" cy="66" r="8.5" fill="#ffffff" stroke="#475569" stroke-width="1.4"/>
+    <circle cx="122" cy="66" r="2.5" fill="#64748b"/>
+    <!-- Center hub -->
+    <circle cx="105" cy="56" r="7" fill="#334155" stroke="#0f172a"/>
+    <circle cx="105" cy="56" r="2.5" fill="#e2e8f0"/>
+  </g>`;
+}
+
+function gfxAxialDiode(x, y1, y2) {
+  // Realistic black cylindrical 1N4007 axial diode w/ silver cathode stripe facing UP toward +12V!
+  const ym = (y1 + y2) / 2;
+  return `<g pointer-events="none">
+    <line x1="${x}" y1="${y1}" x2="${x}" y2="${ym-16}" stroke="#94a3b8" stroke-width="2.2"/>
+    <line x1="${x}" y1="${ym+16}" x2="${x}" y2="${y2}" stroke="#94a3b8" stroke-width="2.2"/>
+    <!-- Black diode epoxy body -->
+    <rect x="${x-7.5}" y="${ym-16}" width="15" height="32" rx="2.5" fill="#18181b" stroke="#09090b" stroke-width="1.2"/>
+    <!-- Prominent SILVER CATHODE BAND at top (near +12V!) -->
+    <rect x="${x-7.5}" y="${ym-12}" width="15" height="5" fill="#e2e8f0"/>
+    <text x="${x+12}" y="${ym-7}" fill="#b91c1c" font-family="Consolas,monospace" font-size="8.5" font-weight="700">1N4007</text>
+    <text x="${x+12}" y="${ym+4}" fill="#7f1d1d" font-family="Consolas,monospace" font-size="8">Band → (+)</text>
+  </g>`;
+}
+
+// ============================================================================
+// SINGLE-SHEET COMPLETE SYSTEM SCHEMATIC (ALL PARTS + GRAPHICS!)
+// ============================================================================
+function buildSheetSys() {
+  _topLayer = [];
+  const isShared = (pumpMode === "shared");
+  const modeTxt = isShared
+    ? "CONSOLIDATED: SINGLE 12V 5A SMPS SHARED VIA PHB PHOENIX + 2A FUSE (48% PEAK)"
+    : "CURRENT BENCH: SEPARATE 12V PUMP BRICK (TOGGLE ABOVE FOR SHARED 12V BUS)";
+  const hdr = `<rect x="18" y="14" width="1644" height="26" rx="2" fill="#fff7ed" stroke="#fdba74"/>
+               <text x="30" y="31" fill="#9a3412" font-family="Consolas,monospace" font-size="11.5" font-weight="700">AUTOSCOPE COMPLETE SYSTEM WIRING (SINGLE SHEET) — ${modeTxt}</text>`;
+
+  // 1. HOST PC LAPTOP (Top-Left)
+  const hostPc = `<g>
+    <rect x="30" y="60" width="278" height="218" rx="4" fill="#ffffff" stroke="#1e293b" stroke-width="1.8"/>
+    <rect x="30" y="60" width="278" height="24" rx="2" fill="#1e293b"/>
+    <text x="169" y="76" text-anchor="middle" fill="#fff" font-family="Consolas,monospace" font-size="11" font-weight="700">HOST PC (OBSERVER + MCP)</text>
+    ${gfxLaptop(44, 102)}
+    <text x="102" y="208" text-anchor="middle" fill="#475569" font-family="Consolas,monospace" font-size="9.5">Win 11 · Python FastAPI</text>
+    <text x="102" y="222" text-anchor="middle" fill="#64748b" font-family="Consolas,monospace" font-size="9">3× USB 2.0 (~0.5 A)</text>
+    ${drawUsbPort(308, 134, "R", "USB-1: CAM")}
+    ${drawUsbPort(308, 182, "R", "USB-2: U2D2")}
+    ${drawUsbPort(308, 230, "R", "USB-3: RELAY")}
+    ${termTag(169, 264, "USB-A HOST PORTS (5V / DATA)")}
+  </g>`;
+
+  // 2. ROBOTIS SMPS 12V 5A (Mid-Left)
+  const smps = `<g>
+    <rect x="30" y="318" width="278" height="176" rx="4" fill="#ffffff" stroke="#dc2626" stroke-width="1.8"/>
+    <rect x="30" y="318" width="278" height="24" rx="2" fill="#dc2626"/>
+    <text x="169" y="334" text-anchor="middle" fill="#fff" font-family="Consolas,monospace" font-size="11" font-weight="700">ROBOTIS SMPS 12V 5A (60W)</text>
+    ${gfxSmpsBrick(42, 360)}
+    <text x="114" y="446" text-anchor="middle" fill="#475569" font-family="Consolas,monospace" font-size="9.5">Included w/ U2D2 Set</text>
+    ${pinFlag(292, 408, "+12V", "RED", "right", 42)}
+    ${pinFlag(292, 434, "GND",  "BLK", "right", 42)}
+    ${drawBarrelJack(308, 421)}
+    ${termTag(169, 480, "5.5×2.5mm CENTER (+) BARREL")}
+  </g>`;
+
+  // 3. PUMP 12V WALL BRICK (Bottom-Left)
+  const pumpBrick = isShared ? `<g>
+    <rect x="30" y="544" width="278" height="196" rx="4" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.5" stroke-dasharray="6,4"/>
+    <rect x="30" y="544" width="278" height="24" rx="2" fill="#16a34a"/>
+    <text x="169" y="560" text-anchor="middle" fill="#fff" font-family="Consolas,monospace" font-size="11" font-weight="700">PUMP BRICK RETIRED (SHARED)</text>
+    <text x="48" y="596" fill="#166534" font-family="Segoe UI,sans-serif" font-size="12" font-weight="700">Sharing U2D2 12V 5A SMPS!</text>
+    <text x="48" y="620" fill="#334155" font-family="Consolas,monospace" font-size="10.5">• 3× XL430 + Pump: ~2.4 A (48%)</text>
+    <text x="48" y="640" fill="#334155" font-family="Consolas,monospace" font-size="10.5">• 4× XL430 + Pump: ~2.8 A (56%)</text>
+    <text x="48" y="664" fill="#b91c1c" font-family="Consolas,monospace" font-size="10.5" font-weight="700">• Fit 2A inline fuse + 1N4007!</text>
+    <text x="48" y="688" fill="#475569" font-family="Consolas,monospace" font-size="10">Saves 1 AC brick &amp; cord</text>
+  </g>` : `<g>
+    <rect x="30" y="544" width="278" height="196" rx="4" fill="#ffffff" stroke="#d95a11" stroke-width="1.8"/>
+    <rect x="30" y="544" width="278" height="24" rx="2" fill="#d95a11"/>
+    <text x="169" y="560" text-anchor="middle" fill="#fff" font-family="Consolas,monospace" font-size="11" font-weight="700">PUMP 12V WALL BRICK (CURRENT)</text>
+    ${gfxWallWart(46, 596)}
+    <text x="110" y="686" text-anchor="middle" fill="#475569" font-family="Consolas,monospace" font-size="9.5">Dedicated 12V ≥1A Supply</text>
+    ${pinFlag(292, 626, "+12V", "RED", "right", 42)}
+    ${pinFlag(292, 656, "GND",  "BLK", "right", 42)}
+    ${drawBarrelJack(308, 641)}
+    ${termTag(169, 726, "BARREL / 18G PIGTAIL LEADS")}
+  </g>`;
+
+  // 4. WOEHRSH MICROSCOPE + CAMERA (Top-Center)
+  const scopeBox = `<g>
+    <rect x="482" y="60" width="434" height="186" rx="4" fill="#ffffff" stroke="#334155" stroke-width="1.8"/>
+    <rect x="482" y="60" width="434" height="24" rx="2" fill="#334155"/>
+    <text x="699" y="76" text-anchor="middle" fill="#fff" font-family="Consolas,monospace" font-size="11" font-weight="700">WOEHRSH TRINOCULAR MICROSCOPE (B0D2DNB2DG)</text>
+    ${drawUsbPort(482, 118, "L", "HD USB CAM")}
+    ${drawBarrelJack(482, 184)}
+    <text x="498" y="188" fill="#475569" font-family="Consolas,monospace" font-size="9.5" font-weight="700">LED DC IN (Stock Brick)</text>
+    <text x="500" y="144" fill="#0f172a" font-family="Segoe UI,sans-serif" font-size="11" font-weight="700">4×/10×/40×/100× + 1.25 NA Abbe</text>
+    <text x="500" y="160" fill="#64748b" font-family="Consolas,monospace" font-size="9.5">32 mm Darkfield · Orange 2×2 Slide</text>
+    ${gfxMicroscope(770, 90)}
+    ${termTag(622, 232, "USB-2.0 VIDEO + ISOLATED LED BRICK")}
+  </g>`;
+
+  // Small Stock LED Brick card in gap
+  const ledBrick = `<g>
+    <rect x="336" y="164" width="112" height="38" rx="3" fill="#f8fafc" stroke="#64748b" stroke-width="1.2"/>
+    <text x="392" y="180" text-anchor="middle" fill="#334155" font-family="Consolas,monospace" font-size="9" font-weight="700">STOCK LED BRICK</text>
+    <text x="392" y="194" text-anchor="middle" fill="#64748b" font-family="Consolas,monospace" font-size="8.5">120V AC → Scope</text>
+  </g>`;
+
+  // 5. ROBOTIS U2D2 + POWER HUB BOARD (Center — Faithful Visual!)
+  const phbBox = `<g>
+    <rect x="482" y="274" width="434" height="270" rx="4" fill="#f8fafc" stroke="#0f172a" stroke-width="2"/>
+    <rect x="482" y="274" width="434" height="24" rx="2" fill="#0f172a"/>
+    <text x="699" y="290" text-anchor="middle" fill="#fff" font-family="Consolas,monospace" font-size="11" font-weight="700">ROBOTIS U2D2 + POWER HUB BOARD (P2_U2D2_MOUNT)</text>
+
+    <!-- Faithful PCB + U2D2 graphic centered -->
+    ${gfxU2d2Phb(624, 314)}
+
+    <!-- Left Ports: Micro-USB (top) + DC Barrel IN (lower) -->
+    ${drawUsbPort(482, 332, "L", "MICRO-USB")}
+    ${drawBarrelJack(482, 421)}
+    ${pinFlag(498, 409, "+12V IN", "RED", "left", 52)}
+    ${pinFlag(498, 433, "GND IN",  "BLK", "left", 52)}
+    <text x="502" y="460" fill="#475569" font-family="Consolas,monospace" font-size="9">Rocker SW: ON</text>
+    <text x="502" y="474" fill="#64748b" font-family="Consolas,monospace" font-size="9">FTDI VID 0x0403</text>
+
+    <!-- Right Ports: TTL JST-EH 3P OUT (upper) + Green 2P Phoenix TAP (lower) -->
+    ${drawJst(916, 360, 3, 16)}
+    ${pinFlag(901, 344, "1:GND", "BLK", "right", 44)}
+    ${pinFlag(901, 360, "2:VDD", "RED", "right", 44)}
+    ${pinFlag(901, 376, "3:DAT", "WHT", "right", 44)}
+
+    ${drawPhoenix(916, 476, 2, 22)}
+    ${pinFlag(901, 465, "+12V TAP", "RED", "right", 56)}
+    ${pinFlag(901, 487, "GND TAP",  "BLK", "right", 56)}
+    <text x="840" y="514" text-anchor="middle" fill="${isShared?'#16a34a':'#64748b'}" font-family="Consolas,monospace" font-size="9" font-weight="700">${isShared?'TAP ACTIVE → 2A FUSE':'2P SPARE (EMPTY)'}</text>
+
+    ${termTag(699, 532, "DC 5.5×2.5 IN · GREEN 2P PHOENIX (18G FER) · 6× JST-EH 3P TTL")}
+  </g>`;
+
+  // 6. DSD TECH SH-UR01A USB RELAY (Lower-Center — Realistic Blue PCB Graphic!)
+  const relayBox = `<g>
+    <rect x="482" y="576" width="434" height="194" rx="4" fill="#ffffff" stroke="#2563eb" stroke-width="1.8"/>
+    <rect x="482" y="576" width="434" height="24" rx="2" fill="#2563eb"/>
+    <text x="699" y="592" text-anchor="middle" fill="#fff" font-family="Consolas,monospace" font-size="11" font-weight="700">DSD TECH SH-UR01A USB RELAY (CP2102N · 9600 8N1)</text>
+    ${drawUsbPort(482, 636, "L", "USB-A")}
+    <!-- Realistic Blue Relay PCB Graphic -->
+    ${gfxUsbRelay(598, 616)}
+    <text x="692" y="712" text-anchor="middle" fill="#1e3a8a" font-family="Consolas,monospace" font-size="9.5" font-weight="700">AT+CH1=1 → Close NO Contact</text>
+    <text x="692" y="727" text-anchor="middle" fill="#dc2626" font-family="Consolas,monospace" font-size="9.5" font-weight="700">Omron G5V-1 Max: 1A @ 24VDC</text>
+
+    ${drawPhoenix(916, 668, 3, 22)}
+    ${pinFlag(901, 646, "COM", "RED", "right", 36)}
+    ${pinFlag(901, 668, "NO",  "ORG", "right", 36)}
+    ${pinFlag(901, 690, "NC",  "GRY", "right", 36)}
+    ${termTag(699, 756, "USB-A (0x10C4:EA60) · GREEN 3P SCREW BLOCK (18G FER)")}
+  </g>`;
+
+  // 7. RIGHT ZONE TOP: ALL 3+1 DYNAMIXEL XL430-W250-T SERVOS (WITH GRAPHICS!)
+  const dxlZone = `<g>
+    <rect x="1058" y="60" width="598" height="492" rx="5" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="5,4"/>
+    <rect x="1058" y="60" width="598" height="22" rx="2" fill="#334155"/>
+    <text x="1070" y="75" fill="#fff" font-family="Consolas,monospace" font-size="10.5" font-weight="700">DYNAMIXEL XL430-W250-T TTL BUS · 1 Mbps · PROTOCOL 2.0 · EXTENDED POS MODE 4</text>
+  </g>`;
+
+  const servos = [
+    { id: "ID 3", title: "FOCUS (Z-AXIS)", sub: "Ratio 1.5× (24T→36T)", vel: "v=35 · a=14", status: "LIVE",    y: 94,  planned: false, portL: "IN (A)",  portR: "OUT (B)" },
+    { id: "ID 2", title: "STAGE UPPER Y",  sub: "Ratio 1.0× (32T→32T)", vel: "v=60 · a=20", status: "LIVE",    y: 208, planned: false, portL: "OUT (B)", portR: "IN (A)" },
+    { id: "ID 1", title: "STAGE LOWER X",  sub: "Ratio 1.0× (32T→36T)", vel: "v=10 · a=6",  status: "LIVE",    y: 322, planned: false, portL: "IN (A)",  portR: "OUT (B)" },
+    { id: "ID 4", title: "OBJ. TURRET",    sub: "22.5° 4-Obj Carousel",  vel: "4×/10×/40×/100×", status: "PLANNED", y: 436, planned: true,  portL: "",        portR: "IN (A)" },
+  ];
+
+  const servoCards = servos.map(s => {
+    const x = 1110, w = 486, h = 98, cy = s.y + 56;
+    const hdrCol = s.planned ? "#b45309" : "#1e293b";
+    return `<g>
+      <rect x="${x}" y="${s.y}" width="${w}" height="${h}" rx="4" fill="${s.planned?'#fffbeb':'#ffffff'}" stroke="${hdrCol}" stroke-width="${s.planned?1.5:1.7}" ${s.planned?'stroke-dasharray="6,4"':''}/>
+      <rect x="${x}" y="${s.y}" width="${w}" height="22" rx="2" fill="${hdrCol}"/>
+      <text x="${x+10}" y="${s.y+15}" fill="#fff" font-family="Consolas,monospace" font-size="10.5" font-weight="700">${s.id} · ${s.title}</text>
+      <rect x="${x+w-56}" y="${s.y+3}" width="48" height="15" rx="2" fill="${s.planned?'#fef3c7':'#16a34a'}"/>
+      <text x="${x+w-32}" y="${s.y+13.5}" text-anchor="middle" fill="${s.planned?'#92400e':'#fff'}" font-family="Consolas,monospace" font-size="9" font-weight="700">${s.status}</text>
+
+      <!-- Realistic XL430 Servo + Orange Herringbone Pinion graphic -->
+      ${gfxXl430Servo(x + 74, s.y + 28, s.planned)}
+
+      <!-- Text Specs beside graphic -->
+      <text x="${x+176}" y="${s.y+46}" fill="#0f172a" font-family="Consolas,monospace" font-size="11" font-weight="700">XL430-W250-T (12V · 1.4A Stall)</text>
+      <text x="${x+176}" y="${s.y+64}" fill="#334155" font-family="Consolas,monospace" font-size="10">${s.sub} · ${s.vel}</text>
+      <text x="${x+176}" y="${s.y+82}" fill="${s.planned?'#92400e':'#64748b'}" font-family="Consolas,monospace" font-size="9.5">${s.planned?'Set ID=4 &amp; 1 Mbps ALONE before joining bus!':'JST-EH 3P: 1=GND · 2=+12V · 3=DATA'}</text>
+
+      <!-- Left JST-EH 3P Port (ID 3, 2, 1) -->
+      ${s.portL ? `
+        ${drawJst(x, cy, 3, 15)}
+        ${pinFlag(x+12, cy-15, "1:G", "BLK", "left", 28)}
+        ${pinFlag(x+12, cy,    "2:V", "RED", "left", 28)}
+        ${pinFlag(x+12, cy+15, "3:D", "WHT", "left", 28)}
+      ` : ""}
+
+      <!-- Right JST-EH 3P Port (all 4) -->
+      ${drawJst(x+w, cy, 3, 15)}
+      ${pinFlag(x+w-12, cy-15, "1:G", "BLK", "right", 28)}
+      ${pinFlag(x+w-12, cy,    "2:V", "RED", "right", 28)}
+      ${pinFlag(x+w-12, cy+15, "3:D", "WHT", "right", 28)}
+    </g>`;
+  }).join("");
+
+  // 8. RIGHT ZONE BOTTOM: KAMOER NKP PERISTALTIC PUMP + 1N4007 FLYBACK DIODE!
+  const pumpBox = `<g>
+    <rect x="1110" y="576" width="546" height="194" rx="4" fill="#ffffff" stroke="#d95a11" stroke-width="1.8"/>
+    <rect x="1110" y="576" width="546" height="24" rx="2" fill="#d95a11"/>
+    <text x="1383" y="592" text-anchor="middle" fill="#fff" font-family="Consolas,monospace" font-size="11" font-weight="700">KAMOER NKP PERISTALTIC PUMP (B07GWJ78FN) + 1N4007 PROTECTION</text>
+    ${drawSolderTab(1110, 646, "#ea580c")}
+    ${drawSolderTab(1110, 722, "#18181b")}
+    ${pinFlag(1124, 646, "(+) +12V", "ORG", "left", 60)}
+    ${pinFlag(1124, 722, "(−) GND",  "BLK", "left", 60)}
+
+    <!-- Realistic Axial 1N4007 Diode wired right across motor terminals! -->
+    <line x1="1184" y1="646" x2="1216" y2="646" stroke="#ea580c" stroke-width="2"/>
+    <line x1="1184" y1="722" x2="1216" y2="722" stroke="#18181b" stroke-width="2"/>
+    ${gfxAxialDiode(1216, 646, 722)}
+
+    <!-- Realistic 3-Roller Peristaltic Pump Graphic -->
+    ${gfxPeristalticPump(1310, 616)}
+
+    <!-- Spec Callout on far right -->
+    <text x="1488" y="636" fill="#0f172a" font-family="Segoe UI,sans-serif" font-size="11.5" font-weight="700">NKP-DC-S10B</text>
+    <text x="1488" y="654" fill="#334155" font-family="Consolas,monospace" font-size="10">12V DC (~5W)</text>
+    <text x="1488" y="670" fill="#334155" font-family="Consolas,monospace" font-size="10">0.42A Steady</text>
+    <text x="1488" y="686" fill="#dc2626" font-family="Consolas,monospace" font-size="10" font-weight="700">~1.0A Inrush</text>
+    <text x="1488" y="708" fill="#0369a1" font-family="Consolas,monospace" font-size="9.5">3×5mm Silicone</text>
+    <text x="1488" y="722" fill="#0369a1" font-family="Consolas,monospace" font-size="9.5">→ 2×2 Slide</text>
+
+    ${termTag(1383, 756, "SOLDER + 2:1 HEATSHRINK ON MOTOR TABS · 1N4007 ACROSS TABS")}
+  </g>`;
+
+  // ========================================================================
+  // WIRES & SLEEVED BUNDLES (Clean Orthogonal Gutters!)
+  // ========================================================================
+  const wires = [
+    // USB 1 -> Camera (up at X=328, strictly above STOCK LED BRICK!)
+    smoothSingle("H-USB-CAM", [[308,134],[328,134],[328,118],[482,118]], "BLU", 2.8, {x:404,y:102,text:"USB-2.0 CAM"}),
+    // Stock LED brick -> Scope
+    smoothSingle("H-PWR-SCOPE", [[448,184],[474,184]], "GRY", 2.8),
+    // USB 2 -> U2D2 Micro-USB (clean down X=460 to Y=332 — ABOVE SMPS, zero cross!)
+    smoothSingle("H-USB-U2D2", [[308,182],[332,182],[332,220],[460,220],[460,332],[482,332]], "BLU", 2.8, {x:428,y:220,text:"USB→U2D2"}),
+    // SMPS 12V 5A -> PHB Barrel IN (straight horizontal at Y=421)
+    smoothBundle("H-PWR-SMPS",
+      [{x:316,y:413,c:"RED",dir:"R"},{x:316,y:429,c:"BLK",dir:"R"}],
+      {x:344,y:421,inDir:"L"}, [[344,421],[444,421]], {x:444,y:421,inDir:"R"},
+      [{x:474,y:413,c:"RED",dir:"L"},{x:474,y:429,c:"BLK",dir:"L"}],
+      {x:394,y:382,count:"2W",spec:"18G · 12V 5A"}
+    ),
+    // USB 3 -> SH-UR01A Relay (clean white halo bridge over SMPS bundle at X=394!)
+    smoothSingle("H-USB-RELAY", [[308,230],[372,230],[372,636],[482,636]], "BLU", 2.8, {x:372,y:514,text:"USB→RELAY"}, true),
+
+    // PHB TTL OUT (924, 360) -> ID 3 Focus Port A (1102, 150)
+    smoothBundle("H-DXL-TRUNK",
+      [{x:924,y:345,c:"BLK",dir:"R"},{x:924,y:360,c:"RED",dir:"R"},{x:924,y:375,c:"WHT",dir:"R"}],
+      {x:962,y:360,inDir:"L"}, [[962,360],[994,360],[994,150],[1066,150]], {x:1066,y:150,inDir:"R"},
+      [{x:1102,y:135,c:"BLK",dir:"L"},{x:1102,y:150,c:"RED",dir:"L"},{x:1102,y:165,c:"WHT",dir:"L"}],
+      {x:994,y:252,count:"3W",spec:"22G · 18cm"}
+    ),
+
+    // ID 3 Port B (right 1604, 150) -> ID 2 Port A (right 1604, 264)
+    smoothBundle("H-DXL-Z-TO-Y",
+      [{x:1604,y:135,c:"BLK",dir:"R"},{x:1604,y:150,c:"RED",dir:"R"},{x:1604,y:165,c:"WHT",dir:"R"}],
+      {x:1636,y:150,inDir:"L"}, [[1636,150],[1636,264]], {x:1636,y:264,inDir:"L"},
+      [{x:1604,y:249,c:"BLK",dir:"R"},{x:1604,y:264,c:"RED",dir:"R"},{x:1604,y:279,c:"WHT",dir:"R"}],
+      null
+    ),
+
+    // ID 2 Port B (left 1102, 264) -> ID 1 Port A (left 1102, 378)
+    smoothBundle("H-DXL-Y-TO-X",
+      [{x:1102,y:249,c:"BLK",dir:"L"},{x:1102,y:264,c:"RED",dir:"L"},{x:1102,y:279,c:"WHT",dir:"L"}],
+      {x:1074,y:264,inDir:"R"}, [[1074,264],[1074,378]], {x:1074,y:378,inDir:"R"},
+      [{x:1102,y:363,c:"BLK",dir:"L"},{x:1102,y:378,c:"RED",dir:"L"},{x:1102,y:393,c:"WHT",dir:"L"}],
+      null
+    ),
+
+    // ID 1 Port B (right 1604, 378) -> ID 4 Turret Planned Port A (right 1604, 492)
+    smoothBundle("H-DXL-TURRET",
+      [{x:1604,y:363,c:"BLK",dir:"R"},{x:1604,y:378,c:"RED",dir:"R"},{x:1604,y:393,c:"WHT",dir:"R"}],
+      {x:1636,y:378,inDir:"L"}, [[1636,378],[1636,492]], {x:1636,y:492,inDir:"L"},
+      [{x:1604,y:477,c:"BLK",dir:"R"},{x:1604,y:492,c:"RED",dir:"R"},{x:1604,y:507,c:"WHT",dir:"R"}],
+      null, true
+    ),
+
+    // Relay NO (924, 668) -> Kamoer NKP (+) Tab (1103, 646)
+    smoothSingle("H-PUMP-LOAD", [[924,668],[1006,668],[1006,646],[1103,646]], "ORG", 3.2, {x:1012,y:626,text:"SW +12V (NO)"}),
+  ];
+
+  // Compact daisy-chain tags on the clean bus loops (placed in open margins)
+  _topLayer.push(
+    `<g onclick="selectBundle('H-DXL-Z-TO-Y',event)" style="cursor:pointer"><rect x="1604" y="198" width="52" height="18" rx="2" fill="#fff" stroke="#334155"/><text x="1630" y="210" text-anchor="middle" fill="#0f172a" font-family="Consolas,monospace" font-size="9" font-weight="700">3W Z→Y</text></g>`,
+    `<g onclick="selectBundle('H-DXL-Y-TO-X',event)" style="cursor:pointer"><rect x="1044" y="312" width="52" height="18" rx="2" fill="#fff" stroke="#334155"/><text x="1070" y="324" text-anchor="middle" fill="#0f172a" font-family="Consolas,monospace" font-size="9" font-weight="700">3W Y→X</text></g>`,
+    `<g onclick="selectBundle('H-DXL-TURRET',event)" style="cursor:pointer"><rect x="1598" y="426" width="58" height="18" rx="2" fill="#fffbeb" stroke="#b45309"/><text x="1627" y="438" text-anchor="middle" fill="#92400e" font-family="Consolas,monospace" font-size="8.5" font-weight="700">OPT ID4</text></g>`
+  );
+
+  let fuseEl = "";
+  if (isShared) {
+    // Shared mode: PHB Green 2P Phoenix (+12V y=465, GND y=487) drops cleanly DOWN (zero cross w/ DXL trunk!)
+    wires.push(
+      smoothSingle("H-PUMP-SUP-SHARED", [[924,465],[972,465],[972,606],[952,606],[952,646],[924,646]], "RED", 3.0),
+      smoothSingle("H-PUMP-SUP-SHARED", [[924,487],[1046,487],[1046,722],[1103,722]], "BLK", 3.0, {x:1046,y:560,text:"0V RET"})
+    );
+    fuseEl = drawInlineFuse(972, 542, "2A FUSE");
+  } else {
+    // Current Dual-PSU mode: clean bottom floor gutter below all boxes
+    wires.push(
+      smoothSingle("H-PUMP-SUP-DUAL", [[316,633],[352,633],[352,796],[978,796],[978,646],[924,646]], "RED", 3.0, {x:660,y:796,text:"PUMP +12V → RELAY COM"}),
+      smoothSingle("H-PUMP-SUP-DUAL", [[316,649],[334,649],[334,824],[1052,824],[1052,722],[1103,722]], "BLK", 3.0, {x:880,y:824,text:"PUMP 0V RETURN"})
+    );
+  }
+
+  return hdr + dxlZone + wires.join("") + hostPc + smps + pumpBrick + ledBrick + scopeBox + phbBox + relayBox + servoCards + pumpBox + fuseEl + _topLayer.join("");
+}
+
+function render() {
+  document.getElementById("diagram-svg").innerHTML = buildSheetSys();
+  applyVB();
+}
+function applyVB() { document.getElementById("diagram-svg").setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`); }
+
+function setSheet(s) {
+  activeSheet = s;
+  ["sys","sched"].forEach(k => document.getElementById(`tab-${k}`).classList.toggle("active", k === s));
+  const isGraph = (s !== "sched");
+  document.getElementById("canvas-pane").style.display = isGraph ? "block" : "none";
+  document.getElementById("inspector").style.display = isGraph ? "flex" : "none";
+  document.getElementById("zoom-tools").style.display = isGraph ? "flex" : "none";
+  document.getElementById("schedule-pane").classList.toggle("visible", !isGraph);
+  document.getElementById("sys-subbar").classList.toggle("visible", s === "sys");
+  if (isGraph) { vb = { ...VB_BASE.sys }; render(); if (!selId) renderDefaultInsp(); } else renderSchedule();
+}
+
+function setPumpMode(m) {
+  pumpMode = m;
+  ["dual","shared"].forEach(k => document.getElementById(`pm-${k}`).classList.toggle("active", k === m));
+  render();
+  if (selId === "H-PUMP-SUP-DUAL" || selId === "H-PUMP-SUP-SHARED") {
+    selectBundle(m === "shared" ? "H-PUMP-SUP-SHARED" : "H-PUMP-SUP-DUAL");
+  }
+}
+
+function selectBundle(bid, evt) { if (evt) evt.stopPropagation(); selId = bid; render(); renderBundleInsp(bid); }
+
+function renderDefaultInsp() {
+  document.getElementById("insp-tag").textContent = "BENCH GUIDE";
+  document.getElementById("insp-body").innerHTML = `
+    <div><h3 class="insp-title">AutoScope Single-Sheet Wiring</h3>
+    <div class="insp-sub">Visual hardware blocks + datasheet-verified pinouts for every cable on one sheet.</div></div>
+    <div class="callout crit"><strong>CRITICAL PUMP PROTECTION (1N4007)</strong>
+      • <b>SH-UR01A Limit:</b> Omron G5V-1 is rated <b>1 A @ 24 VDC</b> resistive; Kamoer NKP draws ~0.42 A steady (~1.0 A startup).<br/>
+      • <b>Action:</b> Solder a <b>1N4007 axial diode</b> directly across the pump motor tabs (<b>silver cathode stripe → +12V</b>) to suppress inductive arcs &amp; protect the 12V bus!
+    </div>
+    <div class="callout ok"><strong>SHARED 12V 5A CONSOLIDATION</strong>
+      • Toggle <b>CONSOLIDATED</b> above to preview retiring the separate pump brick via the U2D2 PHB green 2P Phoenix block + <b>2A inline fuse</b> (peak draw ~2.4 A = 48% of 5 A SMPS).
+    </div>
+    <div style="font-size:12px;color:#475569">Click any <b>braided bundle</b> or <b>wire</b> to inspect its exact Pin-to-Pin Crimp Table.</div>`;
+}
+
+function renderBundleInsp(bid) {
+  const b = BUNDLES[bid]; if (!b) return renderDefaultInsp();
+  document.getElementById("insp-tag").textContent = `${b.id} (${b.qty})`;
+  const rows = b.wires.map(w => {
+    const c = WCOL[w.c] || WCOL.BLK;
+    return `<tr><td><span class="wdot" style="background:${c.hex}"></span><b>${esc(c.name)}</b></td><td>${esc(w.a)}</td><td>${esc(w.b)}</td></tr>`;
+  }).join("");
+  document.getElementById("insp-body").innerHTML = `
+    <div><h3 class="insp-title">${esc(b.name)}</h3><div class="insp-sub">${b.wires.length}W · Qty: ${esc(b.qty)} · ${esc(b.awg)}</div></div>
+    <div class="spec-grid">
+      <div class="spec-cell"><div class="spec-k">Conductors</div><div class="spec-v">${b.wires.length} Wire(s)</div></div>
+      <div class="spec-cell"><div class="spec-k">Cut Length</div><div class="spec-v">${esc(b.cut)}</div></div>
+      <div class="spec-cell"><div class="spec-k">End A Term</div><div class="spec-v">${esc(b.termA)}</div></div>
+      <div class="spec-cell"><div class="spec-k">End B Term</div><div class="spec-v">${esc(b.termB)}</div></div>
+    </div>
+    <div><div class="spec-k" style="margin-bottom:5px">Exact Pin-to-Pin Map</div>
+      <table class="pin-tbl"><thead><tr><th>Color</th><th>End A Pin</th><th>End B Pin</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="callout ${b.severity||''}"><strong>PROTECTION &amp; BENCH CHECK (${esc(b.fuse)})</strong>${esc(b.check)}</div>`;
+}
+
+function renderSchedule() {
+  const q = (document.getElementById("sched-q").value || "").trim().toLowerCase();
+  const list = Object.values(BUNDLES).filter(b => !q || `${b.id} ${b.name} ${b.awg} ${b.termA} ${b.termB} ${b.fuse} ${b.check} ${b.wires.map(w=>w.c+" "+w.a+" "+w.b).join(" ")}`.toLowerCase().includes(q));
+  document.getElementById("sched-count").textContent = `Showing ${list.length} of ${Object.keys(BUNDLES).length} harnesses`;
+  document.getElementById("sched-body").innerHTML = list.map(b => {
+    const dots = b.wires.map(w => {
+      const c = WCOL[w.c] || WCOL.BLK;
+      return `<span class="wdot" title="${c.name}: ${esc(w.fn)}" style="background:${c.hex}"></span>`;
+    }).join("");
+    return `<tr>
+      <td style="font-family:var(--vm-mono);font-weight:700;white-space:nowrap">${esc(b.id)}</td>
+      <td style="font-family:var(--vm-mono);font-weight:700;color:#c2410c">${esc(b.qty)}</td>
+      <td><div style="font-family:var(--vm-mono);font-weight:700">${b.wires.length}W</div><div style="margin-top:3px">${dots}</div></td>
+      <td style="font-family:var(--vm-mono);white-space:nowrap">${esc(b.awg)}<div style="color:#64748b">${esc(b.cut)}</div></td>
+      <td><strong>${esc(b.termA)}</strong><div style="font-family:var(--vm-mono);font-size:11px;color:#475569;margin-top:2px">${b.wires.map(w=>esc(w.a)).join(" · ")}</div></td>
+      <td><strong>${esc(b.termB)}</strong><div style="font-family:var(--vm-mono);font-size:11px;color:#475569;margin-top:2px">${b.wires.map(w=>esc(w.b)).join(" · ")}</div></td>
+      <td><div style="font-family:var(--vm-mono);font-weight:700">${esc(b.fuse)}</div><div style="color:#475569;margin-top:2px">${esc(b.check)}</div></td></tr>`;
+  }).join("");
+}
+
+function zoomBy(f) {
+  const base = VB_BASE.sys, cx = vb.x + vb.w/2, cy = vb.y + vb.h/2;
+  vb.w = Math.max(base.w*0.32, Math.min(base.w*1.8, vb.w/f));
+  vb.h = Math.max(base.h*0.32, Math.min(base.h*1.8, vb.h/f));
+  vb.x = cx - vb.w/2; vb.y = cy - vb.h/2; applyVB();
+}
+function resetZoom() { vb = { ...VB_BASE.sys }; applyVB(); }
+
+function exportSvg() {
+  const svg = document.getElementById("diagram-svg"), clone = svg.cloneNode(true), base = VB_BASE.sys;
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  clone.setAttribute("viewBox", `0 0 ${base.w} ${base.h}`);
+  clone.setAttribute("width", base.w); clone.setAttribute("height", base.h);
+  const bg = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  bg.setAttribute("width", "100%"); bg.setAttribute("height", "100%"); bg.setAttribute("fill", "#ffffff");
+  clone.insertBefore(bg, clone.firstChild);
+  const blob = new Blob([clone.outerHTML], { type: "image/svg+xml;charset=utf-8" });
+  const u = URL.createObjectURL(blob), a = document.createElement("a");
+  a.href = u; a.download = `autoscope_wiring_single_sheet.svg`; a.click(); setTimeout(()=>URL.revokeObjectURL(u), 1000);
+}
+
+const stage = document.getElementById("diagram-svg");
+stage.addEventListener("wheel", e => {
+  e.preventDefault();
+  const r = stage.getBoundingClientRect(), mx = (e.clientX - r.left)/r.width, my = (e.clientY - r.top)/r.height;
+  const f = e.deltaY < 0 ? 1.12 : 0.89, base = VB_BASE.sys;
+  const nw = Math.max(base.w*0.32, Math.min(base.w*1.8, vb.w/f)), nh = Math.max(base.h*0.32, Math.min(base.h*1.8, vb.h/f));
+  vb.x += (vb.w - nw)*mx; vb.y += (vb.h - nh)*my; vb.w = nw; vb.h = nh; applyVB();
+}, { passive: false });
+stage.addEventListener("mousedown", e => { if (!e.target.closest(".bundle-g")) { panning = true; pan0 = { x: e.clientX, y: e.clientY, vx: vb.x, vy: vb.y }; } });
+window.addEventListener("mousemove", e => { if (!panning) return; const r = stage.getBoundingClientRect(); vb.x = pan0.vx - (e.clientX - pan0.x) * (vb.w / r.width); vb.y = pan0.vy - (e.clientY - pan0.y) * (vb.h / r.height); applyVB(); });
+window.addEventListener("mouseup", () => { panning = false; });
+stage.addEventListener("click", e => { if (!e.target.closest(".bundle-g")) { selId = null; render(); renderDefaultInsp(); } });
+
+render(); renderDefaultInsp();
+if (location.hash === "#shared") { setPumpMode("shared"); }
+else if (location.hash === "#sched") { setSheet("sched"); }
+</script>
+</body>
+</html>

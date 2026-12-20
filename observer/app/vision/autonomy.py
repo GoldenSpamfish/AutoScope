@@ -1331,6 +1331,7 @@ class AutonomyController:
         self._habitat_outro_until: float = 0.0
         self._camp_started_mono: float = 0.0
         self._camp_cooldown_until: float = 0.0
+        self._camp_completed_here: bool = False
         self._camp_plane_idx: int = 0
         self._camp_last_z_step_mono: float = 0.0
         self._camp_last_activity_mono: float = 0.0
@@ -2187,6 +2188,7 @@ class AutonomyController:
                 self._rare_follow_override = bool(rare_follow_override)
             self._max_chase_s = float(self._mission.get("max_chase_s", 65.0))
             self._camp_started_mono = 0.0
+            self._camp_completed_here = False
             self._camp_plane_idx = 0
             self._save_vision_prefs_locked()
             self._log(
@@ -5286,10 +5288,10 @@ class AutonomyController:
             elif (
                 (not is_high_mag)
                 and chosen_dir == 1
-                and sa < max(s0 * 1.45, 900.0)
+                and sa < max(s0 * 1.45, 2200.0)
                 and abs(z_neg - z0) >= 0.6
             ):
-                # On 10x/4x, a mild +Z gain (<45%) can be a bright upper-glass bokeh shoulder; check -Z too!
+                # On 10x/4x, a mild +Z gain (<45% or <2200) can be a bright upper-glass bokeh shoulder; check -Z too!
                 zb_act, sb, last_seq = self._measure_settled_sharpness(z_neg, None, vel=24, last_seq=last_seq)
                 probed_neg = True
                 if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
@@ -5318,7 +5320,10 @@ class AutonomyController:
                 # If hill-climb only settled on a soft/barely-moved shoulder (or mild <2.4x gain over a bright
                 # bokeh starting plane on 10x/4x), escalate cleanly into local-bubble to compare all planes!
                 min_hill_s = 500.0 if is_high_mag else 320.0
-                bokeh_shoulder = (not is_high_mag) and s0 >= 300.0 and best_s < (s0 * 3.0) and abs(best_z - z0) < 28.0
+                bokeh_shoulder = (not is_high_mag) and (
+                    (s0 >= 250.0 and best_s < (s0 * 3.0) and abs(best_z - z0) < 28.0)
+                    or (obj_name == "10x" and best_s < 1100.0 and abs(best_z - z0) < 28.0)
+                )
                 if (best_s < max(s0 * 1.35, min_hill_s) and abs(best_z - z0) < 12.0) or bokeh_shoulder:
                     chosen_dir = 0
                     used_stage = ""
@@ -5349,6 +5354,8 @@ class AutonomyController:
                     raise RuntimeError("Quick Focus halted by Stop or Crash Guard.")
 
                 all_samples: list[tuple[float, float]] = []
+                down_samples: list[tuple[float, float]] = []
+                up_samples: list[tuple[float, float]] = []
                 # Sweep the FULL bounded local bubble cleanly (early_stop_peak=False) so a weak
                 # out-of-focus dust speck or bubble edge NEVER aborts before discovering the true
                 # biological plane! Pass A glides safely -Z away from lens, Pass B sweeps +Z.
@@ -5375,18 +5382,21 @@ class AutonomyController:
                 if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
                     raise RuntimeError("Quick Focus cancelled by Stop.")
 
+                # Prefer the clean unidirectional +Z sweep when it covers the bubble (>=8 samples)
+                # so Z-gear backlash (~5 deg) between Pass A (-Z) and Pass B (+Z) never creates sawtooth peaks!
+                peak_samples = up_samples if len(up_samples) >= 8 else all_samples
                 sample_count += len(all_samples)
                 with self._lock:
-                    if all_samples:
-                        self._z_profile = self._downsample_z_profile(all_samples)
-                peaks = extract_focus_peaks(all_samples, min_sep_deg=min_sep, max_peaks=6)
+                    if peak_samples:
+                        self._z_profile = self._downsample_z_profile(peak_samples)
+                peaks = extract_focus_peaks(peak_samples, min_sep_deg=min_sep, max_peaks=6)
                 peak_threshold = max(25.0, s0 * 1.08, s0 + 10.0)
-                bg_floor = float(np.percentile([s for _, s in all_samples], 25)) if len(all_samples) >= 8 else 0.0
+                bg_floor = float(np.percentile([s for _, s in peak_samples], 25)) if len(peak_samples) >= 8 else 0.0
                 # If we arrived ALREADY near a sharp clean-glass peak (e.g. s0=65 on freshly flushed water where
                 # bokeh bg_floor=4.5 -> 14x contrast!), NEVER reject peaks[0]=65 just because 65 < s0+10!
                 clean_glass_peak = bool(
                     peaks
-                    and len(all_samples) >= 8
+                    and len(peak_samples) >= 8
                     and peaks[0]["sharpness"] >= max(35.0, bg_floor * 3.2)
                     and peaks[0]["sharpness"] >= s0 * 0.85
                 )
@@ -7573,9 +7583,9 @@ class AutonomyController:
         except Exception:
             pass
 
-        # 1) Local spiral centered on the current sharp biological FOV (1 ring on 10x so slide-wide
-        #    serpentine sweeps new habitats promptly; 2 rings on 40x/100x for dense local reefs)
-        local_spiral = (spiral_offsets[:8] + ((0, 0),)) if obj_name == "10x" else spiral_offsets
+        # 1) Local spiral centered on the current sharp biological FOV (4 cardinal hops on 10x so
+        #    slide-wide serpentine sweeps diverse habitats promptly; 2 rings on 40x/100x for dense reefs)
+        local_spiral = ((1, 0), (0, 1), (-1, 0), (0, -1)) if obj_name == "10x" else spiral_offsets
         for ox, oy in local_spiral:
             tx = float(np.clip(cx_a + ox * hop_x, safe_x_lo, safe_x_hi)) if (cx_a is not None and safe_x_lo is not None and safe_x_hi is not None) else None
             ty = float(np.clip(cy_a + oy * hop_y, safe_y_lo, safe_y_hi)) if (cy_a is not None and safe_y_lo is not None and safe_y_hi is not None) else None
@@ -9711,7 +9721,7 @@ class AutonomyController:
                         and camp_xy_mode
                         and self.recorder.is_recording
                         and (not is_user_pin)
-                        and frame_sharpness >= 180.0
+                        and scene_sharp_now >= 180.0
                     )
                     if z_chase and (not high_mag_camp_lock) and (not camp_10x_rec_lock) and (not target_stalled_for_z) and locked.misses == 0:
                         xy_settled_for_z = (not xy_moving) and ((now_mono - self._last_xy_moving_mono) >= 0.28)
@@ -10276,7 +10286,7 @@ class AutonomyController:
             self._auto_state = f"FOCUS-{surface.upper()}"
 
         obj_k = str(obj_name or "10x").strip().lower()
-        span_q = {"4x": 160.0, "10x": 75.0, "40x": 52.0, "100x": 28.0}.get(obj_k, 60.0)
+        span_q = {"4x": 160.0, "10x": 105.0, "40x": 52.0, "100x": 28.0}.get(obj_k, 60.0)
         # When our live 2D tilt plane Z(X,Y) is locked (>=3 sharp points on this surface) and we made a
         # local XY hop (<=14 deg from last sharp point), tighten 40x local-bubble to +/-12 deg so we
         # cut Z sweep travel & coupler slip torque in half while staying razor-sharp!
@@ -10319,14 +10329,14 @@ class AutonomyController:
                     if known_w is not None and abs(float(new_z) - float(known_w)) <= 14.0:
                         already_bracketed_known_wall = True
                 if (
-                    obj_k == "40x"
+                    obj_k in ("10x", "40x")
                     and (not pump_now_busy)
                     and (not pinned_ceil)
                     and (not already_bracketed_known_wall)
-                    and (res.get("found") is False or new_s < 40.0)
+                    and (res.get("found") is False or new_s < (1100.0 if obj_k == "10x" else 40.0))
                     and self._mode == "autonomous"
                 ):
-                    self._log("info", f"Patrol focus [{surface}]: widening visual search (+/-70 deg) to re-acquire bowed glass plane")
+                    self._log("info", f"Patrol focus [{surface}]: widening visual search (+/-70 deg) to re-acquire sharp biological plane (was {new_s:.0f})")
                     res_w = self.quick_focus(span_deg=140.0, full_range=False)
                     if float(res_w.get("sharpness") or 0.0) > new_s:
                         res = res_w
@@ -10853,7 +10863,7 @@ class AutonomyController:
         camp_xy_mode = bool(self._mission.get("camp_xy", False))
         sup_now = self._frame_metrics.get("suppressed")
         min_camp_sharp = 320.0 if obj_name in ("40x", "100x") else (220.0 if obj_name == "10x" else 60.0)
-        if camp_xy_mode and sup_now not in ("MENISCUS", "DIFFUSER") and now_mono >= self._camp_cooldown_until:
+        if camp_xy_mode and (not self._camp_completed_here) and sup_now not in ("MENISCUS", "DIFFUSER") and now_mono >= self._camp_cooldown_until:
             aoi = self._aoi_info or {}
             already_camped = self._camp_started_mono > 0.0
             sharp_enough_to_camp = (frame_sharpness >= min_camp_sharp) or (int(aoi.get("active_n", 0)) >= 1)
@@ -10901,6 +10911,7 @@ class AutonomyController:
                     and (now_mono - max(self._camp_started_mono, self._camp_last_z_step_mono)) >= 3.5
                 ):
                     self._camp_started_mono = 0.0
+                    self._camp_completed_here = False
                     self._camp_plane_idx = 0
                     self._patrol_focus_pulled_here = False
                     self._camp_cooldown_until = now_mono + 2.0
@@ -10948,6 +10959,7 @@ class AutonomyController:
                             return (None, None, tz_camp)
                     return None
                 self._camp_started_mono = 0.0
+                self._camp_completed_here = True
                 self._camp_cooldown_until = now_mono + 2.5
                 self._camp_plane_idx = 0
                 self._log("info", f"Habitat Camp [{self._patrol_active_surface}] complete ({camp_age:.0f}s)")
@@ -10974,7 +10986,9 @@ class AutonomyController:
         if sup_now in ("MENISCUS", "DIFFUSER"):
             dwell_s = 1.5
         elif camp_xy_mode:
-            if obj_name in ("40x", "100x") and frame_sharpness >= 400.0:
+            if self._camp_completed_here:
+                dwell_s = 0.5
+            elif obj_name in ("40x", "100x") and frame_sharpness >= 400.0:
                 dwell_s = 7.0 * pace_mult
             else:
                 dwell_s = 3.5
@@ -11021,6 +11035,7 @@ class AutonomyController:
                     self._parked_bg_small = None
                     self._parked_bg_frames = 0
                     self._camp_started_mono = 0.0
+                    self._camp_completed_here = False
                     self._camp_plane_idx = 0
                     self.tracker.reset()
                     self._log(
@@ -11037,6 +11052,7 @@ class AutonomyController:
         self._parked_bg_small = None
         self._parked_bg_frames = 0
         self._camp_started_mono = 0.0
+        self._camp_completed_here = False
         self._camp_plane_idx = 0
         n_wp = len(self._patrol_waypoints)
         sx_lo, sx_hi, sy_lo, sy_hi = getattr(self, "_patrol_xy_bounds", (None, None, None, None))

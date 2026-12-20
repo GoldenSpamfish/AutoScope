@@ -2349,7 +2349,7 @@ class EncounterRecorder:
                 * min(1.0, valid_ratio / 0.55),
             )
             is_hm_obj = obj_local in ("40x", "100x")
-            giant_diam_req = 14.0 if is_hm_obj else 30.0
+            giant_diam_req = 14.0 if is_hm_obj else 40.0
             giant_peak_f_req = max(min_peak_focus * 1.10, 1350.0 if is_hm_obj else 2400.0)
             giant_med_f_req = max(eff_med_min, 950.0 if is_hm_obj else 1450.0)
             giant_disp_req = 10.0 if is_hm_obj else 20.0
@@ -2358,7 +2358,7 @@ class EncounterRecorder:
                 (not macro_reveal_local)
                 and (
                     self._giant_flyby_frames >= 3
-                    or (self._peak_diam_um >= giant_diam_req and self._sharp_frames >= 4)
+                    or (self._peak_diam_um >= giant_diam_req and max_net_disp_val >= giant_disp_req and self._sharp_frames >= 4)
                 )
                 and duration_s >= 0.45
                 and self._valid_frames >= 4

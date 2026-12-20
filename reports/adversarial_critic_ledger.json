@@ -1,0 +1,257 @@
+{
+  "reviewer_mode": "independent_read_only_subagent",
+  "reviewed_at_utc": "2026-12-14T19:43:00Z",
+  "verdict": "CONDITIONAL-GO",
+  "verdict_summary": "CONDITIONAL-GO for printing all 16 non-carousel motorized microscope parts today on Bambu Lab P1S (0.4 mm nozzle, PolyLite ASA, zero-support flat-bed): ALL 6 prior CRITICAL blockers (CRIT-01..CRIT-06) plus MAJ-02 and MAJ-03 are independently verified RESOLVED from raw B-Rep geometry, live solidcraft-cli (interference canary PASSED 500.0 mm^3, 0 P2/servo interferences, 0 sketch offenders, 16/16 ASM volume sync), and native Vulkan GPU renders. Print all 16 parts with 100% infill / Arachne perimeter generator on gears & pinions and follow the mandatory fastener/assembly checklist for the remaining non-blocking MAJOR/MINOR margins (0.87-0.97 mm pinion M2.0 wall, 0.79-1.03 mm UpperY_Gear M3 lug wall, +0.29 mm LowerX_Gear corner sweep clearance, +0.15 mm UpperY M3 SHCS-to-Carrier gap).",
+  "scope": [
+    "cad/microscope_motorized_master.sc",
+    "cad/asm_microscope_motorized.sc",
+    "refs/xl430/XL430_new.pdf"
+  ],
+  "parts_audited_16": [
+    "P2_Focus_OpenLPlate_Left",
+    "P2_Focus_Collar_Right",
+    "P2_Focus_Pinion",
+    "P2_Focus_KnobGear",
+    "P2_XY_OpenDeck_Carrier",
+    "P2_XY_FrontRight_Saddle",
+    "P2_XY_ServoY_Mount",
+    "P2_XY_ServoX_Wing",
+    "P2_XY_PinionY",
+    "P2_XY_PinionX",
+    "P2_XY_UpperY_Gear",
+    "P2_XY_LowerX_Gear",
+    "P2_Turret_CArm_Clamp_Right",
+    "P2_Turret_CArm_Clamp_Left",
+    "P2_Turret_Servo_Deck",
+    "P2_Turret_ObjPinion_10T"
+  ],
+  "parts_ready_to_print_16": [
+    "P2_Focus_OpenLPlate_Left",
+    "P2_Focus_Collar_Right",
+    "P2_Focus_Pinion",
+    "P2_Focus_KnobGear",
+    "P2_XY_OpenDeck_Carrier",
+    "P2_XY_FrontRight_Saddle",
+    "P2_XY_ServoY_Mount",
+    "P2_XY_ServoX_Wing",
+    "P2_XY_PinionY",
+    "P2_XY_PinionX",
+    "P2_XY_UpperY_Gear",
+    "P2_XY_LowerX_Gear",
+    "P2_Turret_CArm_Clamp_Right",
+    "P2_Turret_CArm_Clamp_Left",
+    "P2_Turret_Servo_Deck",
+    "P2_Turret_ObjPinion_10T"
+  ],
+  "parts_blocked": [],
+  "renders_dir": "C:\\Users\\Fish\\.gemini\\antigravity\\brain\\37a06fa9-9425-4b31-9b3f-075be60d3358\\scratch\\critic_v2\\renders_v3",
+  "suite_checks": {
+    "interference_canary": {
+      "passed": true,
+      "hits": 1,
+      "overlap_mm3": 500.0
+    },
+    "master_interference_p2_and_servos": {
+      "hits": 0,
+      "budget_exceeded": false,
+      "host_only_hits": 1,
+      "host_only_pair": "Microscope_ZCarrier_Optics vs Stage_Y_Table (61.155 mm^3)"
+    },
+    "sketch_audit_master": {
+      "offenders": 0,
+      "p2_custom_planes": 0,
+      "p2_nonzero_dof": 0
+    },
+    "asm_link_volume_parity": "16/16 printable part volumes matched between microscope_motorized_master.sc and asm_microscope_motorized.sc (stale=[])"
+  },
+  "findings": [
+    {
+      "id": "CRIT-01",
+      "severity": "CRITICAL",
+      "category": "fastener_interference",
+      "summary": "All 4 XL430 front M2.5 mounting screw heads crash directly into all 4 pinion gears (0.30 mm to 1.00 mm clearance, zero countersinks/counterbores)",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_Focus_OpenLPlate_Left (F287); P2_XY_ServoY_Mount (F737); P2_XY_ServoX_Wing (F738); P2_Turret_Servo_Deck (F739)",
+      "evidence": "RE-VERIFIED RESOLVED FROM RAW B-REP: All 16 M2.5 bores across all 4 servo brackets have pinion-facing 90-deg (45.00-deg half-angle) conical countersinks: Focus_OpenLPlate_Left 4x Ø5.30 mm top x 1.10 mm deep + 2.50 mm barrel (ISO FHS M2.5 dk=4.7-5.0 sits -0.15 to -0.30 mm sub-flush, +0.30 mm face / +0.45 mm head clear); XY_ServoY_Mount & XY_ServoX_Wing 4x Ø5.25 mm top x 1.10 mm deep + 2.50 mm barrel (-0.125 to -0.275 mm sub-flush, +0.30 mm face / +0.425 mm head clear); Turret_Servo_Deck 4x Ø5.20 mm top x 1.10 mm deep + 2.40 mm barrel (-0.10 to -0.25 mm sub-flush, +1.00 mm face / +1.10 mm head clear). Confirmed visually in renders 04_servox_wing_csk.png and 05_turret_deck.png. All 4 brackets unchanged in v3.",
+      "suggested_fix": "Use ISO 10642 FHS M2.5x14 (or M2.5x12 into XL430 corner nut pockets) on all 4 brackets.",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "CRIT-02",
+      "severity": "CRITICAL",
+      "category": "kinematic_collision_and_fastener_alignment",
+      "summary": "P2_XY_LowerX_Gear split-clamp M3 bolt head hard-crashes into XL430_W250_T (2) & P2_XY_ServoX_Wing (and v2 patch introduced 0.800 mm bore misalignment & 0.10 mm CB breakout)",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_XY_LowerX_Gear F507/F509/F741 at XZ=(36.000, 75.800), Y=[19.25, 35.00] mm",
+      "evidence": "RE-VERIFIED RESOLVED IN V3 FROM RAW B-REP + GPU RENDERS: (1) Coaxiality: F507 tap (Ø2.80), F509 clearance (Ø3.40), and F741 CB (Ø5.800 x 3.200 mm, Y=[31.800, 35.000]) are strictly coaxial at XZ=(36.0000, 75.8000) -> max dX=0.0000 mm, max dZ=0.0000 mm. (2) CB wall & corner integrity: Symmetric R1.0 ear corners (F503:side:a1/a2) eliminated the 0.099 mm breakout completely — dfm_lint CB wall jumped from 0.62 mm to 1.46 mm (min ray wall 0.927 mm right at Y=34.90 corner tangent, >=1.46 mm through depth; tap bore F507 min wall = 2.449 mm). (3) 360-deg sweep with ISO 4762 M3 SHCS (Ø5.5x3.0 mm, recessed +0.200 mm inside Y=35.0): bare ear R_max=17.458 mm, SHCS R_max=15.675 mm -> exact 360-deg radial clearance = +0.292 mm (3D min 0.297 mm) to XL430_W250_T (2) (R_min=17.750) and +0.403 mm (3D min 0.414 mm) to P2_XY_ServoX_Wing (R_min=17.860). Split slot = 2.200 mm; flat_ceil = 0.65%. Confirmed visually in v3_01_lowerx_cb_iso.png and v3_02_lowerx_cb_along_y.png.",
+      "suggested_fix": "Verify clean outer-corner XY extrusion/no seam bulge on the R1.0 ear corner during print so the +0.292 mm XL430 radial margin is preserved.",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "CRIT-03",
+      "severity": "CRITICAL",
+      "category": "kinematic_collision_and_fdm",
+      "summary": "P2_XY_UpperY_Gear split-clamp ear has 0.00 mm axial clearance over P2_XY_PinionY (6.13 mm radial overlap) AND prints as an unsupported 71.7 mm^2 horizontal overhang",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_XY_UpperY_Gear axisymmetric 0.35 mm step + 45-deg cone F748 (Z=116.55..121.55 mm) vs P2_XY_PinionY (Z_max=116.20 mm)",
+      "evidence": "RE-VERIFIED RESOLVED IN V3 FROM RAW B-REP + GPU RENDERS: Axisymmetric 0.35 mm vertical collar step (R=14.5 mm, Z=116.20..116.55) + exact 45.00-deg cone (F748, apex Z=102.05, expanding Ø29.0->Ø39.0 across Z=116.55..121.55) completely eliminated both the Z=116.20 zero-gap overlap and the flat overhang: (1) Radial overlap zone with PinionY (R > 15.050 mm) now has axial clearance >= +0.853 mm at R=[15.0,15.5), +1.356 mm at R=[15.5,16.0), +1.852 mm at R=[16.0,16.5), +2.356 mm at R=[16.5,17.0); exact 360-deg 3D min distance (UpperY_Gear Z>116.205 vs PinionY) = 0.645 mm (from Ø29.0 sleeve outside PinionY radial reach). (2) Overhang (+Z up): flat_ceil = 9.19 mm^2 (0.23%, solely horizontal M3 bore crowns + 0.27 mm^2 cone top cap) and >46-deg = 0.55% (zero flat overhang over teeth!). (3) M3 bores F464/F466 strictly coaxial (dX=0.0000, dZ=0.0000 mm) at XZ=(32.050, 121.300), split slot = 2.650 mm, M3 SHCS head (Ø5.5) clears PinionY by +2.350 mm and Carrier (Z_min=124.20) by +0.150 mm. Confirmed visually in v3_03_uppery_piniony_side.png and v3_04_uppery_ear_bottom.png. (Residual 0.79-1.03 mm M3 lug wall & +0.15 mm SHCS-to-Carrier clearance tracked under MAJ-07.)",
+      "suggested_fix": "Print at 100% infill with Arachne wall generator and use an M3 DIN 912 SHCS (Ø5.5 mm head, snug torque only) seated flush down on Upper_Y_Knob.",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "CRIT-04",
+      "severity": "CRITICAL",
+      "category": "fdm_thin_wall",
+      "summary": "P2_Focus_OpenLPlate_Left has a 0.35 mm wall (< 1 extrusion width on 0.4 mm nozzle) between both lower M2.5 servo slots and the Ø20.80 mm horn slot",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_Focus_OpenLPlate_Left F284 (Ø20.80 mm) vs F286:side:c1/c2 (Ø3.10 mm) at YZ=(79.5/101.5, 127.5) mm",
+      "evidence": "RE-VERIFIED RESOLVED FROM RAW B-REP: Vertical slots removed; fixed horn bore F284 (Ø20.800 mm) and lower M2.5 bores F286 (Ø3.100 mm, CD=13.601 mm) have exact straight-barrel minimum wall = 1.651 mm (>=1.50 mm, 0 THIN_HOLE_WALL FAILs in dfm_lint) and positive CSK surface rim ligament = +0.551 mm. Unchanged in v3.",
+      "suggested_fix": "No further change required.",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "CRIT-05",
+      "severity": "CRITICAL",
+      "category": "wiring_clearance",
+      "summary": "Focus servo XL430_W250_T (3) rear JST-EH/Molex 3-pin cable port has only 5.80 mm clearance straight into solid P2_Focus_OpenLPlate_Left wall",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "XL430_W250_T (3) recessed JST-EH sockets Z=[144.40, 154.80], X=-41.10..-28.80 vs Focus_JST_Relief_Cut X=-20.00, Z=[155.5, 169.0] mm",
+      "evidence": "RE-VERIFIED RESOLVED FROM RAW B-REP + ROBOTIS XL430 STEP: Both 3-pin JST-EH sockets sit at Z=[144.40, 154.80] recessed to X=-41.10 mm, completely below the LPlate collar (Z=155.5), with 7.80 mm from rear case / 15.00 mm from X=-36.0 / 20.10 mm from -41.10 socket wall to Microscope_Frame and open -Y/+Y/-Z wire corridors. Focus_JST_Relief_Cut adds 3.00 mm relief behind Z=[155.5, 166.0] with a 45-deg top ramp (Z=166.0..169.0, 0.00 mm^2 planar overhang on inverted +Z bed, 2.750 mm solid rear wall). Confirmed in 03b_focus_jst_rear.png; unchanged in v3.",
+      "suggested_fix": "Pre-plug the 3-pin JST-EH cable into XL430_W250_T (3) before bolting onto P2_Focus_OpenLPlate_Left.",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "CRIT-06",
+      "severity": "CRITICAL",
+      "category": "fdm_printability_and_structure",
+      "summary": "P2_Turret_Servo_Deck fails 14 B-rep DFM checks including a 6.3 mm^2 structural neck pinch (3.16 x 2.0 mm) and 2 poke-through sliver step artifacts",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_Turret_Servo_Deck X=33.5 mm / (33.5, 35.39, 189.87) mm",
+      "evidence": "RE-VERIFIED RESOLVED AS CRITICAL FROM RAW B-REP + LIVE DFM_LINT: Both slivers eliminated (0 in dfm_lint); X=33.5 slice (3.16 mm note) proven to be an axis-aligned slicing artifact on the 22.5-deg tilted uniform 3.500 mm servo deck floor (X=33.5 total solid area = 664.8 mm^2; main deck 7.000 mm; side flange 8.000 mm; 3D rays = 20.5/6.55/22.73/35.12 mm); flat-bed overhang 0.30% flat (+X_up) or 0.58% flat / 1.02% >46-deg (tilted F622:start). Confirmed in 05_turret_deck.png; unchanged in v3. Cosmetic/fillet hygiene tracked in MIN-04.",
+      "suggested_fix": "No print blocker remaining.",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "MAJ-01",
+      "severity": "MAJOR",
+      "category": "fdm_thin_wall",
+      "summary": "All 4 servo pinions retain 0.87-0.97 mm radial wall around all 4x M2.0 horn bolt holes inside their Ø20.00 mm standoff necks",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_Focus_Pinion (F570), P2_XY_PinionY (F481), P2_XY_PinionX (F524), P2_Turret_ObjPinion_10T (F685)",
+      "evidence": "STILL OPEN (non-blocking for today's print): Live dfm_lint 4x THIN_HOLE_WALL (0.87-0.97 mm < 1.5 mm) per pinion. Printable with 2 perimeters / 100% infill / Arachne on 0.4 mm nozzle; enforce strict screw lengths: M2x8 on XY pinions (6.0 mm flange) and M2x10 on Focus/Turret pinions (7.0-7.5 mm flange).",
+      "suggested_fix": "Print pinions at 100% infill with Arachne wall generator; in a future rev, enlarge hub OD to >=Ø21.6 mm.",
+      "status": "OPEN"
+    },
+    {
+      "id": "MAJ-02",
+      "severity": "MAJOR",
+      "category": "fdm_overhang",
+      "summary": "P2_Focus_KnobGear split-clamp ear creates a 94.1 mm^2 completely unsupported horizontal cantilevered ceiling",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_Focus_KnobGear X=[-74.8, -50.5] mm",
+      "evidence": "RE-VERIFIED RESOLVED: Clamp ear (R_max=20.85 mm) sits inside gear disk footprint (R_max=23.69 mm) with 0.00 mm^2 cantilevered ear overhang (0.22% flat_ceil total), dfm_lint = 0 FAIL / 0 WARN, +2.015 mm 360-deg clearance to Focus_Pinion, 0.000 mm M3 coaxiality. Unchanged in v3.",
+      "suggested_fix": "No further change required.",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "MAJ-03",
+      "severity": "MAJOR",
+      "category": "split_clamp_preload",
+      "summary": "All 3 knob-mounted split-collar gears have only 1.50 mm split-slot gap (< 2.0 mm minimum)",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_Focus_KnobGear (2.200 mm); P2_XY_UpperY_Gear (2.650 mm); P2_XY_LowerX_Gear (2.200 mm)",
+      "evidence": "RE-VERIFIED RESOLVED IN V3: Opposing planar slot faces measure 2.200 mm on P2_Focus_KnobGear, 2.200 mm on P2_XY_LowerX_Gear, and 2.650 mm on P2_XY_UpperY_Gear.",
+      "suggested_fix": "No further change required.",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "MAJ-04",
+      "severity": "MAJOR",
+      "category": "fdm_and_fillet_hygiene",
+      "summary": "P2_XY_ServoY_Mount and P2_XY_ServoX_Wing hole-fillet collisions resolved; ServoY_Mount retains 1.20 mm slot wall (F590) and both retain 80-129 mm^2 counterbore ceilings",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_XY_ServoY_Mount F590 (69.65, -26.19, 107.13); P2_XY_ServoX_Wing",
+      "evidence": "PARTIALLY RESOLVED / OPEN (non-blocking): All 4 M2.5 HOLE_FILLET_COLLISION FAILs are RESOLVED (0 in live dfm_lint); ServoY_Mount retains 1.20 mm wall around Ø6.20 slot F590 + 0.77% flat ceilings; ServoX_Wing retains 0.88% flat ceilings + 6 partial fillets. Unchanged in v3.",
+      "suggested_fix": "Optional future rev: widen F590 perimeter +0.5 mm and add 0.2 mm sacrificial bridge discs.",
+      "status": "OPEN"
+    },
+    {
+      "id": "MAJ-05",
+      "severity": "MAJOR",
+      "category": "fdm_and_structure",
+      "summary": "P2_XY_FrontRight_Saddle retains a 24.0 mm^2 narrow structural bridge and 105.5 mm^2 flat ceilings (2.91% >46-deg overhang)",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_XY_FrontRight_Saddle at XYZ=(57.15, -50.20, 149.25) mm",
+      "evidence": "STILL OPEN (non-blocking): Live dfm_lint FAIL THIN_STRUCTURAL_NECK 4.00 x 6.0 mm (24.0 mm^2); +Y_up bed has 1.05% flat_ceil / 2.91% >46-deg overhang. Unchanged in v3.",
+      "suggested_fix": "Optional future rev: thicken bridge to >=6.0 mm.",
+      "status": "OPEN"
+    },
+    {
+      "id": "MAJ-06",
+      "severity": "MAJOR",
+      "category": "verification_harness_integrity",
+      "summary": "Pre-print verification harness lacks automated split-clamp bore coaxiality and 360-deg gear-ear rotational sweep checks",
+      "file": "reports/preprint_verify/mate_check.json",
+      "location": "Pre-print verification suite",
+      "evidence": "OPEN (process improvement): Live SC.check_interference (canary PASSED 500.0 mm^3) has 0 P2/servo hits, sketch_audit has 0 offenders, and ASM sync is 16/16; adding automated coaxiality + 360-deg gear sweep checks to the standard pre-print script prevents regressions like v2 CRIT-02/03.",
+      "suggested_fix": "Promote automated coaxiality + 360-deg gear sweep verification checks into project verification script.",
+      "status": "OPEN"
+    },
+    {
+      "id": "MAJ-07",
+      "severity": "MAJOR",
+      "category": "fdm_thin_wall_and_tight_margin",
+      "summary": "Tight post-patch walls & margins on P2_XY_UpperY_Gear (0.79-1.03 mm around M3 lug bores, +0.15 mm SHCS-to-Carrier gap) and P2_XY_LowerX_Gear (+0.292 mm swept corner clearance to XL430, 0.93-1.46 mm CB wall)",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_XY_UpperY_Gear F464/F466 at XZ=(32.05, 121.30); P2_XY_LowerX_Gear R1.0 corner (31.71, 19.79, 78.68) & F741 CB",
+      "evidence": "RAW B-REP V3 AUDIT (non-blocking with print discipline): (1) P2_XY_UpperY_Gear: 45-deg cone underside leaves 0.794 mm min wall (dfm_lint 0.93 mm) on F466 (Ø3.25) and 0.870 mm (dfm_lint 0.97 mm) on F464 (Ø2.80), with 1.025 mm wall above F466 to Z_max=123.95; standard M3 SHCS head (Ø5.5 mm) clears Carrier Z_min=124.20 by +0.150 mm. (2) P2_XY_LowerX_Gear: R1.0 outer ear corner sweeps to R=17.458 mm (+0.292 mm radial / 0.297 mm 3D clearance to XL430_W250_T (2)); F741 CB wall is 1.46 mm in dfm_lint (0.927 mm right at Y=34.90 corner tangent).",
+      "suggested_fix": "Print both gears at 100% infill with Arachne perimeters, place Z-seam away from the LowerX_Gear R1.0 outer ear corners, use M3 DIN 912 SHCS (snug torque, do not over-torque), and verify free 360-deg rotation by hand before powering servos.",
+      "status": "OPEN"
+    },
+    {
+      "id": "MIN-01",
+      "severity": "MINOR",
+      "category": "assembly_sequence_and_tool_access",
+      "summary": "Strict build-order required for XY ServoY (under Carrier), Turret Servo Deck M3 bolts (behind XL430), and Turret Pinion M2.0 bolts (above Stage)",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "XY ServoY_Mount, Turret_Servo_Deck, Turret_ObjPinion_10T",
+      "evidence": "Pre-assemble XY ServoY + PinionY onto ServoY_Mount before bolting under Carrier; bolt Turret_Servo_Deck onto Clamp_Right before mounting XL430; lower Stage before tightening Turret Pinion M2.0 screws.",
+      "suggested_fix": "Follow documented assembly sequence.",
+      "status": "OPEN"
+    },
+    {
+      "id": "MIN-02",
+      "severity": "MINOR",
+      "category": "wiring_and_travel_clearance",
+      "summary": "Tight JST cable exit on XY ServoX (14.7 mm to Carrier) and downward Z-focus limit near dZ=-15 mm",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "XL430_W250_T (2) rear face vs Carrier; P2_XY_LowerX_Gear vs sloped base at dZ=-15 mm",
+      "evidence": "Workable with immediate 90-deg side wire bend and firmware Z-lower soft limit.",
+      "suggested_fix": "Enforce software focus Z-lower limit above base wing.",
+      "status": "OPEN"
+    },
+    {
+      "id": "MIN-03",
+      "severity": "MINOR",
+      "category": "cad_alignment_and_fillets",
+      "summary": "P2_Turret_ObjPinion_10T M2.0 horn holes rotated ~10.5 deg (1.469 mm) vs CAD XL430 horn; Clamp_Right partial fillets & downward nut-pocket/pinion CB ceilings",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_Turret_ObjPinion_10T F685; P2_Turret_CArm_Clamp_Right; all 4 pinions",
+      "evidence": "Physically boltable by rotating the servo horn ~10.5 deg; downward circular counterbore ceilings (40-77 mm^2) print cleanly with standard P1S ASA bridging.",
+      "suggested_fix": "Optional polish pass in future rev.",
+      "status": "OPEN"
+    },
+    {
+      "id": "MIN-04",
+      "severity": "MINOR",
+      "category": "fillet_hygiene_and_csk_rim",
+      "summary": "Cosmetic fillet breaks on Turret_Servo_Deck & Focus_OpenLPlate_Left, plus tight 0.48-0.52 mm CSK surface rim on XY_ServoX_Wing",
+      "file": "cad/microscope_motorized_master.sc",
+      "location": "P2_Turret_Servo_Deck (35.7, 30.0, 189.1); P2_Focus_OpenLPlate_Left (-20.0, 80.0/102.0, 155.5); P2_XY_ServoX_Wing F438",
+      "evidence": "Non-blocking cosmetic/surface-rim items; straight barrels on XY_ServoX_Wing remain 1.58-1.62 mm intact.",
+      "suggested_fix": "Optional polish pass in future rev.",
+      "status": "OPEN"
+    }
+  ]
+}
