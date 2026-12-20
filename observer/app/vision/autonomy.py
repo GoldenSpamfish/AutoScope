@@ -5283,6 +5283,20 @@ class AutonomyController:
                 if sb > max(s0 * 1.08, s0 + 8.0):
                     chosen_dir = -1
                     hill_z, hill_s = zb_act, sb
+            elif (
+                (not is_high_mag)
+                and chosen_dir == 1
+                and sa < max(s0 * 1.45, 900.0)
+                and abs(z_neg - z0) >= 0.6
+            ):
+                # On 10x/4x, a mild +Z gain (<45%) can be a bright upper-glass bokeh shoulder; check -Z too!
+                zb_act, sb, last_seq = self._measure_settled_sharpness(z_neg, None, vel=24, last_seq=last_seq)
+                probed_neg = True
+                if getattr(self.stage, "stop_generation", 0) != start_stop_gen:
+                    raise RuntimeError("Quick Focus cancelled by Stop.")
+                if sb > max(sa * 1.05, s0 * 1.08, s0 + 8.0):
+                    chosen_dir = -1
+                    hill_z, hill_s = zb_act, sb
 
             used_stage = ""
             peaks: list[dict] = []
@@ -5301,9 +5315,11 @@ class AutonomyController:
                 best_z, best_s = self._fine_polish_z(ramp_z, obj_name, bubble_lo, bubble_hi)
                 peaks = [{"z_deg": round(best_z, 2), "sharpness": round(best_s, 1)}]
                 sample_count += 12
-                # If hill-climb only settled on a soft/barely-moved shoulder, escalate cleanly into local-bubble!
+                # If hill-climb only settled on a soft/barely-moved shoulder (or mild <2.4x gain over a bright
+                # bokeh starting plane on 10x/4x), escalate cleanly into local-bubble to compare all planes!
                 min_hill_s = 500.0 if is_high_mag else 320.0
-                if best_s < max(s0 * 1.35, min_hill_s) and abs(best_z - z0) < 12.0:
+                bokeh_shoulder = (not is_high_mag) and s0 >= 300.0 and best_s < (s0 * 3.0) and abs(best_z - z0) < 28.0
+                if (best_s < max(s0 * 1.35, min_hill_s) and abs(best_z - z0) < 12.0) or bokeh_shoulder:
                     chosen_dir = 0
                     used_stage = ""
             elif probed_pos and probed_neg and (
@@ -7383,7 +7399,7 @@ class AutonomyController:
         cal_all = self.stage.get_calibration()
         obj_name = str(cal_all.get("active_objective", "10x")).strip().lower()
         obj_cfg_p = cal_all.get("objectives", {}).get(obj_name, {})
-        hop_x, hop_y = {"4x": (20.0, 16.0), "10x": (9.5, 8.5), "40x": (3.0, 2.8), "100x": (1.2, 1.2)}.get(obj_name, (9.5, 8.5))
+        hop_x, hop_y = {"4x": (20.0, 16.0), "10x": (11.5, 10.5), "40x": (3.0, 2.8), "100x": (1.2, 1.2)}.get(obj_name, (11.5, 10.5))
 
         def _append_unique(xv: Optional[float], yv: Optional[float], min_sep: float = 3.5) -> None:
             if xv is None and yv is None:
@@ -7557,8 +7573,10 @@ class AutonomyController:
         except Exception:
             pass
 
-        # 1) Local 2-ring spiral centered on the current sharp biological FOV (~2 FOV per hop!)
-        for ox, oy in spiral_offsets:
+        # 1) Local spiral centered on the current sharp biological FOV (1 ring on 10x so slide-wide
+        #    serpentine sweeps new habitats promptly; 2 rings on 40x/100x for dense local reefs)
+        local_spiral = (spiral_offsets[:8] + ((0, 0),)) if obj_name == "10x" else spiral_offsets
+        for ox, oy in local_spiral:
             tx = float(np.clip(cx_a + ox * hop_x, safe_x_lo, safe_x_hi)) if (cx_a is not None and safe_x_lo is not None and safe_x_hi is not None) else None
             ty = float(np.clip(cy_a + oy * hop_y, safe_y_lo, safe_y_hi)) if (cy_a is not None and safe_y_lo is not None and safe_y_hi is not None) else None
             _append_unique(tx, ty, min_sep=min(hop_x, hop_y) * 0.45)
@@ -9688,7 +9706,14 @@ class AutonomyController:
                             )
                         )
                     )
-                    if z_chase and (not high_mag_camp_lock) and (not target_stalled_for_z) and locked.misses == 0:
+                    camp_10x_rec_lock = bool(
+                        obj_name == "10x"
+                        and camp_xy_mode
+                        and self.recorder.is_recording
+                        and (not is_user_pin)
+                        and frame_sharpness >= 180.0
+                    )
+                    if z_chase and (not high_mag_camp_lock) and (not camp_10x_rec_lock) and (not target_stalled_for_z) and locked.misses == 0:
                         xy_settled_for_z = (not xy_moving) and ((now_mono - self._last_xy_moving_mono) >= 0.28)
                         sh_mag_now = float(metrics.get("shift_mag_px") or 0.0)
                         z_rel_drop = (

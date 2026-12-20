@@ -529,6 +529,10 @@ class TestQualityRankerV2(unittest.TestCase):
         self.assertEqual(normalize_taxon_key("40x Sculpted Hypotrich Ciliate Grazing Pennate Diatom"), "hypotrich_ciliate")
         self.assertEqual(normalize_taxon_key("40x Slow Dolly Pan — Sculpted Testate Shell (Difflugia-type)"), "testate_amoeba")
         self.assertEqual(normalize_taxon_key("Amoeba / Grazer"), "generic_amoeba_grazer")
+        self.assertEqual(normalize_taxon_key("Amoeba & Sheathed Filament"), "generic_amoeba_grazer")
+        self.assertEqual(normalize_taxon_key("Amoeba / Grazer at Sheathed Filament"), "generic_amoeba_grazer")
+        self.assertEqual(normalize_taxon_key("Stalked Ciliate & Contractile Grazer"), "stalked_ciliate")
+        self.assertEqual(normalize_taxon_key("Nematode / Looping Filament"), "nematode")
         self.assertEqual(normalize_taxon_key("Micro-Organism"), "micro_organism")
 
 

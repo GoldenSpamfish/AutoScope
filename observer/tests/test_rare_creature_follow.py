@@ -850,6 +850,79 @@ class TestShortClipDemotionAndRareExemption(unittest.TestCase):
         }
         self.assertTrue(is_sharp_giant_flyby(true_giant, objective="10x"))
 
+    def test_10x_quick_focus_escapes_upper_bokeh_shoulder_to_find_sharp_bio_plane(self) -> None:
+        import math
+        import tempfile
+        import threading
+        from pathlib import Path
+        from app.vision.autonomy import AutonomyController
+        from app.vision.recorder import EncounterCatalog
+
+        class _Stage10x:
+            def __init__(self, z_pos: float):
+                self._lock = threading.RLock()
+                self._connected = True
+                self._z_pwm_cap = 420
+                self.stop_generation = 0
+                self.z_crash_ceiling_deg = None
+                self.z = float(z_pos)
+            def get_status(self):
+                return {
+                    "connected": True,
+                    "axes": [{"name": "Z", "online": True, "position_deg": self.z, "min_deg": -1217.0, "max_deg": -1072.0}],
+                    "calibration": {
+                        "active_objective": "10x",
+                        "z_up_sign": 1,
+                        "objectives": {"10x": {"z_floor_deg": -1217.0, "z_ceiling_deg": -1072.0, "focus_band_deg": [-1217.0, -1072.0]}},
+                    },
+                }
+            def get_calibration(self): return self.get_status()["calibration"]
+            def read_axis_live(self, ax: str): return self.z, False, False
+            def move_axis_and_wait(self, ax: str, tgt: float, **kw):
+                self.z = float(tgt)
+                return self.z
+            def record_focus_sample(self, *a, **kw): pass
+
+        class _Cam10x:
+            def set_overlay_renderer(self, fn): pass
+            def get_status(self): return {"streaming": True}
+
+        # Synthetic 10x focus curve: mild upper-glass bokeh shoulder around -1108 (sharp=3400)
+        # while the real biological specimen plane sits at -1164 (sharp=6800)!
+        def _curve(z: float) -> float:
+            shoulder = 3400.0 * math.exp(-((z - (-1108.0)) / 14.0) ** 2)
+            bio = 6800.0 * math.exp(-((z - (-1164.0)) / 5.0) ** 2)
+            return 25.0 + shoulder + bio
+
+        with tempfile.TemporaryDirectory() as td:
+            st = _Stage10x(z_pos=-1122.0)
+            ac = AutonomyController(_Cam10x(), st, relay=None, catalog=EncounterCatalog(Path(td)))
+            ac._z_backlash_deg = 0.0
+            ac._measure_settled_sharpness = lambda tz, _r, vel=24, last_seq=0: (
+                setattr(st, "z", float(tz)) or float(tz),
+                _curve(float(tz)),
+                last_seq + 1,
+            )
+            ac._ramp_to_peak_z = lambda sz, ss, direction, max_t, lo, hi, roi, **kw: (
+                (-1108.0, 3400.0, kw.get("last_seq", 0) + 1) if direction > 0 else (-1164.0, 6800.0, kw.get("last_seq", 0) + 1)
+            )
+            ac._fine_polish_z = lambda ze, _o, blo, bhi: (float(ze), _curve(float(ze)))
+            def _glide(z_from, z_to, blo, bhi, obj_name, vel, **kw):
+                zs = [float(z_from) + (float(z_to) - float(z_from)) * (k / 40.0) for k in range(41)]
+                st.z = float(z_to)
+                return [(zk, _curve(zk)) for zk in zs], False
+            ac._watched_z_glide = _glide
+            ac._select_best_bio_peak = lambda peaks, obj, lo, hi, **kw: (
+                float(peaks[0]["z_deg"]),
+                float(peaks[0]["sharpness"]),
+                peaks,
+            )
+
+            res = ac.quick_focus(span_deg=120.0, full_range=False)
+            self.assertTrue(res["found"])
+            self.assertAlmostEqual(float(res["z_deg"]), -1164.0, delta=3.5, msg=f"Locked onto bokeh shoulder instead of bio plane: {res}")
+            self.assertGreater(float(res["sharpness"]), 6000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

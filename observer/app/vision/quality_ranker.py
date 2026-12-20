@@ -163,6 +163,8 @@ def normalize_taxon_key(taxon_label: Any) -> str:
         return "predatory_rotifer"
     if "rotifer" in s:
         return "rotifer"
+    if "nematode" in s:
+        return "nematode"
     if "cosmarium" in s or "desmid" in s:
         return "cosmarium_desmid"
     if "synura" in s or "gomphonema" in s:
@@ -179,6 +181,8 @@ def normalize_taxon_key(taxon_label: Any) -> str:
         return "stentor"
     if "vorticella" in s:
         return "vorticella"
+    if "stalked" in s and "ciliate" in s:
+        return "stalked_ciliate"
     if "budding" in s or "dividing" in s:
         return "dividing_ciliate"
     if "oscillatoria" in s or ("cyanobacterial" in s and "filament" in s and "ciliate" not in s):
@@ -199,7 +203,7 @@ def normalize_taxon_key(taxon_label: Any) -> str:
         return "pennate_diatom"
     if "algal cyst" in s or "cyst reef" in s or ("coelastrum" in s and "ciliate" not in s):
         return "algal_cyst_reef"
-    if s in ("amoeba / grazer", "amoeba/grazer"):
+    if s in ("amoeba / grazer", "amoeba/grazer") or "amoeba" in s:
         return "generic_amoeba_grazer"
     if "micro-organism" in s:
         return "micro_organism"
