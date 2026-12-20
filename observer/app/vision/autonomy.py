@@ -6940,9 +6940,12 @@ class AutonomyController:
                     else:
                         cross_dirs.append((sd, meta_d))
 
-                for is_native_pass, dir_bucket in ((True, native_dirs[:2]), (False, cross_dirs[:4])):
-                    if map_cands:
-                        break
+                native_cands: list[tuple[float, float, Optional[float], str, bool]] = []
+                cross_cands: list[tuple[float, float, Optional[float], str, bool]] = []
+                for is_native_pass, dir_bucket, dest_cands in (
+                    (True, native_dirs[:2], native_cands),
+                    (False, cross_dirs[:4], cross_cands),
+                ):
                     px_off = 0.0 if is_native_pass else px_off_cross
                     py_off = 0.0 if is_native_pass else py_off_cross
                     for scan_dir, meta_d in dir_bucket:
@@ -6966,8 +6969,16 @@ class AutonomyController:
                                         continue
                                     if safe_y_lo is not None and safe_y_hi is not None and not (safe_y_lo <= ty_m <= safe_y_hi):
                                         continue
+                                    rx_m, ry_m = round(tx_m, 2), round(ty_m, 2)
+                                    if (not is_native_pass) and any(
+                                        math.hypot(rx_m - ex, ry_m - ey) < 1.8
+                                        for ex, ey, _, _, _ in native_cands + dest_cands
+                                    ):
+                                        continue
                                     sz_v = sp.get("z_deg")
-                                    map_cands.append((round(tx_m, 2), round(ty_m, 2), (float(sz_v) if sz_v is not None else None), str(sp.get("label") or ""), is_native_pass))
+                                    dest_cands.append((rx_m, ry_m, (float(sz_v) if sz_v is not None else None), str(sp.get("label") or ""), is_native_pass))
+                                    if (not is_native_pass) and len(dest_cands) >= 16:
+                                        break
                         # For native high-mag maps, ALSO harvest top high-AOI sharp biofilm/oasis tiles directly
                         # so 40x Macro Close-Up immediately patrols mapped biological reefs!
                         if is_native_pass and isinstance(meta_d.get("tiles"), list):
@@ -6991,26 +7002,27 @@ class AutonomyController:
                                     continue
                                 if safe_y_lo is not None and safe_y_hi is not None and not (safe_y_lo <= ty_m <= safe_y_hi):
                                     continue
-                                if any(math.hypot(tx_m - ex, ty_m - ey) < 1.8 for ex, ey, _, _, _ in map_cands):
+                                if any(math.hypot(tx_m - ex, ty_m - ey) < 1.8 for ex, ey, _, _, _ in dest_cands):
                                     continue
                                 sz_v = rt.get("z_deg")
-                                map_cands.append((tx_m, ty_m, (float(sz_v) if sz_v is not None else None), "mapped_oasis", True))
+                                dest_cands.append((tx_m, ty_m, (float(sz_v) if sz_v is not None else None), "mapped_oasis", True))
                                 added_tiles += 1
                                 if added_tiles >= 16:
                                     break
-                        if map_cands:
+                        if dest_cands:
                             break
-                # Nearest-neighbor ordering from current XY so stage travels smoothly across verified hotspots
-                if map_cands:
-                    rem = list(map_cands)
+                # Nearest-neighbor ordering from current XY: native 40x points first, then cross-map bio oases
+                if native_cands or cross_cands:
                     ref_x = float(cur_x) if cur_x is not None else float(cx_a or 0.0)
                     ref_y = float(cur_y) if cur_y is not None else float(cy_a or 0.0)
                     ordered_map: list[tuple[float, float, Optional[float], str, bool]] = []
-                    while rem:
-                        best_i = min(range(len(rem)), key=lambda i: math.hypot(rem[i][0] - ref_x, rem[i][1] - ref_y))
-                        pick = rem.pop(best_i)
-                        ordered_map.append(pick)
-                        ref_x, ref_y = pick[0], pick[1]
+                    for bucket in (native_cands, cross_cands):
+                        rem = list(bucket)
+                        while rem:
+                            best_i = min(range(len(rem)), key=lambda i: math.hypot(rem[i][0] - ref_x, rem[i][1] - ref_y))
+                            pick = rem.pop(best_i)
+                            ordered_map.append(pick)
+                            ref_x, ref_y = pick[0], pick[1]
                     for tx_m, ty_m, sz_m, _lbl_m, is_nat_m in ordered_map:
                         _append_unique(tx_m, ty_m, min_sep=1.8 if obj_name in ("40x", "100x") else 5.0)
                         if sz_m is not None:
@@ -7026,16 +7038,31 @@ class AutonomyController:
             ty = float(np.clip(cy_a + oy * hop_y, safe_y_lo, safe_y_hi)) if (cy_a is not None and safe_y_lo is not None and safe_y_hi is not None) else None
             _append_unique(tx, ty, min_sep=min(hop_x, hop_y) * 0.45)
 
-        # 2) Full-slide serpentine sweep so long unattended runs explore every quadrant
+        # 2) Full-slide serpentine sweep so long unattended runs explore every quadrant.
+        # For high-mag (40x/100x), inset blind serpentine deeper (22% vs 15%) to stay inside
+        # the clean wet optical channel and away from corner plastic/diffuser ridges.
+        serp_x_lo, serp_x_hi = safe_x_lo, safe_x_hi
+        serp_y_lo, serp_y_hi = safe_y_lo, safe_y_hi
+        if obj_name in ("40x", "100x"):
+            if x_ready:
+                serp_x_pad = max(4.0, x_span * 0.22)
+                if x_span > (2.0 * serp_x_pad + 4.0):
+                    serp_x_lo = x_min + serp_x_pad
+                    serp_x_hi = x_max - serp_x_pad
+            if y_ready:
+                serp_y_pad = max(6.0, y_span * 0.22)
+                if y_span > (2.0 * serp_y_pad + 4.0):
+                    serp_y_lo = y_min + serp_y_pad
+                    serp_y_hi = y_max - serp_y_pad
         xs: list[Optional[float]] = (
-            [round(float(v), 2) for v in np.linspace(safe_x_lo, safe_x_hi, 5)]
-            if (safe_x_lo is not None and safe_x_hi is not None and safe_x_hi > safe_x_lo + 1.0)
-            else ([round(float(safe_x_lo), 2)] if safe_x_lo is not None else [None])
+            [round(float(v), 2) for v in np.linspace(serp_x_lo, serp_x_hi, 5)]
+            if (serp_x_lo is not None and serp_x_hi is not None and serp_x_hi > serp_x_lo + 1.0)
+            else ([round(float(serp_x_lo), 2)] if serp_x_lo is not None else [None])
         )
         ys: list[Optional[float]] = (
-            [round(float(v), 2) for v in np.linspace(safe_y_lo, safe_y_hi, 4)]
-            if (safe_y_lo is not None and safe_y_hi is not None and safe_y_hi > safe_y_lo + 1.0)
-            else ([round(float(safe_y_lo), 2)] if safe_y_lo is not None else [None])
+            [round(float(v), 2) for v in np.linspace(serp_y_lo, serp_y_hi, 4)]
+            if (serp_y_lo is not None and serp_y_hi is not None and serp_y_hi > serp_y_lo + 1.0)
+            else ([round(float(serp_y_lo), 2)] if serp_y_lo is not None else [None])
         )
         for row_i, yv in enumerate(ys):
             row_xs = xs if (row_i % 2 == 0) else xs[::-1]

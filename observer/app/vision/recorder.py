@@ -329,6 +329,8 @@ def is_sharp_giant_flyby(
     tags_low = [t.lower() for t in _extract_tags_list(_g("behavior_tags", None))]
     if any(t.startswith("audit_flagged_") for t in tags_low):
         return False
+    if float(_g("area_pulsation_ratio", 0.0) or 0.0) >= 5.0:
+        return False
 
     obj_str = str(objective if objective is not None else (_g("objective", None) or "10x")).strip().lower()
     is_hm = obj_str in ("40x", "100x")
@@ -372,10 +374,11 @@ def is_sharp_giant_flyby(
     if is_hm:
         size_ok = (diam_um >= 14.0) or (major_um >= 22.0)
         focus_ok = foc >= 1200.0
+        fast_disp_min = max(5.0, 0.30 * diam_um)
+        slow_disp_min = max(12.0, 0.48 * diam_um)
         motion_ok = (
-            (spd_um >= 12.0 and (disp_um >= 5.0 or trav_um >= 8.0))
-            or (spd_um >= 6.0 and disp_um >= 12.0)
-            or (spd_um >= 6.0 and disp_um >= 9.0 and trav_um >= 16.0)
+            (spd_um >= 12.0 and (disp_um >= fast_disp_min or (trav_um >= max(8.0, 0.45 * diam_um) and disp_um >= max(4.0, 0.22 * diam_um))))
+            or (spd_um >= 6.0 and disp_um >= slow_disp_min)
         )
     else:
         size_ok = (diam_um >= 30.0) or (major_um >= 46.0)

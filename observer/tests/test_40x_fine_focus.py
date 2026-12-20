@@ -940,6 +940,60 @@ class Test40xFineFocusController(unittest.TestCase):
         self.assertIn('bool(getattr(self.recorder, "_cinema_tripod_1080p", False))', src)
         self.assertIn("skip_40x_lower_macro", src)
 
+    def test_40x_patrol_combines_native_and_10x_hotspots_and_insets_serpentine_corners(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            scans_dir = td_p / "scans"
+            s40 = scans_dir / "scan_20261219_155654"
+            s40.mkdir(parents=True)
+            (s40 / "meta.json").write_text(json.dumps({"objective": "40x", "tiles": []}), encoding="utf-8")
+            (s40 / "specimens.json").write_text(
+                json.dumps([{"label": "40x Biofilm Reef", "verified": True, "x_deg": -62.75, "y_deg": -243.19, "z_deg": -1692.66}]),
+                encoding="utf-8",
+            )
+            s10 = scans_dir / "scan_20261218_100916"
+            s10.mkdir(parents=True)
+            (s10 / "meta.json").write_text(json.dumps({"objective": "10x", "tiles": []}), encoding="utf-8")
+            (s10 / "specimens.json").write_text(
+                json.dumps([{"label": "10x Central Oasis", "verified": True, "x_deg": -55.0, "y_deg": -240.0, "z_deg": -2457.0}]),
+                encoding="utf-8",
+            )
+
+            st = _StubStage40x(z_pos=-1650.0, z_up_sign=1, z_ceil=-1485.94)
+            orig_get_status = st.get_status
+
+            def _status_full_bounds():
+                d = orig_get_status()
+                for ax in d["axes"]:
+                    if ax["name"] == "X":
+                        ax["min_deg"] = -117.6
+                        ax["max_deg"] = -5.62
+                        ax["effective_min_deg"] = -117.6
+                        ax["effective_max_deg"] = -5.62
+                        ax["position_deg"] = -62.0
+                    elif ax["name"] == "Y":
+                        ax["min_deg"] = -389.53
+                        ax["max_deg"] = -93.87
+                        ax["effective_min_deg"] = -389.53
+                        ax["effective_max_deg"] = -93.87
+                        ax["position_deg"] = -243.0
+                return d
+
+            st.get_status = _status_full_bounds
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=td_p))
+            with ac._lock:
+                ac._build_patrol_grid_locked()
+            self.assertGreaterEqual(len(ac._patrol_waypoints), 4)
+            # Native 40x point first, verified 10x parcentric point (-55-0.71, -240-1.93) second!
+            self.assertEqual(ac._patrol_waypoints[0], (-62.75, -243.19))
+            self.assertEqual(ac._patrol_waypoints[1], (-55.71, -241.93))
+            # Blind 40x serpentine corners must use 22% inset (X>=-93.0, Y>=-324.5), avoiding (-100.8, -345.2)
+            for wx, wy in ac._patrol_waypoints:
+                self.assertGreaterEqual(wx, -93.1, f"Waypoint {wx},{wy} entered 15% outer plastic border")
+                self.assertGreaterEqual(wy, -324.6, f"Waypoint {wx},{wy} entered 15% outer plastic border")
+
 
 if __name__ == "__main__":
     unittest.main()

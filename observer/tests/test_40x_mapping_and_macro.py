@@ -460,12 +460,16 @@ class Test40xMappingAndMacro(unittest.TestCase):
         giant_static = {"equiv_diam_um": 17.5, "focus_score": 2500.0, "speed_um_s": 30.0, "is_static_bg": True}
         giant_jitter_static = {"equiv_diam_um": 20.0, "focus_score": 10795.0, "speed_um_s": 0.4, "net_disp_um": 1.2, "total_travel_um": 24.0}
         giant_flicker_zero_spd = {"equiv_diam_um": 20.0, "focus_score": 2174.0, "speed_um_s": 0.0, "net_disp_um": 12.5, "total_travel_um": 22.0}
+        giant_fiber_jitter = {"equiv_diam_um": 39.7, "major_um": 58.0, "focus_score": 1489.5, "speed_um_s": 6.8, "net_disp_um": 11.8, "total_travel_um": 17.7, "area_pulsation_ratio": 47.4}
+        giant_fiber_small_rel_disp = {"equiv_diam_um": 39.7, "major_um": 58.0, "focus_score": 1489.5, "speed_um_s": 6.8, "net_disp_um": 11.8, "total_travel_um": 17.7, "area_pulsation_ratio": 0.4}
         self.assertTrue(is_sharp_giant_flyby(giant_ok, objective="40x"))
         self.assertFalse(is_sharp_giant_flyby(giant_blur, objective="40x"))
         self.assertFalse(is_sharp_giant_flyby(tiny_fast, objective="40x"))
         self.assertFalse(is_sharp_giant_flyby(giant_static, objective="40x"))
         self.assertFalse(is_sharp_giant_flyby(giant_jitter_static, objective="40x"))
         self.assertFalse(is_sharp_giant_flyby(giant_flicker_zero_spd, objective="40x"))
+        self.assertFalse(is_sharp_giant_flyby(giant_fiber_jitter, objective="40x"))
+        self.assertFalse(is_sharp_giant_flyby(giant_fiber_small_rel_disp, objective="40x"))
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
