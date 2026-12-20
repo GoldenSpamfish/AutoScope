@@ -149,6 +149,87 @@ class TestOrthogonalXYCalibration(unittest.TestCase):
             now[0] += 1300.0
             self.assertEqual(ctrl.get_status()["clears_last_hour"], 2)
 
+    def test_darkfield_multiplicative_vignette_destriping(self):
+        import cv2
+        import tempfile
+        from pathlib import Path
+        from app.vision.stitcher import stitch_grid_tiles
+
+        cv2.setNumThreads(1)
+        rng = np.random.default_rng(7)
+        tw, th = 320, 180
+        cols, rows = 5, 3
+        step_x = int(round(tw * 0.75))
+        step_y = int(round(th * 0.75))
+        world_w = cols * step_x + tw + 40
+        world_h = rows * step_y + th + 40
+
+        # Dense evenly-distributed darkfield scatterers across world canvas (ground-truth scatter uniform across columns)
+        sig_world = np.zeros((world_h, world_w, 3), dtype=np.float32)
+        for gy in range(10, world_h - 10, 14):
+            for gx in range(10, world_w - 10, 14):
+                cx = int(gx + rng.integers(-4, 5))
+                cy = int(gy + rng.integers(-4, 5))
+                val = float(rng.uniform(26.0, 48.0))
+                col = (val * 1.0, val * 1.15, val * 0.95)
+                cv2.circle(sig_world, (cx, cy), int(rng.integers(2, 4)), col, -1)
+        sig_world = cv2.GaussianBlur(sig_world, (3, 3), 0.7)
+
+        # Synthetic 4x left-to-right optical darkfield vignette (0.25 left third -> 1.0 right two-thirds)
+        xs = np.linspace(0.0, 1.0, tw, dtype=np.float32)
+        vig_1d = 0.25 + 0.75 * np.clip((xs - 0.10) / 0.45, 0.0, 1.0)
+        vig_2d = np.broadcast_to(vig_1d[None, :], (th, tw))
+        bg_slope_1d = -5.5 + 8.0 * xs
+        base_bg = np.array([60.0, 36.0, 52.0], dtype=np.float32)[None, None, :] + bg_slope_1d[None, :, None]
+
+        with tempfile.TemporaryDirectory():
+            tiles = []
+            for r in range(rows):
+                for c in range(cols):
+                    x0 = 10 + c * step_x
+                    y0 = 10 + r * step_y
+                    patch_sig = sig_world[y0 : y0 + th, x0 : x0 + tw, :]
+                    tile_f = base_bg + patch_sig * vig_2d[:, :, None] + rng.normal(0.0, 0.35, (th, tw, 3)).astype(np.float32)
+                    tile_u8 = np.clip(tile_f, 0.0, 255.0).astype(np.uint8)
+                    tiles.append(
+                        {
+                            "grid_r": r,
+                            "grid_c": c,
+                            "nom_px_x": float(c * step_x),
+                            "nom_px_y": float(r * step_y),
+                            "x_deg": float(c * 3.0),
+                            "y_deg": float(r * 2.0),
+                            "z_deg": -1415.0,
+                            "sharpness": 1200.0,
+                            "image": tile_u8,
+                        }
+                    )
+
+            canvas, meta = stitch_grid_tiles(
+                tiles,
+                tile_w=tw,
+                tile_h=th,
+                overlap_frac=0.25,
+                objective="10x",
+                refine_phase=False,
+            )
+
+        self.assertGreaterEqual(float(meta["illum_vignette_ratio"]), 1.5)
+        g = cv2.cvtColor(canvas, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        hp = np.abs(g - cv2.GaussianBlur(g, (21, 21), 0))
+        cw = g.shape[1]
+        # Interior region across columns should have uniform specimen scatter & flat background
+        bin_w = max(24, step_x // 4)
+        p98_bins = [
+            float(np.percentile(hp[20:-20, bx : bx + bin_w], 98))
+            for bx in range(tw // 2, cw - tw // 2 - bin_w, bin_w)
+        ]
+        self.assertGreaterEqual(len(p98_bins), 4)
+        ratio = max(p98_bins) / max(0.5, min(p98_bins))
+        self.assertLess(ratio, 1.65, f"Column scatter ripple still too high: ratio={ratio:.2f}, bins={p98_bins}")
+        col_med_std = float(np.std(np.median(g[20:-20, 40:-40], axis=0)))
+        self.assertLess(col_med_std, 1.2, f"Column background ripple too high: std={col_med_std:.2f}")
+
 
 if __name__ == "__main__":
     unittest.main()

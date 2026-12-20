@@ -2049,7 +2049,7 @@ class AutonomyController:
                     scanner.start_scan(
                         cols=7,
                         rows=5,
-                        overlap=0.22,
+                        overlap=0.25,
                         autofocus_mode="tilt3",
                         scope="full_slide",
                         look_mode=str(cfg.get("target_look_mode", "darkfield")),

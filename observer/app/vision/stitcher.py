@@ -839,6 +839,9 @@ def stitch_grid_tiles(
     shade_air_orth_full: Optional[np.ndarray] = None
     shade_air_orth_sm: Optional[np.ndarray] = None
     shade_air_norm2: float = 0.0
+    inv_gain_full: Optional[np.ndarray] = None
+    illum_blend_w: Optional[np.ndarray] = None
+    illum_vignette_ratio: float = 1.0
     sw_m, sh_m = min(240, tw_s), min(135, th_s)
     global_bg_bgr: Optional[np.ndarray] = None
     rc_keys = list(tile_by_rc.keys())
@@ -858,16 +861,20 @@ def stitch_grid_tiles(
         small_luma = np.mean(small_stack, axis=3)
         tile_meds = np.median(small_luma, axis=(1, 2))
         global_luma_est = float(np.median(tile_meds))
-        # Measure per-tile smooth low-frequency wave std vs crisp meniscus glare
+        raw_med_luma = np.median(small_luma, axis=0)
+        raw_med_luma_bl = cv2.GaussianBlur(raw_med_luma, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
+        raw_med_delta = raw_med_luma_bl - float(np.mean(raw_med_luma_bl))
+        # Measure per-tile smooth low-frequency wave std residual after removing common condenser vignette
         tile_lf_std = []
         tile_p95_05 = []
         tile_p99 = []
         for i in range(len(sampled)):
             bl = cv2.GaussianBlur(small_luma[i], (15, 15), 0, borderType=cv2.BORDER_REFLECT_101)
-            tile_lf_std.append(float(np.std(bl)))
-            p05, p95, p99 = np.percentile(small_luma[i], [5, 95, 99.5])
-            tile_p95_05.append(float(p95 - p05))
-            tile_p99.append(float(p99))
+            tile_lf_std.append(float(np.std(bl - raw_med_luma_bl)))
+            p05_r, p95_r = np.percentile(small_luma[i] - raw_med_delta, [5, 95])
+            p99 = float(np.percentile(small_luma[i], 99.5))
+            tile_p95_05.append(float(p95_r - p05_r))
+            tile_p99.append(p99)
         # Clean open-water tiles: no dark voids, no bright meniscus glare, and moderate/low spatial wave
         water_idx = [
             i for i in range(len(sampled))
@@ -921,7 +928,7 @@ def stitch_grid_tiles(
                     if len(q_idxs) >= 6:
                         mq = np.median(small_stack[q_idxs], axis=0)
                         mq = cv2.GaussianBlur(mq, (9, 9), 0, borderType=cv2.BORDER_REFLECT_101)
-                        dq = 0.82 * (mq - np.mean(mq, axis=(0, 1), keepdims=True)) + 0.18 * delta_w
+                        dq = 0.88 * (mq - np.mean(mq, axis=(0, 1), keepdims=True)) + 0.12 * delta_w
                         g_maps[qr][qc] = cv2.resize(dq, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
                         any_g = True
             if any_g:
@@ -946,6 +953,37 @@ def stitch_grid_tiles(
                 shade_air_orth_sm = delta_a_orth.astype(np.float32)
                 shade_air_orth_full = cv2.resize(delta_a_orth, (tw_s, th_s), interpolation=cv2.INTER_LINEAR)
                 shade_air_norm2 = norm2
+
+        # Stage C (Darkfield Multiplicative Vignette Equalization):
+        # Measure position-dependent specimen scatter gain across the camera FOV from clean tiles.
+        if len(sampled) >= 9 and 12.0 <= global_luma_est <= 82.0:
+            hp_list: list[np.ndarray] = []
+            for i in range(len(sampled)):
+                if tile_p99[i] < 165.0:
+                    g_cl = cv2.medianBlur(np.clip(small_luma[i], 0.0, 255.0).astype(np.uint8), 3).astype(np.float32)
+                    hp_i = np.abs(g_cl - cv2.GaussianBlur(g_cl, (15, 15), 0, borderType=cv2.BORDER_REFLECT_101))
+                    hp_list.append(hp_i)
+            if len(hp_list) >= 8:
+                hp_stack = np.stack(hp_list, axis=0)
+                scatter_p95 = np.percentile(hp_stack, 95, axis=0).astype(np.float32)
+                noise_floor = float(np.percentile(hp_stack, 25))
+                sig_env = np.maximum(0.0, scatter_p95 - noise_floor)
+                sig_smooth = cv2.GaussianBlur(
+                    sig_env,
+                    (0, 0),
+                    sigmaX=max(8.0, sw_m * 0.10),
+                    sigmaY=max(6.0, sh_m * 0.12),
+                    borderType=cv2.BORDER_REFLECT_101,
+                )
+                ref_sig = float(np.percentile(sig_smooth, 82))
+                if ref_sig >= 0.45:
+                    gain_sm = np.clip(sig_smooth / ref_sig, 0.22, 1.35)
+                    vig_ratio = float(np.percentile(gain_sm, 92) / max(0.08, np.percentile(gain_sm, 10)))
+                    illum_vignette_ratio = vig_ratio
+                    if vig_ratio >= 1.25:
+                        gain_full = cv2.resize(gain_sm, (tw_s, th_s), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+                        inv_gain_full = np.clip(1.0 / np.maximum(gain_full, 0.34), 0.80, 2.65).astype(np.float32)
+                        illum_blend_w = (np.clip(gain_full, 0.18, 1.10) ** 1.75).astype(np.float32)
 
     accum = np.zeros((out_h, out_w, 3), dtype=np.float32)
     w_acc = np.zeros((out_h, out_w), dtype=np.float32)
@@ -1007,6 +1045,15 @@ def stitch_grid_tiles(
                 max_bg_step = 5.0 if is_huge_grid else (18.0 if global_bg_luma >= 90.0 else 12.0)
                 bg_shift = np.clip(global_bg_bgr - tile_med, -max_bg_step, max_bg_step)
                 img_f = img_f + bg_shift[None, None, :]
+        if inv_gain_full is not None and global_bg_bgr is not None:
+            luma_post = np.mean(img_f, axis=2)
+            void_cut_g = min(22.0, global_bg_luma - 14.0)
+            w_sig = np.clip((luma_post - (void_cut_g - 4.0)) / 8.0, 0.0, 1.0)
+            sig_bgr = img_f - global_bg_bgr[None, None, :]
+            sig_mag = np.max(np.abs(sig_bgr), axis=2)
+            noise_gate = np.clip((sig_mag - 0.6) / 1.4, 0.0, 1.0)
+            eff_gain = 1.0 + (inv_gain_full - 1.0) * noise_gate * w_sig
+            img_f = global_bg_bgr[None, None, :] + sig_bgr * eff_gain[:, :, None]
         img_f = np.clip(img_f, 0.0, 255.0)
 
         # Clip safely inside canvas bounds
@@ -1039,7 +1086,10 @@ def stitch_grid_tiles(
             (sx1 - sx0, sy1 - sy0),
             interpolation=cv2.INTER_LINEAR,
         )
-        w_eff = w_sub * sharp_boost
+        if illum_blend_w is not None:
+            w_eff = w_sub * sharp_boost * illum_blend_w[sy0:sy1, sx0:sx1]
+        else:
+            w_eff = w_sub * sharp_boost
         accum[y0:y1, x0:x1] += tile_crop_u8 * w_eff[:, :, None]
         w_acc[y0:y1, x0:x1] += w_eff
 
@@ -1156,6 +1206,7 @@ def stitch_grid_tiles(
         "aligned_tiles": aligned_pairs,
         "ncc_pairs_tested": int(ncc_pairs_tested),
         "ncc_median_peak": round(float(np.median(ncc_peaks)), 4) if ncc_peaks else 0.0,
+        "illum_vignette_ratio": round(float(illum_vignette_ratio), 3),
         "tile_count": len(placed_tiles),
         "tiles": placed_tiles,
     }
