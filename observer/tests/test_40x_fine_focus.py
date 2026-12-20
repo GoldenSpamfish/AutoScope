@@ -906,6 +906,40 @@ class Test40xFineFocusController(unittest.TestCase):
         self.assertGreaterEqual(src.count('self._zoom_setting in ("auto", "1.0") and w >= 1600'), 4)
         self.assertGreaterEqual(src.count('self._zoom_setting in ("auto", "1.0")\n                                    and w >= 1600') + src.count('self._zoom_setting in ("auto", "1.0") and w >= 1600'), 4)
 
+    def test_macro_40x_stays_on_upper_coverglass_and_tripod_blocks_xy_pan(self):
+        # Regression: 1) macro_40x stays on sharp upper coverglass instead of wasting ~45% of runtime
+        # flipping to dim lower glass on habitat_planes; 2) active _cinema_tripod_1080p blocks XY pans.
+        import inspect
+        import app.vision.autonomy as aut_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x(z_pos=-1690.0, z_up_sign=1, z_ceil=-1555.31)
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._mode = "autonomous"
+            ac._mission["preset"] = "macro_40x"
+            ac._mission["camp_xy"] = True
+            ac._mission["z_strategy"] = "habitat_planes"
+            ac._patrol_upper_z = -1690.0
+            ac._patrol_lower_z = -1580.0
+            ac._patrol_active_surface = "upper"
+            ac._patrol_planes_checked_here = 0
+            ac._patrol_focus_pulled_here = True
+            ac._patrol_waypoints = [(-60.0, -240.0), (-55.0, -240.0)]
+            ac._patrol_idx = 0
+            ac._patrol_surface_arrived_mono = 0.0
+            ac._last_patrol_step_mono = 0.0
+            ac._last_xy_moving_mono = 0.0
+            ac._last_z_moving_mono = 0.0
+            ac._aoi_info = {"score": 0.0, "is_rich": False, "active_n": 0}
+            cmd = ac._step_autonomous_patrol_locked(now_mono=100.0, xy_moving=False, z_moving=False, frame_sharpness=1200.0)
+            self.assertIsNotNone(cmd)
+            self.assertEqual((cmd[0], cmd[1]), (-60.0, -240.0))
+            self.assertEqual(ac._patrol_active_surface, "upper")
+
+        src = inspect.getsource(aut_mod.AutonomyController)
+        self.assertIn('bool(getattr(self.recorder, "_cinema_tripod_1080p", False))', src)
+        self.assertIn("skip_40x_lower_macro", src)
+
 
 if __name__ == "__main__":
     unittest.main()

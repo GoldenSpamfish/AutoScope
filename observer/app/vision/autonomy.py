@@ -8950,7 +8950,10 @@ class AutonomyController:
                         and (sup_now_str != "EXPOSURE")
                     )
                     kp_scale = max(0.45, self._kp_xy / 0.62)
-                    block_tripod_xy = bool(camp_xy_mode and (not is_user_pin) and (not rare_xy_follow_now))
+                    block_tripod_xy = bool(
+                        (camp_xy_mode and (not is_user_pin) and (not rare_xy_follow_now))
+                        or (self.recorder.is_recording and bool(getattr(self.recorder, "_cinema_tripod_1080p", False)))
+                    )
                     if (not track_valid_for_xy and not coast_ok) or block_tripod_xy:
                         # Habitat Watch tripod mode: NEVER yank XY motors mid-clip! Keep camera rock-steady!
                         raw_dx = raw_dy = 0.0
@@ -10247,7 +10250,12 @@ class AutonomyController:
 
         # STEP 4: Before leaving this XY stop, check the OPPOSITE channel surface (Upper <-> Lower)
         # and pull sharp focus there too! (Serpentine Z: Upper->Lower->hop->Lower->Upper->hop)
-        if m_zstrat != "hold_plane" and self._patrol_planes_checked_here == 0:
+        skip_40x_lower_macro = bool(
+            obj_name == "40x"
+            and str(self._mission.get("preset") or "") == "macro_40x"
+            and self._patrol_active_surface == "upper"
+        )
+        if m_zstrat != "hold_plane" and self._patrol_planes_checked_here == 0 and (not skip_40x_lower_macro):
             cur_z_now = self.stage.get_positions_snapshot().get("Z")
             next_surface = "lower" if self._patrol_active_surface == "upper" else "upper"
             if (not self._patrol_last_focus_ok) and self._patrol_active_surface == "lower" and self._patrol_lower_z is not None:
