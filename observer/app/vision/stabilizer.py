@@ -631,6 +631,9 @@ def cinema_polish_tripod_clip(
         # Brightfield / 40x oblique RAW organisms have translucent ~15-45 gray relief (vs 200-on-0 darkfield),
         # so scale the foreground Sobel sharpness gate proportionally while keeping 10x darkfield 100% unchanged.
         eff_min_sharp = min(eff_min_sharp, max(550.0, float(min_fg_sharp) * 0.40 * (1.0 if w >= 1600 else 0.65)))
+    min_det_pres = 24.0 if is_darkfield_bg else 16.0
+    min_track_pres = 26.0 if is_darkfield_bg else 17.5
+    bf_sh_scale = 1.0 if is_darkfield_bg else 0.35
     min_blob_small = max(8, int(round(eff_min_area_full / max(1.0, sx * sy))))
     del bg_stack_full, bg_p15_full, bg_p50_full, bg_p85_full, is_static_floc_full, bg_grays
 
@@ -772,7 +775,7 @@ def cinema_polish_tripod_clip(
                 if n_pix < max(36, int(eff_min_area_full * 0.30)):
                     continue
                 peak_res = float(np.percentile(patch_abs[pmask], 90))
-                if peak_res < 24.0:
+                if peak_res < min_det_pres:
                     continue
                 gx = cv2.Sobel(patch_res, cv2.CV_32F, 1, 0, ksize=3)
                 gy = cv2.Sobel(patch_res, cv2.CV_32F, 0, 1, ksize=3)
@@ -954,11 +957,11 @@ def cinema_polish_tripod_clip(
         # - Giant razor-sharp swimmers (pkSh>=16k, medSh>=5k, area>=1800px) pass at >=0.90s (18f)
         # - Ultra-sharp bold swimmers (pkSh>=18k, medSh>=6k, area>=600px) pass at >=1.15s (23f)
         # - Bold fast swimmers (pkSh>=7.5k, area>=1200px) pass at >=1.50s (30f)
-        is_giant_fast_hero = pk_sh >= 16000.0 and med_sh >= 5000.0 and med_ar_pre >= 1800.0 * (scale_lin ** 2)
-        is_ultra_fast_hero = pk_sh >= 18000.0 and med_sh >= 6000.0 and med_ar_pre >= 600.0 * (scale_lin ** 2)
+        is_giant_fast_hero = pk_sh >= (16000.0 * bf_sh_scale) and med_sh >= (5000.0 * bf_sh_scale) and med_ar_pre >= 1800.0 * (scale_lin ** 2)
+        is_ultra_fast_hero = pk_sh >= (18000.0 * bf_sh_scale) and med_sh >= (6000.0 * bf_sh_scale) and med_ar_pre >= 600.0 * (scale_lin ** 2)
         is_bold_fast_hero = (
-            (pk_sh >= 7500.0 and med_sh >= 3200.0 and med_ar_pre >= 1200.0 * (scale_lin ** 2))
-            or (pk_sh >= 18000.0 and med_sh >= 6500.0 and med_ar_pre >= 350.0 * (scale_lin ** 2))
+            (pk_sh >= (7500.0 * bf_sh_scale) and med_sh >= (3200.0 * bf_sh_scale) and med_ar_pre >= 1200.0 * (scale_lin ** 2))
+            or (pk_sh >= (18000.0 * bf_sh_scale) and med_sh >= (6500.0 * bf_sh_scale) and med_ar_pre >= 350.0 * (scale_lin ** 2))
         )
         if is_sharp_giant_flyby_track:
             eff_min_frames_loc = min(min_frames, max(8, int(round(0.45 * fps))))
@@ -982,22 +985,22 @@ def cinema_polish_tripod_clip(
         active_frac = float(np.mean(sub_has))
         if is_sharp_giant_flyby_track and len(valid_idx) >= 6:
             min_occ_req = 0.65
-        elif pk_sh >= 12000.0 and len(valid_idx) >= max(18, int(eff_min_frames_loc * 0.55)):
+        elif pk_sh >= (12000.0 * bf_sh_scale) and len(valid_idx) >= max(18, int(eff_min_frames_loc * 0.55)):
             min_occ_req = 0.40
-        elif pk_sh >= 8000.0 and len(valid_idx) >= max(22, int(eff_min_frames_loc * 0.56)):
+        elif pk_sh >= (8000.0 * bf_sh_scale) and len(valid_idx) >= max(22, int(eff_min_frames_loc * 0.56)):
             min_occ_req = 0.52
         else:
             min_occ_req = 0.72
         if active_frac < min_occ_req:
             return None, f"low foreground occupancy ({active_frac * 100:.0f}% < {int(min_occ_req * 100)}%)"
-        if med_sh < (eff_min_sharp * 1.20) or pk_sh < (eff_min_sharp * 1.80) or med_pres < 26.0:
+        if med_sh < (eff_min_sharp * 1.20) or pk_sh < (eff_min_sharp * 1.80) or med_pres < min_track_pres:
             return None, f"soft/dim foreground (medFG={med_sh:.0f}, peakFG={pk_sh:.0f}, medRes={med_pres:.0f})"
 
         # 6-Anchor Sharpness & Contrast Gate: require sustained focus across F1..F6 (not a 1-frame flash
         # with blurry olive puffs on the other 5 frames!)
         anchor_ok: list[bool] = []
         rel_sh_thr = max(eff_min_sharp * 1.10, min(9000.0, 0.26 * p80_sh))
-        rel_pres_thr = max(24.0, 0.34 * med_pres)
+        rel_pres_thr = max(min_det_pres, 0.34 * med_pres)
         for frac in (0.05, 0.23, 0.41, 0.59, 0.77, 0.95):
             ak = int(round(frac * max(1, span_n_loc - 1)))
             w0 = max(0, ak - 2)
@@ -1211,7 +1214,7 @@ def cinema_polish_tripod_clip(
                     }
                 )
 
-        good = t_has & (~pan_mask) & (t_sharp >= eff_min_sharp) & (t_area >= eff_min_area_full) & (t_pres >= 26.0)
+        good = t_has & (~pan_mask) & (t_sharp >= eff_min_sharp) & (t_area >= eff_min_area_full) & (t_pres >= min_track_pres)
         bridged = good.copy()
         # Allow up to 44-frame (2.2s) occlusion/biofilm-pause bridging on bold macro organisms (>=900px^2)
         # so complete 7-25s journeys aren't snapped in half when a creature grazes behind a filament!

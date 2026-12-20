@@ -973,6 +973,29 @@ class Test40xMappingAndMacro(unittest.TestCase):
         zero_black_cnt = int((canvas.sum(axis=2) <= 6).sum())
         self.assertEqual(zero_black_cnt, 0, msg=f"Expected 0 black border pixels after rotated crop, got {zero_black_cnt}")
 
+    def test_cinema_polish_40x_brightfield_translucent_swimmer_preserved(self) -> None:
+        from app.vision.stabilizer import cinema_polish_tripod_clip
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            avi_bf = root / "bf_translucent.avi"
+            out_webm = root / "bf_translucent.webm"
+            vw = cv2.VideoWriter(str(avi_bf), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            bg = np.full((1080, 1920, 3), 208, dtype=np.uint8)
+            for k in range(80):
+                fr = bg.copy()
+                cx = 420 + k * 5
+                cy = 540
+                cv2.ellipse(fr, (cx, cy), (44, 28), 0, 0, 360, (188, 188, 188), -1)
+                cv2.circle(fr, (cx - 12, cy), 10, (186, 186, 186), 2)
+                cv2.circle(fr, (cx + 12, cy), 8, (190, 190, 190), 2)
+                vw.write(fr)
+            vw.release()
+            res = cinema_polish_tripod_clip(
+                avi_bf, out_webm, out_size=(1920, 1080), min_active_s=2.4
+            )
+            self.assertTrue(res.get("ok"), msg=f"Translucent 40x brightfield ciliate (~20 gray relief) must pass: {res}")
+
 
 if __name__ == "__main__":
     unittest.main()

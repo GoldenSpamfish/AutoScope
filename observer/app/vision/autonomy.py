@@ -1252,6 +1252,8 @@ class AutonomyController:
         self._patrol_current_hint_z10: Optional[float] = None
         self._patrol_hint_z_bias_upper: Optional[float] = None
         self._patrol_hint_z_bias_lower: Optional[float] = None
+        self._patrol_current_hint_z_native: Optional[float] = None
+        self._patrol_hint_z_bias_native_upper: Optional[float] = None
         self._patrol_active_surface: str = "upper"
         self._pending_hotspot_snap: Optional[dict[str, Any]] = None
         self._patrol_planes_checked_here: int = 0
@@ -7651,6 +7653,8 @@ class AutonomyController:
                 self._patrol_last_focus_ok = False
                 self._patrol_hint_z_bias_upper = None
                 self._patrol_hint_z_bias_lower = None
+                self._patrol_current_hint_z_native = None
+                self._patrol_hint_z_bias_native_upper = None
                 self._patrol_upper_plane_pts = []
                 self._patrol_lower_plane_pts = []
                 self._patrol_ceil_clipped_pts = []
@@ -9761,6 +9765,17 @@ class AutonomyController:
                                 self._patrol_hint_z_bias_lower = (
                                     obs_bias if prev_b is None else (0.65 * obs_bias + 0.35 * prev_b)
                                 )
+                        if (
+                            obj_k == "40x"
+                            and eff_surf == "upper"
+                            and getattr(self, "_patrol_current_hint_z_native", None) is not None
+                            and new_s >= 250.0
+                        ):
+                            obs_nb = zf - float(self._patrol_current_hint_z_native)
+                            prev_nb = getattr(self, "_patrol_hint_z_bias_native_upper", None)
+                            self._patrol_hint_z_bias_native_upper = (
+                                obs_nb if prev_nb is None else (0.65 * obs_nb + 0.35 * prev_nb)
+                            )
                         self._high_mag_peak_scene_sharp = max(self._high_mag_peak_scene_sharp, new_s)
                         pos_fp = self.stage.get_positions_snapshot()
                         fx_p = pos_fp.get("X")
@@ -10385,6 +10400,7 @@ class AutonomyController:
                 hint_z10 = self._patrol_waypoint_z_hints.get((tx_raw, ty_raw)) if (tx_raw is not None and ty_raw is not None) else None
                 hint_is_native = bool((tx_raw, ty_raw) in getattr(self, "_patrol_waypoint_z_hint_native", set()))
                 self._patrol_current_hint_z10 = None if hint_is_native else (float(hint_z10) if hint_z10 is not None else None)
+                self._patrol_current_hint_z_native = float(hint_z10) if (hint_is_native and hint_z10 is not None) else None
                 if (
                     obj_name == "40x"
                     and self._patrol_active_surface == "lower"
@@ -10405,9 +10421,17 @@ class AutonomyController:
                     else None
                 )
                 if hint_z10 is not None and hint_is_native and obj_name in ("40x", "100x") and self._patrol_active_surface == "upper":
-                    cand_zn = float(hint_z10)
-                    if surf_anchor is not None:
-                        cand_zn = max(float(surf_anchor) - 35.0, min(float(surf_anchor) + 35.0, cand_zn))
+                    native_bias = getattr(self, "_patrol_hint_z_bias_native_upper", None)
+                    if native_bias is not None:
+                        cand_zn = float(hint_z10) + float(native_bias)
+                        if surf_anchor is not None:
+                            cand_zn = max(float(surf_anchor) - 15.0, min(float(surf_anchor) + 15.0, cand_zn))
+                    elif surf_anchor is not None and abs(float(hint_z10) - float(surf_anchor)) > 14.0:
+                        cand_zn = float(plane_z) if plane_z is not None else float(surf_anchor)
+                    else:
+                        cand_zn = float(hint_z10)
+                        if surf_anchor is not None:
+                            cand_zn = max(float(surf_anchor) - 15.0, min(float(surf_anchor) + 15.0, cand_zn))
                     try:
                         lo_m, hi_m, _ = self._resolve_z_sweep_bounds()
                         cg_m = getattr(self.stage, "z_crash_ceiling_deg", None) or cal["objectives"][obj_name].get("z_ceiling_deg")

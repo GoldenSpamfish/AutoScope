@@ -994,6 +994,50 @@ class Test40xFineFocusController(unittest.TestCase):
                 self.assertGreaterEqual(wx, -93.1, f"Waypoint {wx},{wy} entered 15% outer plastic border")
                 self.assertGreaterEqual(wy, -324.6, f"Waypoint {wx},{wy} entered 15% outer plastic border")
 
+    def test_40x_native_z_hint_tracks_live_drift_and_never_jumps_80_deg_off_surface(self):
+        with tempfile.TemporaryDirectory() as td:
+            st = _StubStage40x(z_pos=-1608.0, z_up_sign=1, z_ceil=-1468.18)
+            orig_get_status = st.get_status
+
+            def _status_live_z():
+                d = orig_get_status()
+                for ax in d["axes"]:
+                    if ax["name"] == "Z":
+                        ax["max_deg"] = -1468.18
+                return d
+
+            st.get_status = _status_live_z
+            ac = AutonomyController(_StubCam(), st, _StubRelay(), EncounterCatalog(data_dir=Path(td)))
+            ac._mode = "autonomous"
+            ac._mission["preset"] = "macro_40x"
+            ac._mission["z_strategy"] = "habitat_planes"
+            ac._patrol_active_surface = "upper"
+            ac._patrol_upper_z = -1608.0
+            ac._patrol_planes_checked_here = 1
+            ac._patrol_focus_pulled_here = True
+            ac._patrol_surface_arrived_mono = 0.0
+            ac._last_patrol_step_mono = 0.0
+            ac._last_xy_moving_mono = 0.0
+            ac._last_z_moving_mono = 0.0
+            ac._aoi_info = {"score": 0.0, "is_rich": False, "active_n": 0}
+            ac._patrol_waypoints = [(-62.75, -243.19), (-59.06, -244.42)]
+            ac._patrol_waypoint_z_hints = {(-62.75, -243.19): -1693.0, (-59.06, -244.42): -1693.0}
+            ac._patrol_waypoint_z_hint_native = {(-62.75, -243.19), (-59.06, -244.42)}
+            ac._patrol_idx = 0
+            ac._patrol_hint_z_bias_native_upper = None
+
+            cmd1 = ac._step_autonomous_patrol_locked(now_mono=100.0, xy_moving=False, z_moving=False, frame_sharpness=1200.0)
+            self.assertIsNotNone(cmd1)
+            self.assertIsNotNone(cmd1[2])
+            self.assertAlmostEqual(float(cmd1[2]), -1608.0, delta=1.5)
+
+            ac._patrol_focus_pulled_here = True
+            ac._patrol_planes_checked_here = 1
+            ac._patrol_hint_z_bias_native_upper = 82.0
+            cmd2 = ac._step_autonomous_patrol_locked(now_mono=200.0, xy_moving=False, z_moving=False, frame_sharpness=1200.0)
+            self.assertIsNotNone(cmd2)
+            self.assertAlmostEqual(float(cmd2[2]), -1611.0, delta=0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
