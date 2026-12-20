@@ -103,6 +103,9 @@ class CameraController:
         self._index: Optional[int] = None
         self._name: Optional[str] = None
         self._backend_name: Optional[str] = None
+        self._req_width: Optional[int] = None
+        self._req_height: Optional[int] = None
+        self._zero_frame_recoveries: int = 0
         self._width: int = 0
         self._height: int = 0
         self._fps: float = 0.0
@@ -296,6 +299,8 @@ class CameraController:
             self._index = cam_index
             self._name = cam_name
             self._backend_name = backend_name
+            self._req_width = width
+            self._req_height = height
             self._streaming = True
             self._last_error = None
             self._stop_event.clear()
@@ -313,6 +318,9 @@ class CameraController:
     def _capture_loop(self) -> None:
         frame_times: deque[float] = deque(maxlen=24)
         consecutive_failures = 0
+        zero_frame_streak = 0
+        zero_frame_start_mono = 0.0
+        last_zero_reopen_mono = 0.0
 
         try:
             while not self._stop_event.is_set():
@@ -336,6 +344,47 @@ class CameraController:
                     continue
 
                 consecutive_failures = 0
+                is_all_zero = (int(frame[::16, ::16].max()) == 0) and (int(frame.max()) == 0)
+                if is_all_zero:
+                    now_z = time.monotonic()
+                    if zero_frame_streak == 0:
+                        zero_frame_start_mono = now_z
+                    zero_frame_streak += 1
+                    if (
+                        zero_frame_streak >= 8
+                        and (now_z - zero_frame_start_mono) >= 4.0
+                        and (now_z - last_zero_reopen_mono) >= 20.0
+                    ):
+                        with self._lock:
+                            cam_idx = self._index
+                            req_w = self._req_width
+                            req_h = self._req_height
+                            self._last_error = "Camera delivered all-zero frames; auto-reopening stream."
+                        try:
+                            cap.release()
+                        except Exception:
+                            pass
+                        time.sleep(0.6)
+                        if self._stop_event.is_set():
+                            break
+                        new_cap, new_backend = self._open_capture(
+                            cam_idx if cam_idx is not None else 0,
+                            req_w,
+                            req_h,
+                        )
+                        last_zero_reopen_mono = time.monotonic()
+                        if new_cap is not None:
+                            with self._lock:
+                                self._cap = new_cap
+                                self._backend_name = new_backend
+                                self._last_error = None
+                                self._zero_frame_recoveries += 1
+                            zero_frame_streak = 0
+                            continue
+                        break
+                    time.sleep(0.05)
+                    continue
+                zero_frame_streak = 0
                 now_mono = time.monotonic()
                 now_wall = time.time()
                 frame_times.append(now_mono)
@@ -558,4 +607,5 @@ class CameraController:
                 "fps": round(self._fps, 1),
                 "frame_seq": self._frame_seq,
                 "last_error": self._last_error,
+                "zero_frame_recoveries": int(self._zero_frame_recoveries),
             }

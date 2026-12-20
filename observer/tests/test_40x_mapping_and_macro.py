@@ -996,6 +996,70 @@ class Test40xMappingAndMacro(unittest.TestCase):
             )
             self.assertTrue(res.get("ok"), msg=f"Translucent 40x brightfield ciliate (~20 gray relief) must pass: {res}")
 
+    def test_cinema_polish_40x_brightfield_rejects_short_static_filament_z_creep(self) -> None:
+        from app.vision.stabilizer import cinema_polish_tripod_clip
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            avi_creep = root / "bf_static_z_creep.avi"
+            out_webm = root / "bf_static_z_creep.webm"
+            vw = cv2.VideoWriter(str(avi_creep), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            base = np.full((1080, 1920, 3), 206, dtype=np.uint8)
+            cv2.line(base, (480, 340), (920, 620), (85, 80, 92), 18)
+            cv2.circle(base, (610, 540), 42, (95, 90, 98), -1)
+            cv2.circle(base, (610, 540), 26, (150, 148, 152), 4)
+            # 1.4s (28 frames) of subtle focus creep (Gaussian blur oscillation -> bright edges shimmer slightly)
+            for k in range(28):
+                sigma = 0.6 + 2.8 * (k / 27.0)
+                fr = cv2.GaussianBlur(base, (0, 0), sigmaX=sigma, sigmaY=sigma)
+                vw.write(fr)
+            vw.release()
+            res = cinema_polish_tripod_clip(
+                avi_creep, out_webm, out_size=(1920, 1080), min_active_s=2.4
+            )
+            self.assertFalse(
+                res.get("ok"),
+                msg=f"Short brightfield static filament undergoing Z-focus creep must be rejected: {res}",
+            )
+
+    def test_cinema_polish_40x_brightfield_lingering_grazer_not_self_erased(self) -> None:
+        from app.vision.stabilizer import cinema_polish_tripod_clip
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            avi_linger = root / "bf_lingering_grazer.avi"
+            out_webm = root / "bf_lingering_grazer.webm"
+            vw = cv2.VideoWriter(str(avi_linger), cv2.VideoWriter_fourcc(*"MJPG"), 20.0, (1920, 1080))
+            bg = np.full((1080, 1920, 3), 208, dtype=np.uint8)
+            # Stationary filament away from the open water path
+            cv2.line(bg, (180, 220), (540, 260), (96, 94, 100), 10)
+            # 8.0s (160 frames): first ~25% (40f) grazer lingers near (640, 560), then glides 560px smoothly
+            for k in range(160):
+                fr = bg.copy()
+                if k < 40:
+                    cx = 640 + int(6 * np.sin(k * 0.25))
+                    cy = 560 + int(5 * np.cos(k * 0.25))
+                else:
+                    cx = 640 + int(round((k - 40) * 4.8))
+                    cy = 560 + int(round(18 * np.sin((k - 40) * 0.06)))
+                cv2.ellipse(fr, (cx, cy), (42, 26), 0, 0, 360, (185, 186, 188), -1)
+                cv2.circle(fr, (cx - 10, cy), 9, (176, 178, 180), 2)
+                cv2.circle(fr, (cx + 12, cy), 8, (180, 182, 184), 2)
+                vw.write(fr)
+            vw.release()
+            res = cinema_polish_tripod_clip(
+                avi_linger, out_webm, out_size=(1920, 1080), min_active_s=2.4
+            )
+            self.assertTrue(
+                res.get("ok"),
+                msg=f"8s brightfield grazer lingering 25% in smooth water must not self-erase: {res}",
+            )
+            self.assertGreaterEqual(
+                float(res.get("trimmed_duration_s", 0.0)),
+                4.5,
+                msg=f"Expected >=4.5s preserved arc: {res}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

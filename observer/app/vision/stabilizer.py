@@ -634,6 +634,7 @@ def cinema_polish_tripod_clip(
     min_det_pres = 24.0 if is_darkfield_bg else 16.0
     min_track_pres = 26.0 if is_darkfield_bg else 17.5
     bf_sh_scale = 1.0 if is_darkfield_bg else 0.35
+    hero_sh_scale = 1.0 if is_darkfield_bg else 0.72
     min_blob_small = max(8, int(round(eff_min_area_full / max(1.0, sx * sy))))
     del bg_stack_full, bg_p15_full, bg_p50_full, bg_p85_full, is_static_floc_full, bg_grays
 
@@ -957,11 +958,11 @@ def cinema_polish_tripod_clip(
         # - Giant razor-sharp swimmers (pkSh>=16k, medSh>=5k, area>=1800px) pass at >=0.90s (18f)
         # - Ultra-sharp bold swimmers (pkSh>=18k, medSh>=6k, area>=600px) pass at >=1.15s (23f)
         # - Bold fast swimmers (pkSh>=7.5k, area>=1200px) pass at >=1.50s (30f)
-        is_giant_fast_hero = pk_sh >= (16000.0 * bf_sh_scale) and med_sh >= (5000.0 * bf_sh_scale) and med_ar_pre >= 1800.0 * (scale_lin ** 2)
-        is_ultra_fast_hero = pk_sh >= (18000.0 * bf_sh_scale) and med_sh >= (6000.0 * bf_sh_scale) and med_ar_pre >= 600.0 * (scale_lin ** 2)
+        is_giant_fast_hero = pk_sh >= (16000.0 * hero_sh_scale) and med_sh >= (5000.0 * hero_sh_scale) and med_ar_pre >= 1800.0 * (scale_lin ** 2)
+        is_ultra_fast_hero = pk_sh >= (18000.0 * hero_sh_scale) and med_sh >= (6000.0 * hero_sh_scale) and med_ar_pre >= 600.0 * (scale_lin ** 2)
         is_bold_fast_hero = (
-            (pk_sh >= (7500.0 * bf_sh_scale) and med_sh >= (3200.0 * bf_sh_scale) and med_ar_pre >= 1200.0 * (scale_lin ** 2))
-            or (pk_sh >= (18000.0 * bf_sh_scale) and med_sh >= (6500.0 * bf_sh_scale) and med_ar_pre >= 350.0 * (scale_lin ** 2))
+            (pk_sh >= (7500.0 * hero_sh_scale) and med_sh >= (3200.0 * hero_sh_scale) and med_ar_pre >= 1200.0 * (scale_lin ** 2))
+            or (pk_sh >= (18000.0 * hero_sh_scale) and med_sh >= (6500.0 * hero_sh_scale) and med_ar_pre >= 350.0 * (scale_lin ** 2))
         )
         if is_sharp_giant_flyby_track:
             eff_min_frames_loc = min(min_frames, max(8, int(round(0.45 * fps))))
@@ -1034,6 +1035,9 @@ def cinema_polish_tripod_clip(
         total_path = float(np.sum(np.hypot(np.diff(icx), np.diff(icy))))
         min_net_req = max(85.0 * scale_lin, min(160.0 * scale_lin, 1.85 * med_diam_full))
         min_exc_req = max(75.0 * scale_lin, min(145.0 * scale_lin, 1.65 * med_diam_full))
+        if (not is_darkfield_bg) and span_dur_loc < 4.5 and (not is_sharp_giant_flyby_track):
+            min_net_req = max(min_net_req, 125.0 * scale_lin)
+            min_exc_req = max(min_exc_req, 120.0 * scale_lin)
         if net_disp < min_net_req and (max_excursion < min_exc_req or total_path < max(180.0 * scale_lin, min(320.0 * scale_lin, 3.5 * med_diam_full))):
             return None, f"static/rocking subject (net={net_disp:.0f}px, exc={max_excursion:.0f}px, diam={med_diam_full:.0f}px)"
 
