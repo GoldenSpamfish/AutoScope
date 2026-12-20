@@ -282,14 +282,16 @@ class TestLongRunSafety(unittest.TestCase):
             self.assertEqual(aut_reloaded._flush_duration_s, 6.0)
             self.assertEqual(aut_reloaded._idle_flush_timeout_s, 4500.0)
 
-            # Thermal governor hysteresis: triggers pause at >=55C, holds at 51C & <120s, resumes at <=48C & >=120s
-            self.assertFalse(aut.check_thermal_guard({"max_temp_c": 52.0, "axes": []}, now_mono=100.0))
-            self.assertTrue(aut.check_thermal_guard({"max_temp_c": 55.0, "axes": []}, now_mono=110.0))
+            # Thermal governor hysteresis: triggers pause at >=55C (including non-empty axes!), holds at 51C & <120s, resumes at <=48C & >=120s
+            axes_55 = [{"name": "X", "online": True, "temp_c": 55.0}, {"name": "Y", "online": True, "temp_c": 40.0}]
+            axes_46 = [{"name": "X", "online": True, "temp_c": 46.0}, {"name": "Y", "online": True, "temp_c": 38.0}]
+            self.assertFalse(aut.check_thermal_guard({"max_temp_c": 52.0, "axes": stage.get_status()["axes"]}, now_mono=100.0))
+            self.assertTrue(aut.check_thermal_guard({"max_temp_c": 55.0, "axes": axes_55}, now_mono=110.0))
             self.assertIn(("X", False), stage.torque_calls)
             self.assertIn(("Y", False), stage.torque_calls)
-            self.assertTrue(aut.check_thermal_guard({"max_temp_c": 51.0, "axes": []}, now_mono=250.0))
-            self.assertTrue(aut.check_thermal_guard({"max_temp_c": 46.0, "axes": []}, now_mono=180.0))  # <120s dwell
-            self.assertFalse(aut.check_thermal_guard({"max_temp_c": 46.0, "axes": []}, now_mono=260.0))
+            self.assertTrue(aut.check_thermal_guard({"max_temp_c": 51.0, "axes": [{"name": "X", "online": True, "temp_c": 51.0}]}, now_mono=250.0))
+            self.assertTrue(aut.check_thermal_guard({"max_temp_c": 46.0, "axes": axes_46}, now_mono=180.0))  # <120s dwell
+            self.assertFalse(aut.check_thermal_guard({"max_temp_c": 46.0, "axes": axes_46}, now_mono=260.0))
             self.assertIn(("X", True), stage.torque_calls)
             self.assertIn(("Y", True), stage.torque_calls)
 
