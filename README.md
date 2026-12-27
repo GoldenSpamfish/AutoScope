@@ -25,4 +25,4 @@ Motors for a bench microscope, and slides that pump liquid past the lens.
 | `scripts/` | Slicing and CAD scripts. Some still have folder paths from the computer they were written on, so change `ROOT` first |
 | `reports/` | Print checks for each part |
 
-Working on it with an AI agent? Point it at [HANDOFF.md](HANDOFF.md). The checks and CAD tools come from [VeriMent](https://github.com/GoldenSpamfish/VeriMent).
+Working on it with an AI agent? Point it at [HANDOFF.md](HANDOFF.md). The checks and CAD tools come from [Veriment](https://github.com/GoldenSpamfish/VeriMent).
